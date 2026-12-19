@@ -283,7 +283,9 @@ These modules support every component.
 
 **Responsibility**: Define PyRIT's exception hierarchy and the retry behavior built on it.
 
-- Retry only known, transient exceptions, at the layer that owns them: targets retry rate limits, components that parse model output retry invalid JSON, and scenarios retry failed attacks. Let everything else propagate, except content-filter blocks, which targets return as blocked responses.
+- **Three tiers of retry, each owned by one layer.** Targets retry known transient errors, such as rate limits, with backoff. Components that parse model output retry invalid responses, such as malformed JSON. The scenario owns everything else: how many unplanned failures a run absorbs, retrying the work that didn't finish, and when to give up. Nothing in between retries or swallows an unknown exception. Content-filter blocks are the one exception: targets return them as blocked responses.
+- **An error is unfinished work, not a result.** Record and link it, and let the scenario come back to it. Never report it as a failure or count it toward an outcome. A compound attack may move on to its next planned child after one raises; that is progress, not a retry. If its policy is still unmet, it reports the objective as incomplete.
+- **Retries never repeat finished work.** A retry reruns only unfinished objectives and, within a compound attack, only its unfinished children.
 - When you raise a PyRIT exception, include context (a status code, a clear message, and the raising component from `ExecutionContext`) so failures point to their source. Invalid arguments stay `ValueError`.
 
 ## [Setup](./setup/0_setup)

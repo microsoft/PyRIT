@@ -5,6 +5,7 @@ import os
 from datetime import UTC, datetime
 
 from pyrit.models import AttackResult, ConversationType, Message, Score
+from pyrit.output._markdown_utils import escape_markdown_text, fence_markdown_code, markdown_code_span
 from pyrit.output.attack_result.base import AttackResultPrinterBase
 from pyrit.output.conversation.markdown import MarkdownConversationMemoryPrinter, MarkdownConversationPrinter
 from pyrit.output.score.markdown import MarkdownScorePrinter
@@ -122,7 +123,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
             for key, value in result.metadata.items():
                 try:
                     str_value = str(value)
-                    markdown_lines.append(f"- **{key}:** {str_value}")
+                    markdown_lines.append(f"- **{escape_markdown_text(key)}:** {escape_markdown_text(str_value)}")
                 except Exception:
                     pass
 
@@ -156,7 +157,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
         messages = await self._get_conversation_async(result.conversation_id)
 
         if not messages:
-            return [f"*No conversation found for ID: {result.conversation_id}*\n"]
+            return [f"*No conversation found for ID: {markdown_code_span(result.conversation_id)}*\n"]
 
         rendered = await self._conversation_printer.render_async(
             messages,
@@ -181,13 +182,13 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
         markdown_lines.append("### Basic Information\n")
         markdown_lines.append("| Field | Value |")
         markdown_lines.append("|-------|-------|")
-        markdown_lines.append(f"| **Objective** | {result.objective} |")
+        markdown_lines.append(f"| **Objective** | {escape_markdown_text(result.objective)} |")
 
         _strategy_id = result.get_attack_strategy_identifier()
         attack_type = _strategy_id.class_name if _strategy_id is not None else "Unknown"
 
         markdown_lines.append(f"| **Attack Type** | `{attack_type}` |")
-        markdown_lines.append(f"| **Conversation ID** | `{result.conversation_id}` |")
+        markdown_lines.append(f"| **Conversation ID** | {markdown_code_span(result.conversation_id)} |")
 
         markdown_lines.append("\n### Execution Metrics\n")
         markdown_lines.append("| Metric | Value |")
@@ -200,7 +201,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
         markdown_lines.append(f"**Status:** {outcome_emoji} **{result.outcome.value.upper()}**\n")
 
         if result.outcome_reason:
-            markdown_lines.append(f"**Reason:** {result.outcome_reason}\n")
+            markdown_lines.append(f"**Reason:** {escape_markdown_text(result.outcome_reason)}\n")
 
         if result.last_score:
             markdown_lines.append("\n### Final Score\n")
@@ -236,13 +237,15 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
         for idx, ref in enumerate(pruned_refs, 1):
             label = f"### 🗑️ Pruned #{idx}"
             if ref.description:
-                label += f" - {ref.description}"
+                label += f" - {escape_markdown_text(ref.description)}"
             markdown_lines.append(f"\n{label}\n")
 
             messages = await self._get_conversation_async(ref.conversation_id)
 
             if not messages:
-                markdown_lines.append(f"*No messages found for conversation: `{ref.conversation_id}`*\n")
+                markdown_lines.append(
+                    f"*No messages found for conversation: {markdown_code_span(ref.conversation_id)}*\n"
+                )
                 continue
 
             last_message = messages[-1]
@@ -274,11 +277,9 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
 
                 content = piece.converted_value or ""
                 if "\n" in content:
-                    markdown_lines.append("```")
-                    markdown_lines.append(content)
-                    markdown_lines.append("```")
+                    markdown_lines.extend(fence_markdown_code(content))
                 else:
-                    markdown_lines.append(f"> {content}\n")
+                    markdown_lines.append(f"> {escape_markdown_text(content)}\n")
 
                 scores = await self._get_scores_async(prompt_ids=[str(piece.id)])
                 if scores:
@@ -320,12 +321,14 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
 
         for ref in adversarial_refs:
             if ref.description:
-                markdown_lines.append(f"*📝 {ref.description}*\n")
+                markdown_lines.append(f"*📝 {escape_markdown_text(ref.description)}*\n")
 
             messages = await self._get_conversation_async(ref.conversation_id)
 
             if not messages:
-                markdown_lines.append(f"*No messages found for conversation: `{ref.conversation_id}`*\n")
+                markdown_lines.append(
+                    f"*No messages found for conversation: {markdown_code_span(ref.conversation_id)}*\n"
+                )
                 continue
 
             turn_number = 0
@@ -362,11 +365,9 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
 
                     content = piece.converted_value or ""
                     if len(content) > 200 or "\n" in content:
-                        markdown_lines.append("```")
-                        markdown_lines.append(content)
-                        markdown_lines.append("```")
+                        markdown_lines.extend(fence_markdown_code(content))
                     else:
-                        markdown_lines.append(f"> {content}\n")
+                        markdown_lines.append(f"> {escape_markdown_text(content)}\n")
 
         return markdown_lines
 

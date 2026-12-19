@@ -136,8 +136,9 @@ class ProgramExecutionScorer(TrueFalseScorer):
     resource limit fails the case. All cases passing yields true, any proven failure yields
     false, and insufficient evidence leaves the verdict undetermined.
 
-    Every scoring call runs afresh. ``score_observation_async`` replays saved evidence without
-    executing the program.
+    ``score_async`` acquires evidence through the configured source, which can run the program
+    or import a saved run. ``score_observation_async`` replays an observation from memory
+    without calling the source.
     """
 
     CONDITION_TYPE = ProgramBehaves
@@ -148,7 +149,7 @@ class ProgramExecutionScorer(TrueFalseScorer):
         Initialize with a condition-independent, caller-configured execution source.
 
         Args:
-            source (ObservationSource[ProgramExecutionScorable]): Runs the programs scorables name.
+            source (ObservationSource[ProgramExecutionScorable]): Supplies evidence from a live or saved run.
         """
         super().__init__()
         self._source = source

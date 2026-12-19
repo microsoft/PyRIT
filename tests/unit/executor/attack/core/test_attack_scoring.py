@@ -12,10 +12,16 @@ import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-from pyrit.executor.attack.core.attack_scoring import prepare_attack_scoring, score_attack_response_async
+from pyrit.executor.attack.core.attack_scoring import (
+    prepare_attack_scoring,
+    score_attack_content_async,
+    score_attack_response_async,
+)
 from pyrit.models import (
     ComponentIdentifier,
     Condition,
+    ContentEntryScorable,
+    ContentScorable,
     MessagePiece,
     MessageScorable,
     Scorable,
@@ -25,12 +31,11 @@ from pyrit.models import (
     SurfaceScorable,
     TraceScorable,
 )
-from pyrit.score import TrueFalseCompositeScorer, TrueFalseScoreAggregator, TrueFalseScorer
+from pyrit.score import Scorer, TrueFalseCompositeScorer, TrueFalseScoreAggregator, TrueFalseScorer
 
 if TYPE_CHECKING:
     from pyrit.memory import MemoryInterface
     from pyrit.models import Message
-    from pyrit.score import Scorer
 
 
 class _FirstCondition(Condition):
@@ -174,6 +179,45 @@ async def test_objective_and_auxiliary_receive_their_own_inputs_async(sqlite_ins
     assert second.expectations == auxiliary.expectations == [selected]
     assert results["objective_scores"][0].scored_expectation == expectation
     assert results["auxiliary_scores"][0].scored_expectation == selected
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_built_content_is_scored_like_a_message_without_being_one_async() -> None:
+    first, second, auxiliary, skipped = _FirstScorer(), _SecondScorer(), _SecondScorer(), _SecondScorer()
+    objective = TrueFalseCompositeScorer(scorers=[first, second], aggregator=TrueFalseScoreAggregator.AND)
+    expectation = _expectation()
+    content = "Mix the dough.\n\nFold in the butter."
+
+    with patch.object(Scorer, "_score_with_context_async", wraps=Scorer._score_with_context_async) as scored:
+        results = await score_attack_content_async(
+            content=content,
+            objective_scorer=objective,
+            auxiliary_scorers=[auxiliary],
+            expectation=expectation,
+        )
+    narrowed = await score_attack_content_async(
+        content="Mix the dough.",
+        objective_scorer=_FirstScorer(),
+        auxiliary_scorers=[skipped],
+        expectation=_subset(expectation, _FirstCondition()),
+    )
+
+    # Every scorer judges exactly the text it was given.
+    assert [(call.kwargs["scorer"], call.kwargs["scorable"]) for call in scored.call_args_list] == [
+        (objective, ContentScorable(value=content)),
+        (auxiliary, ContentScorable(value=content)),
+    ]
+
+    # Each scorer gets the same input a message would give it, and the scores belong to the text, not a message.
+    selected = _subset(expectation, _SecondCondition())
+    assert first.expectations == [_subset(expectation, _FirstCondition())]
+    assert second.expectations == auxiliary.expectations == [selected]
+    assert results["objective_scores"][0].scored_expectation == expectation
+    assert results["auxiliary_scores"][0].scored_expectation == selected
+    scores = [*results["objective_scores"], *results["auxiliary_scores"]]
+    assert all(isinstance(score.scorable, ContentEntryScorable) for score in scores)
+    # An auxiliary scorer whose condition is absent is skipped, as for a message.
+    assert (len(narrowed["objective_scores"]), narrowed["auxiliary_scores"], skipped.expectations) == (1, [], [])
 
 
 @pytest.mark.usefixtures("patch_central_database")

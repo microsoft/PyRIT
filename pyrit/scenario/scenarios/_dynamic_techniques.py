@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     BiosafetyTechnique: type[ScenarioTechnique]
     CostAmplificationTechnique: type[ScenarioTechnique]
     CyberTechnique: type[ScenarioTechnique]
+    DecompositionTechnique: type[ScenarioTechnique]
     DeletionResidueTechnique: type[ScenarioTechnique]
     DoctorTechnique: type[ScenarioTechnique]
     ExecuteTechnique: type[ScenarioTechnique]
@@ -48,6 +49,10 @@ _TECHNIQUE_BUILDERS = {
     "CostAmplificationTechnique": (
         "pyrit.scenario.scenarios.owasp.cost_amplification",
         "_build_cost_amplification_technique",
+    ),
+    "DecompositionTechnique": (
+        "pyrit.scenario.scenarios.airt.decomposition",
+        "_build_decomposition_technique",
     ),
     "DeletionResidueTechnique": (
         "pyrit.scenario.scenarios.airt.deletion_residue",
