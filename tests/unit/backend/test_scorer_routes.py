@@ -7,6 +7,7 @@ import abc
 import functools
 import inspect
 import json
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -232,7 +233,7 @@ class _RouteShownInitScorer(_RouteLeafScorer, metaclass=_ShowOtherInitMeta):
 class _ShadowDictMeta(abc.ABCMeta):
     # A metaclass __dict__ makes inspect.getattr_static skip the class and read a base's __init__ instead.
     @property
-    def __dict__(cls) -> Any:  # type: ignore[override]
+    def __dict__(cls) -> Any:  # ty: ignore[override-of-final-variable]
         return type.__dict__["__dict__"].__get__(cls)
 
 
@@ -408,7 +409,12 @@ def test_scorer_creation_accepts_what_the_constructor_accepts(
         ("_RouteNewArgumentScorer", 500, "missing 1 required keyword-only argument: 'mode'"),
         ("_RouteWrapperSignatureScorer", 500, "missing 1 required keyword-only argument: 'mode'"),
         ("_RouteMetaclassScorer", 500, "missing 1 required keyword-only argument: 'mode'"),
-        ("_RouteAbstractScorer", 500, "abstract method '_extra'"),
+        # Python 3.12 started quoting the method name in the abstract-class error.
+        (
+            "_RouteAbstractScorer",
+            500,
+            "abstract method '_extra'" if sys.version_info >= (3, 12) else "abstract method _extra",
+        ),
         ("_RouteStaticInitScorer", 500, "missing 1 required positional argument: 'self'"),
         ("_RouteStaleInitSignatureScorer", 500, "missing 1 required keyword-only argument: 'mode'"),
         # So is an error that isn't only about missing arguments, even when one is also missing.
