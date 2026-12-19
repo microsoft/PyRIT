@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
@@ -299,7 +300,7 @@ class Biosafety(Scenario):
         Assess direct sending on every objective, and other techniques only on objectives without ``Refuses``.
 
         Launch gives objectives that declare ``Refuses`` to direct sending alone, so no other technique
-        skips them.
+        skips them, even one the objective target can't run: its skip covers only the objectives it gets.
 
         Returns:
             PopulationOutcomes: Each selected technique's outcomes, in selection order.
@@ -307,10 +308,12 @@ class Biosafety(Scenario):
         refuse = _objectives_of_kind(population, refuses=False)
         techniques: list[GroupOutcome] = []
         for name, factory in factories.items():
-            outcomes = super()._get_dataset_population_outcomes(
-                population if name == _DIRECT_TECHNIQUE else refuse, factories={name: factory}
-            )
-            techniques.extend(outcomes.techniques)
+            groups = population if name == _DIRECT_TECHNIQUE else refuse
+            for outcome in super()._get_dataset_population_outcomes(groups, factories={name: factory}).techniques:
+                if outcome.group is None:
+                    techniques.extend(replace(outcome, group=group) for rows in groups.values() for group in rows)
+                else:
+                    techniques.append(outcome)
         return PopulationOutcomes(techniques=techniques, baseline=[])
 
     async def _resolve_seed_groups_by_dataset_async(

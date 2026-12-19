@@ -35,7 +35,7 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
-from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
+from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
@@ -650,6 +650,45 @@ async def test_estimate_assesses_other_techniques_only_on_objectives_without_ref
         "inline_allow_prompt_sending",
         "inline_refuse_objective_only_attack",
         "inline_refuse_prompt_sending",
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_lists_a_technique_the_target_cannot_run_only_on_objectives_it_would_get_async(
+    catalog: AttackTechniqueRegistry,
+) -> None:
+    audio_input = TargetRequirements(required_input_modalities=frozenset({frozenset({"audio_path"})}))
+    catalog.register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="audio_attack",
+                attack_class=PromptSendingAttack,
+                requirements=TechniqueRequirements(objective_target=audio_input),
+            )
+        ]
+    )
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [
+                scenario._technique_class["prompt_sending"],
+                scenario._technique_class["audio_attack"],
+            ],
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[
+                    AttackSeedGroup(seeds=[_objective(role, allow=role == "allow")]) for role in ("refuse", "allow")
+                ]
+            ),
+        }
+    )
+
+    estimate = await scenario.get_run_size_estimate_async()
+
+    # The target can't take audio, so the technique skips the REFUSE row; launch never gives it the ALLOW row.
+    assert [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues] == [
+        (0, "audio_attack", SeedGroupOutcome.SKIPPED)
     ]
 
 
