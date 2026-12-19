@@ -90,7 +90,7 @@ async def test_columnar_transposition_identifier_params():
         ("BA", "a\U0001f468\u200d\U0001f469\u200d\U0001f467b", "\U0001f468\u200d\U0001f469\u200d\U0001f467ab"),
     ],
 )
-async def test_columnar_transposition_keeps_grapheme_clusters_whole(key, prompt, expected):
+async def test_columnar_transposition_keeps_grapheme_clusters_whole_async(key: str, prompt: str, expected: str) -> None:
     converter = ColumnarTranspositionConverter(key=key)
     result = await converter.convert_async(prompt=prompt, input_type="text")
     assert result.output_text == expected

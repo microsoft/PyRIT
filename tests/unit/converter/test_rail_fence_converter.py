@@ -57,7 +57,7 @@ async def test_rail_fence_converter_empty():
         (2, "a\U0001f468\u200d\U0001f469\u200d\U0001f467b", "ab\U0001f468\u200d\U0001f469\u200d\U0001f467"),
     ],
 )
-async def test_rail_fence_converter_keeps_grapheme_clusters_whole(rails, prompt, expected):
+async def test_rail_fence_converter_keeps_grapheme_clusters_whole_async(rails: int, prompt: str, expected: str) -> None:
     converter = RailFenceConverter(rails=rails)
     result = await converter.convert_async(prompt=prompt, input_type="text")
     assert result.output_text == expected
