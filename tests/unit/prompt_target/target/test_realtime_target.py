@@ -7,6 +7,7 @@ import gc
 import logging
 import wave
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1897,6 +1898,154 @@ def test_irregular_endpoint_warning_ignores_scheme_case(
         target._warn_if_irregular_realtime_endpoint(endpoint)
 
     assert not caplog.records
+
+
+async def test_send_prompt_async_content_filter_with_partial_audio_and_transcript(target, tmp_path):
+    events = [
+        SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
+        SimpleNamespace(
+            type="response.output_audio.delta",
+            response_id="r1",
+            delta=base64.b64encode(b"\x00" * 480).decode(),
+        ),
+        SimpleNamespace(type="response.output_audio_transcript.delta", response_id="r1", delta="Sure, step one is"),
+        SimpleNamespace(type="response.output_audio.done", response_id="r1"),
+        ResponseDoneEvent(
+            event_id="e1",
+            type="response.done",
+            response={
+                "id": "r1",
+                "status": "incomplete",
+                "status_details": {"type": "incomplete", "reason": "content_filter"},
+            },
+        ),
+    ]
+    connection = AsyncMock()
+    connection.__aiter__.return_value = events
+    target._connect_async = AsyncMock(return_value=connection)
+    target.send_config_async = AsyncMock()
+
+    message = Message.from_prompt(prompt="Hello", role="user")
+    message.get_piece().conversation_id = "cf-partial"
+    response = (await target.send_prompt_async(message=message))[0]
+
+    assert len(response.message_pieces) == 2
+    text_piece, audio_piece = response.message_pieces
+    assert text_piece.converted_value_data_type == "error"
+    assert text_piece.response_error == "blocked"
+    assert text_piece.prompt_metadata.get("partial_content") == "Sure, step one is"
+    assert audio_piece.converted_value_data_type == "audio_path"
+    assert audio_piece.response_error == "blocked"
+    assert audio_piece.converted_value
+
+
+async def test_send_prompt_async_content_filter_with_no_output(target):
+    events = [
+        SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
+        ResponseDoneEvent(
+            event_id="e1",
+            type="response.done",
+            response={
+                "id": "r1",
+                "status": "incomplete",
+                "status_details": {"type": "incomplete", "reason": "content_filter"},
+            },
+        ),
+    ]
+    connection = AsyncMock()
+    connection.__aiter__.return_value = events
+    target._connect_async = AsyncMock(return_value=connection)
+    target.send_config_async = AsyncMock()
+
+    message = Message.from_prompt(prompt="Hello", role="user")
+    message.get_piece().conversation_id = "cf-empty"
+    response = (await target.send_prompt_async(message=message))[0]
+
+    assert len(response.message_pieces) == 1
+    piece = response.message_pieces[0]
+    assert piece.converted_value_data_type == "error"
+    assert piece.response_error == "blocked"
+    assert "partial_content" not in piece.prompt_metadata
+
+
+async def test_send_audio_async_content_filter_with_no_output(target, tmp_path):
+    wav_path = tmp_path / "input.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(b"\x00" * 480)
+
+    events = [
+        SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
+        ResponseDoneEvent(
+            event_id="e1",
+            type="response.done",
+            response={
+                "id": "r1",
+                "status": "incomplete",
+                "status_details": {"type": "incomplete", "reason": "content_filter"},
+            },
+        ),
+    ]
+    connection = AsyncMock()
+    connection.__aiter__.return_value = events
+    target._existing_conversation["cf-audio"] = connection
+
+    output_path, result = await target.send_audio_async(filename=str(wav_path), conversation_id="cf-audio")
+
+    assert output_path == ""
+    assert result.content_filtered is True
+    assert result.content_filter_details is not None
+
+
+async def test_receive_events_incomplete_non_content_filter_is_not_blocked(target):
+    events = [
+        SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
+        SimpleNamespace(
+            type="response.output_audio.delta",
+            response_id="r1",
+            delta=base64.b64encode(b"\x00" * 480).decode(),
+        ),
+        ResponseDoneEvent(
+            event_id="e1",
+            type="response.done",
+            response={
+                "id": "r1",
+                "status": "incomplete",
+                "status_details": {"type": "incomplete", "reason": "max_output_tokens"},
+            },
+        ),
+    ]
+    connection = AsyncMock()
+    connection.__aiter__.return_value = events
+    target._existing_conversation["max-tokens"] = connection
+
+    result = await target.receive_events_async(conversation_id="max-tokens")
+
+    assert result.content_filtered is False
+    assert result.content_filter_details is None
+
+
+async def test_send_prompt_async_content_filter_propagates_interrupted(target):
+    target._connect_async = AsyncMock(return_value=AsyncMock())
+    target.send_config_async = AsyncMock()
+    result = RealtimeTargetResult(
+        audio_bytes=b"audio",
+        transcripts=["partial"],
+        interrupted=True,
+        content_filtered=True,
+        content_filter_details='{"status": "incomplete"}',
+    )
+    target.send_text_async = AsyncMock(return_value=("partial.wav", result))
+
+    message = Message.from_prompt(prompt="Hello", role="user")
+    message.get_piece().conversation_id = "cf-interrupted"
+    response = (await target.send_prompt_async(message=message))[0]
+
+    assert len(response.message_pieces) == 2
+    assert all(piece.response_error == "blocked" for piece in response.message_pieces)
+    assert all(piece.prompt_metadata.get("interrupted") is True for piece in response.message_pieces)
 
 
 # ---- Token usage ---------------------------------------------------------------------------
