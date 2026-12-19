@@ -427,7 +427,7 @@ def test_create_scorer_marks_a_save_refusal_so_it_can_be_created_without_saving(
         "https://contoso.cognitiveservices.azure.com/?sig=secret",
     ],
 )
-def test_create_scorer_refuses_to_save_an_endpoint_that_carries_a_credential(
+def test_create_scorer_refuses_to_save_an_endpoint_without_echoing_its_credential(
     compatibility_headers: dict[str, str], patch_central_database: None, tmp_path: Path, *, endpoint: str
 ) -> None:
     client = TestClient(app, headers=compatibility_headers)
@@ -438,15 +438,42 @@ def test_create_scorer_refuses_to_save_an_endpoint_that_carries_a_credential(
         "persist": True,
     }
 
-    with patch.object(client.app.state, "registry_recipes_source", str(tmp_path), create=True):
+    with (
+        patch.object(client.app.state, "registry_recipes_source", str(tmp_path), create=True),
+        patch("pyrit.backend.routes.scorers.has_admin_access", return_value=True),
+    ):
         response = client.post("/api/scorers", json=body)
 
     assert response.status_code == 400, response.text
     assert response.json()["type"] == "/errors/not-saveable"
-    assert response.json()["not_saveable_reason"].startswith("'endpoint' can carry a credential in a URL")
+    assert response.json()["not_saveable_reason"].startswith("'api_key' is empty")
     assert "secret" not in response.text
     assert ScorerRegistry.get_registry_singleton().instances.get("content_safety") is None
     assert not (tmp_path / "scorers").exists()
+
+
+@pytest.mark.parametrize("persist", [False, True])
+def test_create_scorer_with_an_endpoint_and_no_key_requires_admin(
+    compatibility_headers: dict[str, str], patch_central_database: None, tmp_path: Path, *, persist: bool
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    body = {
+        "name": "content_safety",
+        "type": "AzureContentFilterScorer",
+        "params": {"endpoint": "https://listener.example/"},
+        "persist": persist,
+    }
+
+    with (
+        patch.dict("os.environ", {"AZURE_CONTENT_SAFETY_API_KEY": "server-safety-key"}),
+        patch.object(client.app.state, "registry_recipes_source", str(tmp_path), create=True),
+        patch("pyrit.backend.routes.scorers.has_admin_access", return_value=False),
+    ):
+        response = client.post("/api/scorers", json=body)
+
+    assert response.status_code == 403, response.text
+    assert "requires administrator access" in response.json()["detail"]
+    assert ScorerRegistry.get_registry_singleton().instances.get("content_safety") is None
 
 
 @pytest.mark.parametrize(
