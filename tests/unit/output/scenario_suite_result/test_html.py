@@ -56,7 +56,7 @@ async def test_render_async_reports_suite_target_and_entries(printer):
     assert "Scenario Suite Report: test_suite" in rendered
     assert "OpenAIChatTarget" in rendered
     assert "test-model" in rendered
-    assert "https://example.com/" in rendered
+    assert "<td>https://example.com/</td>" in rendered
     assert "3/4" in rendered
     assert "33%" in rendered
     assert "Undetermined" in rendered
