@@ -489,6 +489,18 @@ async def test_output_conversation_async_json(mock_cls):
     mock_printer.write_async.assert_awaited_once()
 
 
+@patch("pyrit.output.helpers.HtmlConversationMemoryPrinter")
+async def test_output_conversation_async_html(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_conversation_async([MagicMock()], format="html")
+
+    mock_cls.assert_called_once()
+    mock_printer.write_async.assert_awaited_once()
+
+
 @patch("pyrit.output.score.json.JsonScorePrinter")
 async def test_output_score_async_json(mock_cls):
     mock_printer = MagicMock()
