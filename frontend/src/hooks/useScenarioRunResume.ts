@@ -38,20 +38,22 @@ export function useScenarioRunResume({
     setError(null)
     setExecutionError(null)
     let succeeded = false
-    const isMounted = (): boolean => mountedRef.current
     try {
       const resumedRun = await scenariosApi.resumeRun(scenarioResultId)
-      if (!isMounted()) return
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
+      if (!mountedRef.current) return
       onResumed(resumedRun)
       if (resumedRun.status === 'FAILED') {
         setExecutionError(resumedRun.error || 'The resumed run failed. Finished results remain available.')
       }
       succeeded = true
     } catch (requestError: unknown) {
-      if (isMounted()) setError(toApiError(requestError).detail)
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
+      if (mountedRef.current) setError(toApiError(requestError).detail)
     } finally {
       pendingRef.current = false
-      if (isMounted()) {
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
+      if (mountedRef.current) {
         onRefresh(succeeded)
         setPendingRunId(null)
       }

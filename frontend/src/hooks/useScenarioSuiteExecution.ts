@@ -86,11 +86,10 @@ export function useScenarioSuiteExecution(
       }
       const controller = new AbortController()
       controllerRef.current = controller
-      const isActive = (): boolean => active
-      const isPollingStopped = (): boolean => pollingStoppedRef.current
       try {
         const execution = await scenarioSuitesApi.getExecution(executionId, controller.signal)
-        if (!isActive() || isPollingStopped()) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active and the stop ref during the await; TS narrowing cannot see assignments from other closures
+        if (!active || pollingStoppedRef.current) {
           return
         }
         latestExecutionRef.current = execution
@@ -102,7 +101,8 @@ export function useScenarioSuiteExecution(
         }
         schedulePoll()
       } catch (error: unknown) {
-        if (!isActive() || controller.signal.aborted) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active during the await; TS narrowing cannot see assignments from other closures
+        if (!active || controller.signal.aborted) {
           return
         }
         const apiError = toApiError(error)

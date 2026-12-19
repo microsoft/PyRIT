@@ -314,7 +314,8 @@ export function useConversationMessages({
       if (isLatestConversationRead(convId, requestId)) {
         latestReadIdsRef.current.delete(convId)
       }
-      if ((() => activeLoadRef.current as { requestId: number } | null)()?.requestId === requestId) {
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a concurrent invalidation can null the ref across the await
+      if (activeLoadRef.current?.requestId === requestId) {
         activeLoadRef.current = null
         if (viewedConvRef.current !== null) {
           setIsLoadingMessages(false)
@@ -435,9 +436,11 @@ export function useConversationMessages({
       })
     } finally {
       if (isLatestConversationRead(convId, requestId)) latestReadIdsRef.current.delete(convId)
-      if ((() => activeLoadRef.current as { requestId: number } | null)()?.requestId === requestId) {
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a concurrent invalidation can null the ref across the await
+      if (activeLoadRef.current?.requestId === requestId) {
         activeLoadRef.current = null
-        if (viewedConvRef.current as string | null !== null) setIsLoadingMoreMessages(false)
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- navigation can null the viewed-conversation ref across the await
+        if (viewedConvRef.current !== null) setIsLoadingMoreMessages(false)
       }
     }
   }, [claimConversationRead, isLatestConversationRead, messagePageSize, saveTranscriptPage, messageContinuationIssue, findingEvidenceId])

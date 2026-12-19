@@ -95,9 +95,9 @@ export function useScenarioSuiteLibrary(): ScenarioSuiteLibrary {
         setEstimatesLoading(false)
         return
       }
-      const isCancelled = (): boolean => cancelled
       const { runSizes, failures } = await estimatePresetRunSizes(toEstimate, controller.signal)
-      if (isCancelled()) return
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets cancelled during the await; TS narrowing cannot see assignments from other closures
+      if (cancelled) return
       setPresets((current) => current.map((item) => (
         runSizes.has(item.preset.name) ? { ...item, run_size: runSizes.get(item.preset.name) ?? null } : item
       )))

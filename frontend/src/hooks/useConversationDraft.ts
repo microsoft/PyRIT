@@ -105,17 +105,18 @@ export function useConversationDraft(
     pieceId: string, update: (piece: ConversationDraftPiece) => ConversationDraftPiece,
   ): void => {
     changeMessages((messages: ConversationDraftMessage[]) => {
-      const state = { changed: false }
+      let changed = false
       const next = messages.map((message: ConversationDraftMessage) => ({
         ...message,
         pieces: message.pieces.map((piece: ConversationDraftPiece) => {
           if (piece.draftId !== pieceId) return piece
           const updated = update(piece)
-          state.changed ||= updated !== piece
+          changed ||= updated !== piece
           return updated
         }),
       }))
-      return state.changed ? next : messages
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the map callback sets changed; TS narrowing cannot see assignments inside callbacks
+      return changed ? next : messages
     })
   }, [changeMessages])
   const changeAttachments = useCallback((pieceId: string, attachments: MessageAttachment[]): void => {
@@ -156,12 +157,12 @@ export function useConversationDraft(
   }
   const applyConversions = (applied: PieceConversionUpdates): void => {
     changeMessages((messages: ConversationDraftMessage[]) => {
-      const state = { changed: false }
+      let changed = false
       const next = messages.map((message: ConversationDraftMessage) => ({
         ...message, pieces: message.pieces.map((piece: ConversationDraftPiece) => {
           if (!Object.prototype.hasOwnProperty.call(applied, piece.draftId)) return piece
           const result = applied[piece.draftId]
-          state.changed = true
+          changed = true
           return {
             ...piece, converted_value: result?.convertedValue,
             convertedPreviewUrl: result?.convertedValueUrl,
@@ -171,7 +172,8 @@ export function useConversationDraft(
           }
         }),
       }))
-      return state.changed ? next : messages
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the map callback sets changed; TS narrowing cannot see assignments inside callbacks
+      return changed ? next : messages
     })
   }
   const save = async (
@@ -179,8 +181,7 @@ export function useConversationDraft(
     messages: ConversationDraftMessage[] = draft?.messages ?? [],
     reuseUnsentConversation = false,
   ): Promise<boolean> => {
-    const isMounted = (): boolean => mounted.current
-    if (!isMounted() || !draft || activeId.current !== draft.id || workflow.saving || savePending.current) return false
+    if (!mounted.current || !draft || activeId.current !== draft.id || workflow.saving || savePending.current) return false
     savePending.current = true
     setPreparing(true)
     const id = draft.id
@@ -193,16 +194,19 @@ export function useConversationDraft(
       const response = await workflow.save(
         { ...draft, messages }, destination, reuseUnsentConversation, newAttackContext,
       )
-      if (!isMounted() || activeId.current !== id) return false
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
+      if (!mounted.current || activeId.current !== id) return false
       saved.current = true
       onSaved(response)
       return true
     } catch (cause) {
-      if (isMounted() && activeId.current === id) setError(toApiError(cause).detail)
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
+      if (mounted.current && activeId.current === id) setError(toApiError(cause).detail)
       return false
     } finally {
       savePending.current = false
-      if (isMounted()) setPreparing(false)
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
+      if (mounted.current) setPreparing(false)
     }
   }
 

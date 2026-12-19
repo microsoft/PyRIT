@@ -191,7 +191,6 @@ export default function TechniqueEditor({
       if (ignore) return
       setLoading(true)
       setError(null)
-      const isIgnored = (): boolean => ignore
       try {
         const [metadata, targets, converters] = await Promise.all([
           original ? Promise.resolve({ items: [{
@@ -203,15 +202,18 @@ export default function TechniqueEditor({
           listRegisteredTargets(),
           convertersApi.listConverters(),
         ])
-        if (isIgnored()) return
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets ignore during the await; TS narrowing cannot see assignments from other closures
+        if (ignore) return
         setTypes(original ? metadata.items : metadata.items.filter((entry) =>
           getAttackParameters(entry).every((parameter) => !parameter.required || canConfigure(parameter))))
         setTargetOptions(targets.map((entry) => ({ name: entry.target_registry_name, type: entry.identifier.class_name })))
         setConverters(converters.items)
       } catch (err) {
-        if (!isIgnored()) setError(toApiError(err).detail)
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets ignore during the await; TS narrowing cannot see assignments from other closures
+        if (!ignore) setError(toApiError(err).detail)
       } finally {
-        if (!isIgnored()) setLoading(false)
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets ignore during the await; TS narrowing cannot see assignments from other closures
+        if (!ignore) setLoading(false)
       }
     })
     return () => { ignore = true }

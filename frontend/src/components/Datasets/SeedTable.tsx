@@ -181,7 +181,8 @@ function RowMenu({
   const copyable = main?.data_type === 'text' ? main : null
   const copy = (): void => {
     if (!copyable) return
-    const clipboard = navigator.clipboard as Clipboard | undefined
+    const clipboard = navigator.clipboard
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- navigator.clipboard is unavailable in insecure contexts and older browsers despite the lib type
     if (!clipboard?.writeText) {
       toast("Couldn't copy the text.", 'error')
       return

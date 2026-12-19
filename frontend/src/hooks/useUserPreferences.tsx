@@ -113,9 +113,9 @@ export function UserPreferencesProvider({
     }
     // Serialize cross-tab read/modify/write on HTTPS and localhost. Older or
     // insecure browsers still merge with the latest stored values on each edit.
-    const locks = navigator.locks as LockManager | undefined
-    if (accountKey !== null && locks) {
-      void locks.request(userPreferencesStorageKey(accountKey), persist).catch(reportSaveFailure)
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- navigator.locks is unavailable in insecure contexts and older browsers despite the lib type
+    if (accountKey !== null && navigator.locks) {
+      void navigator.locks.request(userPreferencesStorageKey(accountKey), persist).catch(reportSaveFailure)
     } else {
       persist()
     }

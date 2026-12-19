@@ -463,10 +463,9 @@ export function usePieceConverters(
         updates: { ...updates, ...applied },
       }
     }
-    const getLatestState = (): ConversionState | null => currentState.current
-    const latestState = getLatestState()
-    if (!latestState) return
-    const completion = completeRun(latestState)
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a concurrent conversion run can null the ref before this completes
+    if (!currentState.current) return
+    const completion = completeRun(currentState.current)
     currentState.current = completion.state
     setState((current: ConversionState) => completeRun(current).state)
     return Object.keys(completion.updates).length ? completion.updates : undefined

@@ -70,7 +70,8 @@ async function resolvePersistedTarget(target: TargetInfo): Promise<TargetHashRes
     try {
       const namedTarget = await targetsApi.getTarget(target.target_registry_name)
       if (
-        typeof (namedTarget as { identifier?: { hash?: unknown } } | undefined)?.identifier?.hash === 'string'
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the registry response is runtime-validated before its declared shape is trusted
+        typeof namedTarget?.identifier?.hash === 'string'
         && targetIdentifierHash(namedTarget) === target.identifier_hash
       ) {
         return isGuiTarget(namedTarget)

@@ -132,19 +132,21 @@ function ScenarioPresetEditorContent({
       // The preset's scenario is fetched in full for the configured dataset caps the
       // form shows. A preset may legitimately name a scenario this deployment lacks;
       // that is an unavailable scenario, not a missing preset, so it is not a 404 here.
-      const isCancelled = (): boolean => cancelled
       try {
         const full = await scenariosApi.getScenario(response.preset.scenario_name)
-        if (isCancelled()) return
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets cancelled during the await; TS narrowing cannot see assignments from other closures
+        if (cancelled) return
         const hydrated = presetToConfigState(full, response.preset)
         setScenario(full)
         setConfig(hydrated)
         setSavedDraft((previous) => (previous ? { ...previous, config: hydrated } : previous))
       } catch (scenarioErr) {
-        if (isCancelled()) return
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets cancelled during the await; TS narrowing cannot see assignments from other closures
+        if (cancelled) return
         setScenarioUnavailable(toApiError(scenarioErr).detail)
       } finally {
-        if (!isCancelled()) setScenarioLoading(false)
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets cancelled during the await; TS narrowing cannot see assignments from other closures
+        if (!cancelled) setScenarioLoading(false)
       }
     }
 

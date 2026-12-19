@@ -65,15 +65,14 @@ export function useScenarioRunProgress(scenarioResultId: string): UseScenarioRun
       }
       const controller = new AbortController()
       abortControllerRef.current = controller
-      const isActive = (): boolean => active
-      const isPollingStopped = (): boolean => pollingStoppedRef.current
       try {
         const page = await scenariosApi.getRunProgress(
           scenarioResultId,
           { ...(since ? { since } : {}), limit: PROGRESS_PAGE_LIMIT },
           controller.signal,
         )
-        if (!isActive() || isPollingStopped()) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active and the stop ref during the await; TS narrowing cannot see assignments from other closures
+        if (!active || pollingStoppedRef.current) {
           return
         }
 
@@ -109,7 +108,8 @@ export function useScenarioRunProgress(scenarioResultId: string): UseScenarioRun
         }
         schedulePoll()
       } catch (error: unknown) {
-        if (!isActive() || controller.signal.aborted) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active during the await; TS narrowing cannot see assignments from other closures
+        if (!active || controller.signal.aborted) {
           return
         }
         const apiError = toApiError(error)

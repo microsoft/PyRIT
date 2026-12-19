@@ -1326,10 +1326,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
 }
 
 function App() {
-  const msal = useMsal()
-  const instance = msal.instance as Partial<typeof msal.instance>
-  const accounts = msal.accounts as typeof msal.accounts | undefined
+  const { instance, accounts } = useMsal()
   const authConfig = useAuthConfig()
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- tests render with a partial MSAL mock, so both lookups stay guarded
   const account = instance.getActiveAccount?.() ?? accounts?.[0]
   const accountKey = account?.homeAccountId
     ? `${account.tenantId}:${account.homeAccountId}`

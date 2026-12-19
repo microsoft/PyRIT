@@ -68,13 +68,13 @@ export default function EnvironmentFiles({
     const refreshing = loadedSnapshot.current?.generation === generation
 
     const loadFilesAsync = async (): Promise<void> => {
-      const isCancelled = (): boolean => cancelled
       try {
         const response = await configurationApi.listEnvironmentFiles()
-        if (isCancelled() || editRevision.current !== revision) return
+        if (cancelled || editRevision.current !== revision) return
         const selected = refreshing && selectedId
           ? await configurationApi.getEnvironmentFile(selectedId) : null
-        if (!isCancelled() && editRevision.current === revision) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets cancelled during the await; TS narrowing cannot see assignments from other closures
+        if (!cancelled && editRevision.current === revision) {
           loadedSnapshot.current = { generation, reloadCount }
           setHasLoadedFiles(true)
           setReadError(null)

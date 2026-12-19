@@ -32,18 +32,19 @@ export function useScenarioQueue(): UseScenarioQueueResult {
     const controller = new AbortController()
 
     const fetchQueueAsync = async (): Promise<void> => {
-      const isActive = (): boolean => active
-      if (!isActive()) {
+      if (!active) {
         return
       }
       try {
         const snapshot = await scenariosApi.getQueue(controller.signal)
-        if (!isActive()) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active during the await; TS narrowing cannot see assignments from other closures
+        if (!active) {
           return
         }
         setState({ snapshot, loading: false, stale: false, error: null })
       } catch (error: unknown) {
-        if (!isActive() || controller.signal.aborted) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active during the await; TS narrowing cannot see assignments from other closures
+        if (!active || controller.signal.aborted) {
           return
         }
         const message = toApiError(error).detail
@@ -54,7 +55,8 @@ export function useScenarioQueue(): UseScenarioQueueResult {
           error: message,
         }))
       } finally {
-        if (isActive()) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active during the await; TS narrowing cannot see assignments from other closures
+        if (active) {
           timerRef.current = setTimeout(() => {
             timerRef.current = null
             void fetchQueueAsync()
