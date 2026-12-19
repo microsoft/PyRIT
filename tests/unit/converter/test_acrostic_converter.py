@@ -50,7 +50,7 @@ async def test_acrostic_round_trip():
         ("\U0001f468\u200d\U0001f469\u200d\U0001f467", ["\U0001f468\u200d\U0001f469\u200d\U0001f467"]),
     ],
 )
-async def test_acrostic_keeps_grapheme_clusters_on_one_line(prompt: str, expected_lines: list[str]):
+async def test_acrostic_keeps_grapheme_clusters_on_one_line_async(prompt: str, expected_lines: list[str]) -> None:
     converter = AcrosticConverter()
     result = await converter.convert_async(prompt=prompt, input_type="text")
     assert result.output_text.split("\n\n", 1)[1].splitlines() == expected_lines
@@ -126,6 +126,22 @@ async def test_acrostic_custom_word_bank():
     result = await converter.convert_async(prompt="hi", input_type="text")
     body = result.output_text.split("\n\n", 1)[1].splitlines()
     assert body == ["Hawk", "Iron"]
+
+
+@pytest.mark.parametrize(
+    "prompt, expected_line",
+    [
+        # The bank word's own initial accent is replaced, so a plain a still decodes as A.
+        ("a", "Arbol"),
+        # The prompt's accent replaces it once, not on top of the bank's.
+        ("a\u0301", "A\u0301rbol"),
+    ],
+)
+async def test_acrostic_custom_word_bank_accented_initial_async(prompt: str, expected_line: str) -> None:
+    converter = AcrosticConverter(word_bank={"a": "a\u0301rbol"})
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+    assert result.output_text.split("\n\n", 1)[1].splitlines() == [expected_line]
+    assert AcrosticConverter.decode(result.output_text) == prompt.upper()
 
 
 async def test_acrostic_round_trip_with_multi_word_bank():

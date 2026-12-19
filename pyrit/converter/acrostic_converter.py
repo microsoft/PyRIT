@@ -176,9 +176,8 @@ class AcrosticConverter(Converter):
         """
         Return one acrostic line per grapheme cluster of ``text`` uppercased.
 
-        Each line is the word for the cluster's first character, with the rest of the cluster (its
-        combining marks) placed right after that first character. Uppercasing can itself add marks,
-        as ``ǰ`` (U+01F0) becomes ``J`` + U+030C, so the clusters are taken after it.
+        Uppercasing can itself add marks, as ``ǰ`` (U+01F0) becomes ``J`` + U+030C, so the clusters
+        are taken after it.
 
         Args:
             text (str): A letter, or a grapheme cluster that starts with one.
@@ -186,19 +185,16 @@ class AcrosticConverter(Converter):
         Returns:
             list[str]: The acrostic lines for ``text``.
         """
-        lines = []
-        for upper_cluster in graphemes(text.upper()):
-            line = self._line_for_upper_char(upper_cluster[0])
-            lines.append(line[0] + upper_cluster[1:] + line[1:])
-        return lines
+        return [self._line_for_upper_cluster(upper_cluster) for upper_cluster in graphemes(text.upper())]
 
-    def _line_for_upper_char(self, upper_char: str) -> str:
-        """Return the acrostic line encoding one uppercase character."""
-        word = self._word_bank.get(upper_char.lower())
+    def _line_for_upper_cluster(self, upper_cluster: str) -> str:
+        """Return the acrostic line encoding one uppercase grapheme cluster."""
+        word = self._word_bank.get(upper_cluster[0].lower())
         if not word:
-            return upper_char
-        # Guarantee the acrostic letter is correct regardless of the bank's casing.
-        return upper_char + word[1:]
+            return upper_cluster
+        # Replace the word's whole first grapheme with the cluster, so the acrostic letter is correct
+        # regardless of the bank's casing and a bank word's own initial accent never reaches the message.
+        return upper_cluster + "".join(graphemes(word)[1:])
 
     @staticmethod
     def decode(acrostic_text: str) -> str:
