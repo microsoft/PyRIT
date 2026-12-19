@@ -88,9 +88,9 @@ export default function ScenarioPresetConfigControls({
 
   const scenarioName = scenario.scenario_name
   const projectionIsCurrent = datasetProjectionResult?.request === estimateRequest
-    && datasetProjectionResult?.scenarioName === scenarioName
+    && datasetProjectionResult.scenarioName === scenarioName
   const datasetProjectionLoading = Boolean(estimateRequest && !projectionIsCurrent)
-  const datasetProjectionError = projectionIsCurrent ? datasetProjectionResult?.error : null
+  const datasetProjectionError = projectionIsCurrent ? datasetProjectionResult.error : null
 
   useEffect(() => {
     if (!estimateRequest) return
