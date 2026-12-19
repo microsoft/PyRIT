@@ -109,7 +109,6 @@ from pyrit.scenario.core.dataset_compatibility import (
     SeedGroupIssueReport,
     assess_candidate_profiles,
     assess_technique_groups,
-    describe_scenario_group_failure,
     describe_skips,
     validate_scenario_groups,
 )
@@ -993,18 +992,20 @@ class Scenario(ABC):
         """
         Estimate without preparation and expose resolved defaults separately from edits.
 
-        A passed seed group that a technique or the baseline skips or adapts, or that the scenario's
-        seed-group rules reject, is listed in ``seed_group_issues`` by position. When launch would fail
-        on the passed groups, the estimate is unavailable and its note says why; the scenario's checks
-        of the selection as a whole still raise, as they do at launch. The note names any selected technique
-        the estimate can't resolve before the run is initialized, since the issues leave it out.
+        A passed seed group that a technique or the baseline skips or adapts, or that fails
+        ``get_requirements().seed_group``, is listed in ``seed_group_issues`` by position. When launch
+        would fail on the passed groups, the estimate is unavailable and its note says why; the scenario's
+        checks of the selection as a whole still raise, as they do at launch, and so does a selection that
+        leaves out a technique in ``get_requirements().required_techniques``. The note names any selected
+        technique the estimate can't resolve before the run is initialized, since the issues leave it out.
 
         Returns:
             ScenarioRunSizeEstimate: Estimate with dataset defaults, effective settings, and seed-group issues.
 
         Raises:
-            ValueError: If selected stored datasets fail the scenario's requirements or no selected
-                technique or baseline can use them, or the scenario rejects passed seed groups as a whole.
+            ValueError: If the selection leaves out a required technique, selected stored datasets fail the
+                scenario's requirements or no selected technique or baseline can use them, or the scenario
+                rejects passed seed groups as a whole.
         """
         estimate = await self._get_run_size_estimate_async(target_is_configured=target_is_configured)
         report = await self._check_selected_stored_datasets_async()
@@ -1227,7 +1228,7 @@ class Scenario(ABC):
         self,
         *,
         require_objective_target: bool,
-        validate_objective_target: bool = True,
+        validate_requirements: bool = True,
         require_minimum_selection: bool = True,
     ) -> None:
         """
@@ -1235,12 +1236,13 @@ class Scenario(ABC):
 
         Args:
             require_objective_target: Whether an omitted objective target is an error.
-            validate_objective_target: Whether to raise immediately on scenario target incompatibility.
+            validate_requirements: Whether to raise immediately when the objective target or the
+                technique selection fails the scenario's requirements. Readiness reports them instead.
             require_minimum_selection: Whether too few selected datasets is an error. Dataset compatibility
                 listings and assessments resolve before a selection exists.
 
         Raises:
-            ValueError: If required target or baseline constraints are not satisfied.
+            ValueError: If required target, technique or baseline constraints are not satisfied.
         """
         if not self._params_resolved:
             self.set_params_from_args(args=self.params)
@@ -1322,8 +1324,15 @@ class Scenario(ABC):
             )
         self._load_required_data_like_dataset_config()
         # Checked once the run is resolved, since a scenario's requirements can depend on its datasets.
-        if validate_objective_target and self._objective_target is not None:
-            self.get_requirements().objective_target.validate(target=self._objective_target)
+        if validate_requirements:
+            requirements = self.get_requirements()
+            if self._objective_target is not None:
+                requirements.objective_target.validate(target=self._objective_target)
+            missing = requirements.check_techniques(
+                selected={technique.value for technique in self._scenario_techniques}
+            )
+            if missing:
+                raise ValueError(" ".join(missing))
         self._validate_runtime_configuration()
         if require_minimum_selection:
             validate_minimum_selection(config=self._dataset_config, options=options)
@@ -1530,8 +1539,9 @@ class Scenario(ABC):
         """
         List each passed group the scenario rejects, or a technique or the baseline skips or adapts.
 
-        A group that fails ``_describe_seed_group_failure`` is ``rejected`` and not assessed further. The
-        scenario's population-wide checks of the remaining groups still raise, without an index. A
+        A group that fails ``get_requirements().seed_group`` is ``rejected``, with the failed checks as
+        the reason, and not assessed further. The scenario's population-wide checks of the remaining
+        groups still raise, without an index. A
         technique the objective target can't run skips every remaining group. Techniques that resolve
         only when the run is initialized are named in the report instead of assessed. The report also
         says why launch fails on these groups: a rejected group, or the verdict of
@@ -1545,21 +1555,23 @@ class Scenario(ABC):
             SeedGroupIssueReport: The issues, ordered by the group's position, the techniques they leave out,
                 and why launch fails.
         """
+        requirements = self.get_requirements().seed_group
         found: list[GroupOutcome] = []
         accepted: dict[str, list[AttackSeedGroup]] = {}
         for name, groups in population.items():
             for group in groups:
-                failure = self._describe_seed_group_failure(group)
-                if failure is None:
+                errors = requirements.check(seed_group=group)
+                if not errors:
                     accepted.setdefault(name, []).append(group)
                 else:
                     found.append(
-                        GroupOutcome(technique=None, outcome=SeedGroupOutcome.REJECTED, reason=failure, group=group)
+                        GroupOutcome(
+                            technique=None, outcome=SeedGroupOutcome.REJECTED, reason=" ".join(errors), group=group
+                        )
                     )
         launch_failure = f"Launch fails until the {len(found)} rejected seed group(s) are removed." if found else None
         unresolved: list[str] = []
         if accepted:
-            self._validate_dataset_population(accepted)
             self._validate_dataset_assessment_population(accepted)
             factories, unresolved = self._get_assessment_technique_factories()
             outcomes = self._get_dataset_population_outcomes(accepted, factories=factories)
@@ -1839,24 +1851,9 @@ class Scenario(ABC):
     ) -> None:
         """Check scenario-wide invariants of a selection beyond each group's own contract."""
 
-    def _describe_seed_group_failure(self, group: AttackSeedGroup) -> str | None:
-        """
-        Say why one group fails this scenario's own input contract, or None when it complies.
-
-        The estimate marks a passed group that fails as ``rejected`` by its position, and launch fails on
-        it. The default checks ``get_requirements().seed_group``. A scenario with a per-group rule those
-        requirements can't express overrides this, so the estimate and launch apply the same rule.
-
-        Args:
-            group (AttackSeedGroup): One selected group.
-
-        Returns:
-            str | None: Why the group fails, without repeating its text, or None when it complies.
-        """
-        return describe_scenario_group_failure(group=group, requirements=self.get_requirements().seed_group)
-
     def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        validate_scenario_groups(population=population, describe_failure=self._describe_seed_group_failure)
+        if self._has_seed_group_requirements():
+            validate_scenario_groups(population=population, requirements=self.get_requirements().seed_group)
 
     def _sample_dataset_population(
         self,
@@ -2215,8 +2212,18 @@ class Scenario(ABC):
         Raises:
             ValueError: If scenario parameters cannot be resolved.
         """
-        self._resolve_runtime_configuration(require_objective_target=False, validate_objective_target=False)
+        self._resolve_runtime_configuration(require_objective_target=False, validate_requirements=False)
         result = ScenarioReadiness()
+        selected = {technique.value for technique in self._scenario_techniques}
+        for reason in self.get_requirements().check_techniques(selected=selected):
+            result.issues.append(
+                ScenarioConfigurationIssue(
+                    role="configuration",
+                    component=self.name,
+                    reason=reason,
+                    remediation="Select every technique this scenario requires.",
+                )
+            )
         if self._objective_target is None and "objective_target" in {p.name for p in self.supported_parameters()}:
             result.issues.append(
                 ScenarioConfigurationIssue(

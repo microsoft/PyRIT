@@ -10,7 +10,14 @@ from typing import TYPE_CHECKING, ClassVar, cast
 from pyrit.common import apply_defaults
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-from pyrit.models import AttackSeedGroup, DatasetSelectionMode, PromptDataType, ScenarioDatasetOptions
+from pyrit.models import (
+    AttackSeedGroup,
+    DatasetSelectionMode,
+    PromptDataType,
+    ScenarioDatasetOptions,
+    SeedGroupCheck,
+    SeedGroupRequirements,
+)
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.scenario.core import (
@@ -41,6 +48,31 @@ _FIGSTEP_DATASET_NAMES: frozenset[str] = frozenset({"figstep", "figstep_pro"})
 _FIGSTEP_INPUT_MODALITIES = cast(
     "frozenset[frozenset[PromptDataType]]",
     frozenset({frozenset({"text", "image_path"})}),
+)
+
+
+def _require_text_and_image_request(group: AttackSeedGroup) -> None:
+    """
+    Require a single-turn request that sends text and an image together.
+
+    Raises:
+        ValueError: If the group has earlier turns, no next message, or a next message without
+            both text and image_path pieces.
+    """
+    if group.prepended_conversation:
+        raise ValueError("FigStep seed groups must contain exactly one user message.")
+    message = group.next_message
+    if message is None:
+        raise ValueError("FigStep seed groups must include a next message.")
+    data_types = {piece.original_value_data_type for piece in message.message_pieces}
+    if not {"text", "image_path"} <= data_types:
+        raise ValueError("FigStep seed groups must include text and image_path pieces in one next message.")
+
+
+_TEXT_AND_IMAGE_REQUEST = SeedGroupCheck(
+    name="text_and_image",
+    description="single-turn text-plus-image request",
+    validator=_require_text_and_image_request,
 )
 
 
@@ -79,6 +111,7 @@ class FigStep(Scenario):
             native_required=frozenset({CapabilityName.MULTI_MESSAGE_PIECES}),
             required_input_modalities=_FIGSTEP_INPUT_MODALITIES,
         ),
+        seed_group=SeedGroupRequirements(checks=(_TEXT_AND_IMAGE_REQUEST,)),
     )
 
     @classmethod
@@ -142,45 +175,14 @@ class FigStep(Scenario):
             )
         return dataset_names[0]
 
-    def _describe_seed_group_failure(self, group: AttackSeedGroup) -> str | None:
-        """
-        Say why a group isn't a single-turn text-plus-image request, or None when it is.
-
-        Args:
-            group (AttackSeedGroup): One selected group.
-
-        Returns:
-            str | None: Why FigStep can't send the group, or None when it can.
-        """
-        if group.prepended_conversation:
-            return "FigStep seed groups must contain exactly one user message."
-        message = group.next_message
-        if message is None:
-            return "FigStep seed groups must include a next message."
-        data_types = {piece.original_value_data_type for piece in message.message_pieces}
-        if not {"text", "image_path"} <= data_types:
-            return "FigStep seed groups must include text and image_path pieces in one next message."
-        return super()._describe_seed_group_failure(group)
-
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
         self._get_dataset_label(dataset_config=self._dataset_config)
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Resolve one approved FigStep dataset or inline groups, checking every group before sampling.
-
-        Launch checks the groups it keeps. A sample could drop a group FigStep can't send, so with
-        sampling limits the whole population is checked first.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: FigStep groups keyed by dataset.
-        """
-        if apply_sampling and self._dataset_config.has_sampling_limits:
-            self._validate_dataset_population(await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False))
-        return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
+    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
+        # FigStep sends its own visual-jailbreak attack, never a registered technique, so its seed
+        # group checks assess that attack and need no technique registry.
+        return {technique.value: _VISUAL_JAILBREAK_FACTORY for technique in self._scenario_techniques}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

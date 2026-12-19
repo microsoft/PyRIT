@@ -82,40 +82,22 @@ class SeedGroupIssueReport:
     launch_failure: str | None = None
 
 
-def describe_scenario_group_failure(*, group: AttackSeedGroup, requirements: SeedGroupRequirements) -> str | None:
-    """
-    Say why a group fails the scenario's own requirements, without repeating its text.
-
-    Returns:
-        str | None: The unmet requirements, each named check with its detail, or None when it complies.
-    """
-    errors = requirements.check(seed_group=group)
-    return " ".join(errors) if errors else None
-
-
 def validate_scenario_groups(
-    *,
-    population: dict[str, list[AttackSeedGroup]],
-    describe_failure: Callable[[AttackSeedGroup], str | None],
+    *, population: dict[str, list[AttackSeedGroup]], requirements: SeedGroupRequirements
 ) -> None:
     """
     Reject malformed scenario data before sampling, regardless of technique policy.
-
-    Args:
-        population (dict[str, list[AttackSeedGroup]]): The selected groups, keyed by dataset.
-        describe_failure (Callable[[AttackSeedGroup], str | None]): The scenario's per-group check,
-            which says why a group fails its contract or returns None.
 
     Raises:
         DatasetConstraintError: Naming the first group that fails the scenario contract, and why.
     """
     for name, groups in population.items():
         for group in groups:
-            failure = describe_failure(group)
-            if failure is not None:
+            errors = requirements.check(seed_group=group)
+            if errors:
                 raise DatasetConstraintError(
                     f"Dataset '{name}' has a seed group that doesn't meet the scenario's requirements "
-                    f"('{group.objective.value[:80]}'). {failure}"
+                    f"('{group.objective.value[:80]}'). {' '.join(errors)}"
                 )
 
 
