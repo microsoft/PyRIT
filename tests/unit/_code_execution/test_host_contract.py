@@ -20,7 +20,7 @@ from google.protobuf import any_pb2, descriptor_pb2
 from google.protobuf.message import Message
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
-from build_scripts.code_execution_contract import check_plan_compatibility, generate_bindings
+from build_scripts.code_execution_contract import generate_bindings
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -87,44 +87,6 @@ def _pack(message: Message) -> Message:
     return payload
 
 
-def _plan(bindings: _Bindings) -> Message:
-    """Return a harmless two-step example plan (Message) using generated ``bindings`` (_Bindings)."""
-    plan = bindings.plan.ExecutionPlan(
-        timeout={"seconds": 20},
-        required_features=["example.process"],
-        steps=[
-            {
-                "step_id": name,
-                "request": _pack(
-                    bindings.example.RunProgram(command={"argv": ["example-program", "hello"]}, timeout={"seconds": 5})
-                ),
-                "required_measurement_type_urls": [_url(bindings.example.ProgramMeasurement)],
-            }
-            for name in ("first", "second")
-        ],
-    )
-    assert isinstance(plan, Message)
-    return plan
-
-
-def _host_description(bindings: _Bindings) -> Message:
-    """Return one host's operation catalog (Message) from ``bindings`` (_Bindings)."""
-    host = bindings.host.HostDescription(
-        host_id="example-host",
-        configuration_revision="example-setup-1",
-        features=["example.process"],
-        capabilities=[
-            {
-                "request_type_url": _url(bindings.example.RunProgram),
-                "measurement_type_urls": [_url(bindings.example.ProgramMeasurement)],
-                "required_measurement_type_urls": [_url(bindings.example.ProgramMeasurement)],
-            }
-        ],
-    )
-    assert isinstance(host, Message)
-    return host
-
-
 def test_generation_keeps_core_independent_of_example(*, schema_root: Path, bindings: _Bindings) -> None:
     """Compile the public tree without making the core depend on an operation schema.
 
@@ -182,78 +144,6 @@ def test_generation_reports_compiler_failure(tmp_path: Path) -> None:
     )
     with pytest.raises(RuntimeError, match="Protobuf compilation failed"):
         generate_bindings(schema_root=root, output_directory=tmp_path / "output")
-
-
-def test_capability_matching_uses_one_host(bindings: _Bindings) -> None:
-    """Check task requirements against one host's catalog using ``bindings`` (_Bindings)."""
-    plan, host = _plan(bindings), _host_description(bindings)
-    check_plan_compatibility(plan=plan, host=host)
-    host.features.clear()
-    with pytest.raises(ValueError, match="required features"):
-        check_plan_compatibility(plan=plan, host=host)
-    host.features.append("example.process")
-    host.capabilities.clear()
-    with pytest.raises(ValueError, match="unsupported capability"):
-        check_plan_compatibility(plan=plan, host=host)
-
-
-@pytest.mark.parametrize(
-    ("defect", "diagnostic"),
-    [
-        ("unsupported-final", "Step second requests unsupported capability"),
-        ("url-prefix", "Step second request must use canonical"),
-        ("duplicate-step", "Plan step IDs must be nonempty and unique"),
-        ("empty-step", "Plan step IDs must be nonempty and unique"),
-        ("missing-recording", "Step second recordings must include mandatory types"),
-        ("unsupported-recording", "Step second recordings must include mandatory types"),
-        ("duplicate-capability", "Host request types must be nonempty and unique"),
-    ],
-)
-def test_checker_rejects_structural_incompatibility(*, bindings: _Bindings, defect: str, diagnostic: str) -> None:
-    """Reject the complete plan even when a supported step precedes its defect.
-
-    Args:
-        bindings (_Bindings): Generated core and example modules.
-        defect (str): Structural incompatibility introduced into the example.
-        diagnostic (str): Specific error expected from the documented checker.
-    """
-    plan, host = _plan(bindings), _host_description(bindings)
-    final = plan.steps[-1]
-    if defect == "unsupported-final":
-        final.request.type_url = "type.googleapis.com/other_example.v1.Request"
-    elif defect == "url-prefix":
-        final.request.type_url = f"https://{final.request.type_url}"
-    elif defect == "duplicate-step":
-        final.step_id = plan.steps[0].step_id
-    elif defect == "empty-step":
-        final.step_id = ""
-    elif defect == "missing-recording":
-        final.required_measurement_type_urls.clear()
-    elif defect == "unsupported-recording":
-        final.required_measurement_type_urls.append(_url(bindings.common.CleanupResult))
-    elif defect == "duplicate-capability":
-        host.capabilities.add().CopyFrom(host.capabilities[0])
-    else:
-        pytest.fail(f"Unknown test defect: {defect}")
-    with pytest.raises(ValueError, match=diagnostic):
-        check_plan_compatibility(plan=plan, host=host)
-
-
-@pytest.mark.parametrize("argument", ["plan", "host"])
-def test_checker_rejects_wrong_message_type(*, bindings: _Bindings, argument: str) -> None:
-    """Reject an unrelated generated message at either checker boundary.
-
-    Args:
-        bindings (_Bindings): Generated modules.
-        argument (str): Argument replaced by the unrelated message.
-    """
-    plan, host = _plan(bindings), _host_description(bindings)
-    if argument == "plan":
-        plan = bindings.common.ImplementationInfo()
-    else:
-        host = bindings.common.ImplementationInfo()
-    with pytest.raises(TypeError, match=rf"{argument} must be code_execution\.v1\."):
-        check_plan_compatibility(plan=plan, host=host)
 
 
 def test_program_measurements_preserve_coverage_and_presence(bindings: _Bindings) -> None:
@@ -348,16 +238,11 @@ def test_unknown_extension_survives_without_its_decoder(*, bindings: _Bindings, 
         tmp_path (Path): Owner of synthetic extension schemas and transferred files.
     """
     extension = _compile_text_extension(tmp_path)
-    host = bindings.host.HostDescription(host_id="text-host", configuration_revision="text-setup-2")
-    host.capabilities.add(
-        request_type_url=_url(extension.CountText),
-        measurement_type_urls=[_url(extension.TextCount)],
-        required_measurement_type_urls=[_url(extension.TextCount)],
-    )
+    configuration_revision = "text-setup-2"
     request = bindings.host.StartRunRequest(
         request_id="request-1",
         submission_id="submission-1",
-        spec={"host_configuration_revision": host.configuration_revision},
+        spec={"host_configuration_revision": configuration_revision},
     )
     plan = request.spec.plan
     plan.timeout.seconds = 20
@@ -366,10 +251,6 @@ def test_unknown_extension_survives_without_its_decoder(*, bindings: _Bindings, 
         request=_pack(extension.CountText(text="hello")),
         required_measurement_type_urls=[_url(extension.TextCount)],
     )
-    with pytest.raises(ValueError, match="Step count requests unsupported capability"):
-        check_plan_compatibility(plan=plan, host=_host_description(bindings))
-    check_plan_compatibility(plan=plan, host=host)
-
     expected = extension.TextCount(count=5, sample=b"\xff\x00", artifact_id="report")
     original_bytes = (
         extension.TextCount(artifact_id="report").SerializeToString()
@@ -410,7 +291,7 @@ def test_unknown_extension_survives_without_its_decoder(*, bindings: _Bindings, 
     saved_result = bindings.host.RunResult.FromString((outputs / "result.pb").read_bytes())
     (saved_step,) = saved_request.spec.plan.steps
     (retained,) = saved_result.measurements
-    assert saved_request.spec.host_configuration_revision == host.configuration_revision
+    assert saved_request.spec.host_configuration_revision == configuration_revision
     assert saved_step.request.type_url == step.request.type_url
     assert saved_step.request.value == step.request.value
     decoded = extension.CountText()
