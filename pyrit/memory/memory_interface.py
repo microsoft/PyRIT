@@ -9000,7 +9000,7 @@ class MemoryInterface(abc.ABC):
         """
         seen: dict[str | tuple[str, str], AttackResultEntry] = {}
         for entry in entries:
-            key: str | tuple[str, str] = entry.conversation_id or ("", str(entry.id))
+            key: str | tuple[str, str] = str(entry.conversation_id) if entry.conversation_id else ("", str(entry.id))
             prev = seen.get(key)
             # Timestamp ties break by the greater id, the same rule the
             # paginated SQL anti-join applies, so both paths keep one row.
