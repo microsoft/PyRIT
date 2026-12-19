@@ -1,4 +1,4 @@
-import { mapMediaUrl, mediaAccessLink } from './media'
+import { isMissingDisplayUrl, mapMediaUrl, mediaAccessLink } from './media'
 
 const SIGNED = 'https://account.blob.core.windows.net/container/seed-prompt-entries/clip.mp4?sig=signed'
 const RAW_BLOB = 'https://account.blob.core.windows.net/container/seed-prompt-entries/clip.mp4'
@@ -145,6 +145,22 @@ describe('mapMediaUrl', () => {
 
   it('should return missing when a media value is empty', () => {
     expect(mapMediaUrl({ dataType: 'video_path', value: '   ', valueUrl: null })).toEqual({ status: 'missing' })
+  })
+})
+
+describe('isMissingDisplayUrl', () => {
+  it.each([
+    ['/dbdata/missing.png', true],
+    ['C:\\dbdata\\missing.png', true],
+    [SIGNED, false],
+    ['/api/media?path=%2Fdbdata%2Fpic.png', false],
+    ['data:image/png;base64,aW1n', false],
+    ['blob:http://127.0.0.1/id', false],
+    ['', false],
+    [null, false],
+    [undefined, false],
+  ])('should treat a non-URL display URL as missing: %s', (valueUrl: string | null | undefined, missing: boolean) => {
+    expect(isMissingDisplayUrl(valueUrl)).toBe(missing)
   })
 })
 
