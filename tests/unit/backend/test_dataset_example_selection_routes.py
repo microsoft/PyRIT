@@ -298,6 +298,25 @@ async def test_readiness_previews_the_population_the_run_would_use(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "scenario_params",
+    [
+        {"dataset_config": "x"},
+        {"technique_converters": "x"},
+        {"objective_target": {"name": "x"}},
+    ],
+)
+async def test_readiness_route_rejects_non_external_scenario_params_with_400(
+    client: AsyncClient, scenario_params: dict[str, object]
+) -> None:
+    response = await client.post(
+        f"/api/scenarios/catalog/{SCENARIO_NAME}/readiness",
+        json={"scenario_params": scenario_params},
+    )
+    assert response.status_code == 400
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_oversized_selection_is_rejected_before_resolution(client: AsyncClient) -> None:
     examples = [{"selection_key": NAMED, "example_id": str(uuid4()), "fingerprint": "ab" * 32} for _ in range(101)]
     with patch(

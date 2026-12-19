@@ -360,3 +360,33 @@ def test_dataset_overrides_are_rejected_for_a_fixed_dataset_scenario(overrides: 
             datasets=ScenarioDatasetRequest(**overrides),
         )
         Exploitation().set_params_from_args(args=resolved)
+
+
+@pytest.mark.parametrize(
+    ("scenario_params", "message"),
+    [
+        ({"dataset_config": "x"}, "'dataset_config' of 'airt.rapid_response' cannot be set through the API"),
+        (
+            {"technique_converters": "x"},
+            "'technique_converters' of 'airt.rapid_response' cannot be set through the API",
+        ),
+        ({"objective_target": {"name": "x"}}, "airt.rapid_response.objective_target: expected a registry name"),
+        ({"unknown": None}, "Unknown parameter 'unknown' for 'airt.rapid_response'"),
+    ],
+)
+def test_resolve_readiness_rejects_non_external_scenario_params(
+    scenario_params: dict[str, object], message: str
+) -> None:
+    request = RunScenarioRequest(scenario_name="airt.rapid_response", target_name="t", scenario_params=scenario_params)
+    with patch.object(ScenarioConfigurationResolver, "resolve_scenario_class", return_value=RapidResponse):
+        with pytest.raises(ValueError, match=message):
+            ScenarioConfigurationResolver.resolve_readiness(scenario_name="airt.rapid_response", request=request)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_resolve_readiness_still_reports_unknown_scenario_as_issue_with_scenario_params() -> None:
+    request = RunScenarioRequest(scenario_name="missing.scenario", target_name="t", scenario_params={"x": 1})
+    with patch.object(ScenarioConfigurationResolver, "resolve_target", return_value=MockPromptTarget()):
+        readiness = ScenarioConfigurationResolver.resolve_readiness(scenario_name="missing.scenario", request=request)
+    assert readiness.issues
+    assert readiness.issues[0].role == "configuration"
