@@ -76,7 +76,15 @@ async def test_render_async_basic_attack_result():
             class_name="AtomicAttack",
             class_module="pyrit.scenario",
             children={
-                "attack": ComponentIdentifier(class_name="PromptSendingAttack", class_module="pyrit.executor.attack")
+                "attack_technique": ComponentIdentifier(
+                    class_name="AttackTechnique",
+                    class_module="pyrit.scenario",
+                    children={
+                        "attack": ComponentIdentifier(
+                            class_name="PromptSendingAttack", class_module="pyrit.executor.attack"
+                        )
+                    },
+                )
             },
         ),
     )
@@ -115,10 +123,16 @@ async def test_build_async_filters_auxiliary_scores_by_default():
             class_name="AtomicAttack",
             class_module="pyrit.scenario",
             children={
-                "attack": ComponentIdentifier(
-                    class_name="PromptSendingAttack",
-                    class_module="pyrit.executor.attack",
-                    children={"objective_scorer": obj_score.scorer_class_identifier},
+                "attack_technique": ComponentIdentifier(
+                    class_name="AttackTechnique",
+                    class_module="pyrit.scenario",
+                    children={
+                        "attack": ComponentIdentifier(
+                            class_name="PromptSendingAttack",
+                            class_module="pyrit.executor.attack",
+                            children={"objective_scorer": obj_score.scorer_class_identifier},
+                        )
+                    },
                 )
             },
         ),
