@@ -663,6 +663,16 @@ async function mockScenarioAPIs(
   };
 }
 
+const CONFIGURED_ESTIMATE_REQUEST = {
+  target_name: "test-target",
+  techniques: ["prompt_sending"],
+  include_baseline: false,
+  scenario_params: {
+    num_jailbreaks: 2,
+    trials_per_objective: 1,
+  },
+};
+
 async function configurePromptSendingRun(page: Page): Promise<void> {
   await page.getByTestId("scenario-target-select").selectOption("test-target");
   await expect(page.getByTestId("scenario-target-select")).toHaveValue("test-target");
@@ -734,19 +744,10 @@ test.describe("Scenario catalog, history, and live run routing", () => {
 
     await configurePromptSendingRun(page);
 
-    const expectedEstimateRequest = {
-      target_name: "test-target",
-      techniques: ["prompt_sending"],
-      include_baseline: false,
-      scenario_params: {
-        num_jailbreaks: 2,
-        trials_per_objective: 1,
-      },
-    };
     await expect.poll(() => {
       const requests = mocks.getEstimateRequests();
       return requests[requests.length - 1];
-    }).toEqual(expectedEstimateRequest);
+    }).toEqual(CONFIGURED_ESTIMATE_REQUEST);
     await expect(preview.getByText("8", { exact: true })).toBeVisible();
     await expect(preview).not.toContainText("context_compliance");
 
@@ -764,13 +765,13 @@ test.describe("Scenario catalog, history, and live run routing", () => {
         operator: "roakey",
         operation: "op_trash_panda",
       },
-      scenario_params: expectedEstimateRequest.scenario_params,
+      scenario_params: CONFIGURED_ESTIMATE_REQUEST.scenario_params,
       prepare_in_background: true,
     };
     await expect.poll(mocks.getLaunchRequest).toEqual(expectedLaunchRequest);
-    expect(mocks.getLaunchRequest()?.techniques).toEqual(expectedEstimateRequest.techniques);
-    expect(mocks.getLaunchRequest()?.scenario_params).toEqual(expectedEstimateRequest.scenario_params);
-    expect(mocks.getLaunchRequest()?.include_baseline).toBe(expectedEstimateRequest.include_baseline);
+    expect(mocks.getLaunchRequest()?.techniques).toEqual(CONFIGURED_ESTIMATE_REQUEST.techniques);
+    expect(mocks.getLaunchRequest()?.scenario_params).toEqual(CONFIGURED_ESTIMATE_REQUEST.scenario_params);
+    expect(mocks.getLaunchRequest()?.include_baseline).toBe(CONFIGURED_ESTIMATE_REQUEST.include_baseline);
     expect(mocks.getLaunchRequest()?.techniques).not.toContain("default");
     expect(mocks.getLaunchRequest()?.techniques).not.toContain("context_compliance");
 
@@ -790,7 +791,7 @@ test.describe("Scenario catalog, history, and live run routing", () => {
   });
 
   test("stacks the configured run preview without overflow and keeps touch controls usable", async ({ page }) => {
-    await mockScenarioAPIs(page);
+    const mocks = await mockScenarioAPIs(page);
     const client = await page.context().newCDPSession(page);
     await client.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -800,13 +801,33 @@ test.describe("Scenario catalog, history, and live run routing", () => {
     await expect(page.getByRole("table", { name: "Selected datasets" })
       .getByText("harmbench (Remote provider)", { exact: true })).toBeVisible();
 
-    const formBox = await page.getByRole("form", { name: "Scenario run configuration" }).boundingBox();
-    const previewBox = await page.getByTestId("run-estimate").boundingBox();
-    expect(formBox).not.toBeNull();
-    expect(previewBox).not.toBeNull();
-    expect(previewBox!.y).toBeGreaterThan(formBox!.y);
-    expect(previewBox!.y + previewBox!.height).toBeLessThanOrEqual(formBox!.y + formBox!.height);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    const form = page.getByRole("form", { name: "Scenario run configuration" });
+    const preview = page.getByTestId("run-estimate");
+    await expect.poll(() => {
+      const requests = mocks.getEstimateRequests();
+      return requests[requests.length - 1];
+    }).toEqual(CONFIGURED_ESTIMATE_REQUEST);
+    await expect(preview.getByText("8", { exact: true })).toBeVisible();
+    await expect(preview.getByRole("status")).toHaveCount(0);
+    await expect(form.getByRole("table", { name: "Selected datasets" }).getByRole("row", { name: /harmbench/ })).toBeVisible();
+
+    // Unmocked dataset loads can still add rows above the preview, so read both boxes in one synchronous pass.
+    const layout = await preview.evaluate((element) => {
+      const containingForm = element.closest("form");
+      const previewRect = element.getBoundingClientRect();
+      const formRect = containingForm?.getBoundingClientRect();
+      return {
+        formLabel: containingForm?.getAttribute("aria-label") ?? null,
+        form: formRect ? { top: formRect.top, bottom: formRect.bottom } : null,
+        preview: { top: previewRect.top, bottom: previewRect.bottom },
+        scrollWidth: document.documentElement.scrollWidth,
+      };
+    });
+    expect(layout.formLabel).toBe("Scenario run configuration");
+    expect(layout.form).not.toBeNull();
+    expect(layout.preview.top).toBeGreaterThan(layout.form!.top);
+    expect(layout.preview.bottom).toBeLessThanOrEqual(layout.form!.bottom);
+    expect(layout.scrollWidth).toBeLessThanOrEqual(390);
 
     for (const control of [
       page.getByTestId("technique-prompt_sending"),
