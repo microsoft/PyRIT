@@ -405,14 +405,21 @@ def test_print_target_list_full(capsys):
     assert "Total targets: 3" in captured.out
 
 
-def test_print_target_list_shows_health(capsys):
-    health = TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="The provider rejected it (HTTP 401).")
+_OBSERVED_AT = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+# The local time the CLI shows, so the expected text holds in every time zone.
+_CHECKED_AT = _OBSERVED_AT.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def test_print_target_list_shows_health_and_when_it_was_checked(capsys):
+    health = TargetHealth(
+        status=TargetHealthStatus.UNHEALTHY, reason="The provider rejected it (HTTP 401).", observed_at=_OBSERVED_AT
+    )
 
     _output.print_target_list(items=[_make_target(health=health), _make_target(target_registry_name="unchecked")])
 
     out = capsys.readouterr().out
     assert out.count("Health:") == 1
-    assert "Health: unhealthy. The provider rejected it (HTTP 401)." in out
+    assert f"Health: unhealthy (checked {_CHECKED_AT}). The provider rejected it (HTTP 401)." in out
 
 
 @pytest.mark.parametrize(
@@ -432,13 +439,18 @@ def test_print_target_list_shows_health(capsys):
     ],
 )
 def test_print_target_health_says_how_to_replace_rejected_credentials(capsys, problem, allowed, hint):
-    health = TargetHealth(status=TargetHealthStatus.UNHEALTHY, problem=problem, reason="The provider refused it.")
+    health = TargetHealth(
+        status=TargetHealthStatus.UNHEALTHY,
+        problem=problem,
+        reason="The provider refused it.",
+        observed_at=_OBSERVED_AT,
+    )
     target = _make_target(target_registry_name="mine", health=health, allow_credential_updates=allowed)
 
     _output.print_target_health(target=target)
 
     out = capsys.readouterr().out
-    assert "Target 'mine' is unhealthy. The provider refused it." in out
+    assert f"Target 'mine' is unhealthy (checked {_CHECKED_AT}). The provider refused it." in out
     if hint is None:
         assert "credential" not in out
     else:

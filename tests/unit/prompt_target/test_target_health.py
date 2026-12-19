@@ -4,6 +4,7 @@
 """Health checks that show, with one test request, whether a target can be used."""
 
 import asyncio
+import contextlib
 import gc
 import logging
 import socket
@@ -445,7 +446,7 @@ class TestCheckTargetHealth:
         assert f"{message} The key was [REDACTED]." in health.reason
 
 
-async def _send_async(target: _ProbedTarget) -> None:
+async def _send_async(target: PromptTarget) -> None:
     """Send the target an ordinary request, as an attack would."""
     message = MessagePiece(role="user", original_value="Hello", conversation_id="attack").to_message()
     await target.send_prompt_async(message=message)
@@ -496,6 +497,62 @@ class TestRecordedHealth:
             TargetHealthSource.REQUEST,
         )
         assert target.conversation_ids == ["attack"]
+
+    async def test_check_of_a_target_that_isnt_sent_test_requests_answers_with_what_its_requests_showed(
+        self,
+    ) -> None:
+        target = _UnprobedTarget(error=_status_error(openai.AuthenticationError, 401))
+        with pytest.raises(openai.AuthenticationError):
+            await _send_async(target)
+
+        health = await check_target_health_async(target=target, max_age_seconds=0)
+
+        assert health == target.health
+        assert (health.status, health.problem, health.source) == (
+            TargetHealthStatus.UNHEALTHY,
+            TargetHealthProblem.CREDENTIALS_REJECTED,
+            TargetHealthSource.REQUEST,
+        )
+        assert target.conversation_ids == ["attack"]
+
+    @pytest.mark.parametrize(
+        ("first_error", "later_error", "status"),
+        [
+            (None, None, TargetHealthStatus.HEALTHY),
+            (None, _status_error(openai.NotFoundError, 404), TargetHealthStatus.INCONCLUSIVE),
+            (
+                _status_error(openai.AuthenticationError, 401),
+                _status_error(openai.NotFoundError, 404),
+                TargetHealthStatus.UNHEALTHY,
+            ),
+        ],
+        ids=["answered", "answered-then-failed", "rejected-then-failed"],
+    )
+    async def test_check_of_a_target_that_isnt_sent_test_requests_judges_its_record_as_a_run_does(
+        self, first_error: Exception | None, later_error: Exception | None, status: TargetHealthStatus
+    ) -> None:
+        # As after a failed attempt: a later failure casts doubt on an answer, not on a rejection.
+        target = _UnprobedTarget(error=first_error)
+        with contextlib.suppress(openai.AuthenticationError):
+            await _send_async(target)
+        target.error = later_error
+        with contextlib.suppress(openai.NotFoundError):
+            await _send_async(target)
+
+        health = await check_target_health_async(target=target, max_age_seconds=0)
+
+        assert health.status is status
+        assert target.conversation_ids == ["attack", "attack"]
+
+    async def test_probe_that_raises_is_inconclusive_even_after_a_request_was_answered(self) -> None:
+        target = _ProbedTarget()
+        await _send_async(target)
+
+        with patch.object(target, "_probe_health_async", new_callable=AsyncMock, side_effect=RuntimeError("broken")):
+            health = await check_target_health_async(target=target, max_age_seconds=0)
+
+        assert health.status is TargetHealthStatus.INCONCLUSIVE
+        assert "The health check failed" in health.reason
 
     @pytest.mark.parametrize(
         ("probe_error", "unhealthy"), [(None, False), (_status_error(openai.PermissionDeniedError, 403), True)]
@@ -873,6 +930,17 @@ class TestEnsureTargetsHealthy:
 
         assert target.conversation_ids == ["attack"]
 
+    async def test_old_rejection_of_a_target_that_isnt_sent_test_requests_doesnt_stop_a_run(self) -> None:
+        # Only a check on request answers with it; a run reuses it briefly, so a fixed key isn't refused for good.
+        target = _UnprobedTarget(error=_status_error(openai.AuthenticationError, 401))
+        with pytest.raises(openai.AuthenticationError):
+            await _send_async(target)
+
+        with patch.object(target_health, "UNHEALTHY_RESULT_MAX_AGE_SECONDS", -1.0):
+            await ensure_targets_healthy_async(targets=[target])
+
+        assert target.conversation_ids == ["attack"]
+
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_ensure_targets_healthy_async_does_nothing_when_checks_are_off() -> None:
@@ -959,6 +1027,77 @@ class TestRoundRobinHealth:
         await ensure_targets_healthy_async(targets=[round_robin], observed_since=health_checkpoint())
 
         assert all(len(child.conversation_ids) == 2 for child in children)
+
+    async def test_check_of_a_round_robin_of_targets_that_arent_sent_test_requests_answers_with_their_requests(
+        self,
+    ) -> None:
+        children = [_UnprobedTarget(error=_status_error(openai.AuthenticationError, 401)) for _ in range(2)]
+        round_robin = RoundRobinTarget(targets=list(children))
+        for child in children:
+            with pytest.raises(openai.AuthenticationError):
+                await _send_async(child)
+
+        health = await check_target_health_async(target=round_robin, max_age_seconds=0)
+
+        assert (health.status, health.problem) == (
+            TargetHealthStatus.UNHEALTHY,
+            TargetHealthProblem.CREDENTIALS_REJECTED,
+        )
+        assert all(child.conversation_ids == ["attack"] for child in children)
+
+    async def test_check_of_a_round_robin_is_healthy_when_one_inner_target_answered(self) -> None:
+        # Requests fall back across inner targets, so one that answered is enough, as the round robin's health says.
+        round_robin = RoundRobinTarget(targets=[_UnprobedTarget(), _UnprobedTarget()])
+        await _send_async(round_robin)
+
+        health = await check_target_health_async(target=round_robin, max_age_seconds=0)
+
+        assert health.status is TargetHealthStatus.HEALTHY
+        assert health == round_robin.health
+
+    async def test_check_of_a_round_robin_doubts_an_inner_answer_after_a_failed_request(self) -> None:
+        # The inner target is also used on its own, as a registered target can be.
+        children = [_UnprobedTarget(), _UnprobedTarget()]
+        round_robin = RoundRobinTarget(targets=list(children))
+        await _send_async(children[0])
+        children[0].error = _status_error(openai.NotFoundError, 404)
+        with pytest.raises(openai.NotFoundError):
+            await _send_async(children[0])
+
+        health = await check_target_health_async(target=round_robin, max_age_seconds=0)
+
+        assert health.status is TargetHealthStatus.INCONCLUSIVE
+        assert (await check_target_health_async(target=children[0], max_age_seconds=0)).status is health.status
+
+    async def test_check_of_a_round_robin_answers_again_once_its_inner_targets_answer_after_failing(self) -> None:
+        children = [_UnprobedTarget(error=_status_error(openai.NotFoundError, 404)) for _ in range(2)]
+        round_robin = RoundRobinTarget(targets=list(children))
+        with pytest.raises(openai.NotFoundError):
+            await _send_async(round_robin)
+        for child in children:
+            child.error = None
+        for _ in children:
+            await _send_async(round_robin)
+
+        health = await check_target_health_async(target=round_robin, max_age_seconds=0)
+
+        assert health.status is TargetHealthStatus.HEALTHY
+
+    async def test_check_of_a_round_robin_whose_inner_probes_raise_is_inconclusive(self) -> None:
+        children = [_ProbedTarget(), _ProbedTarget()]
+        round_robin = RoundRobinTarget(targets=list(children))
+        for child in children:
+            await _send_async(child)
+
+        broken = RuntimeError("broken")
+        with (
+            patch.object(children[0], "_probe_health_async", new_callable=AsyncMock, side_effect=broken),
+            patch.object(children[1], "_probe_health_async", new_callable=AsyncMock, side_effect=broken),
+        ):
+            health = await check_target_health_async(target=round_robin, max_age_seconds=0)
+
+        assert health.status is TargetHealthStatus.INCONCLUSIVE
+        assert "The health check failed" in health.reason
 
     async def test_round_robin_health_is_unknown_until_an_inner_target_shows_it(self) -> None:
         round_robin = RoundRobinTarget(targets=[_ProbedTarget(), _ProbedTarget()])

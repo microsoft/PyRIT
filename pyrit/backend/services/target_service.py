@@ -782,22 +782,22 @@ class TargetService:
 
     async def check_health_async(self, *, target_registry_name: str) -> TargetInstance | None:
         """
-        Check a registered target with a test request now, and return it with the result.
+        Check now whether a registered target can be used, and return it with the result.
 
-        The request is sent even when health checks are turned off for runs, since the caller asked for it.
-        Concurrent checks of the same target share one request.
+        A target whose class takes test requests is sent its test request even when health checks are turned off
+        for runs, since the caller asked for it, and concurrent checks of the same target share it.
 
         Args:
             target_registry_name: The registry name of the target.
 
         Returns:
-            TargetInstance | None: The target with its new ``health``, or None if the caller can't see a target by
-                that name.
+            TargetInstance | None: The target with the check's result in ``health``, or None if the caller can't see
+                a target by that name.
         """
         entry = self._registry.instances.get_entry(target_registry_name)
         if entry is None:
             return None
-        # A target that can't be probed records nothing, so the check's own result is what answers.
+        # Not every check's result is recorded on the target, such as a failed probe's, so the result itself answers.
         health = await check_target_health_async(target=entry.instance, max_age_seconds=0)
         return self._build_instance_from_entry(entry).model_copy(update={"health": health})
 

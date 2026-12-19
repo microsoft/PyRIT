@@ -20,7 +20,7 @@ from pyrit.backend.models import CreateTargetRequest
 from pyrit.backend.routes.targets import router
 from pyrit.backend.services import TargetService
 from pyrit.exceptions import TargetUnhealthyError
-from pyrit.models import Message, TargetHealthProblem, TargetHealthStatus
+from pyrit.models import Message, MessagePiece, TargetHealthProblem, TargetHealthStatus
 from pyrit.models.catalog import TargetInstance
 from pyrit.prompt_target import check_target_health_async
 from pyrit.registry import TargetRegistry
@@ -41,6 +41,12 @@ class _RejectingTarget(_AnsweringTarget):
     async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
         self.prompt_sent.append(normalized_conversation[-1].get_value())
         raise openai.AuthenticationError("rejected", response=httpx.Response(401, request=_REQUEST), body=None)
+
+
+class _UnprobedRejectingTarget(_RejectingTarget):
+    """A target whose provider rejects its credentials, and whose class isn't sent test requests."""
+
+    _SUPPORTS_HEALTH_PROBE = False
 
 
 class _RateLimitedTarget(_AnsweringTarget):
@@ -216,6 +222,26 @@ async def test_check_health_async_reports_why_a_target_isnt_probed(service: Targ
     assert checked.health is not None
     assert checked.health.status is TargetHealthStatus.INCONCLUSIVE
     assert "isn't sent test requests" in checked.health.reason
+
+
+async def test_check_health_async_reports_what_a_request_showed_for_a_target_that_isnt_probed(
+    service: TargetService,
+) -> None:
+    service._registry.instances.register(_UnprobedRejectingTarget(), name="unprobed")
+    target = service.get_target_object(target_registry_name="unprobed")
+    assert isinstance(target, _UnprobedRejectingTarget)
+    with pytest.raises(openai.AuthenticationError):
+        await target.send_prompt_async(message=MessagePiece(role="user", original_value="Hello").to_message())
+
+    checked = await service.check_health_async(target_registry_name="unprobed")
+
+    assert checked is not None
+    assert checked.health is not None
+    assert (checked.health.status, checked.health.problem) == (
+        TargetHealthStatus.UNHEALTHY,
+        TargetHealthProblem.CREDENTIALS_REJECTED,
+    )
+    assert target.prompt_sent == ["Hello"]
 
 
 async def test_check_health_async_returns_none_for_an_unknown_target(service: TargetService) -> None:

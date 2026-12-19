@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         Operation,
         ScenarioResult,
         ScenarioRunListItem,
+        TargetHealth,
     )
     from pyrit.models.catalog import (
         RegisteredInitializer,
@@ -240,7 +241,7 @@ def print_target_list(*, items: list[TargetInstance]) -> None:
         if tgt.allow_credential_updates:
             print("    Credential updates: allowed")
         if tgt.health is not None:
-            print(f"    Health: {tgt.health.status.value}. {tgt.health.reason}")
+            print(f"    Health: {_describe_health(health=tgt.health)}")
             if _credentials_rejected(target=tgt):
                 print(f"    {_rejected_credentials_hint(target=tgt)}")
     print("\n" + "=" * 80)
@@ -258,9 +259,24 @@ def print_target_health(*, target: TargetInstance) -> None:
     if target.health is None:
         print(f"Target '{name}' has no health check result.")
         return
-    print(f"Target '{name}' is {target.health.status.value}. {target.health.reason}")
+    print(f"Target '{name}' is {_describe_health(health=target.health)}")
     if _credentials_rejected(target=target):
         print(_rejected_credentials_hint(target=target))
+
+
+def _describe_health(*, health: TargetHealth) -> str:
+    """
+    Describe a target's health with when it was checked, in local time, since an old result can be shown.
+
+    Args:
+        health: The target's health.
+
+    Returns:
+        str: The status, when it was checked, and the reason, such as
+            ``unhealthy (checked 2026-12-18 09:00). The provider rejected the target's credentials: ...``.
+    """
+    checked_at = health.observed_at.astimezone().strftime("%Y-%m-%d %H:%M")
+    return f"{health.status.value} (checked {checked_at}). {health.reason}"
 
 
 def _credentials_rejected(*, target: TargetInstance) -> bool:

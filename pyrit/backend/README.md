@@ -74,8 +74,9 @@ its database collation.
   mean the create succeeds: a round robin with one member gets null here and a 400 from create
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
 - `DELETE /api/targets/{id}` - Delete a target (see [Deleting registry entries](#deleting-registry-entries))
-- `POST /api/targets/{id}/check-health` - Send the target one test request now and return it with the result in
-  `health` (see Target health below). An unknown target returns 404
+- `POST /api/targets/{id}/check-health` - Check the target now, with a test request when its class takes one (a
+  round robin through its inner targets, each sent one when its class takes them) and otherwise from what its
+  requests showed, and return it with the result in `health` (see Target health below). An unknown target returns 404
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
   Detection probes the registered target with task-local probe settings, so
@@ -193,13 +194,18 @@ deployment, or `unreachable`; `null` otherwise, and for a round robin whose inne
 reasons), a one-sentence `reason`, the provider's `status_code` when there was one, its `source` (`request` or
 `probe`; `null` when nothing was sent, such as for a target that isn't probed, and for a round robin's combined
 result), and `observed_at`. Updating the credentials clears it. `POST /api/targets/{id}/check-health`
-sends a test request on request, for example after `PUT /api/targets/{id}/credentials`.
+checks the target on request, for example after `PUT /api/targets/{id}/credentials`: it sends a test request when
+the target's class takes one, and checks a round robin's inner targets the same way. Otherwise it returns what the
+target's requests showed, as a run does after a failed attempt: `unhealthy` however old, and `healthy` until a later
+request to the target fails. A round robin judges each inner target that way and combines the results as its `health`
+does, so it's `healthy` when any inner target is.
 
 A scenario run checks the targets its remaining attacks use before any attack starts, and again after each failed
 attempt, reusing what recent requests showed. An unhealthy target fails the run with `error_type`
 `TargetUnhealthyError` instead of spending its retries. Set `target_health_checks: false` in the server's
 configuration to turn these automatic checks off, including the one when creating a target, for example for offline
-runs; `check-health` still sends its request.
+runs; `check-health` still sends test requests, to the target or a round robin's inner targets, when their class
+takes them.
 
 #### Private targets
 

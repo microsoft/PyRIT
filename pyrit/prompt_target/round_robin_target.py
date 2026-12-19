@@ -319,6 +319,17 @@ class RoundRobinTarget(PromptTarget):
     def _record_health(self, *, health: TargetHealth, generation: int) -> None:
         """Record nothing: a round robin's health comes from its inner targets, which record their own requests."""
 
+    def _recorded_health_without_test_request(self) -> TargetHealth | None:
+        """
+        Combine what requests through the inner targets showed, each judged on its own, as ``health`` combines them.
+
+        Returns:
+            TargetHealth | None: Healthy when any inner target's result is; None while one has no result and none is
+                healthy, such as when their checks send test requests.
+        """
+        results = [target._recorded_health_without_test_request() for target in self._targets]
+        return _combine_inner_target_health(results)
+
     async def _check_health_async(
         self, *, max_age_seconds: float | None, observed_since: int | None = None
     ) -> TargetHealth:

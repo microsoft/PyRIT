@@ -80,9 +80,11 @@ class PyRITApiClient:
             base_url (str): Base URL of the PyRIT backend (e.g., ``"http://localhost:8000"``).
             request_timeout (float | None): Read timeout in seconds applied to every
                 non-polling request (catalog, results, cancel, start, etc.). Polling
-                the live scenario-run endpoint always uses ``read=None`` regardless
-                of this value, because the server may legitimately take many seconds
-                to respond while a scenario is executing. Defaults to ``60.0``.
+                the live scenario-run endpoint and checking a target's health always
+                use ``read=None`` regardless of this value, because the server may
+                legitimately take many seconds to respond while a scenario is
+                executing or a test request waits out the target's request pacing.
+                Defaults to ``60.0``.
             auth_mode: Authentication behavior for protected remote backends.
             interactive: Optional terminal-interactivity override.
         """
@@ -296,7 +298,11 @@ class PyRITApiClient:
 
     async def check_target_health_async(self, *, target_registry_name: str) -> TargetInstance | None:
         """
-        Check a registered target with one test request now.
+        Check now whether a registered target can be used.
+
+        When the check sends a test request, the server first waits out the target's request pacing, a minute for a
+        target paced to one request a minute, and gives up on the answer after its own deadline. So, like polling a
+        scenario run, this uses ``read=None`` rather than the configured read timeout.
 
         Returns:
             TargetInstance | None: The target with the check's result in ``health``, or ``None`` if it is not
@@ -307,7 +313,11 @@ class PyRITApiClient:
         """
         from pyrit.models.catalog import TargetInstance
 
-        resp = await self._send_async(method="POST", path=f"{self._target_path(target_registry_name)}/check-health")
+        resp = await self._send_async(
+            method="POST",
+            path=f"{self._target_path(target_registry_name)}/check-health",
+            timeout=self._without_read_timeout(),
+        )
         if resp.status_code == 404:
             return None
         self._raise_for_status(resp)
@@ -421,7 +431,8 @@ class PyRITApiClient:
         This is the endpoint the CLI polls while waiting for a run to finish.
         It uses ``read=None`` (wait indefinitely for a response) so a server
         busy executing a long-running scenario doesn't trip the client's
-        default read timeout. The other endpoints keep the configured timeout.
+        default read timeout. Other endpoints, except checking a target's
+        health, keep the configured timeout.
 
         Returns:
             ScenarioRunSummary: The current state of the scenario run.
@@ -429,23 +440,11 @@ class PyRITApiClient:
         Raises:
             ServerNotAvailableError: If the server cannot be reached.
         """
-        import httpx
-
         from pyrit.models.catalog import ScenarioRunSummary
 
-        client = self._get_client()
-        try:
-            resp = await client.get(
-                f"/api/scenarios/runs/{scenario_result_id}",
-                params=None,
-                timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0),
-            )
-        except httpx.ConnectError as exc:
-            raise ServerNotAvailableError(
-                f"Cannot connect to PyRIT server at {self._base_url}.\n"
-                "Hint: Use '--start-server' to launch a local backend, "
-                "or pass '--server-url <url>'."
-            ) from exc
+        resp = await self._send_async(
+            method="GET", path=f"/api/scenarios/runs/{scenario_result_id}", timeout=self._without_read_timeout()
+        )
         self._raise_for_status(resp)
         return ScenarioRunSummary.model_validate(resp.json())
 
@@ -674,9 +673,30 @@ class PyRITApiClient:
 
         return f"/api/targets/{quote(target_registry_name, safe='')}"
 
-    async def _send_async(self, *, method: str, path: str, json: dict[str, Any] | None = None) -> Any:
+    @staticmethod
+    def _without_read_timeout() -> Any:
+        """
+        Build the timeout for a request whose answer can legitimately take minutes, which waits for it.
+
+        Returns:
+            Any: An ``httpx.Timeout`` without a read timeout.
+        """
+        import httpx
+
+        return httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
+
+    async def _send_async(
+        self, *, method: str, path: str, json: dict[str, Any] | None = None, timeout: Any = None
+    ) -> Any:
         """
         Send a request, mapping connection failures to ``ServerNotAvailableError``.
+
+        Args:
+            method (str): The HTTP method.
+            path (str): The request path.
+            json (dict[str, Any] | None): The JSON body, if any.
+            timeout (Any): An ``httpx.Timeout`` for this request, such as ``_without_read_timeout()``, or None for
+                the client's configured timeout.
 
         Returns:
             Any: The ``httpx.Response``.
@@ -687,7 +707,9 @@ class PyRITApiClient:
         import httpx
 
         try:
-            return await self._get_client().request(method, path, json=json)
+            return await self._get_client().request(
+                method, path, json=json, timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout
+            )
         except httpx.ConnectError as exc:
             raise ServerNotAvailableError(
                 f"Cannot connect to PyRIT server at {self._base_url}.\n"
