@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Generic, TypeVar, assert_type
@@ -265,6 +266,38 @@ class TestStrategyExecutionContext:
         assert isinstance(group, ExceptionGroup)
         assert {type(error) for error in group.exceptions} == {RuntimeError, KeyError}
         assert sorted(calls) == ["first", "second"]
+
+    async def test_pre_teardown_observer_cancellation_still_runs_teardown(self):
+        """Cancellation from a pre-teardown observer propagates after teardown has run."""
+
+        class CancellingHandler(StrategyEventHandler[MockContext, str]):
+            async def on_event_async(self, event_data: StrategyEventData[MockContext, str]) -> None:
+                if event_data.event is StrategyEvent.ON_PRE_TEARDOWN:
+                    raise asyncio.CancelledError
+
+        strategy = MockStrategy(event_handler=CancellingHandler())
+
+        with pytest.raises(asyncio.CancelledError):
+            await strategy.execute_with_context_async(context=MockContext())
+
+        assert strategy.teardown_calls == 1
+
+    async def test_cancellation_is_raised_after_later_failures_are_logged(self, caplog: pytest.LogCaptureFixture):
+        """A cancelled observer does not hide a later observer's failure from the log."""
+
+        class CancellingHandler(StrategyEventHandler[MockContext, str]):
+            async def on_event_async(self, event_data: StrategyEventData[MockContext, str]) -> None:
+                if event_data.event is StrategyEvent.ON_PRE_VALIDATE:
+                    raise asyncio.CancelledError
+
+        strategy = MockStrategy(event_handler=CancellingHandler())
+        strategy._register_event_handler(RaisingEventHandler(event=StrategyEvent.ON_PRE_VALIDATE))
+
+        with caplog.at_level(logging.ERROR), pytest.raises(asyncio.CancelledError):
+            await strategy.execute_with_context_async(context=MockContext())
+
+        assert "on_pre_validate observer failed" in caplog.text
+        assert "RaisingEventHandler" in caplog.text
 
     async def test_execute_with_context_extracts_root_cause(self):
         """Test that chained exceptions show root cause in error message."""

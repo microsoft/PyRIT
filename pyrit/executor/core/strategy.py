@@ -294,17 +294,22 @@ class Strategy(ABC, Generic[StrategyContextT, StrategyResultT]):
         outcomes = await asyncio.gather(*tasks, return_exceptions=True)
 
         failures: list[Exception] = []
+        interruptions: list[BaseException] = []
         for handler_name, outcome in zip(handler_names, outcomes, strict=True):
-            if isinstance(outcome, BaseException):
-                if not isinstance(outcome, Exception):
-                    # Cancellation and other BaseExceptions are never swallowed.
-                    raise outcome
-                logger.error(
+            if isinstance(outcome, Exception):
+                self._logger.error(
                     f"Event handler '{handler_name}' failed on '{event.value}' for {self.__class__.__name__}: "
                     f"{type(outcome).__name__}: {outcome}",
                     exc_info=outcome,
                 )
                 failures.append(outcome)
+            elif isinstance(outcome, BaseException):
+                interruptions.append(outcome)
+
+        # Cancellation and other BaseExceptions are never swallowed. They are raised only after
+        # every handler failure in the batch has been logged.
+        if interruptions:
+            raise interruptions[0]
 
         # Error and teardown events run while another error may be in flight or cleanup must
         # finish, so their handler failures are logged without being raised.
@@ -337,9 +342,12 @@ class Strategy(ABC, Generic[StrategyContextT, StrategyResultT]):
             await self._handle_event_async(event=StrategyEvent.ON_POST_SETUP, context=context)
             yield
         finally:
-            # Notify pre-teardown event
-            await self._handle_event_async(event=StrategyEvent.ON_PRE_TEARDOWN, context=context)
-            await self._teardown_async(context=context)
+            try:
+                # Notify pre-teardown event
+                await self._handle_event_async(event=StrategyEvent.ON_PRE_TEARDOWN, context=context)
+            finally:
+                # Teardown runs even if a pre-teardown handler was cancelled.
+                await self._teardown_async(context=context)
             # Notify post-teardown event
             await self._handle_event_async(event=StrategyEvent.ON_POST_TEARDOWN, context=context)
 
