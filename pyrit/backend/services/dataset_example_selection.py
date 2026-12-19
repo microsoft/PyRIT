@@ -9,7 +9,6 @@ import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
 
 from pyrit.backend.services.dataset_example_fingerprint import (
     dataset_example_fingerprint,
@@ -299,7 +298,7 @@ async def _stored_media_value_async(*, media: SeedGroupInputMedia, index: int, c
             return result.value
         if value.lower().startswith(("http://", "https://")):
             return await _stored_media_url_async(url=value)
-        if urlparse(value).path == "/api/media":
+        if value.startswith("/api/media?"):
             # The API's own reference to a stored file resolves to that file, as it does for messages.
             path = Path((await persist_media_value_async(value=value, data_type=media.data_type)).value)
         else:

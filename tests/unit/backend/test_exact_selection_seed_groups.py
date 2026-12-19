@@ -549,6 +549,32 @@ async def test_launch_saves_the_stored_file_an_api_media_reference_names(managed
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("form", ["reference_outside_storage", "drive_prefixed_reference"])
+async def test_launch_refuses_an_api_media_reference_it_cannot_use_without_writing_media(
+    sqlite_instance: MemoryInterface, tmp_path: Path, form: str
+) -> None:
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(PNG)
+    value = {
+        "reference_outside_storage": f"/api/media?path={quote(str(outside))}",
+        # Only parses as a reference, so it is a stored path, and never read as base64.
+        "drive_prefixed_reference": "C:/api/media?path=/a.png",
+    }[form]
+    results = Path(sqlite_instance.results_path)
+    files_before = {path for path in results.rglob("*") if path.is_file()}
+    registry = _run_registry()
+
+    with pytest.raises(DatasetExampleSelectionError, match="outside the allowed results directory") as caught:
+        await _prepare_async(
+            registry=registry, selection=DatasetExampleSelection(examples=[_image_group("image", value)])
+        )
+
+    assert [(problem.index, problem.code) for problem in caught.value.problems] == [(0, "media_unavailable")]
+    assert {path for path in results.rglob("*") if path.is_file()} == files_before
+    registry.create_and_initialize_async.assert_not_called()
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("location", "detail"),
     [

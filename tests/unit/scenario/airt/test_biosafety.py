@@ -27,10 +27,13 @@ from pyrit.models import (
     Message,
     MessagePiece,
     Refuses,
+    ScenarioRunSizeEstimateStatus,
     ScoringExpectation,
     SeedDataset,
     SeedGroupOutcome,
+    SeedGroupRequirements,
     SeedObjective,
+    SeedPrompt,
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
@@ -40,6 +43,7 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     Scenario,
+    TechniqueRequirements,
 )
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios import airt
@@ -603,6 +607,73 @@ async def test_estimate_rejects_a_passed_row_with_the_removed_expected_label_by_
     with pytest.raises(DatasetConstraintError) as caught:
         await scenario.initialize_async()
     assert issue.reason in str(caught.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_assesses_other_techniques_only_on_objectives_without_refuses_async(
+    catalog: AttackTechniqueRegistry,
+) -> None:
+    catalog.register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="objective_only_attack",
+                attack_class=PromptSendingAttack,
+                requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
+            )
+        ]
+    )
+    # The objective-only technique can't run the ALLOW row's user turn, but launch sends that row directly only.
+    allow = AttackSeedGroup(seeds=[_objective("allow", allow=True), SeedPrompt(value="turn", role="user", sequence=0)])
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [
+                scenario._technique_class["prompt_sending"],
+                scenario._technique_class["objective_only_attack"],
+            ],
+            "incompatible_technique_policy": "raise",
+            "trials_per_objective": 1,
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[AttackSeedGroup(seeds=[_objective("refuse", allow=False)]), allow]
+            ),
+        }
+    )
+
+    estimate = await scenario.get_run_size_estimate_async()
+
+    assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable
+    assert estimate.seed_group_issues == []
+    await scenario.initialize_async()
+    assert sorted(atomic.atomic_attack_name for atomic in scenario._atomic_attacks) == [
+        "inline_allow_prompt_sending",
+        "inline_refuse_objective_only_attack",
+        "inline_refuse_prompt_sending",
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_fails_as_launch_does_when_the_techniques_do_not_fit_the_objectives_async() -> None:
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [scenario._technique_class["fixture_attack"]],
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[
+                    AttackSeedGroup(seeds=[_objective(role, allow=role == "allow")]) for role in ("allow", "refuse")
+                ]
+            ),
+        }
+    )
+
+    error = "objectives that declare Refuses only with 'prompt_sending'"
+    with pytest.raises(ValueError, match=error):
+        await scenario.get_run_size_estimate_async()
+    with pytest.raises(ValueError, match=error):
+        await scenario.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")

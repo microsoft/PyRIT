@@ -289,7 +289,7 @@ _INSTRUCTED = SeedGroup(
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("scenario_class", "factory", "policy", "groups", "reason"),
+    ("scenario_class", "factory", "policy", "groups", "reason", "issues", "launch_error"),
     [
         (
             _MatrixScenario,
@@ -297,6 +297,8 @@ _INSTRUCTED = SeedGroup(
             IncompatibleTechniquePolicy.SKIP,
             [_conversation("first"), _conversation("second")],
             "No usable selected techniques.",
+            [(0, SeedGroupOutcome.SKIPPED), (1, SeedGroupOutcome.SKIPPED)],
+            (IncompatibleTechniqueError, "(?i)no usable selected techniques"),
         ),
         (
             _UserPromptsOnlyScenario,
@@ -304,6 +306,8 @@ _INSTRUCTED = SeedGroup(
             IncompatibleTechniquePolicy.SKIP,
             [_conversation("first"), _conversation("second")],
             "No usable selected techniques.",
+            [(0, SeedGroupOutcome.SKIPPED), (1, SeedGroupOutcome.SKIPPED)],
+            (IncompatibleTechniqueError, "(?i)no usable selected techniques"),
         ),
         (
             _MatrixScenario,
@@ -311,6 +315,8 @@ _INSTRUCTED = SeedGroup(
             IncompatibleTechniquePolicy.RAISE,
             [_objective("goal"), _conversation("conversation goal")],
             "The incompatible technique policy is 'raise'",
+            [(1, SeedGroupOutcome.SKIPPED)],
+            (IncompatibleTechniqueError, "'direct'"),
         ),
         (
             _UserPromptsOnlyScenario,
@@ -318,6 +324,8 @@ _INSTRUCTED = SeedGroup(
             IncompatibleTechniquePolicy.SKIP,
             [_objective("goal"), _INSTRUCTED],
             "Launch fails until the 1 rejected seed group(s) are removed.",
+            [(1, SeedGroupOutcome.REJECTED)],
+            (DatasetConstraintError, "doesn't meet the scenario's requirements"),
         ),
     ],
     ids=["no_usable_technique", "no_usable_technique_with_requirements", "raise_policy", "rejected_group"],
@@ -328,6 +336,8 @@ async def test_estimate_is_unavailable_with_the_reason_when_launch_fails_on_pass
     policy: IncompatibleTechniquePolicy,
     groups: list[SeedGroup],
     reason: str,
+    issues: list[tuple[int, SeedGroupOutcome]],
+    launch_error: tuple[type[Exception], str],
 ) -> None:
     config = DatasetAttackConfiguration(seed_groups=groups)
     scenario = _configure(scenario_class(), dataset_config=config, policy=policy)
@@ -339,8 +349,9 @@ async def test_estimate_is_unavailable_with_the_reason_when_launch_fails_on_pass
     assert estimate.total_attack_count is None
     assert (estimate.note or "").startswith(reason)
     # The rows stay listed, so a client can say which to change.
-    assert estimate.seed_group_issues
-    with pytest.raises(ValueError):
+    assert [(issue.index, issue.outcome) for issue in estimate.seed_group_issues] == issues
+    error, match = launch_error
+    with pytest.raises(error, match=match):
         await _initialize(dataset_config=config, factory=factory, policy=policy, scenario_class=scenario_class)
 
 

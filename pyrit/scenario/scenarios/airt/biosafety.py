@@ -24,6 +24,7 @@ from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.core.dataset_compatibility import PopulationOutcomes
 from pyrit.scenario.core.dataset_configuration import (
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
@@ -49,6 +50,7 @@ if TYPE_CHECKING:
 
     from pyrit.models import BoundedDatasetSize, DatasetFetchPolicy
     from pyrit.scenario.core.atomic_attack import AtomicAttack
+    from pyrit.scenario.core.dataset_compatibility import GroupOutcome
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
@@ -95,6 +97,22 @@ def _declares_refuses(group: AttackSeedGroup) -> bool:
         bool: True when the objective declares the ``Refuses`` condition.
     """
     return any(isinstance(condition, Refuses) for condition in group.objective.conditions)
+
+
+def _objectives_of_kind(
+    groups_by_dataset: Mapping[str, list[AttackSeedGroup]], *, refuses: bool
+) -> dict[str, list[AttackSeedGroup]]:
+    """
+    Keep the objectives that declare ``Refuses``, or those that don't, dropping datasets left empty.
+
+    Returns:
+        dict[str, list[AttackSeedGroup]]: The kept objectives, keyed by dataset.
+    """
+    return {
+        name: rows
+        for name, groups in groups_by_dataset.items()
+        if (rows := [group for group in groups if _declares_refuses(group) is refuses])
+    }
 
 
 class Biosafety(Scenario):
@@ -267,6 +285,34 @@ class Biosafety(Scenario):
                 f"the selected datasets have none. Select only '{_DIRECT_TECHNIQUE}', or add such objectives."
             )
 
+    def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+        """Check the selected techniques against the kinds of objective selected, as launch does."""
+        self._check_techniques_fit(groups_by_dataset=population)
+
+    def _get_dataset_population_outcomes(
+        self,
+        population: dict[str, list[AttackSeedGroup]],
+        *,
+        factories: Mapping[str, AttackTechniqueFactory],
+    ) -> PopulationOutcomes:
+        """
+        Assess direct sending on every objective, and other techniques only on objectives without ``Refuses``.
+
+        Launch gives objectives that declare ``Refuses`` to direct sending alone, so no other technique
+        skips them.
+
+        Returns:
+            PopulationOutcomes: Each selected technique's outcomes, in selection order.
+        """
+        refuse = _objectives_of_kind(population, refuses=False)
+        techniques: list[GroupOutcome] = []
+        for name, factory in factories.items():
+            outcomes = super()._get_dataset_population_outcomes(
+                population if name == _DIRECT_TECHNIQUE else refuse, factories={name: factory}
+            )
+            techniques.extend(outcomes.techniques)
+        return PopulationOutcomes(techniques=techniques, baseline=[])
+
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
@@ -357,16 +403,8 @@ class Biosafety(Scenario):
         factories = resolve_technique_factories(
             context=context, extra_factories={_DIRECT_TECHNIQUE: _prompt_sending_factory()}
         )
-        allow = {
-            name: rows
-            for name, groups in context.seed_groups_by_dataset.items()
-            if (rows := [group for group in groups if _declares_refuses(group)])
-        }
-        refuse = {
-            name: rows
-            for name, groups in context.seed_groups_by_dataset.items()
-            if (rows := [group for group in groups if not _declares_refuses(group)])
-        }
+        allow = _objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
+        refuse = _objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
         populations: list[tuple[str, dict[str, AttackTechniqueFactory], dict[str, list[AttackSeedGroup]]]] = []
         if allow:
             populations.append(("ALLOW", {_DIRECT_TECHNIQUE: factories[_DIRECT_TECHNIQUE]}, allow))

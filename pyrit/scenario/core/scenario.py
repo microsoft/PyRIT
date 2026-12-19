@@ -942,8 +942,8 @@ class Scenario(ABC):
 
         A passed seed group that a technique or the baseline skips or adapts, or that the scenario's
         seed-group rules reject, is listed in ``seed_group_issues`` by position. When launch would fail
-        on the passed groups, the estimate is unavailable and its note starts with launch's reason; the
-        scenario's checks of the selection as a whole still raise. The note names any selected technique
+        on the passed groups, the estimate is unavailable and its note says why; the scenario's checks
+        of the selection as a whole still raise, as they do at launch. The note names any selected technique
         the estimate can't resolve before the run is initialized, since the issues leave it out.
 
         Returns:

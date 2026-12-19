@@ -280,7 +280,9 @@ these conflicts in `seed_group_issues`: each has the entry's `index` in
 `example_selection.examples`, the `technique` (a technique name, `baseline`, or null when
 the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
 `rejected`), and a `reason`. When launch would fail on the list, the estimate's `status` is
-`unavailable` and its `note` says why. Estimates build
+`unavailable` and its `note` says why; a scenario rule over the whole list, such as Biosafety
+requiring `prompt_sending` for objectives that declare `refuses`, returns 400 from the
+estimate as it does from launch. Estimates build
 the groups from stored records without loading legacy prompt templates or reading uploads,
 and count every entry, so the estimate is approximate when a technique skips some. Launch
 preserves objective conditions and decomposition relationships, prompt fields, and
