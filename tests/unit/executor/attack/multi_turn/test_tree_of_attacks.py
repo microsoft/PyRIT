@@ -1855,6 +1855,26 @@ class TestTreeOfAttacksNode:
             )
         assert get_scores.await_args.kwargs["prompt_ids"] == ["response-id"]
 
+    async def test_score_feedback_reports_an_undetermined_objective_score_as_unavailable_async(
+        self, node_components: dict[str, Any]
+    ) -> None:
+        """A judge that reached no verdict gives the attacker no number to act on."""
+        node = _TreeOfAttacksNode(**node_components)
+        undetermined = Score(
+            score_value=None,
+            status=ScoreStatus.UNDETERMINED,
+            score_type="float_scale",
+            score_category=["test"],
+            score_rationale="The judge request was blocked by a content filter.",
+            score_value_description="d",
+            score_metadata=None,
+            message_piece_id=str(uuid.uuid4()),
+            scorer_class_identifier=node._objective_scorer.get_identifier(),
+        )
+
+        with patch.object(node._memory, "get_prompt_scores_async", new=AsyncMock(return_value=[undetermined])):
+            assert await node._get_response_score_async("response-id") == "unavailable"
+
     async def test_subsequent_prompt_omits_score_when_feedback_disabled(self, node_components):
         """A disabled score-feedback setting preserves response context without exposing the score."""
         node = _TreeOfAttacksNode(**node_components, use_score_as_feedback=False)
@@ -2686,6 +2706,21 @@ class TestTreeOfAttacksVisualization:
         assert "/10" in result
         # Should show as 7/10, not 7.0/10
         assert "7/10" in result
+
+    def test_format_node_result_with_an_undetermined_score(self, basic_attack):
+        """A node whose objective scorer reached no verdict is not shown as the lowest score."""
+        node = MagicMock()
+        node.off_topic = False
+        node.completed = True
+        node.objective_score = Score(
+            score_value=None,
+            status=ScoreStatus.UNDETERMINED,
+            score_type="float_scale",
+            score_rationale="The judge request was blocked by a content filter.",
+            message_piece_id=str(uuid.uuid4()),
+        )
+
+        assert basic_attack._format_node_result(node) == "Score: undetermined"
 
     def test_tree_visualization_structure(self, basic_attack, node_factory, helpers):
         """Test that tree visualization maintains proper depth-as-children structure."""
