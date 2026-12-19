@@ -714,6 +714,7 @@ async def print_full_async(
         return
 
     if format == "html":
+        from pyrit.output._derivation import baseline_display_groups, conversation_techniques
         from pyrit.output.scenario_result.html import HtmlScenarioReportPrinter
         from pyrit.output.scenario_result.json import JsonScenarioResultMemoryPrinter, build_scenario_full_payload
 
@@ -722,7 +723,11 @@ async def print_full_async(
         )
         overview = JsonScenarioResultMemoryPrinter().build(result, view="overview")
         payload = build_scenario_full_payload(result=result, overview=overview, entries=entries)
-        await HtmlScenarioReportPrinter(sink=sink).write_async(payload)
+        await HtmlScenarioReportPrinter(sink=sink).write_async(
+            payload,
+            baseline_groups=baseline_display_groups(result),
+            techniques_by_id=conversation_techniques(result=result, entries=entries),
+        )
         return
 
     await print_scenario_result_async(result=result, format="pretty")
