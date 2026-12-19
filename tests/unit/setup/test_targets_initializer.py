@@ -929,6 +929,24 @@ class TestTargetInitializerAutoGroup:
         assert temp9 is not None
         assert get_behavioral_key(base) != get_behavioral_key(temp9)
 
+    async def test_different_extra_body_parameters_not_grouped_async(self) -> None:
+        """Test that targets differing only in extra_body_parameters (reasoning effort) are NOT grouped."""
+        os.environ["AZURE_OPENAI_GPT5_RESPONSES_ENDPOINT"] = "https://gpt5.openai.azure.com/openai/v1"
+        os.environ["AZURE_OPENAI_GPT5_KEY"] = "key"
+        os.environ["AZURE_OPENAI_GPT5_MODEL"] = "gpt-5"
+
+        init = TargetInitializer()
+        await init.initialize_async()
+
+        registry = TargetRegistry.get_registry_singleton()
+        default = registry.instances.get("azure_openai_gpt5_responses")
+        high_reasoning = registry.instances.get("azure_openai_gpt5_responses_high_reasoning")
+
+        assert default is not None
+        assert high_reasoning is not None
+        assert get_behavioral_key(default) != get_behavioral_key(high_reasoning)
+        assert registry.instances.get("OpenAIResponseTarget_gpt-5_rr") is None
+
     async def test_different_target_classes_not_grouped(self) -> None:
         """Test that targets of different classes are NOT grouped even with same model."""
         os.environ.update(self.GPT4O_1_ENV)
