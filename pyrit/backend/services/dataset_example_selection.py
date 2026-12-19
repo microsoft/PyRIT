@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 from pyrit.backend.services.dataset_example_fingerprint import (
     dataset_example_fingerprint,
@@ -237,8 +239,9 @@ async def persist_selection_media_async(
 
     Upload references are read and written as run media, once per launch however many entries
     use them. Stored paths, and stored URLs under Azure Blob results storage, as a rerun sends
-    them, are checked and kept. The returned selection holds only stored values, so the saved
-    launch request, the run plan, rerun, and resume never depend on an upload that expires.
+    them, are checked and kept; an ``/api/media`` reference keeps the stored path it names. The
+    returned selection holds only stored values, so the saved launch request, the run plan, rerun,
+    and resume never depend on an upload that expires.
 
     Args:
         selection: The launch's selection.
@@ -296,9 +299,13 @@ async def _stored_media_value_async(*, media: SeedGroupInputMedia, index: int, c
             return result.value
         if value.lower().startswith(("http://", "https://")):
             return await _stored_media_url_async(url=value)
-        # Any other value is a stored path. Media persistence would read a value that isn't a file as
-        # base64, so check it here: containment first, so a launch can't learn what exists outside storage.
-        path = await validate_local_media_path_async(path=value)
+        if urlparse(value).path == "/api/media":
+            # The API's own reference to a stored file resolves to that file, as it does for messages.
+            path = Path((await persist_media_value_async(value=value, data_type=media.data_type)).value)
+        else:
+            # Any other value is a stored path. Media persistence would read a value that isn't a file as
+            # base64, so check it here: containment first, so a launch can't learn what exists outside storage.
+            path = await validate_local_media_path_async(path=value)
     except ValueError as exc:
         raise _entry_error(index=index, code="media_unavailable", detail=str(exc)) from exc
     if not await asyncio.to_thread(path.is_file):

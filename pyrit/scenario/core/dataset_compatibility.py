@@ -28,13 +28,14 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class PopulationCoverage:
     """
-    The selected source groups a technique or the baseline can use.
+    The selected source groups a technique or the baseline can use, and why launch fails when it can't run.
 
     Groups are identified by object ID: logical IDs can coincide when only metadata differs.
     """
 
     usable_ids: frozenset[int]
     eligible_ids: frozenset[int]
+    failure: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,14 +66,17 @@ class PopulationOutcomes:
 @dataclass(frozen=True)
 class SeedGroupIssueReport:
     """
-    The passed seed groups' issues, and the selected techniques the issues don't cover.
+    The passed seed groups' issues, the selected techniques the issues don't cover, and why launch fails.
 
     ``unresolved_techniques`` names selected techniques that can't be resolved before the run is
-    initialized, so the issues leave out what they do with each group.
+    initialized, so the issues leave out what they do with each group. ``launch_failure`` says why
+    launch fails on these groups, or is None when it can run them or an unresolved technique leaves
+    that to launch.
     """
 
     issues: list[SeedGroupIssue]
     unresolved_techniques: list[str] = field(default_factory=list)
+    launch_failure: str | None = None
 
 
 def describe_scenario_group_failure(*, group: AttackSeedGroup, requirements: SeedGroupRequirements) -> str | None:

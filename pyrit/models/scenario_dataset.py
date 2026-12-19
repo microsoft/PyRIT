@@ -207,8 +207,8 @@ class SeedGroupInputMedia(BaseModel):
         min_length=1,
         max_length=_MAX_MEDIA_VALUE_LENGTH,
         description=(
-            f"An upload reference ({STAGED_UPLOAD_PREFIX}...), or the stored media URL or absolute file path a "
-            "launch saved. Inline base64 and data URIs are rejected."
+            f"An upload reference ({STAGED_UPLOAD_PREFIX}...), the stored media URL or absolute file path a launch "
+            "saved, or an /api/media reference to a stored file. Inline base64 and data URIs are rejected."
         ),
     )
     mime_type: str | None = Field(None, min_length=1, max_length=MAX_IDENTIFIER_LENGTH)

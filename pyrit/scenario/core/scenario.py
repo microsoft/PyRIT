@@ -940,20 +940,25 @@ class Scenario(ABC):
         """
         Estimate without preparation and expose resolved defaults separately from edits.
 
-        Passed seed groups never fail the estimate for what a technique, the baseline, or the scenario's
-        seed-group rules do with them: each such group is listed in ``seed_group_issues`` by position.
-        The note names any selected technique the estimate can't resolve before the run is initialized,
-        since the issues leave it out.
+        A passed seed group that a technique or the baseline skips or adapts, or that the scenario's
+        seed-group rules reject, is listed in ``seed_group_issues`` by position. When launch would fail
+        on the passed groups, the estimate is unavailable and its note starts with launch's reason; the
+        scenario's checks of the selection as a whole still raise. The note names any selected technique
+        the estimate can't resolve before the run is initialized, since the issues leave it out.
 
         Returns:
             ScenarioRunSizeEstimate: Estimate with dataset defaults, effective settings, and seed-group issues.
 
         Raises:
             ValueError: If selected stored datasets fail the scenario's requirements or no selected
-                technique or baseline can use them.
+                technique or baseline can use them, or the scenario rejects passed seed groups as a whole.
         """
         estimate = await self._get_run_size_estimate_async(target_is_configured=target_is_configured)
         report = await self._check_selected_stored_datasets_async()
+        if report is not None and report.launch_failure is not None:
+            estimate = ScenarioRunSizeEstimate.unavailable(
+                note=report.launch_failure, dataset_size=estimate.dataset_size, dataset_limit=estimate.dataset_limit
+            )
         update: dict[str, Any] = {
             "dataset_options": self.get_dataset_options(),
             "dataset_defaults": project_dataset_settings(
@@ -1466,14 +1471,17 @@ class Scenario(ABC):
         A group that fails ``_describe_seed_group_failure`` is ``rejected`` and not assessed further. The
         scenario's population-wide checks of the remaining groups still raise, without an index. A
         technique the objective target can't run skips every remaining group. Techniques that resolve
-        only when the run is initialized are named in the report instead of assessed.
+        only when the run is initialized are named in the report instead of assessed. The report also
+        says why launch fails on these groups: a rejected group, or the verdict of
+        ``_get_population_coverage`` once every selected technique is resolved.
 
         Args:
             passed (list[AttackSeedGroup]): The passed seed groups, in the order given.
             population (dict[str, list[AttackSeedGroup]]): The same groups, keyed by dataset.
 
         Returns:
-            SeedGroupIssueReport: The issues, ordered by the group's position, and the techniques they leave out.
+            SeedGroupIssueReport: The issues, ordered by the group's position, the techniques they leave out,
+                and why launch fails.
         """
         found: list[GroupOutcome] = []
         accepted: dict[str, list[AttackSeedGroup]] = {}
@@ -1486,12 +1494,16 @@ class Scenario(ABC):
                     found.append(
                         GroupOutcome(technique=None, outcome=SeedGroupOutcome.REJECTED, reason=failure, group=group)
                     )
+        launch_failure = f"Launch fails until the {len(found)} rejected seed group(s) are removed." if found else None
         unresolved: list[str] = []
         if accepted:
             self._validate_dataset_population(accepted)
             self._validate_dataset_assessment_population(accepted)
             factories, unresolved = self._get_assessment_technique_factories()
-            found.extend(self._get_accepted_group_outcomes(accepted, factories=factories))
+            outcomes = self._get_dataset_population_outcomes(accepted, factories=factories)
+            if launch_failure is None and not unresolved:
+                launch_failure = self._get_population_coverage(outcomes).failure
+            found.extend(self._get_accepted_group_outcomes(accepted, outcomes=outcomes))
         positions: dict[int, list[int]] = {}
         for index, group in enumerate(passed):
             positions.setdefault(id(group), []).append(index)
@@ -1502,7 +1514,9 @@ class Scenario(ABC):
             for index in positions[id(found_outcome.group)]
         ]
         return SeedGroupIssueReport(
-            issues=sorted(issues, key=lambda issue: issue.index), unresolved_techniques=unresolved
+            issues=sorted(issues, key=lambda issue: issue.index),
+            unresolved_techniques=unresolved,
+            launch_failure=launch_failure,
         )
 
     def _get_assessment_technique_factories(self) -> tuple[dict[str, "AttackTechniqueFactory"], list[str]]:
@@ -1538,23 +1552,20 @@ class Scenario(ABC):
             [name for name in names if name not in available],
         )
 
+    @staticmethod
     def _get_accepted_group_outcomes(
-        self,
-        population: dict[str, list[AttackSeedGroup]],
-        *,
-        factories: Mapping[str, "AttackTechniqueFactory"],
+        population: dict[str, list[AttackSeedGroup]], *, outcomes: PopulationOutcomes
     ) -> list[GroupOutcome]:
         """
-        Find each technique's and the baseline's outcome for every group, with whole-technique skips per group.
+        List each technique's and the baseline's outcome for every group, with whole-technique skips per group.
 
         Args:
             population (dict[str, list[AttackSeedGroup]]): The groups the scenario accepts, keyed by dataset.
-            factories (Mapping[str, AttackTechniqueFactory]): The selected techniques that could be resolved.
+            outcomes (PopulationOutcomes): The resolved techniques' and the baseline's outcomes for them.
 
         Returns:
             list[GroupOutcome]: One outcome per group and technique or baseline, unchanged groups included.
         """
-        outcomes = self._get_dataset_population_outcomes(population, factories=factories)
         every_group = [group for groups in population.values() for group in groups]
         return [
             outcome if outcome.group is not None else replace(outcome, group=group)
@@ -1652,8 +1663,6 @@ class Scenario(ABC):
         """
         Find the groups each selected technique and the baseline can use, with the checks execution applies.
 
-        The optional baseline only adds comparison units, so groups it can't use never fail the RAISE policy.
-
         Returns:
             PopulationCoverage: The groups a selected technique can use, and those the baseline can also use.
 
@@ -1662,11 +1671,30 @@ class Scenario(ABC):
                 skip groups under the RAISE policy. The message names each technique's reasons.
         """
         outcomes = self._get_dataset_population_outcomes(population, factories=self._get_dataset_technique_factories())
-        usable_ids = {
+        coverage = self._get_population_coverage(outcomes)
+        if coverage.failure is not None:
+            raise IncompatibleTechniqueError(coverage.failure)
+        return coverage
+
+    def _get_population_coverage(self, outcomes: PopulationOutcomes) -> PopulationCoverage:
+        """
+        Find the groups a selected technique or the baseline can use, and why launch fails if it can't run.
+
+        Launch fails when no selected technique can use any group, when nothing can, or when a selected
+        technique skips groups under the RAISE policy. The optional baseline only adds comparison units,
+        so groups it can't use never fail the RAISE policy. Launch and the estimate share this verdict.
+
+        Args:
+            outcomes (PopulationOutcomes): Each selected technique's and the baseline's outcomes.
+
+        Returns:
+            PopulationCoverage: The usable and eligible groups, and the failure naming each technique's reasons.
+        """
+        usable_ids = frozenset(
             id(outcome.group)
             for outcome in outcomes.techniques
             if outcome.group is not None and outcome.outcome is not SeedGroupOutcome.SKIPPED
-        }
+        )
         eligible_ids = usable_ids | {
             id(outcome.group) for outcome in outcomes.baseline if outcome.outcome is not SeedGroupOutcome.SKIPPED
         }
@@ -1682,8 +1710,9 @@ class Scenario(ABC):
         elif reasons and self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
             summary = "The incompatible technique policy is 'raise', and some selected groups can't run."
         else:
-            return PopulationCoverage(usable_ids=frozenset(usable_ids), eligible_ids=frozenset(eligible_ids))
-        raise IncompatibleTechniqueError(" ".join([summary, *dict.fromkeys(reasons)]))
+            return PopulationCoverage(usable_ids=usable_ids, eligible_ids=eligible_ids)
+        failure = " ".join([summary, *dict.fromkeys(reasons)])
+        return PopulationCoverage(usable_ids=usable_ids, eligible_ids=eligible_ids, failure=failure)
 
     def _get_dataset_population_outcomes(
         self,

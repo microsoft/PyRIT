@@ -269,7 +269,7 @@ async def test_strict_metadata_validation_precedes_sampling_and_cannot_be_bypass
 @pytest.mark.parametrize("policy", ["skip", "raise"])
 async def test_each_selected_technique_follows_skip_or_raise_async(policy: str) -> None:
     scenario = _scenario(groups=_groups(), policy=policy)
-    # The estimate lists the same skipped groups under either policy; only launch applies RAISE.
+    # The estimate lists the same skipped groups under either policy.
     estimate = await scenario.get_run_size_estimate_async()
     skipped = {(issue.technique, issue.index) for issue in estimate.seed_group_issues}
     assert {("user_prompt", 0), ("objective_only", 1), ("objective_only", 2)} <= skipped
@@ -280,6 +280,25 @@ async def test_each_selected_technique_follows_skip_or_raise_async(policy: str) 
     assert "'user_prompt' skips 1 group" in str(error.value)
     assert "'objective_only' skips 2 group" in str(error.value)
     assert "'baseline'" not in str(error.value)
+
+
+@pytest.mark.parametrize("policy", ["skip", "raise"])
+async def test_groups_a_technique_adapts_count_as_usable_under_either_policy_async(policy: str) -> None:
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="adapting",
+                attack_class=PromptSendingAttack,
+                requirements=TechniqueRequirements(
+                    seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)
+                ),
+            )
+        ]
+    )
+    # Every case has a user prompt, so the only technique runs each one as its objective alone.
+    scenario = _scenario(groups=_groups()[1:], techniques=("adapting",), baseline=False, policy=policy)
+    await scenario.initialize_async()
+    assert _units_by_technique(scenario) == {"adapting": 2}
 
 
 async def test_optional_baseline_skips_cases_without_a_user_prompt_under_raise_async() -> None:

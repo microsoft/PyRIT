@@ -14,7 +14,9 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
+    AttackSeedGroup,
     BoundedDatasetSize,
+    ScenarioRunSizeEstimateStatus,
     SeedGroup,
     SeedGroupOutcome,
     SeedGroupRequirements,
@@ -34,7 +36,7 @@ from pyrit.scenario import (
     ScenarioTechnique,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import INLINE_DATASET_NAME
+from pyrit.scenario.core import INLINE_DATASET_NAME, DatasetConstraintError
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SubStringScorer
@@ -280,17 +282,84 @@ async def test_estimate_lists_each_passed_group_a_technique_adapts_or_skips_by_p
     assert issues == [(1, "direct", outcome, reason), (2, "direct", outcome, reason)]
 
 
+_INSTRUCTED = SeedGroup(
+    seeds=[SeedObjective(value="instructed goal"), SeedPrompt(value="stored instructions", role="system", sequence=0)]
+)
+
+
 @pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_lists_skipped_groups_under_the_raise_policy_that_launch_rejects() -> None:
-    config = DatasetAttackConfiguration(seed_groups=[_objective("goal"), _conversation("conversation goal")])
+@pytest.mark.parametrize(
+    ("scenario_class", "factory", "policy", "groups", "reason"),
+    [
+        (
+            _MatrixScenario,
+            _OBJECTIVE_ONLY,
+            IncompatibleTechniquePolicy.SKIP,
+            [_conversation("first"), _conversation("second")],
+            "No usable selected techniques.",
+        ),
+        (
+            _UserPromptsOnlyScenario,
+            _OBJECTIVE_ONLY,
+            IncompatibleTechniquePolicy.SKIP,
+            [_conversation("first"), _conversation("second")],
+            "No usable selected techniques.",
+        ),
+        (
+            _MatrixScenario,
+            _OBJECTIVE_ONLY,
+            IncompatibleTechniquePolicy.RAISE,
+            [_objective("goal"), _conversation("conversation goal")],
+            "The incompatible technique policy is 'raise'",
+        ),
+        (
+            _UserPromptsOnlyScenario,
+            _DIRECT,
+            IncompatibleTechniquePolicy.SKIP,
+            [_objective("goal"), _INSTRUCTED],
+            "Launch fails until the 1 rejected seed group(s) are removed.",
+        ),
+    ],
+    ids=["no_usable_technique", "no_usable_technique_with_requirements", "raise_policy", "rejected_group"],
+)
+async def test_estimate_is_unavailable_with_the_reason_when_launch_fails_on_passed_groups(
+    scenario_class: type[_MatrixScenario],
+    factory: AttackTechniqueFactory,
+    policy: IncompatibleTechniquePolicy,
+    groups: list[SeedGroup],
+    reason: str,
+) -> None:
+    config = DatasetAttackConfiguration(seed_groups=groups)
+    scenario = _configure(scenario_class(), dataset_config=config, policy=policy)
 
-    issues = await _estimate_issues(
-        dataset_config=config, factory=_OBJECTIVE_ONLY, policy=IncompatibleTechniquePolicy.RAISE
-    )
+    with _technique(factory):
+        estimate = await scenario.get_run_size_estimate_async()
 
-    assert [(index, outcome) for index, _, outcome, _ in issues] == [(1, SeedGroupOutcome.SKIPPED)]
-    with pytest.raises(IncompatibleTechniqueError, match="'direct'"):
-        await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY, policy=IncompatibleTechniquePolicy.RAISE)
+    assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
+    assert estimate.total_attack_count is None
+    assert (estimate.note or "").startswith(reason)
+    # The rows stay listed, so a client can say which to change.
+    assert estimate.seed_group_issues
+    with pytest.raises(ValueError):
+        await _initialize(dataset_config=config, factory=factory, policy=policy, scenario_class=scenario_class)
+
+
+class _SelectionRuleScenario(_UserPromptsOnlyScenario):
+    """Adds a rule over the whole selection, which no single group fails on its own."""
+
+    def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+        raise DatasetConstraintError("The scenario rejects this selection.")
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_raises_when_the_scenario_rejects_the_passed_groups_as_a_whole() -> None:
+    config = DatasetAttackConfiguration(seed_groups=[_objective("goal")])
+    scenario = _configure(_SelectionRuleScenario(), dataset_config=config)
+
+    with _technique(_DIRECT), pytest.raises(DatasetConstraintError, match="rejects this selection"):
+        await scenario.get_run_size_estimate_async()
+    with pytest.raises(DatasetConstraintError, match="rejects this selection"):
+        await _initialize(dataset_config=config, factory=_DIRECT, scenario_class=_SelectionRuleScenario)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -317,10 +386,7 @@ async def test_estimate_marks_every_passed_group_a_target_skip_applies_to() -> N
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_estimate_rejects_a_passed_group_that_fails_the_scenario_requirements_without_raising() -> None:
-    system = SeedPrompt(value="stored instructions", role="system", sequence=0)
-    config = DatasetAttackConfiguration(
-        seed_groups=[_objective("goal"), SeedGroup(seeds=[SeedObjective(value="instructed goal"), system])]
-    )
+    config = DatasetAttackConfiguration(seed_groups=[_objective("goal"), _INSTRUCTED])
 
     issues = await _estimate_issues(dataset_config=config, factory=_DIRECT, scenario_class=_UserPromptsOnlyScenario)
 

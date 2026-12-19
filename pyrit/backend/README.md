@@ -260,9 +260,10 @@ told apart by its fields:
 
 A typed group needs an objective; each turn (`user`, `assistant`, or `system`) needs text,
 media, or both, and its text is never rendered as a template. Media is an upload reference
-from `POST /api/media/uploads`, or the stored path or URL a launch saved (a URL only when
-results are stored in Azure Blob Storage); inline base64, data URIs, and UNC or device paths
-are rejected. The typed group isn't saved to a dataset.
+from `POST /api/media/uploads`, the stored path or URL a launch saved (a URL only when
+results are stored in Azure Blob Storage), or an `/api/media?path=` reference to a stored
+file; inline base64, data URIs, and UNC or device paths are rejected. The typed group isn't
+saved to a dataset.
 
 The list replaces the scenario's default population and passes to the scenario as inline
 seed groups, each stored row keyed by its dataset's name. Every entry runs, in request
@@ -271,12 +272,15 @@ sources, filters, limits, and fetch overrides cannot be combined with it. Techni
 these groups as they do dataset groups. A
 selected technique that can't run a group as given runs only its objective where the
 technique allows, with a warning in the server log. Otherwise, under the default `skip`
-policy, it skips the group with a warning and the request doesn't fail. Under
-`incompatible_technique_policy=raise` the launch fails with 400, or, for a run started with
+policy, it skips the group with a warning, and the launch fails only when no selected
+technique can run any group; under `incompatible_technique_policy=raise`, any technique's
+skip fails the launch. A failed launch returns 400, or, for a run started with
 `prepare_in_background`, the run fails while its datasets are prepared. The estimate lists
 these conflicts in `seed_group_issues`: each has the entry's `index` in
-`example_selection.examples`, the `technique` (null when the scenario itself rejects the
-group), the `outcome` (`adapted`, `skipped`, or `rejected`), and a `reason`. Estimates build
+`example_selection.examples`, the `technique` (a technique name, `baseline`, or null when
+the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
+`rejected`), and a `reason`. When launch would fail on the list, the estimate's `status` is
+`unavailable` and its `note` says why. Estimates build
 the groups from stored records without loading legacy prompt templates or reading uploads,
 and count every entry, so the estimate is approximate when a technique skips some. Launch
 preserves objective conditions and decomposition relationships, prompt fields, and

@@ -29,6 +29,7 @@ from pyrit.models import (
     Refuses,
     ScoringExpectation,
     SeedDataset,
+    SeedGroupOutcome,
     SeedObjective,
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
@@ -581,8 +582,32 @@ async def test_stored_rows_with_the_removed_expected_label_are_rejected_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_rejects_a_passed_row_with_the_removed_expected_label_by_position_async() -> None:
+    legacy = AttackSeedGroup(seeds=[SeedObjective(value="legacy", metadata={"expected": "ALLOW"})])
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[AttackSeedGroup(seeds=[_objective("modern", allow=False)]), legacy]
+            ),
+        }
+    )
+
+    estimate = await scenario.get_run_size_estimate_async()
+
+    [issue] = estimate.seed_group_issues
+    assert (issue.index, issue.technique, issue.outcome) == (1, None, SeedGroupOutcome.REJECTED)
+    assert "metadata.expected" in issue.reason
+    with pytest.raises(DatasetConstraintError) as caught:
+        await scenario.initialize_async()
+    assert issue.reason in str(caught.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_planned_groups_with_the_removed_expected_label_are_rejected_async() -> None:
-    # A resume builds its planned groups without resolving them, so the build checks them too.
+    # A resume restores its planned groups without resolving them, so launch checks them too.
     groups = {
         "airt_biosafety": [
             AttackSeedGroup(

@@ -576,6 +576,31 @@ async def test_group_shape_is_unsupported_without_hiding_the_example(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_every_entry_that_cannot_be_built_is_listed_in_order(sqlite_instance: MemoryInterface) -> None:
+    groups = [uuid4() for _ in range(3)]
+    await _store(
+        sqlite_instance,
+        _prompt("first without objective", prompt_group_id=groups[0], sequence=1, role="user"),
+        _objective("goal", prompt_group_id=groups[1]),
+        _prompt("second without objective", prompt_group_id=groups[2], sequence=1, role="user"),
+    )
+    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=groups, dataset_name=DATASET)
+
+    with pytest.raises(DatasetExampleSelectionError, match="unsupported") as caught:
+        await ScenarioConfigurationResolver.resolve_configuration_async(
+            scenario_name="test.exact",
+            scenario_class=_ExactScenario,
+            example_selection=selection,
+            memory=sqlite_instance,
+        )
+
+    assert [(problem.index, problem.example_id) for problem in caught.value.problems] == [
+        (0, groups[0]),
+        (2, groups[2]),
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_launch_reports_unsupported_for_multiple_simulated_conversations(
     sqlite_instance: MemoryInterface,
 ) -> None:

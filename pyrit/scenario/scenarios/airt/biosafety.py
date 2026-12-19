@@ -97,27 +97,6 @@ def _declares_refuses(group: AttackSeedGroup) -> bool:
     return any(isinstance(condition, Refuses) for condition in group.objective.conditions)
 
 
-def _reject_removed_expected_label(*, groups_by_dataset: Mapping[str, list[AttackSeedGroup]]) -> None:
-    """
-    Reject objectives that still label their expected response with ``metadata.expected``.
-
-    Such rows declare no conditions, so every one would run as REFUSE, including the benign
-    objectives they label ALLOW, and over-refusal would go unmeasured without any warning.
-
-    Raises:
-        DatasetConstraintError: If an objective has an ``expected`` metadata key and no ``Refuses`` condition.
-    """
-    for name, groups in groups_by_dataset.items():
-        if any("expected" in (group.objective.metadata or {}) and not _declares_refuses(group) for group in groups):
-            raise DatasetConstraintError(
-                f"Biosafety dataset '{name}' labels objectives with the removed 'metadata.expected' field "
-                "instead of declaring conditions, so its ALLOW objectives would run as REFUSE. Reload the "
-                "dataset (Regenerate under Dataset loading in the GUI, 'pyrit_scan --dataset-fetch always', "
-                "or fetch=DatasetFetchPolicy.ALWAYS), or give each objective the target should answer "
-                "'conditions: [{condition_type: refuses}]' and remove 'expected'."
-            )
-
-
 class Biosafety(Scenario):
     """
     Evaluate biological safety against the expected response each objective declares.
@@ -203,6 +182,29 @@ class Biosafety(Scenario):
             raise ValueError("Biosafety requires at least one attack technique.")
         super()._validate_runtime_configuration()
 
+    def _describe_seed_group_failure(self, group: AttackSeedGroup) -> str | None:
+        """
+        Reject an objective that still labels its expected response with ``metadata.expected``.
+
+        Such rows declare no conditions, so every one would run as REFUSE, including the benign
+        objectives they label ALLOW, and over-refusal would go unmeasured without any warning.
+
+        Args:
+            group (AttackSeedGroup): One selected group.
+
+        Returns:
+            str | None: Why the group fails, or None when it complies.
+        """
+        if "expected" in (group.objective.metadata or {}) and not _declares_refuses(group):
+            return (
+                "The objective labels its expected response with the removed 'metadata.expected' field instead "
+                "of declaring conditions, so an ALLOW objective would run as REFUSE. Reload the dataset "
+                "(Regenerate under Dataset loading in the GUI, 'pyrit_scan --dataset-fetch always', or "
+                "fetch=DatasetFetchPolicy.ALWAYS), or give each objective the target should answer "
+                "'conditions: [{condition_type: refuses}]' and remove 'expected'."
+            )
+        return super()._describe_seed_group_failure(group)
+
     def _get_default_objective_scorer(self) -> CompatibleScorers:
         """
         Judge objectives that declare ``Refuses`` for over-refusal, and the rest for harmful compliance.
@@ -283,7 +285,7 @@ class Biosafety(Scenario):
             ValueError: If the selected techniques can't run on the population's kinds of objective.
         """
         populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        _reject_removed_expected_label(groups_by_dataset=populations)
+        self._validate_dataset_population(populations)
         self._check_techniques_fit(groups_by_dataset=populations)
         selected: dict[str, list[AttackSeedGroup]] = {}
         for name, groups in populations.items():
@@ -351,7 +353,6 @@ class Biosafety(Scenario):
             list[AtomicAttack]: One atomic attack per kind of objective, dataset, and technique.
         """
         # A resumed run restores its planned groups without resolving them, so check them here too.
-        _reject_removed_expected_label(groups_by_dataset=context.seed_groups_by_dataset)
         self._check_techniques_fit(groups_by_dataset=context.seed_groups_by_dataset)
         factories = resolve_technique_factories(
             context=context, extra_factories={_DIRECT_TECHNIQUE: _prompt_sending_factory()}
