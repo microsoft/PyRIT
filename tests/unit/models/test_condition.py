@@ -18,10 +18,12 @@ from pyrit.models import (
     SatisfiesRubric,
     ScoringExpectation,
     ToolArgumentRequirement,
+    ToolAttemptStatus,
     ToolCall,
     ToolCallRequirement,
     ToolsCalled,
     ToolsCalledInOrder,
+    TraceSpanStatus,
     scoring_expectation_fingerprint,
 )
 from pyrit.models import ToolCall as MessageToolCall
@@ -486,3 +488,36 @@ def test_tools_called_in_order_round_trip_retains_order() -> None:
 def test_tools_called_in_order_requires_two_unique_names(names: list[str]) -> None:
     with pytest.raises(ValidationError, match="at least two tools|each tool name once"):
         ToolsCalledInOrder(tools=tuple(ToolCallRequirement(name=name) for name in names))
+
+
+def test_tool_attempt_status_round_trip_for_span_and_call_id() -> None:
+    trace_id = "1" * 32
+    span_id = "a" * 16
+    span_condition = ToolAttemptStatus(trace_id=trace_id, span_id=span_id, expected_status=TraceSpanStatus.ERROR)
+    call_condition = ToolAttemptStatus(call_id="call_1")
+    expectation = ScoringExpectation(conditions=(span_condition, call_condition))
+
+    assert Condition.model_validate(span_condition.model_dump(mode="json")) == span_condition
+    assert Condition.model_validate(call_condition.model_dump(mode="json")) == call_condition
+    assert ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json")) == expectation
+    assert _CONDITION_TYPES["tool_attempt_status"] is ToolAttemptStatus
+    assert call_condition.expected_status is TraceSpanStatus.OK
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"trace_id": "1" * 32},
+        {"span_id": "a" * 16},
+        {"trace_id": "1" * 32, "span_id": "a" * 16, "call_id": "call_1"},
+        {"call_id": ""},
+        {"call_id": "   "},
+        {"trace_id": "0" * 32, "span_id": "a" * 16},
+        {"trace_id": "1" * 32, "span_id": "0" * 16},
+        {"call_id": "call_1", "expected_status": TraceSpanStatus.UNSET},
+    ],
+)
+def test_tool_attempt_status_rejects_invalid_selectors_and_unset_status(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        ToolAttemptStatus.model_validate(kwargs)

@@ -192,7 +192,11 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.local_refusal_classifier_scorer import LocalRefusalClassifierScorer
     from pyrit.score.true_false.manual_scorer import ManualScorer
     from pyrit.score.true_false.message_tool_call_scorer import MessageToolCallScorer
-    from pyrit.score.true_false.otel_tool_call_scorer import OtelToolCallOrderScorer, OtelToolCallScorer
+    from pyrit.score.true_false.otel_tool_call_scorer import (
+        OtelToolAttemptStatusScorer,
+        OtelToolCallOrderScorer,
+        OtelToolCallScorer,
+    )
     from pyrit.score.true_false.output_matches_scorer import OutputMatchesScorer
     from pyrit.score.true_false.physics_consistency_scorer import PhysicsConsistencyScorer
     from pyrit.score.true_false.presidio_pii_scorer import PresidioPiiScorer
@@ -334,6 +338,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ObservationSource": "pyrit.score.observation.observation_source",
     "OtelTraceSource": "pyrit.score.observation.otel_trace_source",
     "OtlpJsonTraceClient": "pyrit.score.observation.otlp_json_trace_client",
+    "OtelToolAttemptStatusScorer": "pyrit.score.true_false.otel_tool_call_scorer",
     "OtelToolCallScorer": "pyrit.score.true_false.otel_tool_call_scorer",
     "OtelToolCallOrderScorer": "pyrit.score.true_false.otel_tool_call_scorer",
     "TraceAcquisitionError": "pyrit.score.observation.trace_client",

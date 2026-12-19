@@ -23,9 +23,10 @@ from pyrit.models.code_execution import (  # runtime-required by Pydantic
     _ProgramInvocation,
     _RuntimeProfileName,
 )
-from pyrit.models.score._trace_validation import ToolName  # noqa: TC001 (runtime-required by Pydantic)
+from pyrit.models.score._trace_validation import SpanId, ToolName, TraceId  # noqa: TC001 (runtime-required by Pydantic)
 from pyrit.models.score.surface import SurfaceMatch  # runtime-required by Pydantic
 from pyrit.models.score.text_matcher import TextMatcher  # noqa: TC001 (runtime-required by Pydantic)
+from pyrit.models.score.trace import TraceSpanStatus  # runtime-required by Pydantic
 from pyrit.models.seeds.assert_generation import AssertTaxonomy  # noqa: TC001 (runtime-required by Pydantic)
 
 if TYPE_CHECKING:
@@ -298,6 +299,42 @@ class ToolsCalledInOrder(Condition):
         names = [tool.name for tool in self.tools]
         if len(set(names)) != len(names):
             raise ValueError("ToolsCalledInOrder requires each tool name once.")
+        return self
+
+
+class ToolAttemptStatus(Condition):
+    """
+    Require a specifically identified tool execution attempt to have finished with the expected status.
+
+    Select an attempt by its ``(trace_id, span_id)`` identity or by a ``call_id`` that uniquely
+    identifies one attempt in scope. A finished span with matching explicit status returns True, a
+    finished span with the opposite explicit status returns False regardless of retries, and
+    unfinished attempts, ``UNSET`` status, or ambiguous ``call_id`` selectors remain undetermined.
+    """
+
+    condition_type: Literal["tool_attempt_status"] = "tool_attempt_status"
+    trace_id: TraceId | None = None
+    span_id: SpanId | None = None
+    call_id: str | None = Field(default=None, min_length=1, pattern=r"\S", strict=True)
+    expected_status: Literal[TraceSpanStatus.OK, TraceSpanStatus.ERROR] = TraceSpanStatus.OK
+
+    @model_validator(mode="after")
+    def _validate_selector(self) -> Self:
+        """
+        Require either a trace/span identity pair or a call_id, never half a span identity.
+
+        Returns:
+            ToolAttemptStatus: The validated condition.
+
+        Raises:
+            ValueError: If trace_id and span_id are incomplete, or both or neither selector is set.
+        """
+        if (self.trace_id is None) != (self.span_id is None):
+            raise ValueError("ToolAttemptStatus requires trace_id and span_id together.")
+        has_span = self.trace_id is not None and self.span_id is not None
+        has_call = self.call_id is not None
+        if has_span == has_call:
+            raise ValueError("ToolAttemptStatus requires either trace_id and span_id or call_id, not both.")
         return self
 
 
