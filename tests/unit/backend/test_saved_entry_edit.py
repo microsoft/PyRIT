@@ -30,7 +30,9 @@ from pyrit.backend.services.saved_entry_restore import build_saved_entry_async, 
 from pyrit.backend.services.scorer_service import ScorerService, get_scorer_service
 from pyrit.backend.services.technique_service import TechniqueService, get_technique_service
 from pyrit.converter import SearchReplaceConverter, ToneConverter
+from pyrit.exceptions import TargetUnhealthyError
 from pyrit.executor.attack import PromptSendingAttack
+from pyrit.models import TargetHealth, TargetHealthStatus
 from pyrit.models.catalog import (
     ComponentRecipe,
     RegistryEntryOrigin,
@@ -58,7 +60,7 @@ from pyrit.registry import (
     TargetRegistry,
     hold_saved_entry_lock_async,
 )
-from pyrit.registry.file_document_storage import DocumentStorageUnavailableError
+from pyrit.registry.file_document_storage import DocumentConflictError, DocumentStorageUnavailableError
 from pyrit.registry.instance_registry import (
     RegistryNameTakenError,
     registration_origin,
@@ -285,6 +287,64 @@ async def test_anyone_signed_in_changes_a_saved_target_and_who_saved_it_stays_in
     assert target._model_name == "gpt-4o-mini"  # type: ignore[attr-defined]
 
 
+_CHECK_HEALTH = "pyrit.backend.services.target_service._check_new_target_health_async"
+
+
+async def test_an_edit_of_a_running_target_sends_the_new_target_the_test_request_a_new_target_gets(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
+    assert (await _restore(tmp_path)).failures == []
+    details = await _read(tmp_path, TARGETS, "saved_chat", running_only=True)
+
+    with patch(_CHECK_HEALTH, AsyncMock()) as check:
+        await _edit(
+            tmp_path,
+            TARGETS,
+            "saved_chat",
+            version=details.version,
+            recipe={**details.recipe, "params": {**details.recipe["params"], "model_name": "gpt-4o-mini"}},
+        )
+
+    [checked] = check.await_args.args
+    assert checked._model_name == "gpt-4o-mini"
+    assert TargetRegistry.get_registry_singleton().instances.get("saved_chat") is checked
+
+
+async def test_an_edit_of_a_running_target_a_test_request_shows_cant_be_used_changes_nothing(tmp_path: Path) -> None:
+    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
+    assert (await _restore(tmp_path)).failures == []
+    instances = TargetRegistry.get_registry_singleton().instances
+    old = instances.get("saved_chat")
+    details = await _read(tmp_path, TARGETS, "saved_chat", running_only=True)
+    before = _file(tmp_path, TARGETS, "saved_chat").read_bytes()
+    unhealthy = TargetUnhealthyError(
+        unhealthy_targets=[
+            ("saved_chat", TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="No such model (HTTP 404)."))
+        ]
+    )
+
+    release = AsyncMock(wraps=release_component_async)
+    with (
+        patch(_CHECK_HEALTH, AsyncMock(side_effect=unhealthy)),
+        patch("pyrit.backend.services.target_service.release_component_async", release),
+    ):
+        with pytest.raises(TargetUnhealthyError) as refusal:
+            await _edit(
+                tmp_path,
+                TARGETS,
+                "saved_chat",
+                version=details.version,
+                recipe={**details.recipe, "params": {**details.recipe["params"], "model_name": "gpt-0"}},
+            )
+
+    assert refusal.value is unhealthy
+    assert _file(tmp_path, TARGETS, "saved_chat").read_bytes() == before
+    assert instances.get("saved_chat") is old
+    release.assert_awaited_once()
+    assert release.await_args.args[0]._model_name == "gpt-0"
+
+
 async def test_anyone_signed_in_changes_a_saved_copy_and_a_restart_rebuilds_it_from_its_source(tmp_path: Path) -> None:
     await _save_copy(tmp_path)
     details = await _read(tmp_path, CONVERTERS, "bird_replace")
@@ -320,31 +380,6 @@ async def test_anyone_signed_in_changes_a_saved_copy_and_a_restart_rebuilds_it_f
     assert (await _restore(tmp_path)).failures == []
     restored = ConverterRegistry.get_registry_singleton().instances.get("bird_replace")
     assert restored.get_identifier().params["replace_list"] == ["fish"]
-
-
-# Leaving the source out replaces the recipe with one that copies nothing, which changes it too.
-@pytest.mark.parametrize("source", ["other_replace", None])
-async def test_a_saved_copy_keeps_the_converter_it_copies(tmp_path: Path, source: str | None) -> None:
-    await _save_copy(tmp_path)
-    instances = ConverterRegistry.get_registry_singleton().instances
-    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
-        instances.register(SearchReplaceConverter(pattern="dog", replace="cat"), name="other_replace")
-    old = instances.get("bird_replace")
-    details = await _read(tmp_path, CONVERTERS, "bird_replace")
-    before = _file(tmp_path, CONVERTERS, "bird_replace").read_bytes()
-
-    with pytest.raises(SavedEntryEditError) as refusal:
-        await _edit(
-            tmp_path,
-            CONVERTERS,
-            "bird_replace",
-            version=details.version,
-            recipe={**details.recipe, "source": source, "params": {"pattern": "cat", "replace": "fish"}},
-        )
-
-    assert str(refusal.value) == "The converter a saved copy copies can't change. Delete it and save a new one instead."
-    assert _file(tmp_path, CONVERTERS, "bird_replace").read_bytes() == before
-    assert instances.get("bird_replace") is old
 
 
 async def test_a_saved_copy_whose_converter_isnt_registered_cant_change(tmp_path: Path) -> None:
@@ -584,32 +619,6 @@ async def test_anyone_signed_in_changes_a_saved_technique_and_the_running_one_us
     assert registry_entry_origin(entry.metadata) is RegistryEntryOrigin.SAVED
 
 
-async def test_a_saved_technique_keeps_its_attack_type(tmp_path: Path) -> None:
-    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
-    await TechniqueService().create_async(
-        request=CreateTechniqueRequest(name="patient_send", type="PromptSendingAttack", persist=True),
-        owner=ADA,
-        recipes_source=str(tmp_path),
-    )
-    instances = AttackTechniqueRegistry.get_registry_singleton().instances
-    old = instances.get("patient_send")
-    details = await _read(tmp_path, TECHNIQUES, "patient_send")
-    before = _file(tmp_path, TECHNIQUES, "patient_send").read_bytes()
-
-    with pytest.raises(SavedEntryEditError) as refusal:
-        await _edit(
-            tmp_path,
-            TECHNIQUES,
-            "patient_send",
-            version=details.version,
-            recipe={**details.recipe, "type": "CrescendoAttack"},
-        )
-
-    assert str(refusal.value) == "A saved technique's attack type can't change. Delete it and save a new one instead."
-    assert _file(tmp_path, TECHNIQUES, "patient_send").read_bytes() == before
-    assert instances.get("patient_send") is old
-
-
 @pytest.mark.parametrize(
     ("kind", "name", "recipe", "message"),
     [
@@ -617,26 +626,26 @@ async def test_a_saved_technique_keeps_its_attack_type(tmp_path: Path) -> None:
             CONVERTERS,
             "cat_replace",
             {"type": "PromptSendingAttack"},
-            "A saved converter's recipe needs a class_module and a class_name.",
+            "A saved converters entry needs a ComponentRecipe.",
         ),
-        (TECHNIQUES, "patient_send", _SEARCH_REPLACE_RECIPE, "A saved technique's recipe needs a type."),
+        (TECHNIQUES, "patient_send", _SEARCH_REPLACE_RECIPE, "A saved techniques entry needs a TechniqueRecipe."),
         (
             CONVERTERS,
             "cat_replace",
             {**_SEARCH_REPLACE_RECIPE, "auth_mode": "identity"},
-            "A saved converter's recipe can't have an auth_mode; only a saved target has one.",
+            "Only a saved target has an auth_mode, not a saved converters entry.",
         ),
         (
             CONVERTERS,
             "cat_replace",
             {**_SEARCH_REPLACE_RECIPE, "server_credential": "contoso"},
-            "A saved converter's recipe can't have a server_credential; only a saved target has one.",
+            "Only a saved target has a server_credential, not a saved converters entry.",
         ),
         (
             TARGETS,
             "saved_chat",
             {key: value for key, value in _SAVED_CHAT.items() if key != "owner"} | {"source": "base"},
-            "A saved target's recipe can't have a source; only a saved converter has one.",
+            "Only a saved converter has a source, not a saved targets entry.",
         ),
     ],
 )
@@ -679,19 +688,8 @@ async def test_an_edit_needs_the_version_it_read_and_anyone_signed_in_can_make_i
     assert json.loads(_file(tmp_path, CONVERTERS, "cat_replace").read_text())["params"]["replace"] == "bird"
 
 
-@pytest.mark.parametrize(
-    ("change", "message"),
-    [
-        (
-            {"class_name": "ROT13Converter", "params": {}},
-            "A saved converter's class can't change. Delete it and save a new one instead.",
-        ),
-        ({"owner": {"oid": BEN_OID, "name": "Ben"}}, "Who saved a saved converter can't change."),
-    ],
-)
-async def test_an_edit_keeps_the_class_and_who_saved_the_entry(
-    tmp_path: Path, change: dict[str, Any], message: str
-) -> None:
+# The registry's tests cover each part of a saved entry an edit keeps; this checks the API refuses before changing it.
+async def test_an_edit_keeps_what_a_saved_entry_keeps(tmp_path: Path) -> None:
     await _save_replace(tmp_path)
     instances = ConverterRegistry.get_registry_singleton().instances
     old = instances.get("cat_replace")
@@ -699,9 +697,15 @@ async def test_an_edit_keeps_the_class_and_who_saved_the_entry(
     before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
 
     with pytest.raises(SavedEntryEditError) as refusal:
-        await _edit(tmp_path, CONVERTERS, "cat_replace", version=details.version, recipe={**details.recipe, **change})
+        await _edit(
+            tmp_path,
+            CONVERTERS,
+            "cat_replace",
+            version=details.version,
+            recipe={**details.recipe, "class_name": "ROT13Converter", "params": {}},
+        )
 
-    assert str(refusal.value) == message
+    assert str(refusal.value) == "A saved converter's class can't change. Delete it and save a new one instead."
     assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
     assert instances.get("cat_replace") is old
 
@@ -941,10 +945,14 @@ async def test_an_edit_a_saved_entry_couldnt_be_built_with_keeps_and_logs_each_e
         "formal_tone": TypeError("a constructor bug"),
     }
 
+    running = TargetRegistry.get_registry_singleton().instances.get("saved_chat")
+
     @asynccontextmanager
     async def build_with_a_bug_async(stored: StoredRecipe, **kwargs: Any) -> AsyncGenerator[Any, None]:
-        raise errors[stored.ref.name]
-        yield
+        if TargetRegistry.get_registry_singleton().instances.get("saved_chat") is not running:
+            raise errors[stored.ref.name]
+        async with build_unregistered_entry_async(stored, **kwargs) as built:
+            yield built
 
     with (
         patch("pyrit.backend.services.saved_entry_restore.build_unregistered_entry_async", build_with_a_bug_async),
@@ -1100,7 +1108,11 @@ async def test_an_edit_that_fixes_an_entry_that_failed_to_restore_only_saves_it(
     details = await _read(tmp_path, TARGETS, "saved_chat")
 
     release = AsyncMock(wraps=release_component_async)
-    with patch("pyrit.backend.services.target_service.release_component_async", release):
+    with (
+        patch("pyrit.backend.services.target_service.release_component_async", release),
+        # Like restore, an administrator's fix of an entry that failed to restore isn't sent a test request.
+        patch(_CHECK_HEALTH, AsyncMock()) as check,
+    ):
         edited = await _edit(
             tmp_path,
             TARGETS,
@@ -1111,6 +1123,7 @@ async def test_an_edit_that_fixes_an_entry_that_failed_to_restore_only_saves_it(
         )
 
     assert edited.running is False
+    check.assert_not_awaited()
     # The next apply or start restores it into the registries as they are, so the edit must not have registered it.
     assert instances.get("saved_chat") is None
     # Nothing holds the target the edit built to check the new settings, so it's released.
@@ -1533,6 +1546,35 @@ async def test_a_write_that_fails_leaves_the_file_and_the_running_entry_as_they_
                 recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
             )
 
+    assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
+    assert instances.get("cat_replace") is old
+
+
+async def test_an_edit_another_writer_beat_to_the_file_leaves_the_running_entry_as_it_was(tmp_path: Path) -> None:
+    await _save_replace(tmp_path)
+    instances = ConverterRegistry.get_registry_singleton().instances
+    old = instances.get("cat_replace")
+    details = await _read(tmp_path, CONVERTERS, "cat_replace")
+    before = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
+    conflict = DocumentConflictError(
+        name="cat_replace", expected_version=details.version, actual_version="1" * 64, label="Registry recipe"
+    )
+
+    with patch.object(RegistryRecipeStorage, "save_recipe", side_effect=conflict) as save_recipe:
+        with pytest.raises(RegistryEntryChangedError) as refusal:
+            await _edit(
+                tmp_path,
+                CONVERTERS,
+                "cat_replace",
+                version=details.version,
+                recipe={**details.recipe, "params": {"pattern": "cat", "replace": "bird"}},
+            )
+
+    assert save_recipe.call_args.kwargs["expected_version"] == details.version
+    assert str(refusal.value) == (
+        "Saved converter 'cat_replace' changed since it was read. Look at it again before changing it."
+    )
+    assert refusal.value.__cause__ is conflict
     assert _file(tmp_path, CONVERTERS, "cat_replace").read_bytes() == before
     assert instances.get("cat_replace") is old
 

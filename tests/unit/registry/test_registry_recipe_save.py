@@ -678,9 +678,11 @@ async def test_an_edit_refuses_a_recipe_that_changes_what_a_saved_entry_keeps(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("refused", [None, "pool_tone"])
-async def test_an_edit_builds_the_saved_entries_that_use_it_with_its_new_object_first(
-    tmp_path: Path, refused: str | None
+# A saved entry that already can't be built, such as one that failed to restore because another entry it names can't
+# be used, has its own failure; the edit didn't cause it, so it doesn't refuse the edit.
+@pytest.mark.parametrize("pool_tone_breaks", ["never", "with_the_edit", "already"])
+async def test_an_edit_builds_the_saved_entries_that_use_it_with_its_new_object_first_and_refuses_what_it_breaks(
+    tmp_path: Path, pool_tone_breaks: str
 ) -> None:
     targets = TargetRegistry.get_registry_singleton().instances
     converters = ConverterRegistry.get_registry_singleton().instances
@@ -717,7 +719,9 @@ async def test_an_edit_builds_the_saved_entries_that_use_it_with_its_new_object_
     @asynccontextmanager
     async def build_unregistered(stored: StoredRecipe) -> AsyncGenerator[object, None]:
         seen.append((stored.ref.name, targets.get("east"), targets.get("pool")))
-        if stored.ref.name == refused:
+        if stored.ref.name == "pool_tone" and (
+            pool_tone_breaks == "already" or (pool_tone_breaks == "with_the_edit" and targets.get("east") is new_east)
+        ):
             raise ValueError("the pool answers differently now")
         built[stored.ref.name] = (
             MockPromptTarget() if stored.ref.kind is RegistryRecipeKind.TARGETS else Base64Converter()
@@ -748,9 +752,11 @@ async def test_an_edit_builds_the_saved_entries_that_use_it_with_its_new_object_
     assert seen[0] == ("pool", new_east, old_pool)
     assert seen[1][:2] == ("pool_tone", new_east)
     assert seen[1][2] is built["pool"]
-    assert released == (["pool_tone", "pool"] if refused is None else ["pool"])
+    # What can't be built with the new settings is built again with the current ones.
+    assert seen[2:] == ([] if pool_tone_breaks == "never" else [("pool_tone", old_east, old_pool)])
+    assert released == (["pool"] if pool_tone_breaks == "already" else ["pool_tone", "pool"])
     assert targets.get("pool") is old_pool
-    if refused is None:
+    if pool_tone_breaks != "with_the_edit":
         assert refusal is None
         assert targets.get("east") is new_east
     else:

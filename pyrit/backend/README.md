@@ -182,7 +182,9 @@ A target registered through `POST /api/targets` (`register` true) is first sent 
 takes test requests. If the provider rejects its credentials, has no such model or deployment, or can't be reached,
 the request fails with 400 and the reason, and nothing is registered or saved, since every request to the target
 would fail. Any other result, such as a rate limit, doesn't refuse the target, and the response reports it in
-`health`. Saved targets restored at startup and targets from configuration aren't checked then.
+`health`. A running saved target changed through `PUT /api/targets/{id}` gets the same test request first, and
+nothing changes if it fails. Saved targets restored at startup, targets from configuration, and an entry an
+administrator fixes through `PUT /api/saved-entries/targets/{name}` aren't checked then.
 
 Target responses report in `health` what PyRIT last observed about whether the target can be used, for its current
 credentials, or `null`. Every request through the target, or through a chat copy of it, records it `healthy` when the
@@ -397,8 +399,9 @@ save one:
   another kind's `auth_mode`, `server_credential`, or `source`). Its class or attack type, the converter a copy copies
   (`source`), and who saved it can't change (**422**). The entry is rebuilt through
   the API that creates one, so the same checks and codes apply, such as the typed **400** for settings that can't be
-  saved, the **403** for settings only an administrator can use, and the checks for a server credential this server
-  lists; a copy is rebuilt from the converter it copies as that converter is now. The running entry stays registered
+  saved, the **403** for settings only an administrator can use, the checks for a server credential this server
+  lists, and for a target the test request a new one gets (**400** with the reason when it shows the target can't be
+  used; see Target health); a copy is rebuilt from the converter it copies as that converter is now. The running entry stays registered
   until the rebuilt one replaces it in one step, and a run, chat, or other entry that already uses it keeps its old
   settings until it finishes or the configuration is applied again. The response has the recipe as written, its new
   `version`, and `running`. **404** when no running saved entry the caller can see has the name. **409** when the entry
@@ -408,7 +411,9 @@ save one:
   with a PyRIT that reads it), and the message says which; the new settings conflict with another entry, including
   one the startup scripts register, as for a new entry; the saved entries the recipe names lead back to it, which
   restore can't build; or a saved entry that uses it, directly or through others, couldn't be built with the new
-  settings, as the next restore builds it (a round robin, for example, needs its targets to answer alike).
+  settings, as the next restore builds it (a round robin, for example, needs its targets to answer alike), though it
+  can be with the current ones. A saved entry that can't be built with the current settings either, such as one that
+  also names an entry that failed to restore, doesn't stop the edit.
   **503** when storage can't be read or written. If the rebuilt entry can't replace the running one, the old recipe is
   written back; if that fails too, the **409** says that the file has the new settings and the old ones run until the
   next start or configuration apply.
@@ -418,8 +423,9 @@ names (**404** otherwise, pointing to the kind's routes), and only while the run
 otherwise):
 
 - `GET /api/saved-entries/{kind}/{name}` - As the kind's GET above.
-- `PUT /api/saved-entries/{kind}/{name}` - As the kind's PUT above, but the entry is only saved (`running` is false);
-  apply the configuration or restart the backend to restore it.
+- `PUT /api/saved-entries/{kind}/{name}` - As the kind's PUT above, but the entry is only saved (`running` is false)
+  and, as restore does, a target isn't sent a test request; apply the configuration or restart the backend to restore
+  it.
 
 ### Scenario dataset preparation
 

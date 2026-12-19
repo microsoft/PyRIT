@@ -257,13 +257,13 @@ class ScorerService:
                 )
             if request.name is None:
                 raise ValueError("name is required when register=true")
-            self._registry.instances.validate_name_available(request.name)
-            with record_private_references() as private_references:
-                scorer = self._construct(scorer_type=request.type, params=request.params)
-            creator = creator_metadata(
-                name=request.name, requested_private=request.private, private_references=private_references
+            scorer = self._registry.create_named_instance(
+                name=request.name,
+                type_name=request.type,
+                params=request.params,
+                external_input=True,
+                private=request.private,
             )
-            self._registry.instances.register(scorer, name=request.name, metadata=creator)
             return self._build_instance(name=request.name, scorer=scorer, origin=RegistryEntryOrigin.TEMPORARY)
 
         return await asyncio.to_thread(create)
@@ -297,8 +297,8 @@ class ScorerService:
         """
         Build a scorer from a caller's parameters without registering it.
 
-        Creating, saving, and restoring a scorer, and an edit's check of the saved scorers that name the entry it
-        changes, all build here, so they build alike.
+        Building an unregistered scorer, saving and restoring one, and an edit's check of the saved scorers that name
+        the entry it changes all build here, as ``create_named_instance`` builds a registered one, so they build alike.
 
         Returns:
             Scorer: The scorer, which isn't registered.

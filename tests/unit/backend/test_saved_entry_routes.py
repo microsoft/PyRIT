@@ -23,6 +23,8 @@ from pyrit.backend.services.configuration_file_service import ConfigurationFileS
 from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
 from pyrit.backend.services.saved_entry_edit import SavedEntryNotFoundError
 from pyrit.converter import Base64Converter
+from pyrit.exceptions import TargetUnhealthyError
+from pyrit.models import TargetHealth, TargetHealthStatus
 from pyrit.models.catalog import RegistryRecipeKind, RestoreFailure, RestoreFailureReason, ServerCredential
 from pyrit.registry import (
     ConverterRegistry,
@@ -464,6 +466,27 @@ def test_put_explains_why_it_didnt_change_it(
 
     assert response.status_code == status_code
     assert (response.json()["detail"], response.json().get("type")) == (str(error), problem_type)
+
+
+def test_put_of_a_target_a_test_request_shows_cant_be_used_says_why_it_wasnt_changed(client: TestClient) -> None:
+    error = TargetUnhealthyError(
+        unhealthy_targets=[
+            (
+                "saved_chat",
+                TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="The provider rejected its key (HTTP 401)."),
+            )
+        ]
+    )
+    recipe = {"class_module": "pyrit.prompt_target.text_target", "class_name": "TextTarget", "params": {}}
+    with patch(_UPDATE, AsyncMock(side_effect=error)):
+        response = client.put("/api/targets/saved_chat", json={"expected_version": "v1", "recipe": recipe})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "The target wasn't changed, because a test request shows it can't be used. The provider rejected its key "
+        "(HTTP 401). If the check is wrong, whoever runs the server can turn health checks off with "
+        "'target_health_checks: false' in its PyRIT configuration."
+    )
 
 
 def test_put_says_when_the_new_settings_cant_be_saved(client: TestClient) -> None:

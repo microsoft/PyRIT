@@ -19,6 +19,7 @@ from pyrit.backend.services.saved_entry_edit import (
     get_saved_entry_async,
     update_saved_entry_async,
 )
+from pyrit.exceptions import TargetUnhealthyError
 from pyrit.models.catalog import RegistryRecipeKind, SavedEntryOwner
 from pyrit.registry import (
     NotSaveableError,
@@ -60,7 +61,8 @@ SAVED_RECIPE_RESPONSES: dict[int | str, dict[str, Any]] = {
 UPDATE_SAVED_ENTRY_RESPONSES: dict[int | str, dict[str, Any]] = {
     400: {
         "model": NotSaveableProblemDetail,
-        "description": f"Invalid settings, or (type {NOT_SAVEABLE_PROBLEM_TYPE}) settings that can't be saved",
+        "description": f"Invalid settings, a running target that a test request shows can't be used with the new "
+        f"settings, or (type {NOT_SAVEABLE_PROBLEM_TYPE}) settings that can't be saved",
     },
     403: {"model": ProblemDetail, "description": "The new settings need an administrator, as for a new entry"},
     404: {"model": ProblemDetail, "description": "No saved entry of the kind has the name"},
@@ -169,10 +171,34 @@ async def update_saved_entry_route_async(
         return not_saveable_response(error=error, request=request)
     except SavedEntryStorageError as error:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+    except TargetUnhealthyError as error:
+        raise unhealthy_target_http_error(error=error, outcome="wasn't changed") from error
     except PermissionError as error:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+
+
+def unhealthy_target_http_error(*, error: TargetUnhealthyError, outcome: str) -> HTTPException:
+    """
+    Build the 400 a route answers with when a test request shows that a target it would register can't be used.
+
+    Args:
+        error (TargetUnhealthyError): Why the target can't be used.
+        outcome (str): What happened to the request, such as "wasn't created".
+
+    Returns:
+        HTTPException: A 400 with each reason, and how whoever runs the server turns the check off.
+    """
+    reasons = " ".join(health.reason for _, health in error.unhealthy_targets)
+    return HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=(
+            f"The target {outcome}, because a test request shows it can't be used. {reasons} If the check is wrong, "
+            "whoever runs the server can turn health checks off with 'target_health_checks: false' in its PyRIT "
+            "configuration."
+        ),
+    )
 
 
 @contextmanager

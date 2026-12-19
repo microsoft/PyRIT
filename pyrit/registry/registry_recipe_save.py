@@ -9,7 +9,8 @@ server and refuses what a saved entry can't hold, the caller builds the entry fr
 ``save_then_register_async`` writes the entry's recipe and registers the entry as saved. Targets, converters, and
 scorers are saved the same way. A technique is checked with ``check_saved_technique_async`` instead of the first step,
 since it builds its attack when it runs. Changing a saved entry is the same save with the version of the recipe it
-read (``expected_version``). Saving, changing, and deleting take turns through ``hold_saved_entry_lock_async``.
+read (``expected_version``), which ``read_saved_recipe_async`` reads and ``check_saved_entry_changeable_async`` checks
+before the changed entry is built. Saving, changing, and deleting take turns through ``hold_saved_entry_lock_async``.
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ from pyrit.registry.instance_registry import (
     registry_entry_origin,
     registry_lookup_overrides,
 )
-from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
+from pyrit.registry.registry_recipe_restore import RecipeRejectedError, RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_rules import (
     SavedEntryRefusedError,
     check_saveable_class,
@@ -798,12 +799,11 @@ async def save_then_register_async(
     replacing: RegistryEntry[Any] | None = None
     async with hold_saved_entry_lock_async():
         if expected_version is not None:
-            stored = await _read_async(storage=RegistryRecipeStorage(kind=kind, source=source), kind=kind, name=name)
-            if stored is None or stored.version != expected_version:
+            current = await _read_to_change_async(
+                kind=kind, name=name, expected_version=expected_version, source=source
+            )
+            if current is None:
                 raise RegistryEntryChangedError(_edit_changed_message(singular=singular, name=name))
-            if isinstance(stored, RestoreFailure):
-                raise SavedEntryUnusableError(name=name, failure=stored)
-            current = stored
             # A recipe that leaves out who saved the entry keeps who did.
             if recipe.owner is None:
                 recipe = recipe.model_copy(update={"owner": current.recipe.owner})
@@ -847,6 +847,116 @@ async def save_then_register_async(
         stored=StoredRecipe(ref=SavedEntryRef(kind=kind, name=name), recipe=recipe, version=version),
         running=current is None or replacing is not None,
     )
+
+
+async def read_saved_recipe_async(
+    *, kind: RegistryRecipeKind, name: str, source: str | None = None, running_only: bool = False
+) -> StoredRecipe | RestoreFailure | None:
+    """
+    Read a saved recipe, or why it can't be used.
+
+    A recipe that holds a credential, whose class restore refuses, or whose class or attack type isn't registered so it
+    can't be checked for one, comes back as a failure with its version, so its settings are never shown but the file
+    can still be replaced.
+
+    Args:
+        kind (RegistryRecipeKind): The kind of entry.
+        name (str): The entry's name.
+        source (str | None): Local directory or Azure Blob URI holding the saved entries. Defaults to
+            ``registry_recipes`` under the PyRIT configuration directory.
+        running_only (bool): Whether to read only the recipe of a running saved entry the caller can see, as each
+            kind's route does. Defaults to False.
+
+    Returns:
+        StoredRecipe | RestoreFailure | None: The recipe and its version, why it can't be used, or None if no saved
+            recipe of the kind has the name, or with ``running_only``, no running saved entry the caller can see does.
+
+    Raises:
+        SavedEntryStorageError: If saved entries can't be read.
+    """
+    if running_only and running_saved_entry(instances=_registry_for_kind(kind).instances, name=name) is None:
+        return None
+    stored = await _read_async(storage=RegistryRecipeStorage(kind=kind, source=source), kind=kind, name=name)
+    if not isinstance(stored, StoredRecipe):
+        return stored
+    try:
+        # Finding the class can wait on discovery, so it stays off the event loop.
+        await asyncio.to_thread(RegistryRecipeRestorer().check_held_credentials, kind=kind, recipe=stored.recipe)
+    except (RecipeRejectedError, SavedEntryRefusedError) as error:
+        return RestoreFailure(kind=kind, name=name, reason=error.reason, message=str(error), version=stored.version)
+    return stored
+
+
+async def check_saved_entry_changeable_async(
+    *,
+    kind: RegistryRecipeKind,
+    name: str,
+    expected_version: str,
+    source: str | None = None,
+    running_only: bool = False,
+) -> bool:
+    """
+    Check that a saved entry can be changed, before an edit builds its new settings.
+
+    This refuses what saving with ``expected_version`` would, as far as it can tell before the build, with the same
+    check. Saving checks again under ``hold_saved_entry_lock_async``, which this doesn't hold, since building can be
+    slow.
+
+    Args:
+        kind (RegistryRecipeKind): The kind of entry.
+        name (str): The entry's name.
+        expected_version (str): The recipe's version as the caller read it.
+        source (str | None): Local directory or Azure Blob URI holding the saved entries. Defaults to
+            ``registry_recipes`` under the PyRIT configuration directory.
+        running_only (bool): Whether only a running saved entry the caller can see can be changed, as on each kind's
+            route. Defaults to False.
+
+    Returns:
+        bool: Whether a saved recipe of the kind has the name, or with ``running_only``, a running saved entry the
+            caller can see does.
+
+    Raises:
+        SavedEntryConflictError: With ``running_only``, if the running entry with the name isn't a saved one.
+        SavedEntryUnusableError: If the saved recipe can't be read, isn't a valid entry, or was saved by a newer PyRIT.
+        RegistryEntryChangedError: If the saved recipe isn't the version the caller read.
+        SavedEntryStorageError: If saved entries can't be read.
+    """
+    if running_only:
+        entry = _registry_for_kind(kind).instances.get_entry(name)
+        if entry is None:
+            return False
+        if registry_entry_origin(entry.metadata) is not RegistryEntryOrigin.SAVED:
+            singular = kind.value.removesuffix("s")
+            raise SavedEntryConflictError(
+                f"{singular.capitalize()} '{name}' isn't a saved {singular}, so it can't be changed this way.",
+                field=None,
+            )
+    stored = await _read_to_change_async(kind=kind, name=name, expected_version=expected_version, source=source)
+    return stored is not None
+
+
+async def _read_to_change_async(
+    *, kind: RegistryRecipeKind, name: str, expected_version: str, source: str | None
+) -> StoredRecipe | None:
+    """
+    Read the saved recipe an edit replaces, refusing one that can't be changed.
+
+    Returns:
+        StoredRecipe | None: The recipe, or None if no saved recipe of the kind has the name.
+
+    Raises:
+        SavedEntryUnusableError: If the saved recipe can't be read, isn't a valid entry, or was saved by a newer PyRIT.
+        RegistryEntryChangedError: If the saved recipe isn't the version the caller read.
+        SavedEntryStorageError: If saved entries can't be read.
+    """
+    stored = await _read_async(storage=RegistryRecipeStorage(kind=kind, source=source), kind=kind, name=name)
+    if stored is None:
+        return None
+    if isinstance(stored, RestoreFailure):
+        raise SavedEntryUnusableError(name=name, failure=stored)
+    if stored.version != expected_version:
+        raise RegistryEntryChangedError(_edit_changed_message(singular=kind.value.removesuffix("s"), name=name))
+    return stored
 
 
 def _edit_changed_message(*, singular: str, name: str) -> str:
@@ -1032,10 +1142,13 @@ async def _refuse_unbuildable_dependents_async(
 
     The saved entries that name the entry, directly or through others, are built in restore's order without being
     registered. Lookups in this check, and only in it, find the new entry and each newly built one, so the running
-    entries are untouched whatever happens.
+    entries are untouched whatever happens. One that can't be built with the new settings is built again with the
+    current ones, and refuses the edit only if that build succeeds: one that already can't be built, such as one that
+    failed to restore because another entry it names can't be used, has its own failure, which this edit didn't cause.
 
     Raises:
-        SavedEntryConflictError: If a saved entry that names the edited one can't be built with its new settings.
+        SavedEntryConflictError: If a saved entry that names the edited one can't be built with its new settings, but
+            can with its current ones.
     """
     dependents = await asyncio.to_thread(_saved_dependents, kind=kind, name=name, saved=saved)
     if not dependents:
@@ -1052,7 +1165,8 @@ async def _refuse_unbuildable_dependents_async(
                 with registry_lookup_overrides(overrides):
                     built = await built_entries.enter_async_context(build_unregistered(stored))
             except Exception as error:
-                refused.append((stored.ref, error))
+                if await _builds_async(stored=stored, build_unregistered=build_unregistered):
+                    refused.append((stored.ref, error))
                 continue
             overrides[(_registry_for_kind(stored.ref.kind).instances, stored.ref.name)] = RegistryEntry(
                 name=stored.ref.name, instance=built, metadata={SAVED_ENTRY_METADATA_KEY: stored.ref.kind.value}
@@ -1073,6 +1187,24 @@ async def _refuse_unbuildable_dependents_async(
             f"be built with the new settings ({reason}).",
             field=None,
         ) from refused[0][1]
+
+
+async def _builds_async(
+    *,
+    stored: StoredRecipe,
+    build_unregistered: Callable[[StoredRecipe], AbstractAsyncContextManager[SupportsIdentifier]],
+) -> bool:
+    """
+    Return whether a saved entry can be built with the running entries, as they are before an edit.
+
+    Returns:
+        bool: Whether the build succeeded. What it built is released again.
+    """
+    try:
+        async with build_unregistered(stored):
+            return True
+    except Exception:
+        return False
 
 
 def _refuse_startup_clash(

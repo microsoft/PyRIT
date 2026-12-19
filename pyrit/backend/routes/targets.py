@@ -38,6 +38,7 @@ from pyrit.backend.routes.common import (
     not_saveable_response,
     read_saved_entry_async,
     saved_entry_owner_from_request,
+    unhealthy_target_http_error,
     update_saved_entry_route_async,
 )
 from pyrit.backend.services import get_target_service
@@ -286,15 +287,7 @@ async def create_target(
     except SavedEntryStorageError as e:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
     except TargetUnhealthyError as e:
-        reasons = " ".join(health.reason for _, health in e.unhealthy_targets)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"The target wasn't created, because a test request shows it can't be used. {reasons} If the check "
-                "is wrong, whoever runs the server can turn health checks off with 'target_health_checks: false' in "
-                "its PyRIT configuration."
-            ),
-        ) from e
+        raise unhealthy_target_http_error(error=e, outcome="wasn't created") from e
     except PermissionError as e:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -389,8 +382,10 @@ async def update_saved_target(  # pyrit-async-suffix-exempt
     """
     Change a saved target: send the recipe its GET returned, changed, with its version.
 
-    The target is rebuilt with your rights through the API that creates one, and replaces the running one. Its
-    name, its class or attack type, and who saved it stay the same.
+    The target is rebuilt with your rights through the API that creates one, and replaces the running one. As a new
+    target is, it's first sent one test request, unless health checks are off, and one that can't be used is
+    refused with 400, leaving the saved and running target as they were. Its name, its class or attack type, and who
+    saved it stay the same.
 
     Returns:
         SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable problem response.

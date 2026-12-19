@@ -703,6 +703,7 @@ class TargetService:
         server_credentials: Sequence[ServerCredential],
         expected_version: str,
         build_unregistered: SavedEntryBuilder,
+        check_health: bool = False,
     ) -> SavedEntryWrite:
         """
         Build the target a create request with ``persist`` describes, as creating it does, and save it in place of the
@@ -718,6 +719,8 @@ class TargetService:
             expected_version (str): The version of the saved recipe it replaces, as the caller read it.
             build_unregistered (SavedEntryBuilder): Builds a saved entry as restore does, to check the saved
                 entries that use the target.
+            check_health (bool): Whether to first send the built target one test request, as creating a target does,
+                because it replaces the running one. Defaults to False, for a target that's only saved.
 
         Returns:
             SavedEntryWrite: The recipe as written, and whether the target runs.
@@ -729,6 +732,8 @@ class TargetService:
             SavedEntryConflictError: If an entry other than the saved target has the name, or the new settings
                 conflict with another entry.
             SavedEntryStorageError: If saved entries can't be read or written.
+            TargetUnhealthyError: With ``check_health``, if a test request shows the target can't be used. Nothing is
+                saved or replaced.
         """
         _, written = await self._create_target_async(
             request=request,
@@ -739,6 +744,7 @@ class TargetService:
             server_credentials=server_credentials,
             expected_version=expected_version,
             build_unregistered=build_unregistered,
+            check_health=check_health,
         )
         assert written is not None  # a create request with persist saves the target
         return written
