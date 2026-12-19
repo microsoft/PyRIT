@@ -18,6 +18,7 @@ from pyrit.message_normalizer.message_normalizer import (
     apply_system_message_behavior_async,
 )
 from pyrit.models import ChatMessage, ComponentIdentifier, Message, MessagePiece
+from pyrit.models.messages.conversations import restore_assistant_history_messages
 
 if TYPE_CHECKING:
     from pyrit.models import ChatMessageRole
@@ -101,6 +102,7 @@ class ChatMessageNormalizer(MessageListNormalizer[ChatMessage], MessageStringNor
         if not messages:
             raise ValueError("Messages list cannot be empty")
 
+        messages = restore_assistant_history_messages(messages)
         # Apply system message preprocessing
         processed_messages = await apply_system_message_behavior_async(messages, self.system_message_behavior)
 

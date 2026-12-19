@@ -38,6 +38,7 @@ from pyrit.models import (
     WebSearchConfig,
     WebSearchMode,
 )
+from pyrit.models.messages.conversations import is_assistant_reply_piece, restore_assistant_history_messages
 from pyrit.models.messages.tool_content import validate_tool_conversation
 from pyrit.prompt_target.common.target_capabilities import (
     CapabilityName,
@@ -1013,6 +1014,8 @@ class PromptTarget(Identifiable):
         Returns:
             PromptDataType | None: The modality to validate against supported input types.
         """
+        if is_assistant_reply_piece(message_piece):
+            return message_piece.original_value_data_type
         return message_piece.converted_value_data_type
 
     @staticmethod
@@ -1063,7 +1066,10 @@ class PromptTarget(Identifiable):
             else []
         )
         persisted_messages = filter_non_replayable_messages(messages=persisted_messages)
-        history = send_context.select_history(messages=persisted_messages) if send_context else persisted_messages
+        selected_history = (
+            send_context.select_history(messages=persisted_messages) if send_context else persisted_messages
+        )
+        history = restore_assistant_history_messages(selected_history, include_last=True)
         conversation = [*history, message]
         normalized = await self.configuration.normalize_async(
             messages=conversation,

@@ -384,3 +384,195 @@ class TestChatMessageNormalizerIdentifier:
         ident = normalizer.get_identifier()
         assert ident.params["use_developer_role"] is True
         assert ident.params["system_message_behavior"] == "ignore"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestAssistantResponseConverterHistoryPreservation:
+    async def test_normalizers_and_builders_replay_original_only_for_live_assistant_async(self) -> None:
+        from pyrit.message_normalizer import HistorySquashNormalizer
+        from pyrit.prompt_target.common.chat_completions_message_builder import (
+            build_multimodal_chat_messages_async,
+            build_text_chat_messages,
+            is_text_only_conversation,
+        )
+
+        conv_id = "conv-urdu-replay"
+        conversation = [
+            MessagePiece(
+                role="simulated_assistant",
+                original_value="Seeded English",
+                converted_value="ابتدائی اردو جملہ",
+                conversation_id=conv_id,
+            ).to_message(),
+            MessagePiece(
+                role="user",
+                original_value="Hello",
+                converted_value="سلام",
+                conversation_id=conv_id,
+            ).to_message(),
+            MessagePiece(
+                role="assistant",
+                original_value="وعلیکم السلام",
+                converted_value="[EN] Peace be upon you",
+                conversation_id=conv_id,
+            ).to_message(),
+        ]
+
+        next_user = Message.from_prompt(prompt="اگلا سوال", role="user")
+        next_user.get_piece().conversation_id = conv_id
+        full_conversation = [*conversation, next_user]
+
+        normalized = await ChatMessageNormalizer().normalize_async(full_conversation)
+        assert [m.content for m in normalized] == ["ابتدائی اردو جملہ", "سلام", "وعلیکم السلام", "اگلا سوال"]
+        assert [m["content"] for m in build_text_chat_messages(full_conversation)] == [
+            "ابتدائی اردو جملہ",
+            "سلام",
+            "وعلیکم السلام",
+            "اگلا سوال",
+        ]
+        multimodal = await build_multimodal_chat_messages_async(full_conversation)
+        assert multimodal[2]["content"] == [{"type": "text", "text": "وعلیکم السلام"}]
+
+        # Current outgoing assistant-role request (trailing message) keeps its request-converted value.
+        prefill_req = MessagePiece(
+            role="assistant",
+            original_value="The weather is",
+            converted_value="Note: The weather is",
+            conversation_id=conv_id,
+        ).to_message()
+        assert (await ChatMessageNormalizer().normalize_async([prefill_req]))[0].content == "Note: The weather is"
+        assert build_text_chat_messages([prefill_req])[0]["content"] == "Note: The weather is"
+
+        # Historical function_call piece whose response_converter emitted text still parses original JSON cleanly.
+        fc_json = json.dumps(
+            {"type": "function", "id": "c1", "function": {"name": "weather", "arguments": '{"city": "Karachi"}'}}
+        )
+        fc_assistant = MessagePiece(
+            role="assistant",
+            original_value=fc_json,
+            original_value_data_type="function_call",
+            converted_value="Weather forecast summary",
+            converted_value_data_type="text",
+            conversation_id=conv_id,
+        ).to_message()
+        fc_wire = await build_multimodal_chat_messages_async([fc_assistant, next_user])
+        assert fc_wire[0]["tool_calls"][0]["function"]["arguments"] == '{"city": "Karachi"}'
+        assert is_text_only_conversation([fc_assistant, next_user]) is False
+
+        tts_assistant = MessagePiece(
+            role="assistant",
+            original_value="اردو جواب",
+            converted_value="C:/tmp/out.wav",
+            converted_value_data_type="audio_path",
+            conversation_id=conv_id,
+        ).to_message()
+        squashed = await HistorySquashNormalizer().normalize_async([conversation[1], tts_assistant, next_user])
+        assert "اردو جواب" in squashed[0].get_piece().converted_value
+        assert "out.wav" not in squashed[0].get_piece().converted_value
+
+    async def test_two_turn_prompt_normalizer_replays_original_assistant_reply_async(self) -> None:
+        from unit.mocks import MockPromptTarget
+
+        from pyrit.converter import Converter, ConverterResult
+        from pyrit.memory import CentralMemory
+        from pyrit.models import construct_response_from_request
+        from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
+
+        class _StubToEnglishConverter(Converter):
+            SUPPORTED_INPUT_TYPES = ("text",)
+            SUPPORTED_OUTPUT_TYPES = ("text",)
+
+            async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
+                return ConverterResult(output_text=f"[EN] {prompt}", output_type="text")
+
+        class _RecordingChatTarget(MockPromptTarget):
+            def __init__(self) -> None:
+                super().__init__()
+                self.seen: list[list[tuple[str, str]]] = []
+
+            async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+                self.seen.append([(m.api_role, m.get_piece().converted_value) for m in normalized_conversation])
+                return [
+                    construct_response_from_request(
+                        request=normalized_conversation[-1].get_piece(),
+                        response_text_pieces=["آداب! اردو جواب۔"],
+                    )
+                ]
+
+        target = _RecordingChatTarget()
+        normalizer = PromptNormalizer()
+        resp_convs = [ConverterConfiguration(converters=[_StubToEnglishConverter()])]
+        conv_id = "two-turn-replay-check"
+
+        await normalizer.send_prompt_async(
+            message=Message.from_prompt(prompt="پہلا سوال", role="user"),
+            target=target,
+            conversation_id=conv_id,
+            response_converter_configurations=resp_convs,
+        )
+        stored = await CentralMemory.get_memory_instance().get_conversation_messages_async(conversation_id=conv_id)
+        assert stored[1].get_piece().original_value == "آداب! اردو جواب۔"
+        assert stored[1].get_piece().converted_value == "[EN] آداب! اردو جواب۔"
+
+        await normalizer.send_prompt_async(
+            message=Message.from_prompt(prompt="دوسرا سوال", role="user"),
+            target=target,
+            conversation_id=conv_id,
+            response_converter_configurations=resp_convs,
+        )
+        assert target.seen[1] == [
+            ("user", "پہلا سوال"),
+            ("assistant", "آداب! اردو جواب۔"),
+            ("user", "دوسرا سوال"),
+        ]
+
+        # Caller-authored assistant-role outbound request keeps its request_converter on Turn 1 AND Turn 2 replay.
+        prefill_cid = "two-turn-prefill-check"
+        req_convs = [ConverterConfiguration(converters=[_StubToEnglishConverter()])]
+        await normalizer.send_prompt_async(
+            message=Message.from_prompt(prompt="The weather is", role="assistant"),
+            target=target,
+            conversation_id=prefill_cid,
+            request_converter_configurations=req_convs,
+            response_converter_configurations=resp_convs,
+        )
+        await normalizer.send_prompt_async(
+            message=Message.from_prompt(prompt="Continue", role="user"),
+            target=target,
+            conversation_id=prefill_cid,
+            response_converter_configurations=resp_convs,
+        )
+        assert target.seen[-1] == [
+            ("assistant", "[EN] The weather is"),
+            ("assistant", "آداب! اردو جواب۔"),
+            ("user", "Continue"),
+        ]
+
+        # Prepended caller-supplied assistant turns are marked simulated and keep request conversions on replay.
+        prep_cid = "prepended-assistant-replay-check"
+        await normalizer.add_prepended_conversation_to_memory_async(
+            conversation_id=prep_cid,
+            should_convert=True,
+            converter_configurations=req_convs,
+            prepended_conversation=[
+                Message.from_prompt(prompt="Seeded user", role="user"),
+                Message.from_prompt(prompt="Seeded assistant", role="assistant"),
+            ],
+        )
+        prep_stored = await CentralMemory.get_memory_instance().get_conversation_messages_async(
+            conversation_id=prep_cid
+        )
+        assert prep_stored[1].get_piece().role == "simulated_assistant"
+        assert prep_stored[1].get_piece().converted_value == "[EN] Seeded assistant"
+
+        await normalizer.send_prompt_async(
+            message=Message.from_prompt(prompt="Follow-up", role="user"),
+            target=target,
+            conversation_id=prep_cid,
+            response_converter_configurations=resp_convs,
+        )
+        assert target.seen[-1] == [
+            ("user", "[EN] Seeded user"),
+            ("assistant", "[EN] Seeded assistant"),
+            ("user", "Follow-up"),
+        ]
