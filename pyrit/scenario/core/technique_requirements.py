@@ -50,11 +50,11 @@ class TechniqueRequirements:
 
     def __post_init__(self) -> None:
         """
-        Reject a scenario-specific evaluation on a reusable technique.
+        Reject a scenario-specific evaluation or condition set on a reusable technique.
 
         Raises:
             TypeError: If ``objective_scorer`` is not ``ScorerRequirements``.
-            ValueError: If it names an evaluation.
+            ValueError: If it names an evaluation or condition types.
         """
         if not isinstance(self.objective_scorer, ScorerRequirements):
             raise TypeError("TechniqueRequirements.objective_scorer must be ScorerRequirements.")
@@ -62,6 +62,11 @@ class TechniqueRequirements:
             raise ValueError(
                 "Technique requirements declare algorithm needs, not an evaluation. "
                 "Put the evaluation on the scenario or the dataset source."
+            )
+        if self.objective_scorer.conditions:
+            raise ValueError(
+                "Technique requirements declare algorithm needs, not the conditions a population carries. "
+                "Declare conditions on the scenario."
             )
 
     def objective_scorer_for(self, *, attack_class: type[AttackStrategy[Any, Any]]) -> ScorerRequirements:

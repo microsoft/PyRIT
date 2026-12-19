@@ -35,12 +35,12 @@ class ScenarioRequirements:
             A scenario that builds its own baseline applies it itself, as ASSERT does. When a run
             includes a baseline, the population assessment also keeps a group that only the baseline
             can use, instead of excluding it before sampling.
-        objective_scorer (ScorerRequirements): What the objective scorer must provide. A required
-            evaluation is checked by readiness, the estimate and launch for scenarios that accept a
-            scorer pool. At launch the matrix builder checks the scorer, or each pool candidate, per
-            dataset and technique, combined with their own requirements. The builder gets it as
-            ``context.objective_scorer_requirements``. A scenario that builds its own attacks checks
-            it itself.
+        objective_scorer (ScorerRequirements): What the objective scorer must provide. Readiness, and
+            so launch, checks its required capabilities and conditions against the scorer or every
+            pool candidate. A required evaluation is checked by readiness, the estimate and launch for
+            scenarios that accept a scorer pool. At launch the matrix builder also checks the scorer,
+            or each pool candidate, per dataset and technique, combined with their own requirements.
+            The builder gets it as ``context.objective_scorer_requirements``.
         adversarial_chat (TargetRequirements): What the default adversarial chat must support,
             checked by readiness, and so at launch, when the scenario uses the default chat.
     """

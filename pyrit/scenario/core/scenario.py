@@ -1900,6 +1900,9 @@ class Scenario(ABC):
         """
         Record the objective scorer binding, or every pool candidate, in a readiness result.
 
+        The scorer, or every pool candidate, must meet the scenario's scorer requirements: the
+        whole population carries them, so a candidate that can't can never judge it.
+
         Args:
             result (ScenarioReadiness): The readiness result to extend.
         """
@@ -1915,7 +1918,9 @@ class Scenario(ABC):
                 )
             )
             return
+        requirements = self.get_requirements().objective_scorer
         if isinstance(scorer_input, CompatibleScorers):
+            unmet: list[str] = []
             for index, candidate in enumerate(scorer_input.candidates):
                 result.bindings.append(
                     ScenarioRoleBinding(
@@ -1923,6 +1928,10 @@ class Scenario(ABC):
                         component=candidate.evaluation or self.name,
                         identifier=candidate.scorer.get_identifier(),
                     )
+                )
+                unmet.extend(
+                    f"Candidate #{index} {candidate.label}: {reason}"
+                    for reason in requirements.check(scorer=candidate.scorer)
                 )
         else:
             result.bindings.append(
@@ -1932,6 +1941,16 @@ class Scenario(ABC):
                     identifier=scorer_input.get_identifier(),
                 )
             )
+            unmet = requirements.check(scorer=scorer_input)
+        result.issues.extend(
+            ScenarioConfigurationIssue(
+                role="objective_scorer",
+                component=self.name,
+                reason=reason,
+                remediation="Select an objective scorer that meets this scenario's requirements.",
+            )
+            for reason in unmet
+        )
         if self._resolved_scoring_target is not None:
             result.bindings.append(
                 ScenarioRoleBinding(
