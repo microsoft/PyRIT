@@ -608,7 +608,7 @@ async def test_launch_names_the_typed_row_whose_stored_file_it_cannot_use(
 
 
 async def _store_two_datasets(memory: MemoryInterface) -> dict[str, list[Seed[Any]]]:
-    rows = {
+    rows: dict[str, list[Seed[Any]]] = {
         "first conversation": _conversation("first conversation", dataset_name=FIRST),
         "first goal": [SeedObjective(value="first goal", dataset_name=FIRST, added_by="test")],
         "second goal": [
