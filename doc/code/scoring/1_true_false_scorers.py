@@ -53,7 +53,8 @@ print(f"[output match] {scores[0].get_value()}")
 # `Equals(value="answer", case_sensitive=True, ignore_whitespace=False)`.
 # `Contains` returns false for empty candidate text; `Equals` can match two empty values.
 # `StartsWith` compares a literal prefix using `lower()` for case-insensitive matching, not
-# Unicode regex case equivalence. It strips only candidate edges; the expected prefix is preserved.
+# Unicode regex case equivalence. When `ignore_whitespace` is enabled (the default), it strips
+# surrounding whitespace from both the candidate and the expected prefix.
 # Blank or invalid regex patterns fail before scoring.
 #
 # By default, `OutputMatchesScorer` matches each supported text piece independently and returns
