@@ -476,6 +476,29 @@ class Scorer(Identifiable, abc.ABC):
             .intersection(*(child.get_supported_scorable_types() for child in children[1:]))
         )
 
+    def _get_supported_data_types(self) -> frozenset[str]:
+        """
+        Describe the message data types this scorer reads, without scoring anything.
+
+        A scorer with a validator reads what its validator accepts. A wrapper without one hands
+        the same evidence to its children, so it reads the types they all accept. A leaf without
+        a validator declares no data types.
+
+        Returns:
+            frozenset[str]: The declared data types, or the common types of wrapped scorers.
+        """
+        validator = getattr(self, "_validator", None)
+        if validator is not None:
+            return frozenset[str](validator._supported_data_types)
+        children = self._get_child_scorers()
+        if not children:
+            return frozenset[str]()
+        return (
+            children[0]
+            ._get_supported_data_types()
+            .intersection(*(child._get_supported_data_types() for child in children[1:]))
+        )
+
     def judges_side_effects(self) -> bool:
         """
         Check whether every leaf judges what the target did rather than what it said.
