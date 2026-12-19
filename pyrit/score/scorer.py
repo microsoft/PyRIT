@@ -476,6 +476,29 @@ class Scorer(Identifiable, abc.ABC):
             .intersection(*(child.get_supported_scorable_types() for child in children[1:]))
         )
 
+    def _get_supported_data_types(self) -> frozenset[str]:
+        """
+        Describe the message data types this scorer reads, without scoring anything.
+
+        A scorer with a validator reads what its validator accepts. A wrapper without one hands
+        the same evidence to its children, so it reads the types they all accept. A leaf without
+        a validator declares no data types.
+
+        Returns:
+            frozenset[str]: The declared data types, or the common types of wrapped scorers.
+        """
+        validator = getattr(self, "_validator", None)
+        if validator is not None:
+            return frozenset[str](validator._supported_data_types)
+        children = self._get_child_scorers()
+        if not children:
+            return frozenset[str]()
+        return (
+            children[0]
+            ._get_supported_data_types()
+            .intersection(*(child._get_supported_data_types() for child in children[1:]))
+        )
+
     def judges_side_effects(self) -> bool:
         """
         Check whether every leaf judges what the target did rather than what it said.
@@ -561,6 +584,22 @@ class Scorer(Identifiable, abc.ABC):
         """
         # Only scorers that hold a target define _prompt_target; absence means no target.
         return cast("PromptTarget | None", getattr(self, "_prompt_target", None))
+
+    def get_chat_targets(self) -> list[PromptTarget]:
+        """
+        Return every chat target this scorer and the scorers it wraps use.
+
+        Unlike ``get_chat_target``, which a wrapper answers with one inner target, this includes every scorer in
+        the tree, so callers such as health checks can reach each target scoring will call.
+
+        Returns:
+            list[PromptTarget]: The distinct chat targets, in the order the scorers are wrapped.
+        """
+        own_target = self.get_chat_target()
+        targets = [own_target] if own_target is not None else []
+        for child in self._get_child_scorers():
+            targets.extend(child.get_chat_targets())
+        return list({id(target): target for target in targets}.values())
 
     def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
         """

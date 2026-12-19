@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
+from urllib.parse import urlparse
 
 from sqlalchemy import (
     String,
@@ -124,7 +125,8 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
                 'AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS' environment variable, then to 300.
 
         Raises:
-            ValueError: If the query timeout is not a non-negative integer.
+            ValueError: If the query timeout is not a non-negative integer, or the results container URL
+                includes a query string or fragment.
         """
         self._query_timeout_seconds = self._resolve_query_timeout_seconds(query_timeout_seconds)
         self._connection_string = default_values.get_required_value(
@@ -134,6 +136,13 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         self._results_container_url: str = default_values.get_required_value(
             env_var_name=self.AZURE_STORAGE_ACCOUNT_DB_DATA_CONTAINER_URL, passed_value=results_container_url
         )
+        parsed_container_url = urlparse(self._results_container_url)
+        if parsed_container_url.query or parsed_container_url.fragment:
+            # The container URL prefixes every stored media value, so a SAS in it would be persisted.
+            raise ValueError(
+                "The results container URL must not include a query string or fragment. "
+                f"Pass a SAS token through results_sas_token or {self.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN}."
+            )
 
         self._results_container_sas_token: str | None = self._resolve_sas_token(
             env_var_name=self.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN, passed_value=results_sas_token
