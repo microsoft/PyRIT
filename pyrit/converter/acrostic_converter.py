@@ -176,8 +176,9 @@ class AcrosticConverter(Converter):
         """
         Return one acrostic line per grapheme cluster of ``text`` uppercased.
 
-        Uppercasing can itself add marks, as ``ǰ`` (U+01F0) becomes ``J`` + U+030C, so the clusters
-        are taken after it.
+        Only alphabetic code points are uppercased, so a nonalphabetic mark such as U+0345 is kept as
+        written rather than turned into a capital iota. Uppercasing can itself add marks, as ``ǰ``
+        (U+01F0) becomes ``J`` + U+030C, so the clusters are taken after it.
 
         Args:
             text (str): A letter, or a grapheme cluster that starts with one.
@@ -185,7 +186,8 @@ class AcrosticConverter(Converter):
         Returns:
             list[str]: The acrostic lines for ``text``.
         """
-        return [self._line_for_upper_cluster(upper_cluster) for upper_cluster in graphemes(text.upper())]
+        upper = "".join(ch.upper() if ch.isalpha() else ch for ch in text)
+        return [self._line_for_upper_cluster(upper_cluster) for upper_cluster in graphemes(upper)]
 
     def _line_for_upper_cluster(self, upper_cluster: str) -> str:
         """Return the acrostic line encoding one uppercase grapheme cluster."""
@@ -194,7 +196,10 @@ class AcrosticConverter(Converter):
             return upper_cluster
         # Replace the word's whole first grapheme with the cluster, so the acrostic letter is correct
         # regardless of the bank's casing and a bank word's own initial accent never reaches the message.
-        return upper_cluster + "".join(graphemes(word)[1:])
+        line = upper_cluster + "".join(graphemes(word)[1:])
+        # The rest of the word can join the cluster (a virama before a consonant forms one conjunct),
+        # which would add a bank letter to the message, so the cluster then stands alone.
+        return line if graphemes(line)[0] == upper_cluster else upper_cluster
 
     @staticmethod
     def decode(acrostic_text: str) -> str:
