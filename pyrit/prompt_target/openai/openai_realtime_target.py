@@ -20,14 +20,14 @@ from pyrit.exceptions import (
 )
 from pyrit.exceptions.exception_classes import ServerErrorException
 from pyrit.memory import data_serializer_factory
-from pyrit.models import ComponentIdentifier, Message, MessagePiece, construct_response_from_request
+from pyrit.models import ComponentIdentifier, Message, MessagePiece, TokenUsage, construct_response_from_request
 from pyrit.prompt_target.common.realtime_audio import (
     RealtimeTargetResult,
     ServerVadConfig,
 )
 from pyrit.prompt_target.common.target_capabilities import TargetCapabilities
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
-from pyrit.prompt_target.common.utils import limit_requests_per_minute
+from pyrit.prompt_target.common.utils import limit_requests_per_minute, set_token_usage_metadata
 from pyrit.prompt_target.openai._openai_realtime_event_router import (
     _OpenAIRealtimeEventKind,
     _OpenAIRealtimeEventRouter,
@@ -99,6 +99,7 @@ class _RealtimeReceiveState:
     completion_deadline: float | None = None
     content_filtered: bool = False
     content_filter_details: str | None = None
+    token_usage: TokenUsage | None = None
 
     def accepts(self, *, event_kind: _OpenAIRealtimeEventKind, event_response_id: str | None) -> bool:
         """
@@ -140,13 +141,14 @@ class _RealtimeReceiveState:
         Build the turn result from the accumulated audio, transcripts, and filter state.
 
         Returns:
-            RealtimeTargetResult: The received audio bytes, transcript fragments, and content filter status.
+            RealtimeTargetResult: The received audio, transcripts, filter status, and token usage.
         """
         return RealtimeTargetResult(
             audio_bytes=bytes(self.audio_buffer),
             transcripts=self.transcripts,
             content_filtered=self.content_filtered,
             content_filter_details=self.content_filter_details,
+            token_usage=self.token_usage,
         )
 
 
@@ -602,6 +604,7 @@ class RealtimeTarget(OpenAITarget):
         if result.interrupted:
             for piece in pieces:
                 piece.prompt_metadata["interrupted"] = True
+        set_token_usage_metadata(pieces=pieces, usage=result.token_usage)
 
         return Message(message_pieces=pieces)
 
@@ -881,6 +884,7 @@ class RealtimeTarget(OpenAITarget):
                 state.content_filtered = True
                 state.content_filter_details = filter_details
             logger.debug("Received response.done - finishing normally")
+            state.token_usage = _OpenAIRealtimeEventRouter.get_token_usage(event=event)
             return True
         # A response.done arriving as the very first event, with no audio, is left over in the
         # WebSocket buffer from a prior turn's soft-finish. Skip it and keep waiting.

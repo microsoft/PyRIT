@@ -11,6 +11,8 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any
 
+from pyrit.models import TokenUsage
+
 logger = logging.getLogger(__name__)
 
 #: Key set in ``MessagePiece.prompt_metadata`` by streaming targets to mark turns that
@@ -44,13 +46,15 @@ class ServerVadConfig:
 
 @dataclass
 class RealtimeTargetResult:
-    """Result of a Realtime API turn: delivered audio, transcripts, interruption, and filter status."""
+    """Result of a Realtime API turn: delivered audio, transcripts, interruption, filter status, and token usage."""
 
     audio_bytes: bytes = b""
     transcripts: list[str] = field(default_factory=list)
     interrupted: bool = False
     content_filtered: bool = False
     content_filter_details: str | None = None
+    #: Counts the provider reported for the turn, or None when the turn ended without a usage report.
+    token_usage: TokenUsage | None = None
 
     def flatten_transcripts(self) -> str:
         """Return all transcript deltas concatenated into a single string."""

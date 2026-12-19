@@ -254,6 +254,7 @@ export function useSeedExampleDetail(
           changed = true
           return { ...item, value_url: refreshed.value_url }
         })
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the map callback sets changed; TS narrowing cannot see assignments inside callbacks
         if (!changed) return current
         return { ...current, members }
       })
