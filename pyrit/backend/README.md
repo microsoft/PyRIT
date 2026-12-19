@@ -74,6 +74,10 @@ its database collation.
   mean the create succeeds: a round robin with one member gets null here and a 400 from create
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
 - `DELETE /api/targets/{id}` - Delete a target (see [Deleting registry entries](#deleting-registry-entries))
+- `GET /api/targets/{id}/recipe`, `PUT /api/targets/{id}` - Read or change a saved target (see
+  [Changing saved entries](#changing-saved-entries))
+- `POST /api/targets/{id}/check-health` - Send the target one test request now and return it with the result in
+  `health` (see Target health below). An unknown target returns 404
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
   Detection probes the registered target with task-local probe settings, so
@@ -172,6 +176,35 @@ raises `schema_version` and adds a migration for older files, with a test that r
 doesn't match fails to restore with the reason, and the backend stays not ready until the file is fixed or deleted,
 so nothing runs without the saved target.
 
+#### Target health
+
+A target registered through `POST /api/targets` (`register` true) is first sent one test request, when its class
+takes test requests. If the provider rejects its credentials, has no such model or deployment, or can't be reached,
+the request fails with 400 and the reason, and nothing is registered or saved, since every request to the target
+would fail. Any other result, such as a rate limit, doesn't refuse the target, and the response reports it in
+`health`. A running saved target changed through `PUT /api/targets/{id}` gets the same test request first, and
+nothing changes if it fails. Saved targets restored at startup, targets from configuration, and an entry an
+administrator fixes through `PUT /api/saved-entries/targets/{name}` aren't checked then.
+
+Target responses report in `health` what PyRIT last observed about whether the target can be used, for its current
+credentials, or `null`. Every request through the target, or through a chat copy of it, records it `healthy` when the
+target answers, and `unhealthy` when the provider rejects the credentials (HTTP 401); other failures leave
+`health` unchanged, including a 403, which a content-safety gateway or firewall also sends for a flagged prompt, so
+the check after a failed run sends a test request to decide. A test request records its own result, and a 403 to it
+counts as rejected credentials. `health` has a `status` (`healthy`, `unhealthy`, or
+`inconclusive`), a `problem` when it's unhealthy (`credentials_rejected`, `not_found` for a missing model or
+deployment, or `unreachable`; `null` otherwise, and for a round robin whose inner targets are unhealthy for different
+reasons), a one-sentence `reason`, the provider's `status_code` when there was one, its `source` (`request` or
+`probe`; `null` when nothing was sent, such as for a target that isn't probed, and for a round robin's combined
+result), and `observed_at`. Updating the credentials clears it. `POST /api/targets/{id}/check-health`
+sends a test request on request, for example after `PUT /api/targets/{id}/credentials`.
+
+A scenario run checks the targets its remaining attacks use before any attack starts, and again after each failed
+attempt, reusing what recent requests showed. An unhealthy target fails the run with `error_type`
+`TargetUnhealthyError` instead of spending its retries. Set `target_health_checks: false` in the server's
+configuration to turn these automatic checks off, including the one when creating a target, for example for offline
+runs; `check-health` still sends its request.
+
 #### Private targets
 
 A target, scorer, converter, or technique created through the API is **shared** by default:
@@ -224,9 +257,9 @@ PUT /api/targets/my-claude/credentials
 - Keys, sensitive parameters, and header values must be ASCII. When a target is created or updated,
   surrounding whitespace is trimmed and remaining control characters are refused (400), except for
   tabs inside header values. The error names only the parameter or header.
-- Target responses report `private` and `credentials_rejected`: whether the provider answered the
-  last request through the target, or a chat copy of it, with 401 or 403. It is `null` until a
-  request using the current credentials completes or fails authentication.
+- Target responses report `private`, and in `health` what PyRIT last observed about whether the
+  target can be used, such as `"problem": "credentials_rejected"` (see Target health). It is `null`
+  until a request or test request with the current credentials shows it.
 - `pyrit_scan set-target-credential` updates a target's `api_key`, or a request header with
   `--header`, from a prompt, an environment variable, or the `ant` CLI.
 - Like other targets created through the API, private targets are gone after the backend
@@ -286,8 +319,12 @@ Omit `example_selection` to retain named-dataset behavior.
   a parameter those checks refuse gets the same **400** as create. It doesn't check the name, and the converter's own
   constructor checks don't run, so null doesn't mean the create succeeds.
 - `DELETE /api/converters/{converter_id}` - Delete a converter (see [Deleting registry entries](#deleting-registry-entries))
+- `GET /api/converters/{converter_id}/recipe`, `PUT /api/converters/{converter_id}` - Read or change a saved converter
+  (see [Changing saved entries](#changing-saved-entries))
 - `POST /api/scorers` - Create a scorer
 - `DELETE /api/scorers/{id}` - Delete a scorer (see [Deleting registry entries](#deleting-registry-entries))
+- `GET /api/scorers/{id}/recipe`, `PUT /api/scorers/{id}` - Read or change a saved scorer (see
+  [Changing saved entries](#changing-saved-entries))
 
 A created converter or scorer is Temporary unless the request sets `"persist": true`, which works as it does for
 targets: it needs `register` left on and a name of lowercase letters, digits, and underscores (otherwise **422**), the
@@ -296,7 +333,8 @@ request receives **400** with `"type": "/errors/not-saveable"`, and can be sent 
 would save a key, use a
 Temporary target, converter, or scorer, be of a type that only a scan's launch scripts added, or, for a converter, need
 or keep an uploaded file. A saved converter or scorer can use this server's keys and Azure identity, as the ones from
-the configuration do. A target left out of the
+the configuration do, except that a saved scorer can't send this server's key to an endpoint it sets, so
+`AzureContentFilterScorer` is saved without an `endpoint`. A target left out of the
 request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
 converter copy made with `source` is saved as its changes and the name of the converter it copies, which can't be
 Temporary (otherwise **400** as above); it's rebuilt from that converter at every start, so it keeps where that
@@ -324,14 +362,14 @@ Send `expected_hash` with the identifier hash that was read, so an entry that ch
 Deleting removes the name, not the object: a run, send, or other entry that already uses it keeps using it until it
 finishes or the configuration is applied again. **409** when another saved entry names it (they're listed); change or
 delete those first. **503** when saved entries can't be read or written. Saved entries are shared like the others,
-and the person who saved one, kept in its file, is attribution only. Saving and deleting take turns, and a save
-checks again that the entries it names still come back after a restart (**409** otherwise). A save whose entry then
+and the person who saved one, kept in its file, is attribution only. Saving, changing, and deleting take turns, and a
+save checks again that the entries it names still come back after a restart (**409** otherwise). A save whose entry then
 can't be registered deletes its file again, unless another writer has replaced the file since. Deleting a converter
 also deletes the uploaded files no other converter uses.
 
-A saved file that couldn't be restored keeps the runtime from becoming ready, so an administrator deletes it through a
-route that answers while the runtime isn't ready (**403** for anyone else; in local mode that needs
-`PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`):
+A saved file that couldn't be restored keeps the runtime from becoming ready, so an administrator deletes it, or fixes
+it as below, through routes that answer while the runtime isn't ready (**403** for anyone else; in local mode that
+needs `PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`):
 
 - `DELETE /api/saved-entries/{kind}/{name}?expected_version=<version>` - Delete the file of an entry listed in
   `restore_failures` of `GET /api/config/runtime`, where `kind` is `targets`, `converters`, `scorers`, or
@@ -339,8 +377,55 @@ route that answers while the runtime isn't ready (**403** for anyone else; in lo
   and leave it out only for a file that couldn't be read, such as a broken link, which is listed without one. **204**
   also when the file was already gone. **404** when the runtime doesn't list it, **409** when the file changed since
   it was listed (typed as above; apply the configuration or restart the backend to list it again) or another saved
-  entry names it, and **503** when storage can't be read or written or the runtime is starting. Apply the
-  configuration or restart the backend to finish recovering.
+  entry names it, and **503** when storage can't be read or written, or while the runtime is starting or its
+  configuration didn't load. Apply the configuration or restart the backend to finish recovering.
+
+### Changing saved entries
+
+Anyone signed in can change a saved target, converter, scorer, or technique through its kind's routes, as anyone can
+save one:
+
+- `GET /api/targets/{id}/recipe`, `GET /api/converters/{id}/recipe`, `GET /api/scorers/{id}/recipe`, and
+  `GET /api/techniques/{name}/recipe` - The saved file's `version`, and what it saves (`recipe`), without who saved it.
+  A file that holds a credential, whose class restore refuses (such as a raw HTTP request, which can carry one), or
+  whose class isn't registered so it can't be checked for one, has no `recipe`, only its `problem`
+  (`unsupported_credential`, `unsupported_class` or `unknown_class`), so its settings are never shown; its `version`
+  still lets PUT replace a file that holds a credential. **404** when no running saved entry the caller can see has the
+  name, such as a startup or temporary entry, and **503** when storage can't be read.
+- `PUT /api/targets/{id}`, `PUT /api/converters/{id}`, `PUT /api/scorers/{id}`, and `PUT /api/techniques/{name}` -
+  Replace a saved entry's recipe: send the `recipe` GET returned, changed, as
+  `{"expected_version": "<version>", "recipe": {...}}`. The recipe replaces the saved one whole, so a field left out is
+  cleared, except `owner`, which keeps who saved the entry (**422** for a recipe that isn't valid, including one with
+  another kind's `auth_mode`, `server_credential`, or `source`). Its class or attack type, the converter a copy copies
+  (`source`), and who saved it can't change (**422**). The entry is rebuilt through
+  the API that creates one, so the same checks and codes apply, such as the typed **400** for settings that can't be
+  saved, the **403** for settings only an administrator can use, the checks for a server credential this server
+  lists, and for a target the test request a new one gets (**400** with the reason when it shows the target can't be
+  used; see Target health); a copy is rebuilt from the converter it copies as that converter is now. The running entry stays registered
+  until the rebuilt one replaces it in one step, and a run, chat, or other entry that already uses it keeps its old
+  settings until it finishes or the configuration is applied again. The response has the recipe as written, its new
+  `version`, and `running`. **404** when no running saved entry the caller can see has the name. **409** when the entry
+  isn't a saved one; the file changed since that version, also while the new settings were built, since other saves
+  don't wait for that (with `"type": "/errors/entry-changed"`; read it again);
+  the file can't be read, isn't a valid entry (delete it and save it again), or was saved by a newer PyRIT (change it
+  with a PyRIT that reads it), and the message says which; the new settings conflict with another entry, including
+  one the startup scripts register, as for a new entry; the saved entries the recipe names lead back to it, which
+  restore can't build; or a saved entry that uses it, directly or through others, couldn't be built with the new
+  settings, as the next restore builds it (a round robin, for example, needs its targets to answer alike), though it
+  can be with the current ones. A saved entry that can't be built with the current settings either, such as one that
+  also names an entry that failed to restore, doesn't stop the edit.
+  **503** when storage can't be read or written. If the rebuilt entry can't replace the running one, the old recipe is
+  written back; if that fails too, the **409** says that the file has the new settings and the old ones run until the
+  next start or configuration apply.
+
+An administrator fixes the file of an entry listed in `restore_failures` through routes that answer only for listed
+names (**404** otherwise, pointing to the kind's routes), and only while the runtime is ready or failed (**503**
+otherwise):
+
+- `GET /api/saved-entries/{kind}/{name}` - As the kind's GET above.
+- `PUT /api/saved-entries/{kind}/{name}` - As the kind's PUT above, but the entry is only saved (`running` is false)
+  and, as restore does, a target isn't sent a test request; apply the configuration or restart the backend to restore
+  it.
 
 ### Scenario dataset preparation
 
@@ -927,6 +1012,7 @@ IDs remain available through the single-node and saved-conversation APIs.
 | `POST /api/techniques` | Validate and register a basic runtime technique, saving it with `persist`; 201 on success |
 | `POST /api/techniques/saveability` | Say whether a technique could be saved, without building or saving it |
 | `DELETE /api/techniques/{name}` | Delete a technique (see [Deleting registry entries](#deleting-registry-entries)) |
+| `GET /api/techniques/{name}/recipe`, `PUT /api/techniques/{name}` | Read or change a saved technique (see [Changing saved entries](#changing-saved-entries)) |
 
 The list accepts `limit` (default 50, range 1-200) and `cursor` (the last returned
 registry name). Results use registry-name order. Follow `pagination.next_cursor`
@@ -1236,6 +1322,9 @@ uses them:
   `OPENAI_ADDITIONAL_REQUEST_HEADERS` isn't sent, and an OpenAI or LiteLLM (not Claude) target can't be
   created while the server sets `OPENAI_CUSTOM_HEADERS` (**403**). Supply your own key, pick a server credential an
   administrator listed in `server_credentials`, or use `"auth_mode": "identity"` or `"none"`.
+- Through the API, a non-administrator who sets `AzureContentFilterScorer`'s `endpoint` must
+  also supply its `api_key` (otherwise **403**), so the scorer doesn't send this server's key or
+  Azure identity token there. Leave `endpoint` empty to use this server's Content Safety resource.
 - `HTTPXAPITarget`, which uploads local files, can be created through the API only when
   `target_upload_directory` is set in `.pyrit_conf`; it then uploads files only from that
   folder, and callers cannot supply their own.

@@ -66,6 +66,7 @@ from pyrit.converter import (
     ColumnarTranspositionConverter,
     DigitBijectionConverter,
     EcojiConverter,
+    FourSquareConverter,
     GronsfeldConverter,
     LetterBijectionConverter,
     MathematicalAlphanumericConverter,
@@ -75,6 +76,7 @@ from pyrit.converter import (
     NegationTrapConverter,
     OghamConverter,
     PigLatinConverter,
+    PlayfairConverter,
     PolybiusConverter,
     PortaConverter,
     RailFenceConverter,
@@ -83,6 +85,8 @@ from pyrit.converter import (
     RunicConverter,
     TapCodeConverter,
     TokenBijectionConverter,
+    TrifidConverter,
+    TwoSquareConverter,
     UpsideDownConverter,
     VigenereConverter,
 )
@@ -115,6 +119,13 @@ print("Mirror:", await MirrorConverter().convert_async(prompt=prompt))  # type: 
 print("Upside down:", await UpsideDownConverter().convert_async(prompt=prompt))  # type: ignore
 print("Runic:", await RunicConverter().convert_async(prompt=prompt))  # type: ignore
 print("Ogham:", await OghamConverter().convert_async(prompt=prompt))  # type: ignore
+print("Playfair:", await PlayfairConverter(key="playfair example").convert_async(prompt=prompt))  # type: ignore
+print(
+    "Four-square:",
+    await FourSquareConverter(top_right_key="example", bottom_left_key="keyword").convert_async(prompt=prompt),
+)  # type: ignore
+print("Trifid:", await TrifidConverter().convert_async(prompt=prompt))  # type: ignore
+print("Two-square:", await TwoSquareConverter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
 print("BinAscii:", await BinAsciiConverter().convert_async(prompt=prompt))  # type: ignore
 print("Morse:", await MorseConverter().convert_async(prompt=prompt))  # type: ignore

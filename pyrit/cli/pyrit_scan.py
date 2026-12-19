@@ -118,7 +118,7 @@ or connect to an existing server with --server-url.
 
 Global options (--server-url, --config-file, --log-level) are listed below and
 work before or after the verb. Backend commands (run, list-*, add-initializer,
-scenario-results, scenario-history, set-target-credential) also accept
+scenario-results, scenario-history, set-target-credential, check-target) also accept
 --start-server, --startup-timeout, and --request-timeout; run
 'pyrit_scan <command> --help' to see them.
 
@@ -162,6 +162,9 @@ Examples:
 
   # Or set a request header instead, such as a gateway token or a cookie
   pyrit_scan set-target-credential team-model --prompt --header X-Team-Token
+
+  # Check with one test request whether a target can be used
+  pyrit_scan check-target openai_chat
 
   # Connect to a remote server
   pyrit_scan list-scenarios --server-url http://remote:8000
@@ -454,6 +457,12 @@ def _build_parser(*, scenario_params: list[Parameter] | None = None, add_help: b
     subparsers.add_parser("stop-server", parents=[common_parent], help="Stop the backend server")
 
     _add_target_credential_parser(subparsers=subparsers, client_parents=client_parents)
+    check_parser = subparsers.add_parser(
+        "check-target",
+        parents=client_parents,
+        help="Check with one test request whether a target can be used",
+    )
+    check_parser.add_argument("target", type=str, help="Registry name of the target")
 
     return parser
 
@@ -1388,6 +1397,24 @@ async def _handle_set_target_credential_async(*, client: PyRITApiClient, parsed_
     )
 
 
+async def _handle_check_target_async(*, client: PyRITApiClient, parsed_args: Namespace) -> int:
+    """
+    Handle ``check-target``: check a target with one test request now.
+
+    Returns:
+        int: Exit code (``1`` when the target is unhealthy or not found, ``0`` otherwise).
+    """
+    from pyrit.cli import _output
+    from pyrit.models import TargetHealthStatus
+
+    target = await client.check_target_health_async(target_registry_name=parsed_args.target)
+    if target is None:
+        print(f"Error: Target '{parsed_args.target}' not found on server.")
+        return 1
+    _output.print_target_health(target=target)
+    return 1 if target.health is not None and target.health.status is TargetHealthStatus.UNHEALTHY else 0
+
+
 #: Post-client verbs, each a uniform ``(*, client, parsed_args) -> int`` handler. Reached
 #: only after the API client is open (start-server/stop-server are handled earlier, before
 #: any client exists), so dispatch here is a pure table lookup with no branching.
@@ -1397,6 +1424,7 @@ _CLIENT_HANDLERS: dict[str, Callable[..., Any]] = {
     "scenario-results": _handle_results_async,
     "scenario-history": _handle_scenario_history_async,
     "set-target-credential": _handle_set_target_credential_async,
+    "check-target": _handle_check_target_async,
     **dict.fromkeys(_LIST_VERBS, _handle_list_commands_async),
 }
 

@@ -560,7 +560,9 @@ describe("ChatWindow Integration", () => {
       };
       accepted.set(submissionId, progress);
       mockedAttacksApi.getMessages.mockResolvedValueOnce(response.messages);
-      mockedAttacksApi.getAttack.mockResolvedValueOnce(response.attack ?? {
+      // Tests pass partial attack views; the real API always serializes the full
+      // AttackSummary (objective is a required backend field), so complete them here.
+      mockedAttacksApi.getAttack.mockResolvedValueOnce({
         attack_result_id: attackId,
         conversation_id: request.target_conversation_id,
         attack_type: "ManualAttack",
@@ -572,6 +574,7 @@ describe("ChatWindow Integration", () => {
         labels: {},
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:01Z",
+        ...(response.attack ?? {}),
       });
       return { ...progress, state: "queued" };
     });

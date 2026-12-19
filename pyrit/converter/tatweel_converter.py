@@ -30,6 +30,19 @@ def _is_arabic_letter(char: str) -> bool:
     return unicodedata.category(char) == "Lo" and _ARABIC_BLOCK_START <= ord(char) <= _ARABIC_BLOCK_END
 
 
+def _is_combining_mark(char: str) -> bool:
+    """
+    Determine whether a character is a Unicode combining mark.
+
+    Args:
+        char (str): A single character to test.
+
+    Returns:
+        bool: True if the character is a combining mark (category ``Mn`` or ``Me``).
+    """
+    return unicodedata.category(char) in ("Mn", "Me")
+
+
 # Arabic-block letters that do not join the letter after them, taken from the Joining_Type
 # column of the Unicode Character Database (ArabicShaping.txt). Right-joining (R) letters such
 # as alef, dal, thal, reh, zain, waw and teh marbuta join only the letter before them.
@@ -98,8 +111,10 @@ class TatweelConverter(Converter):
     A tatweel only lengthens an existing connection, so it is inserted only after a letter that joins
     the next letter (not after alef, dal, thal, reh, zain, waw, teh marbuta, hamza or their variants)
     and only before a letter that joins the previous one (not before hamza). Elsewhere it would show
-    as a detached stroke inside the word. Characters outside the main Arabic block, and Arabic letters
-    not directly followed by another Arabic letter, are left untouched.
+    as a detached stroke inside the word. A letter's combining marks (harakat, shadda, a decomposed
+    hamza or madda) stay attached to it, and the tatweel goes after them. Characters outside the main
+    Arabic block, and Arabic letters not followed, marks aside, by another Arabic letter, are left
+    untouched.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
@@ -151,14 +166,20 @@ class TatweelConverter(Converter):
 
         padding = _TATWEEL * self._tatweel_count
         pieces: list[str] = []
-        for index, char in enumerate(prompt):
+        index = 0
+        while index < len(prompt):
+            char = prompt[index]
             pieces.append(char)
             next_index = index + 1
+            while next_index < len(prompt) and _is_combining_mark(prompt[next_index]):
+                pieces.append(prompt[next_index])
+                next_index += 1
             if (
                 next_index < len(prompt)
                 and _joins_following_letter(char)
                 and _joins_preceding_letter(prompt[next_index])
             ):
                 pieces.append(padding)
+            index = next_index
 
         return ConverterResult(output_text="".join(pieces), output_type="text")
