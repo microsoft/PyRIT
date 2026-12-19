@@ -111,8 +111,10 @@ class TatweelConverter(Converter):
     A tatweel only lengthens an existing connection, so it is inserted only after a letter that joins
     the next letter (not after alef, dal, thal, reh, zain, waw, teh marbuta, hamza or their variants)
     and only before a letter that joins the previous one (not before hamza). Elsewhere it would show
-    as a detached stroke inside the word. Characters outside the main Arabic block, and Arabic letters
-    not directly followed by another Arabic letter, are left untouched.
+    as a detached stroke inside the word. A letter's combining marks (harakat, shadda, a decomposed
+    hamza or madda) stay attached to it, and the tatweel goes after them. Characters outside the main
+    Arabic block, and Arabic letters not followed, marks aside, by another Arabic letter, are left
+    untouched.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
