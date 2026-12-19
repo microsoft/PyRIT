@@ -192,7 +192,7 @@ class WordDocConverter(Converter):
             return
         listed = ", ".join(f"U+{ord(character):04X}" for character in found)
         raise ValueError(
-            f"A Word document cannot store {listed}. Of the control characters it keeps only tab (U+0009), "
+            f"A Word document cannot store {listed}. Of the C0 control characters it keeps only tab (U+0009), "
             "newline (U+000A) and carriage return (U+000D), and it cannot store a surrogate, U+FFFE or "
             "U+FFFF. Remove these characters from the prompt, or drop the converter that inserts them."
         )

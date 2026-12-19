@@ -217,6 +217,28 @@ async def test_convert_async_rejects_unstorable_characters_before_injecting(tmp_
         await converter.convert_async(prompt="payload\x08")
 
 
+async def test_convert_async_rejects_unstorable_characters_when_document_has_no_placeholder(tmp_path: Path) -> None:
+    """A document without a placeholder also refuses the content, instead of returning it without the payload."""
+    existing_docx_path = tmp_path / "no_placeholder.docx"
+    document = Document()
+    document.add_paragraph("No placeholder anywhere")
+    document.save(str(existing_docx_path))
+    converter = WordDocConverter(existing_docx=existing_docx_path)
+
+    with pytest.raises(ValueError, match=r"A Word document cannot store U[+]0008"):
+        await converter.convert_async(prompt="payload\x08")
+
+
+async def test_convert_async_rejects_surrogate_decoded_from_template_json() -> None:
+    """A lone surrogate that json.loads decodes from an escape in the template path is refused by name."""
+    template = SeedPrompt(value="payload: {{ payload }}", data_type="text", name="surrogate", parameters=["payload"])
+    converter = WordDocConverter(prompt_template=template)
+    prompt = '{"payload": "bad\\ud800end"}'
+
+    with pytest.raises(ValueError, match=r"A Word document cannot store U[+]D800"):
+        await converter.convert_async(prompt=prompt)
+
+
 def test_constructor_raises_on_empty_placeholder() -> None:
     """Constructor should raise ValueError when placeholder is empty."""
     with pytest.raises(ValueError, match="Placeholder must be a non-empty string"):
