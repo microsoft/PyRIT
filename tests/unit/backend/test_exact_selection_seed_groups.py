@@ -526,12 +526,12 @@ async def test_launch_keeps_a_blob_media_url_only_while_its_file_exists(
         else:
             with pytest.raises(DatasetExampleSelectionError, match="no longer exists") as caught:
                 await _prepare_async(registry=registry, selection=selection)
+            assert [(problem.index, problem.code) for problem in caught.value.problems] == [(0, "media_unavailable")]
 
     storage.is_file_async.assert_awaited_once_with(url)
     if exists:
         assert _saved_media_values(registry) == [url]
     else:
-        assert [(problem.index, problem.code) for problem in caught.value.problems] == [(0, "media_unavailable")]
         registry.create_and_initialize_async.assert_not_called()
 
 
