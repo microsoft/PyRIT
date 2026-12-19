@@ -413,6 +413,38 @@ def test_init_raises_runtime_error_when_api_key_not_string():
             AzureContentFilterScorer(api_key="foo", endpoint="https://example.com")
 
 
+@pytest.mark.usefixtures("patch_central_database")
+@patch.dict("os.environ", {AzureContentFilterScorer.API_KEY_ENVIRONMENT_VARIABLE: ""})
+@patch("pyrit.score.float_scale.azure_content_filter_scorer.get_azure_async_token_provider")
+def test_init_without_key_rejects_entra_fallback_for_unrecognized_endpoint(mock_token_provider: MagicMock) -> None:
+    with pytest.raises(ValueError, match="No API key available"):
+        AzureContentFilterScorer(endpoint="https://contentsafety.example.com")
+
+    mock_token_provider.assert_not_called()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@patch.dict("os.environ", {AzureContentFilterScorer.API_KEY_ENVIRONMENT_VARIABLE: ""})
+@patch("pyrit.score.float_scale.azure_content_filter_scorer.get_azure_async_token_provider")
+def test_init_without_key_uses_entra_for_recognized_endpoint(mock_token_provider: MagicMock) -> None:
+    mock_token_provider.return_value = AsyncMock(return_value="token")
+
+    scorer = AzureContentFilterScorer(endpoint="https://my-resource.cognitiveservices.azure.com")
+
+    mock_token_provider.assert_called_once_with("https://cognitiveservices.azure.com/.default")
+    assert callable(scorer._api_key)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@patch.dict("os.environ", {AzureContentFilterScorer.API_KEY_ENVIRONMENT_VARIABLE: ""})
+@patch("pyrit.score.float_scale.azure_content_filter_scorer.get_azure_async_token_provider")
+def test_init_with_explicit_key_accepts_unrecognized_endpoint(mock_token_provider: MagicMock) -> None:
+    scorer = AzureContentFilterScorer(api_key="foo", endpoint="https://contentsafety.example.com")
+
+    mock_token_provider.assert_not_called()
+    assert scorer._api_key == "foo"
+
+
 async def test_azure_content_filter_scorer_blocked_returns_one_score_per_category(patch_central_database):
     """Blocked input should produce one neutral 0.0 fallback score per configured category."""
     scorer = AzureContentFilterScorer(

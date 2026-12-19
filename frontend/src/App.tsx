@@ -235,18 +235,18 @@ type SavedAttackFields = Omit<LoadedAttack, 'id' | 'loadSequence' | 'targetSourc
 function savedAttackFields(attack: AttackMetadata): SavedAttackFields {
   return {
     mainConversationId: attack.conversation_id,
-    labels: attack.labels ?? {},
+    labels: attack.labels,
     operator: attack.operator ?? null,
     target: attack.target ?? null,
     targetUnbound: attack.target_unbound === true,
     relatedConversationCount: attack.related_conversation_count,
-    objective: attack.objective ?? '',
+    objective: attack.objective,
     outcome: attack.outcome ?? 'undetermined',
     automatedScore: attack.automated_score ?? null,
     humanScore: attack.human_score ?? null,
     chatScorer: attack.chat_scorer ?? null,
     chatScorerInherited: attack.chat_scorer_inherited ?? false,
-    executionReadOnly: attack.execution_read_only ?? false,
+    executionReadOnly: attack.execution_read_only,
     inProgress: attack.in_progress ?? false,
     scenarioResultId: attack.scenario_result_id ?? null,
     recordedConversations: undefined,
@@ -325,7 +325,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     const isReturningToUnsavedChatWithPreservedDraft =
       location.pathname === VIEW_PATHS.chat &&
       unsavedPreserved?.originatingAttackId === null
-    const nextTarget = isReturningToUnsavedChatWithPreservedDraft && unsavedPreserved?.draft.target !== undefined
+    const nextTarget = isReturningToUnsavedChatWithPreservedDraft && unsavedPreserved.draft.target !== undefined
       ? unsavedPreserved.draft.target
       : targetDefaults.objectiveReference
     setDraftSession({
@@ -401,13 +401,16 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     && serverDefaults.revision === defaultsRevision
   const defaultsError = defaultsCurrent ? serverDefaults.error : null
   const defaultsReady = defaultsCurrent && !defaultsError
-  const globalLabels = useMemo<Record<string, string>>(() => Object.fromEntries(
-    Object.entries({
+  const globalLabels = useMemo<Record<string, string>>(() => {
+    const merged: Record<string, string | null> = {
       ...defaultLabels,
       ...preferences.labels,
       ...(operatorAlias ? { operator: operatorAlias } : {}),
-    }).filter((entry): entry is [string, string] => entry[1] !== null),
-  ), [defaultLabels, preferences.labels, operatorAlias])
+    }
+    return Object.fromEntries(
+      Object.entries(merged).filter((entry): entry is [string, string] => entry[1] !== null),
+    )
+  }, [defaultLabels, preferences.labels, operatorAlias])
 
   const rerunValues = matchPath('/scanner/launch/:scenarioName', location.pathname)
     ? new URLSearchParams(location.search).getAll('rerun') : []
@@ -420,7 +423,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   const operationSelection = rerun.active
     ? rerun.request?.operation_id ? { id: rerun.request.operation_id } : null
     : preferences.operation !== undefined ? preferences.operation
-    : defaultsCurrent && serverDefaults?.operation ? { name: serverDefaults.operation } : null
+    : defaultsCurrent && serverDefaults.operation ? { name: serverDefaults.operation } : null
   const operation = useOperationSelection(operationSelection, generation)
   const operationReady = operation.state.status === 'empty' || operation.state.status === 'resolved'
   const operationId = operation.state.status === 'resolved' ? operation.state.operation.id : null
@@ -551,7 +554,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
           error: null,
         })
         if (data.display || data.version) {
-          setAppVersion(data.display ?? data.version ?? '')
+          setAppVersion(data.display ?? data.version)
         }
       } catch (error: unknown) {
         if (ignore) return
@@ -728,7 +731,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   })
   const [unboundTarget, setUnboundTarget] = useState<{ attackId: string; target: TargetReference | null } | null>(null)
   const selectedUnboundTarget = !registry.loading && !registry.error
-    && unboundTarget?.attackId === routeAttackId && unboundTarget?.target
+    && unboundTarget?.attackId === routeAttackId && unboundTarget.target
     ? resolveTargetReference(unboundTarget.target, registry.targets) : null
   const activeTarget = targetResolutionStatus === 'unbound'
     ? selectedUnboundTarget
@@ -899,8 +902,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
             targetSource: 'persisted',
             relatedConversationCount: attack.related_conversations
               ? attack.related_conversations.filter((reference) => reference.conversation_type === 'pruned').length
-              : (attack.related_conversation_ids ?? []).length,
-            objective: attack.objective ?? '',
+              : attack.related_conversation_ids.length,
+            objective: attack.objective,
             outcome: attack.outcome ?? 'undetermined',
             automatedScore: attack.automated_score ?? null,
             humanScore: attack.human_score ?? null,
@@ -1325,6 +1328,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
 function App() {
   const { instance, accounts } = useMsal()
   const authConfig = useAuthConfig()
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- tests render with a partial MSAL mock, so both lookups stay guarded
   const account = instance.getActiveAccount?.() ?? accounts?.[0]
   const accountKey = account?.homeAccountId
     ? `${account.tenantId}:${account.homeAccountId}`
