@@ -142,11 +142,12 @@ class AcrosticConverter(Converter):
         """
         Return the acrostic lines encoding one grapheme cluster.
 
-        A cluster that starts with a letter is encoded by ``_letter_lines``, so a decomposed ``é``
+        A cluster that contains a letter is encoded by ``_letter_lines``, so a decomposed ``é``
         becomes ``Éngine`` rather than ``Engine`` plus a line holding only the accent. Any other
         multi-code-point cluster, such as an emoji sequence, is emitted whole on one line. A cluster
-        that starts with whitespace, such as ``\\r\\n``, keeps one whitespace line per code point,
-        since a sentinel line cannot carry a mark.
+        that contains whitespace, such as ``\\r\\n`` or a Prepend character (such as U+0600) followed
+        by a space, keeps one line per code point, since ``decode`` strips whitespace from a line
+        and a sentinel line cannot carry a mark.
 
         Args:
             cluster (str): One grapheme cluster of the prompt.
@@ -154,11 +155,11 @@ class AcrosticConverter(Converter):
         Returns:
             list[str]: The acrostic lines for the cluster.
         """
-        if len(cluster) == 1 or cluster[0].isspace():
+        if len(cluster) == 1 or any(ch.isspace() for ch in cluster):
             return [line for ch in cluster for line in self._lines_for_char(ch)]
-        if not cluster[0].isalpha():
-            return [cluster]
-        return self._letter_lines(cluster)
+        if any(ch.isalpha() for ch in cluster):
+            return self._letter_lines(cluster)
+        return [cluster]
 
     def _lines_for_char(self, ch: str) -> list[str]:
         """Return the acrostic lines encoding a single input character."""
@@ -181,7 +182,7 @@ class AcrosticConverter(Converter):
         (U+01F0) becomes ``J`` + U+030C, so the clusters are taken after it.
 
         Args:
-            text (str): A letter, or a grapheme cluster that starts with one.
+            text (str): A letter, or a grapheme cluster that contains one.
 
         Returns:
             list[str]: The acrostic lines for ``text``.
@@ -191,7 +192,9 @@ class AcrosticConverter(Converter):
 
     def _line_for_upper_cluster(self, upper_cluster: str) -> str:
         """Return the acrostic line encoding one uppercase grapheme cluster."""
-        word = self._word_bank.get(upper_cluster[0].lower())
+        # Look the word up by the cluster's first letter, which follows a Prepend character such as U+0600.
+        letter = next((ch for ch in upper_cluster if ch.isalpha()), upper_cluster[0])
+        word = self._word_bank.get(letter.lower())
         if not word:
             return upper_cluster
         # Replace the word's whole first grapheme with the cluster, so the acrostic letter is correct

@@ -48,6 +48,10 @@ async def test_acrostic_round_trip():
         ("\u01f0", ["J\u030cungle"]),
         # An emoji ZWJ sequence is one line, not one line per code point.
         ("\U0001f468\u200d\U0001f469\u200d\U0001f467", ["\U0001f468\u200d\U0001f469\u200d\U0001f467"]),
+        # The Prepend character U+0600 clusters with the letter after it: one line, worded by the letter.
+        ("\u0600a", ["\u0600Apple"]),
+        # U+0600 also clusters with a space; the space still gets its own sentinel line.
+        ("\u0600 b", ["\u0600", "—", "Bridge"]),
     ],
 )
 async def test_acrostic_keeps_grapheme_clusters_on_one_line_async(prompt: str, expected_lines: list[str]) -> None:
@@ -72,6 +76,10 @@ async def test_acrostic_keeps_grapheme_clusters_on_one_line_async(prompt: str, e
         "—\u0301",
         # U+0345 is a nonalphabetic mark: it stays as written instead of uppercasing to a capital iota.
         "\u03b1\u0345",
+        # The Prepend character U+0600 clusters with what follows (letter, space or digit).
+        "\u0600a",
+        "\u0600 b",
+        "\u06001",
     ],
 )
 async def test_acrostic_round_trip_preserves_mixed_characters(message: str):
