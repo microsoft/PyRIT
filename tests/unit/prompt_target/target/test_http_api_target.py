@@ -8,7 +8,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from pyrit.models import Message, MessagePiece, RequestTraceContext
+from pyrit.models import Message, MessagePiece, RequestTraceContext, TargetHealthProblem
 from pyrit.prompt_target import HTTPXAPITarget
 
 
@@ -619,3 +619,39 @@ def test_httpx_api_target_identifier_redacts_base_url_credentials(patch_central_
     assert "pass" not in identifier.model_dump_json()
     assert "secret" not in identifier.model_dump_json()
     assert "admin" not in identifier.model_dump_json()
+
+
+@pytest.mark.parametrize(("status", "health_problem"), [(401, TargetHealthProblem.CREDENTIALS_REJECTED), (500, None)])
+async def test_send_prompt_async_raises_for_error_status_async(
+    patch_central_database, status: int, health_problem: TargetHealthProblem | None
+):
+    target = HTTPXAPITarget(
+        http_url="https://example.com/v1?api_key=sk-secret",
+        json_data={"prompt": "{PROMPT}"},
+        transport=httpx.MockTransport(lambda request: httpx.Response(status, content=b"failed")),
+    )
+
+    with pytest.raises(httpx.HTTPStatusError, match=f"HTTP {status}") as error:
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert "sk-secret" not in str(error.value)
+    assert (target.health.problem if target.health else None) is health_problem
+
+
+async def test_send_prompt_async_retries_rate_limit_async(patch_central_database):
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(429, content=b"Rate limit reached.")
+        return httpx.Response(200, content=b"ok")
+
+    target = HTTPXAPITarget(
+        http_url="https://example.com/v1", json_data={"prompt": "{PROMPT}"}, transport=httpx.MockTransport(respond)
+    )
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert response[0].get_value() == "ok"
+    assert len(requests) == 2
