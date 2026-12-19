@@ -388,10 +388,11 @@ class ConversationScorer(MessageScorer, ABC):
         separators and trailing newlines while indenting every Unicode line-break
         variant. The extra newline before the closing fence belongs to the framing.
 
-        The indent is only added when the wrapped scorer is backed by a chat target. A scorer
-        that never calls an LLM, such as ``SubStringScorer``, has no reader that a forged fence
-        could mislead, while the indent would keep it from finding any text that continues past
-        a line break. Such a scorer gets the fences with the content exactly as stored.
+        The indent is only added when the wrapped scorer, or any scorer it wraps, is backed by a
+        chat target. A scorer that never calls an LLM, such as ``SubStringScorer``, has no reader
+        that a forged fence could mislead, while the indent would keep it from finding any text
+        that continues past a line break. Such a scorer gets the fences with the turn content
+        exactly as stored.
 
         Explicitly excluded data types are omitted before strict validation. They remain
         in the acquired conversation snapshot but are not presented to the wrapped scorer.
@@ -456,11 +457,14 @@ class ConversationScorer(MessageScorer, ABC):
         """
         Report whether rendered turn content is indented.
 
+        Every scorer in the tree is asked, not only the one ``get_chat_target`` answers for, so
+        a judge nested under a wrapper or beside a text matcher in a composite keeps the indent.
+
         Returns:
-            bool: True when the wrapped scorer is backed by a chat target, whose judge the
+            bool: True when any wrapped scorer is backed by a chat target, whose judge the
                 indent protects from forged fences.
         """
-        return self.get_chat_target() is not None
+        return bool(self.get_chat_targets())
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
