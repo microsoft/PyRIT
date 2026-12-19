@@ -161,8 +161,12 @@ class TatweelConverter(Converter):
             if not _joins_following_letter(char):
                 continue
 
-            # Keep combining marks attached to the preceding base letter.
-            while index < len(prompt) and unicodedata.category(prompt[index]).startswith("M"):
+            # Keep transparent nonspacing and enclosing marks attached to the preceding
+            # base letter. Spacing combining marks (Mc) are not transparent to Arabic joining.
+            while (
+                index < len(prompt)
+                and unicodedata.category(prompt[index]) in {"Mn", "Me"}
+            ):
                 pieces.append(prompt[index])
                 index += 1
 
