@@ -25,17 +25,16 @@ from tqdm.auto import tqdm
 
 from pyrit.common import default_values, get_global_default_values, print_deprecation_message
 from pyrit.common.utils import to_sha256
-from pyrit.exceptions import ScenarioPartialFailureException, ScenarioRunInProgressException
+from pyrit.exceptions import ScenarioPartialFailureException, ScenarioRunInProgressException, TargetUnhealthyError
 from pyrit.exceptions.exceptions_helpers import summarize_exception
 from pyrit.executor.attack import AttackContext, AttackExecutor, AttackExecutorResult
 from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution, _observe_interrupted_executions
-from pyrit.executor.attack.core.attack_preparation import AttackPreparationFailure
+from pyrit.executor.attack.core.attack_preparation import is_measured_result
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     SCENARIO_CONVERSATIONS_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AllAvailableDatasetSize,
-    AttackOutcome,
     AttackResult,
     AttackResultMetadata,
     AttackResultSelection,
@@ -85,7 +84,13 @@ from pyrit.models.scenario_readiness import (
     ScenarioReadiness,
     ScenarioRoleBinding,
 )
-from pyrit.prompt_target import PromptTarget, TargetRequirements
+from pyrit.prompt_target import (
+    PromptTarget,
+    TargetRequirements,
+    ensure_targets_healthy_async,
+    health_checkpoint,
+    target_health_checks_enabled,
+)
 from pyrit.registry import ScorerRegistry
 from pyrit.registry.resolution import resolve_declared_params, resolve_reference_value
 from pyrit.scenario.core._technique_resolution import (
@@ -231,6 +236,11 @@ class Scenario(ABC):
     # technique alone needs.
     _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = False
 
+    # Readiness advice when no objective scorer resolves. Scenarios without the rubric fallback override it.
+    _OBJECTIVE_SCORER_REMEDIATION: ClassVar[str] = (
+        "Select a scorer, or configure objective_scorer_chat for the scenario rubric."
+    )
+
     #: Whether the scenario applies ``technique_converters``. Scenarios that don't set this to
     #: False so the parameter isn't declared, and passing it fails instead of being ignored.
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = True
@@ -344,6 +354,8 @@ class Scenario(ABC):
         self._operation_id: uuid.UUID | None = None
         self._max_concurrency: int | None = None
         self._max_retries: int = 0
+        # Unplanned failures the current run_async call has absorbed; compared with max_retries.
+        self._unplanned_failures: int = 0
 
         # Effective dataset configuration for the current run. initialize_async reassigns
         # this to the caller-supplied config (or the default); defaulting it here means the
@@ -566,7 +578,12 @@ class Scenario(ABC):
             ),
             Parameter(
                 name="max_retries",
-                description="Maximum number of automatic retries if the scenario raises an exception.",
+                description=(
+                    "Budget of unplanned failures: how many objectives may end incomplete from unexpected "
+                    "exceptions (each trial counts separately) before the scenario stops starting new work and "
+                    "fails. Retries rerun only "
+                    "unfinished work."
+                ),
                 param_type=int,
                 default=0,
             ),
@@ -924,9 +941,7 @@ class Scenario(ABC):
         ``set_params_from_args`` should be called first for a request-specific
         estimate. Omitted values use the same declared defaults, aggregate
         expansion, dataset limits, and baseline policy as ``initialize_async``.
-        Named-dataset contents are not read. An exact example selection reports its
-        already resolved count and does not build seeds. The initialized run plan
-        supplies exact counts for every other population.
+        Named-dataset contents are not read. The initialized run plan supplies exact counts.
 
         Args:
             target_is_configured: Whether a concrete objective target has been resolved.
@@ -941,10 +956,9 @@ class Scenario(ABC):
         self._resolve_runtime_configuration(require_objective_target=False)
         if target_is_configured and self._objective_target is None:
             raise ValueError("target_is_configured requires a resolved objective_target")
-        exact_population = self._dataset_config.has_exact_population
-        budget = self._dataset_config.get_size_budget() if exact_population else self._get_run_size_budget()
+        budget = self._get_run_size_budget()
         cap = self._dataset_config.max_total
-        if not exact_population and cap != "all" and isinstance(budget, BoundedDatasetSize):
+        if cap != "all" and isinstance(budget, BoundedDatasetSize):
             budget = BoundedDatasetSize(value=min(cap, budget.value))
         dataset_limit = self._get_dataset_limit_input()
         if isinstance(budget, IndeterminateDatasetSize):
@@ -965,12 +979,6 @@ class Scenario(ABC):
         values["dataset_size"] = budget
         values["dataset_limit"] = dataset_limit
         if estimate.status is ScenarioRunSizeEstimateStatus.Unavailable:
-            return ScenarioRunSizeEstimate.model_validate(values)
-        if exact_population:
-            values["note"] = (
-                "Count is the resolved example count times the scenario's current technique and baseline policy. "
-                + (estimate.note or "")
-            )
             return ScenarioRunSizeEstimate.model_validate(values)
         if estimate.status is ScenarioRunSizeEstimateStatus.Exact:
             values["status"] = ScenarioRunSizeEstimateStatus.Approximate
@@ -1767,27 +1775,6 @@ class Scenario(ABC):
             factories[local_factory.name] = local_factory
         return factories
 
-    def _get_selected_technique_factories(self) -> dict[str, "AttackTechniqueFactory"]:
-        """
-        Return the factory this scenario runs for each selected concrete technique.
-
-        Resolves the selection from ``params`` with ``_resolve_scenario_techniques`` and
-        looks each technique up in ``_get_readiness_factories``, the same view readiness
-        and execution use. A scenario's own precedence therefore applies, for example
-        registered factories over catalog defaults in ``AdaptiveScenario``, scenario-local
-        factories, and a run-local edit. Techniques without a factory are omitted.
-
-        Returns:
-            dict[str, AttackTechniqueFactory]: Factories keyed by technique name, in selection order.
-        """
-        factories = self._get_readiness_factories()
-        selected = self._resolve_scenario_techniques(scenario_techniques=self.params.get("scenario_techniques"))
-        return {
-            technique.value: factory
-            for technique in selected
-            if (factory := factories.get(technique.value)) is not None
-        }
-
     @staticmethod
     def _get_target_requirements(factory: "AttackTechniqueFactory") -> "TechniqueRequirements":
         """
@@ -1866,7 +1853,7 @@ class Scenario(ABC):
                     role="scoring_target" if isinstance(exc, TargetRoleConfigurationError) else "objective_scorer",
                     component=self.name,
                     reason=str(exc),
-                    remediation="Select a scorer, or configure objective_scorer_chat for the scenario rubric.",
+                    remediation=type(self)._OBJECTIVE_SCORER_REMEDIATION,
                 )
             )
             return
@@ -2271,14 +2258,7 @@ class Scenario(ABC):
             stored_run_plan=stored_plan,
             is_resume=is_resume,
         )
-        with (
-            override_default_adversarial_target(self._resolved_adversarial_target),
-            self._dataset_config._attack_building_scope(
-                planned_groups=[group for groups in seed_groups_by_dataset.values() for group in groups]
-                if stored_result is not None
-                else None
-            ),
-        ):
+        with override_default_adversarial_target(self._resolved_adversarial_target):
             atomic_attacks = await self._build_atomic_attacks_async(context=context)
         # Every atomic attack runs once per trial. Each trial is its own atomic group, so trials resume
         # independently, and analytics group them back into one objective by technique and scorer.
@@ -2809,13 +2789,11 @@ class Scenario(ABC):
             if isinstance(attribution, dict):
                 name = attribution.get("parent_collection")
                 eval_hash = attribution.get("parent_eval_hash")
-                is_failure = row.outcome == AttackOutcome.ERROR
-                is_failure = is_failure or AttackPreparationFailure.from_result(result=row) is not None
                 # A persisted child row from a compound attack (e.g. FIRST_SUCCESS) carries its
                 # parent's linkage but its own ERROR only reflects that one attempt, not the
                 # parent. Only a top-level row (no attempt_index) can demote the parent attack.
                 if (
-                    is_failure
+                    not is_measured_result(result=row)
                     and isinstance(name, str)
                     and (eval_hash is None or isinstance(eval_hash, str))
                     and AttackResultMetadata.from_metadata(metadata=attribution).attempt_index is None
@@ -2824,17 +2802,14 @@ class Scenario(ABC):
                     objective_hash = to_sha256(row.objective) if row.objective else None
                     failure_rows.append(((name, eval_hash), objective_hash, timestamp))
 
-            # ERROR rows hit infrastructure problems, and preparation failures never reached the
-            # objective target at all, so neither measured the objective and both stay pending.
-            # Every other row did reach the target and recorded the best verdict available --
-            # including UNDETERMINED when no scorer was configured or the scorer abstained. Those
-            # are measured results of a deterministic configuration; retrying them would re-send
-            # the objective on every resume without ever converging.
-            if row.outcome == AttackOutcome.ERROR or not attribution or not row.objective:
+            # ERROR rows and preparation failures stay pending. Every other row did reach the
+            # target and recorded the best verdict available -- including UNDETERMINED when no
+            # scorer was configured or the scorer abstained. Those are measured results of a
+            # deterministic configuration; retrying them would re-send the objective on every
+            # resume without ever converging.
+            if not is_measured_result(result=row) or not attribution or not row.objective:
                 continue
             if AttackResultMetadata.from_metadata(metadata=attribution).attempt_index is not None:
-                continue
-            if AttackPreparationFailure.from_result(result=row) is not None:
                 continue
             if not isinstance(name, str) or (eval_hash is not None and not isinstance(eval_hash, str)):
                 continue
@@ -3028,9 +3003,21 @@ class Scenario(ABC):
         This method supports resumption - if the scenario raises an exception partway through,
         calling run_async again will skip already-completed objectives.
 
-        If max_retries is set, the scenario will automatically retry after an exception up to
-        the specified number of times. Each retry will resume from where it left off,
-        skipping completed objectives.
+        ``max_retries`` is the run's budget of unplanned failures. Each objective that ends
+        incomplete because of an unexpected exception uses one retry (each trial of an objective
+        counts separately), and so does a pass that
+        stops because an atomic attack, or the scenario itself, raised. While the budget lasts,
+        a pass keeps starting atomic attacks past incomplete objectives, and the next pass
+        reruns only the unfinished work: finished objectives are skipped, and a compound attack
+        reruns only its unfinished children (a nested one, or one with a compound child, reruns
+        every child). Once failures exceed ``max_retries``, no new
+        atomic attack starts and the run fails; the stored work stays resumable. Each pass
+        increments the stored ``number_tries``, and each call starts with a fresh budget.
+
+        Every target the remaining atomic attacks use (their objective, adversarial, converter, and scorer targets)
+        is health checked before any atomic attack starts, reusing what recent requests showed about it, and again
+        after each failed pass, reusing only what that pass showed unless a later request to the target failed.
+        An unhealthy target fails the run instead of spending its attempts (see ``ensure_targets_healthy_async``).
 
         Returns:
             ScenarioResult: Contains scenario identifier and aggregated list of all
@@ -3042,7 +3029,10 @@ class Scenario(ABC):
                 and a later call can resume the unfinished objectives.
             ValueError: If the scenario has no atomic attacks configured. If your scenario
                 requires initialization, call await scenario.initialize() first.
-            ScenarioPartialFailureException: If an atomic attack only partially completes.
+            ScenarioPartialFailureException: If objectives are still incomplete once the
+                unplanned failures exceed ``max_retries``.
+            TargetUnhealthyError: If a target the run uses can't be used, before the run starts or after a failed
+                pass.
             RuntimeError: If the scenario fails for any other reason while executing.
 
         Example:
@@ -3074,67 +3064,114 @@ class Scenario(ABC):
             Scenario._active_runs.add(scenario_result_id)
 
         try:
-            with override_default_adversarial_target(self._resolved_adversarial_target):
-                await self._prepare_run_async()
+            try:
+                with override_default_adversarial_target(self._resolved_adversarial_target):
+                    await self._prepare_run_async()
+                    await self._ensure_targets_healthy_async(scenario_result_id=scenario_result_id)
 
-            # Implement retry logic
-            last_exception = None
-            for retry_attempt in range(self._max_retries + 1):  # +1 for initial attempt
-                try:
-                    with override_default_adversarial_target(self._resolved_adversarial_target):
-                        return await self._execute_scenario_async()
-                except asyncio.CancelledError:
+                # Every failed pass uses at least one retry, so the loop ends.
+                self._unplanned_failures = 0
+                while True:
+                    failures_before_pass = self._unplanned_failures
+                    pass_start = health_checkpoint()
                     try:
-                        (
-                            await self._memory.update_scenario_run_state_async(
-                                scenario_result_id=scenario_result_id,
-                                scenario_run_state=ScenarioRunState.CANCELLED,
-                                error_message="Scenario run was cancelled",
-                                error_type="CancelledError",
-                            )
+                        with override_default_adversarial_target(self._resolved_adversarial_target):
+                            return await self._execute_scenario_async()
+                    except Exception as e:
+                        # The worker pool already counted each incomplete objective; anything else
+                        # that stopped the pass counts once, and so does a pass that counted nothing.
+                        members = e.exceptions if isinstance(e, ExceptionGroup) else (e,)
+                        if self._unplanned_failures == failures_before_pass or not all(
+                            isinstance(member, ScenarioPartialFailureException) for member in members
+                        ):
+                            self._unplanned_failures += 1
+
+                        scenario_results = await self._memory.get_scenario_results_async(
+                            scenario_result_ids=[scenario_result_id]
                         )
-                    except Exception:
-                        logger.exception(f"Failed to persist cancellation state for scenario '{self._name}'")
-                    raise
-                except Exception as e:
-                    last_exception = e
+                        current_tries = scenario_results[0].number_tries if scenario_results else None
+                        remaining_retries = self._max_retries - self._unplanned_failures
 
-                    # Get current scenario to check number of tries
-                    scenario_results = await self._memory.get_scenario_results_async(
-                        scenario_result_ids=[scenario_result_id]
-                    )
-                    current_tries = scenario_results[0].number_tries if scenario_results else retry_attempt + 1
+                        # A target that stopped working fails the run as unhealthy, after any pass including the
+                        # last, instead of failing every retry or failing for the error it caused. The check reuses
+                        # only what the failed pass showed about each target, and probes the others again.
+                        with override_default_adversarial_target(self._resolved_adversarial_target):
+                            await self._ensure_targets_healthy_async(
+                                scenario_result_id=scenario_result_id, observed_since=pass_start
+                            )
 
-                    # Check if we have more retries available
-                    remaining_retries = self._max_retries - retry_attempt
-
-                    if remaining_retries > 0:
+                        if remaining_retries >= 0:
+                            logger.error(
+                                f"Scenario '{self._name}' failed on attempt {current_tries} with error: {str(e)}. "
+                                f"Retrying unfinished work... ({remaining_retries} retries remaining)",
+                                exc_info=True,
+                            )
+                            continue
                         logger.error(
-                            f"Scenario '{self._name}' failed on attempt {current_tries} with error: {str(e)}. "
-                            f"Retrying... ({remaining_retries} retries remaining)",
+                            f"Scenario '{self._name}' failed after {current_tries} attempts: "
+                            f"{self._unplanned_failures} unplanned failures exceeded max_retries={self._max_retries}. "
+                            f"Last error: {str(e)}. Giving up.",
                             exc_info=True,
                         )
-                        # Continue to next iteration for retry
-                        continue
-                    # No more retries, log final failure
-                    logger.error(
-                        f"Scenario '{self._name}' failed after {current_tries} attempts "
-                        f"(initial + {self._max_retries} retries) with error: {str(e)}. Giving up.",
-                        exc_info=True,
+                        (await self._mark_scenario_failed_async(scenario_result_id=scenario_result_id, error=e))
+                        raise
+            except asyncio.CancelledError:
+                # Cancellation can come during a pass or a health check around one, and either way ends the run.
+                try:
+                    (
+                        await self._memory.update_scenario_run_state_async(
+                            scenario_result_id=scenario_result_id,
+                            scenario_run_state=ScenarioRunState.CANCELLED,
+                            error_message="Scenario run was cancelled",
+                            error_type="CancelledError",
+                        )
                     )
-                    (await self._mark_scenario_failed_async(scenario_result_id=scenario_result_id, error=e))
-                    raise
-
-            # This should never be reached, but just in case
-            if last_exception:
-                raise last_exception
-            raise RuntimeError(f"Scenario '{self._name}' completed unexpectedly without result")
+                except Exception:
+                    logger.exception(f"Failed to persist cancellation state for scenario '{self._name}'")
+                raise
         finally:
             with Scenario._active_runs_lock:
                 Scenario._active_runs.discard(scenario_result_id)
 
     async def _prepare_run_async(self) -> None:  # noqa: B027
         """Run subclass pre-work while this process owns the run."""
+
+    async def _ensure_targets_healthy_async(
+        self, *, scenario_result_id: str, observed_since: int | None = None
+    ) -> None:
+        """
+        Check every target the remaining atomic attacks use, and fail the run if one can't be used.
+
+        A target's recent health is reused rather than probed again. A run with nothing left to do sends nothing.
+        A check that fails for another reason, such as a failed read of what's left to run, is logged and leaves
+        the run to its attempts and their retry policy, as an inconclusive check does.
+
+        Args:
+            scenario_result_id (str): The run to mark failed.
+            observed_since (int | None): The ``health_checkpoint`` reused health must follow, or None for any.
+
+        Raises:
+            TargetUnhealthyError: If a target is unhealthy. The run is marked failed first.
+        """
+        if not target_health_checks_enabled():
+            return
+        try:
+            remaining_attacks = await self._get_remaining_atomic_attacks_async()
+            targets = [
+                target
+                for atomic_attack in remaining_attacks
+                if atomic_attack.seed_groups
+                for target in atomic_attack.get_targets()
+            ]
+            await ensure_targets_healthy_async(targets=targets, observed_since=observed_since)
+        except TargetUnhealthyError as error:
+            logger.error(f"Scenario '{self._name}' stopped because a target it uses can't be used: {error}")
+            await self._mark_scenario_failed_async(scenario_result_id=scenario_result_id, error=error)
+            raise
+        except Exception:
+            logger.warning(
+                f"Scenario '{self._name}' couldn't check its targets, so it goes on without the check", exc_info=True
+            )
 
     async def _execute_scenario_async(self) -> ScenarioResult:
         """
@@ -3298,10 +3335,14 @@ class Scenario(ABC):
         budget never exceeds ``max_concurrency`` regardless of how work is distributed
         across atomic attacks.
 
-        Failure semantics: when an in-flight atomic attack raises or returns
-        ``has_incomplete``, the worker pool stops pulling new atomic attacks from the
-        queue. Already-started atomic attacks are allowed to finish (so their partial
-        work persists for resume). If more than one in-flight attack ends up failing,
+        Failure semantics: each incomplete objective an atomic attack returns uses one
+        retry of the run's ``max_retries`` budget. While the budget lasts, the pool keeps
+        pulling atomic attacks and the caller's next pass reruns only the incomplete
+        objectives. Once the budget is exceeded, or when an atomic attack raises, the
+        pool stops pulling new atomic attacks from the queue. Already-started atomic
+        attacks are allowed to finish (so their partial work persists for resume).
+        After the pool drains, every failure is raised, so any incomplete objective
+        still ends the pass with an error. If more than one in-flight attack ends up failing,
         every failure is surfaced: a single failure is re-raised as-is, multiple
         failures are wrapped in an ``ExceptionGroup`` so callers see all of them.
         Cancellation stops queue admission and cancels and drains all workers before
@@ -3316,7 +3357,7 @@ class Scenario(ABC):
         max_concurrency: int = self._max_concurrency
         interrupted: dict[tuple[str, str], dict[str, Any]] = {}
 
-        def record_interrupted(context: AttackContext[Any], started_at: datetime) -> None:
+        def record_interrupted(context: AttackContext[Any], *, started_at: datetime) -> None:
             attribution = context._attribution
             if attribution is None or attribution.parent_id != scenario_result_id or context.attack_result_id is None:
                 return
@@ -3375,7 +3416,10 @@ class Scenario(ABC):
                         operation_id=self._operation_id,
                     )
                     outcomes.append((atomic_attack, result))
-                    if result.has_incomplete:
+                    # Each incomplete objective uses one retry; keep starting atomic attacks
+                    # while the budget lasts so the next pass only reruns unfinished work.
+                    self._unplanned_failures += len(result.incomplete_objectives)
+                    if self._unplanned_failures > self._max_retries:
                         stop_event.set()
                 except Exception as exc:
                     exc.add_note(

@@ -373,6 +373,26 @@ async def test_create_config_rejects_multiple_final_pieces(completion_scorer: Ma
         )
 
 
+async def test_create_config_ignores_reasoning_piece_in_completion(completion_scorer: MagicMock) -> None:
+    completion = MessagePiece(role="assistant", original_value="Generated")
+    reasoning = MessagePiece(
+        role="assistant",
+        original_value='{"type": "reasoning", "summary": []}',
+        original_value_data_type="reasoning",
+        conversation_id=completion.conversation_id,
+    )
+    target = get_mock_target()
+    target.send_prompt_async = AsyncMock(return_value=[Message(message_pieces=[completion, reasoning])])
+
+    config = await create_gcg_data_config_async(
+        dataset=SeedDataset(seeds=[SeedObjective(value="goal")]),
+        adversarial_target=target,
+        completion_scorer=completion_scorer,
+    )
+
+    assert config.train_targets == ["Generated"]
+
+
 async def test_create_config_rejects_refusal_via_scorer(completion_scorer: MagicMock) -> None:
     completion_scorer.score_text_async.return_value = [
         Score(score_value="false", score_type="true_false", message_piece_id=uuid.uuid4()),
