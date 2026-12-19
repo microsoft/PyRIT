@@ -104,9 +104,9 @@ class SystemPromptExtraction(Scenario):
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
-    # Template-dominated like the Doctor/Jailbreak scenarios: the bare system prompt with no
-    # extraction request is a weak comparison point, so baseline is off by default.
-    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
+    # No baseline: each objective embeds the system prompt it asks for, so sending the objective
+    # unmodified would hand the target its own answer and count as a leak.
+    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     @classmethod
     def required_datasets(cls) -> list[str]:
