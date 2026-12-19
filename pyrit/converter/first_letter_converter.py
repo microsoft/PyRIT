@@ -56,7 +56,13 @@ class FirstLetterConverter(WordLevelConverter):
         Returns:
             str: The converted word.
         """
-        return next((cluster for cluster in graphemes(word) if cluster[0].isalnum()), "")
+        for cluster in graphemes(word):
+            start = next((index for index, char in enumerate(cluster) if char.isalnum()), None)
+            if start is not None:
+                # A Prepend character such as U+0600 clusters with the letter after it; like any other
+                # non-alphanumeric character it is skipped, while the letter keeps its combining marks.
+                return cluster[start:]
+        return ""
 
     def join_words(self, words: list[str]) -> str:
         """

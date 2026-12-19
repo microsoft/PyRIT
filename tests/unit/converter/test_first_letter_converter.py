@@ -64,3 +64,10 @@ async def test_first_letter_converter_keeps_combining_marks_async() -> None:
     decomposed = await converter.convert_async(prompt="A\u030angstro\u0308m e\u0301lan", input_type="text")
     assert precomposed.output_text == "Å é"
     assert decomposed.output_text == "A\u030a e\u0301"
+
+
+# Test that a Prepend character such as U+0600, which clusters with the next character, is skipped like punctuation
+async def test_first_letter_converter_skips_prepend_character_async() -> None:
+    converter = FirstLetterConverter()
+    output = await converter.convert_async(prompt="\u0600abc \u06001", input_type="text")
+    assert output.output_text == "a 1"
