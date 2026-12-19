@@ -1,15 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 
 import {
   Badge,
   Button,
-  Dialog,
-  DialogActions,
-  DialogBody,
-  DialogContent,
-  DialogSurface,
-  DialogTitle,
   Field,
   Input,
   MessageBar,
@@ -23,11 +17,10 @@ import {
   TableHeaderCell,
   TableRow,
   Text,
-  Tooltip,
   mergeClasses,
   useRestoreFocusTarget,
 } from '@fluentui/react-components'
-import { AddRegular, DismissRegular, SearchRegular } from '@fluentui/react-icons'
+import { AddRegular, SearchRegular } from '@fluentui/react-icons'
 
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { useRuntime } from '@/hooks/useRuntime'
@@ -38,20 +31,19 @@ import type { ConverterInstance } from '@/types'
 import { originHeading } from '@/utils/registryOrigin'
 
 import CreateConverterDialog from './CreateConverterDialog'
+import DeleteEntryButton from './DeleteEntryButton'
+import { useRegistryActionStyles } from './DeleteEntryButton.styles'
 import { useConverterRegistryPageStyles } from './ConverterRegistry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import { useConverterRegistryStyles } from './Registry.styles'
 import { fluentRef } from '@/utils/fluentRef'
-
-const SAVED_CONVERTER_REMOVAL_NOTE =
-  "Saved converters can't be removed here yet. Delete the converter's saved file and restart the backend."
 
 // One token per dialog opening. A create response can land after the dialog it
 // was submitted from is gone, and by then another dialog may be open, so the
 // response is matched by token identity; a single "a dialog is open" boolean
 // cannot tell the dialog in front of the user from the one it belongs to.
 interface DialogToken {
-  dialog: 'create' | 'remove'
+  dialog: 'create'
 }
 
 // A request to hand the keyboard back, honoured after React commits the render
@@ -82,6 +74,7 @@ export default function ConverterRegistry() {
   const { generation } = useRuntime()
   const styles = useConverterRegistryStyles()
   const pageStyles = useConverterRegistryPageStyles()
+  const actionStyles = useRegistryActionStyles()
   const [converters, setConverters] = useState<ConverterInstance[]>([])
   const [hasShownConverters, setHasShownConverters] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
@@ -99,21 +92,15 @@ export default function ConverterRegistry() {
     setError(null)
   }
   const [createToken, setCreateToken] = useState<DialogToken | null>(null)
-  const [converterToRemove, setConverterToRemove] = useState<ConverterInstance | null>(null)
-  const [removing, setRemoving] = useState(false)
-  // Deletion errors live in their own state so they can render inside the open
-  // dialog; the page-level `error` banner sits under the dialog's aria-hidden root.
-  const [removeError, setRemoveError] = useState<string | null>(null)
   const [focusRestore, setFocusRestore] = useState<FocusRestore | null>(null)
-  // Both dialogs open from state rather than from a DialogTrigger, so mark the
+  // The create dialog opens from state rather than from a DialogTrigger, so mark the
   // opening controls as restore targets the way FeedbackDialog does; that is what
-  // hands focus back when a dialog is dismissed. Tabster cannot restore to a
+  // hands focus back when the dialog is dismissed. Tabster cannot restore to a
   // control that unmounted along with the dialog, so the paths that remove the
   // trigger restore focus explicitly as well.
   const restoreFocusTarget = useRestoreFocusTarget()
   const newConverterRef = useRef<HTMLButtonElement>(null)
   const createTriggerRef = useRef<HTMLElement | null>(null)
-  const removeTriggerRef = useRef<HTMLElement | null>(null)
   // The token of the dialog on screen, or null when none is. Kept in a ref
   // because an in-flight create request outlives the render that started it,
   // and because the restore below has to read it as of the commit it runs in
@@ -139,7 +126,10 @@ export default function ConverterRegistry() {
   // the control that opened the dialog still looked connected even though the
   // same handler had already started the refresh that unmounts it — focus went
   // to a doomed node and ended up on <body>. An effect cannot run before that
-  // commit, so the tree it inspects is the one the user is about to see.
+  // commit, so the tree it inspects is the one the user is about to see. It's a
+  // layout effect so focus moves in that same commit: a delete dialog closes with
+  // the row it was opened from, and the keyboard would otherwise sit on <body>
+  // until a passive effect ran.
   //
   // New Converter is always mounted, so it is the fallback whenever the control
   // that opened the dialog is gone: a removed row, or the empty-state button
@@ -147,7 +137,7 @@ export default function ConverterRegistry() {
   // a synchronous setState in an effect is what `react-hooks/set-state-in-effect`
   // forbids, and a stale value is harmless because only a new request can
   // re-run this.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!focusRestore) return
     if (openDialogRef.current) return
     const target = focusRestore.trigger?.isConnected
@@ -194,7 +184,7 @@ export default function ConverterRegistry() {
     })
     return () => { active = false; mounted.current = false; listEpoch.current = {} }
   }, [loadConverters, generation])
-  useAutoRefresh(loadConverters, !loading && !removing)
+  useAutoRefresh(loadConverters, !loading)
 
   const openCreateDialog = (event: MouseEvent<HTMLButtonElement>) => {
     createTriggerRef.current = event.currentTarget
@@ -205,42 +195,6 @@ export default function ConverterRegistry() {
     openDialogRef.current = null
     setCreateToken(null)
     restoreFocus(createTriggerRef.current)
-  }
-
-  const openRemoveDialog = (event: MouseEvent<HTMLButtonElement>, converter: ConverterInstance) => {
-    removeTriggerRef.current = event.currentTarget
-    openDialog('remove')
-    setRemoveError(null)
-    setConverterToRemove(converter)
-  }
-
-  const dismissRemoveDialog = () => {
-    openDialogRef.current = null
-    setConverterToRemove(null)
-    setRemoveError(null)
-    restoreFocus(removeTriggerRef.current)
-  }
-
-  const removeConverter = async () => {
-    if (!converterToRemove) return
-    setRemoving(true)
-    setRemoveError(null)
-    try {
-      await convertersApi.deleteConverter(converterToRemove.converter_id)
-      setConverters((current) => current.filter((item) => item.converter_id !== converterToRemove.converter_id))
-      // The row that opened the dialog is about to unmount, so this restores to
-      // New Converter. Doing it before the refresh keeps focus off <body> while
-      // the list reloads. No token check is needed: Cancel is disabled and the
-      // Escape handler is ignored while `removing`, so this dialog is still the
-      // one on screen.
-      dismissRemoveDialog()
-      restoreFocus(newConverterRef.current)
-      await loadConverters(true)
-    } catch (err) {
-      setRemoveError(toApiError(err).detail)
-    } finally {
-      setRemoving(false)
-    }
   }
 
   const toggleDetails = (name: string): void => {
@@ -349,7 +303,7 @@ export default function ConverterRegistry() {
                 <TableHeaderCell aria-label="Type"><ContextualHelpLabel term="Type">The converter class that performs the transformation.</ContextualHelpLabel></TableHeaderCell>
                 <TableHeaderCell aria-label="Inputs" className={pageStyles.modalityColumn}><ContextualHelpLabel term="Inputs">Content types this converter accepts.</ContextualHelpLabel></TableHeaderCell>
                 <TableHeaderCell aria-label="Outputs" className={pageStyles.modalityColumn}><ContextualHelpLabel term="Outputs">Content types this converter can produce.</ContextualHelpLabel></TableHeaderCell>
-                <TableHeaderCell className={pageStyles.actionColumn} aria-label="Actions" />
+                <TableHeaderCell className={actionStyles.actionColumn} aria-label="Actions" />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -370,29 +324,17 @@ export default function ConverterRegistry() {
                   <TableCell>
                     <DataTypeBadges dataTypes={converter.identifier.supported_output_types} />
                   </TableCell>
-                  <TableCell className={pageStyles.actionCell}>
-                    {converter.origin === 'saved' ? (
-                      <Tooltip content={SAVED_CONVERTER_REMOVAL_NOTE} relationship="description">
-                        <Button
-                          className={pageStyles.removeButton}
-                          appearance="subtle"
-                          size="small"
-                          icon={<DismissRegular className={pageStyles.dismissIcon} />}
-                          aria-label={`Remove ${converter.converter_id}`}
-                          disabledFocusable
-                        />
-                      </Tooltip>
-                    ) : (
-                      <Button
-                        {...restoreFocusTarget}
-                        className={pageStyles.removeButton}
-                        appearance="subtle"
-                        size="small"
-                        icon={<DismissRegular className={pageStyles.dismissIcon} />}
-                        aria-label={`Remove ${converter.converter_id}`}
-                        onClick={(event) => openRemoveDialog(event, converter)}
-                      />
-                    )}
+                  <TableCell className={actionStyles.actionCell}>
+                    <DeleteEntryButton
+                      kind="converters"
+                      name={converter.converter_id}
+                      iconOnly
+                      onDeleted={() => {
+                        // The row is about to unmount, so focus goes to New Converter.
+                        restoreFocus(newConverterRef.current)
+                        void loadConverters(true)
+                      }}
+                    />
                   </TableCell>
                 </RegistryIdentityRow>
               ))}
@@ -421,37 +363,6 @@ export default function ConverterRegistry() {
           void loadConverters()
         }}
       />
-
-      <Dialog
-        open={converterToRemove !== null}
-        onOpenChange={(_, data) => { if (!data.open && !removing) dismissRemoveDialog() }}
-      >
-        <DialogSurface>
-          <DialogBody>
-            <DialogTitle>Remove converter?</DialogTitle>
-            <DialogContent>
-              {converterToRemove
-                ? `Remove "${converterToRemove.converter_id}" from the converter registry?`
-                : ''}
-              {removeError && (
-                <div role="alert">
-                  <MessageBar intent="error"><MessageBarBody>{removeError}</MessageBarBody></MessageBar>
-                </div>
-              )}
-            </DialogContent>
-            <DialogActions>
-              <Button disabled={removing} onClick={dismissRemoveDialog}>Cancel</Button>
-              <Button
-                appearance="primary"
-                disabled={removing}
-                onClick={() => void removeConverter()}
-              >
-                {removing ? 'Removing...' : 'Remove'}
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
     </div>
   )
 }

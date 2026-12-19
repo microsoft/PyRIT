@@ -6,6 +6,7 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { convertersApi } from '@/services/api'
 import { useChatConverters } from '@/hooks/useChatConverters'
 import type { ConverterInstance, ConverterPreviewResponse, MessageAttachment } from '@/types'
+import { buildMediaUrl } from '@/utils/media'
 
 import ConverterPanel from './ConverterPanel'
 
@@ -95,7 +96,8 @@ function PanelHarness({
       draftId: type,
       type: type as MessageAttachment['type'],
       name: `${type} input`,
-      url: attachmentData?.[type] ?? '',
+      // Like persisted attachments: `url` is the display URL and `sourceValue` the stored reference.
+      url: attachmentData?.[type] ? buildMediaUrl(attachmentData[type]) : '',
       sourceValue: attachmentData?.[type] ?? '',
       sourceDataType: type === 'file' ? 'binary_path' : `${type}_path`,
       mimeType: `${type}/example`,
@@ -663,6 +665,120 @@ describe('ConverterPanel', () => {
       expect(output).not.toHaveTextContent(outputValue)
     },
   )
+
+  it('shows blob-stored output through its signed URL and keeps the stored value', async () => {
+    const inputImage = 'data:image/png;base64,aW5wdXQ='
+    const stored = 'https://acct.blob.core.windows.net/results/prompt-memory-entries/images/out.png'
+    const signed = `${stored}?sv=2024&sig=test`
+    mockedConvertersApi.listConverters.mockResolvedValue({ items: [imageConverter] })
+    mockedConvertersApi.previewConversion.mockResolvedValue({
+      original_value: inputImage,
+      original_value_data_type: 'image_path',
+      converted_value: stored,
+      converted_value_data_type: 'image_path',
+      converted_value_url: signed,
+      steps: [{
+        converter_id: 'image-compressor',
+        converter_type: 'ImageCompressionConverter',
+        input_value: inputImage,
+        input_data_type: 'image_path',
+        output_value: stored,
+        output_data_type: 'image_path',
+        output_value_url: signed,
+      }],
+    })
+    const user = userEvent.setup()
+    renderPanel({ activeInputTypes: ['text', 'image'], attachmentData: { image: inputImage } })
+    await screen.findByTestId('converter-panel-list')
+
+    await user.click(screen.getByTestId('converter-tab-image'))
+    await selectConverter('image-compressor')
+    await user.click(screen.getByTestId('converter-preview-btn'))
+
+    const output = await screen.findByTestId('converter-preview-result')
+    expect(output.querySelector('img')).toHaveAttribute('src', signed)
+    expect(JSON.parse(screen.getByTestId('applied-conversions').textContent ?? '{}').image).toEqual(
+      expect.objectContaining({ convertedValue: stored, convertedValueUrl: signed }),
+    )
+  })
+
+  it('shows a blob-stored input through its signed URL and converts the stored value', async () => {
+    const stored = 'https://acct.blob.core.windows.net/results/prompt-memory-entries/images/in.png'
+    const signed = `${stored}?sv=2024&sig=test`
+    mockedConvertersApi.listConverters.mockResolvedValue({ items: [imageConverter] })
+    const output = 'https://acct.blob.core.windows.net/results/prompt-memory-entries/images/out.png'
+    mockedConvertersApi.previewConversion.mockResolvedValue({
+      original_value: stored,
+      original_value_data_type: 'image_path',
+      converted_value: output,
+      converted_value_data_type: 'image_path',
+      converted_value_url: `${output}?sv=2024&sig=out`,
+      steps: [{
+        converter_id: 'image-compressor',
+        converter_type: 'ImageCompressionConverter',
+        input_value: stored,
+        input_data_type: 'image_path',
+        output_value: output,
+        output_data_type: 'image_path',
+        output_value_url: `${output}?sv=2024&sig=out`,
+      }],
+    })
+    const user = userEvent.setup()
+    renderPanel({
+      attachments: [{
+        draftId: 'copied-image', type: 'image', name: 'copied image', url: signed, mimeType: 'image/png',
+        sourceValue: stored, sourceDataType: 'image_path',
+      }],
+    })
+    await screen.findByTestId('converter-panel-list')
+
+    await user.click(screen.getByTestId('converter-tab-image'))
+    await selectConverter('image-compressor')
+    expect(screen.getByTestId('converter-input-value').querySelector('img')).toHaveAttribute('src', signed)
+    await user.click(screen.getByTestId('converter-preview-btn'))
+
+    await screen.findByTestId('converter-preview-result')
+    expect(mockedConvertersApi.previewConversion).toHaveBeenCalledWith(
+      expect.objectContaining({ original_value: stored, original_value_data_type: 'image_path' }),
+    )
+    expect(JSON.stringify(mockedConvertersApi.previewConversion.mock.calls)).not.toContain('sig=test')
+    expect(JSON.parse(screen.getByTestId('applied-conversions').textContent ?? '{}')['copied-image']).toEqual(
+      expect.objectContaining({ originalValue: stored }),
+    )
+  })
+
+  it('shows a missing-file note instead of a broken preview when the display URL is not a URL', async () => {
+    const inputImage = 'data:image/png;base64,aW5wdXQ='
+    const stored = '/results/missing/out.png'
+    mockedConvertersApi.listConverters.mockResolvedValue({ items: [imageConverter] })
+    mockedConvertersApi.previewConversion.mockResolvedValue({
+      original_value: inputImage,
+      original_value_data_type: 'image_path',
+      converted_value: stored,
+      converted_value_data_type: 'image_path',
+      converted_value_url: stored,
+      steps: [{
+        converter_id: 'image-compressor',
+        converter_type: 'ImageCompressionConverter',
+        input_value: inputImage,
+        input_data_type: 'image_path',
+        output_value: stored,
+        output_data_type: 'image_path',
+        output_value_url: stored,
+      }],
+    })
+    const user = userEvent.setup()
+    renderPanel({ activeInputTypes: ['text', 'image'], attachmentData: { image: inputImage } })
+    await screen.findByTestId('converter-panel-list')
+
+    await user.click(screen.getByTestId('converter-tab-image'))
+    await selectConverter('image-compressor')
+    await user.click(screen.getByTestId('converter-preview-btn'))
+
+    const output = await screen.findByTestId('converter-preview-result')
+    expect(within(output).getByRole('status')).toHaveTextContent('File is missing.')
+    expect(output.querySelector('img')).toBeNull()
+  })
 
   it('closes the panel', async () => {
     const onClose = jest.fn()

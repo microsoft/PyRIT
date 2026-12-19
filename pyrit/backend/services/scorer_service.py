@@ -4,6 +4,7 @@
 """Service for scorer class discovery and registered instances."""
 
 import asyncio
+from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
@@ -26,14 +27,18 @@ from pyrit.models.catalog import (
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.output.scorer.json import format_scorer_type, scorer_metrics_to_dict
 from pyrit.registry import (
-    SavedEntryConflictError,
+    SavedEntryBuilder,
+    SavedEntryWrite,
     ScorerRegistry,
+    check_saved_name_available,
     creator_metadata,
     prepare_saved_params_async,
     record_private_references,
+    register_saved_entry,
     save_then_register_async,
 )
-from pyrit.registry.instance_registry import RegistryNameTakenError, registry_entry_origin
+from pyrit.registry.instance_registry import registry_entry_origin
+from pyrit.registry.registry_recipe_rules import get_server_fallback_parameters, sets_destination
 from pyrit.score import Scorer, TrueFalseScorer
 
 
@@ -196,6 +201,7 @@ class ScorerService:
         self,
         *,
         request: CreateScorerRequest,
+        is_admin: bool = False,
         owner: SavedEntryOwner | None = None,
         recipes_source: str | None = None,
     ) -> ScorerInstance | UnregisteredScorer:
@@ -203,11 +209,14 @@ class ScorerService:
         Build a scorer through the shared registry resolver, with optional registration.
 
         A parameter that names a file on the server is rejected before the scorer is
-        built, so the server never reads a file a caller chose. With ``persist``, the
-        scorer is saved so it is restored at every start; otherwise it is Temporary.
+        built, so the server never reads a file a caller chose. A scorer that would send
+        this server's credential to a destination the caller sets is built only for an
+        administrator. With ``persist``, the scorer is saved so it is restored at every
+        start; otherwise it is Temporary.
 
         Args:
             request: The create scorer request with type, params, and name.
+            is_admin: Whether the caller may send this server's credentials to a destination they choose.
             owner: The signed-in user, recorded on a saved scorer, or None when sign-in is off.
             recipes_source: Where saved entries are stored, or None for the default folder.
 
@@ -218,22 +227,31 @@ class ScorerService:
         Raises:
             ValueError: If the scorer type is unknown, a parameter names a file on the
                 server, or the registry or scorer rejects the parameters.
-            NotSaveableError: If a scorer to save would hold a credential, or names a Temporary entry.
+            PermissionError: If a non-administrator sets a destination and the scorer would send
+                this server's credential there.
+            NotSaveableError: If a scorer to save would hold or use a credential, or names a Temporary entry.
             SavedEntryConflictError: If a scorer to save has the name of a registered or saved scorer.
             SavedEntryStorageError: If a scorer to save can't be written to storage.
         """
         if request.persist and request.name is not None:
-            return await self._save_scorer_async(
-                name=request.name, request=request, owner=owner, recipes_source=recipes_source
+            scorer, _ = await self._save_scorer_async(
+                name=request.name, request=request, is_admin=is_admin, owner=owner, recipes_source=recipes_source
             )
+            return scorer
 
         def create() -> ScorerInstance | UnregisteredScorer:
             if request.type not in self._registry:
                 raise ValueError(f"Scorer type '{request.type}' not found")
+            _enforce_server_fallback_permission(
+                scorer_type=request.type,
+                scorer_cls=self._registry.get_class(request.type),
+                params=request.params,
+                is_admin=is_admin,
+            )
             if not request.register_instance:
                 if request.private:
                     raise ValueError("A private scorer must be registered; set register=true.")
-                scorer = self._registry.create_instance_from_external_input(request.type, params=request.params)
+                scorer = self._construct(scorer_type=request.type, params=request.params)
                 return UnregisteredScorer(
                     identifier=ScorerIdentifier.from_component_identifier(scorer.get_identifier())
                 )
@@ -250,25 +268,118 @@ class ScorerService:
 
         return await asyncio.to_thread(create)
 
+    async def build_scorer_async(self, *, request: CreateScorerRequest) -> Scorer:
+        """
+        Build the scorer a create request describes, as creating it does, without naming or registering it.
+
+        An edit builds the saved scorers that name the entry it changes this way, as restore builds them, to check
+        that they still can be. The caller owns the scorer.
+
+        Args:
+            request (CreateScorerRequest): The scorer to build.
+
+        Returns:
+            Scorer: The built scorer.
+
+        Raises:
+            ValueError: If the scorer type is unknown, or the registry or scorer rejects the parameters.
+        """
+
+        def build() -> Scorer:
+            if request.type not in self._registry:
+                raise ValueError(f"Scorer type '{request.type}' not found")
+            return self._construct(scorer_type=request.type, params=request.params)
+
+        # Finding the class can run the registry's first, slow class discovery, so it stays off the event loop.
+        return await asyncio.to_thread(build)
+
+    def _construct(self, *, scorer_type: str, params: dict[str, Any]) -> Scorer:
+        """
+        Build a scorer from a caller's parameters without registering it.
+
+        Building an unregistered scorer, saving and restoring one, and an edit's check of the saved scorers that name
+        the entry it changes all build here, as ``create_named_instance`` builds a registered one, so they build alike.
+
+        Returns:
+            Scorer: The scorer, which isn't registered.
+
+        Raises:
+            ValueError: If the registry or the scorer rejects the parameters.
+        """
+        return self._registry.create_instance_from_external_input(scorer_type, params=params)
+
+    async def save_scorer_async(
+        self,
+        *,
+        request: CreateScorerRequest,
+        is_admin: bool,
+        owner: SavedEntryOwner | None,
+        recipes_source: str | None,
+        expected_version: str,
+        build_unregistered: SavedEntryBuilder,
+    ) -> SavedEntryWrite:
+        """
+        Build the scorer a create request with ``persist`` describes, as creating it does, and save it in place of the
+        saved scorer read at ``expected_version``.
+
+        Args:
+            request (CreateScorerRequest): The scorer to save.
+            is_admin (bool): Whether the caller may send this server's credentials to a destination they choose, as
+                for a new scorer.
+            owner (SavedEntryOwner | None): Who saved the scorer, or None to keep who did.
+            recipes_source (str | None): Where saved entries are stored, or None for the default folder.
+            expected_version (str): The version of the saved recipe it replaces, as the caller read it.
+            build_unregistered (SavedEntryBuilder): Builds a saved entry as restore does, to check the saved
+                entries that use the scorer.
+
+        Returns:
+            SavedEntryWrite: The recipe as written, and whether the scorer runs.
+
+        Raises:
+            ValueError: If the scorer type is unknown, or the registry or scorer rejects the parameters.
+            PermissionError: If a non-administrator sets a destination and the scorer would send this server's
+                credential there.
+            NotSaveableError: If the scorer would hold or use a credential, or names a Temporary entry.
+            SavedEntryConflictError: If an entry other than the saved scorer has the name, or the new settings
+                conflict with another entry.
+            SavedEntryStorageError: If saved entries can't be read or written.
+        """
+        assert request.name is not None  # a create request with persist has a name
+        _, written = await self._save_scorer_async(
+            name=request.name,
+            request=request,
+            is_admin=is_admin,
+            owner=owner,
+            recipes_source=recipes_source,
+            expected_version=expected_version,
+            build_unregistered=build_unregistered,
+        )
+        return written
+
     async def _save_scorer_async(
         self,
         *,
         name: str,
         request: CreateScorerRequest,
+        is_admin: bool,
         owner: SavedEntryOwner | None,
         recipes_source: str | None,
-    ) -> ScorerInstance:
+        expected_version: str | None = None,
+        build_unregistered: SavedEntryBuilder | None = None,
+    ) -> tuple[ScorerInstance, SavedEntryWrite]:
         """
-        Build the requested scorer, save its recipe, then register it as a saved entry.
+        Build the requested scorer, save its recipe, then register it as a saved entry, or for an edit, change it.
 
         The recipe names the class by the registry name the request used, which restore looks up.
 
         Returns:
-            ScorerInstance: The saved scorer.
+            tuple[ScorerInstance, SavedEntryWrite]: The saved scorer, and what the save wrote.
 
         Raises:
             ValueError: If the scorer type is unknown, or the registry or scorer rejects the parameters.
-            NotSaveableError: If the scorer would hold a credential, or names a Temporary entry.
+            PermissionError: If a non-administrator sets a destination and the scorer would send this server's
+                credential there.
+            NotSaveableError: If the scorer would hold or use a credential, or names a Temporary entry.
             SavedEntryConflictError: If a saved or registered scorer already has the name.
             SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
         """
@@ -280,35 +391,69 @@ class ScorerService:
 
         # Finding the class can run the registry's first, slow class discovery, so it stays off the event loop.
         scorer_cls = await asyncio.to_thread(find_class)
+        _enforce_server_fallback_permission(
+            scorer_type=request.type, scorer_cls=scorer_cls, params=request.params, is_admin=is_admin
+        )
         params = await prepare_saved_params_async(
             registry=self._registry, type_name=request.type, cls=scorer_cls, params=request.params
         )
 
         def build() -> tuple[Any, ScorerInstance, dict[str, Any]]:
-            try:
-                self._registry.instances.validate_name_available(name)
-            except RegistryNameTakenError as error:
-                raise SavedEntryConflictError(str(error)) from error
+            check_saved_name_available(instances=self._registry.instances, name=name, expected_version=expected_version)
             with record_private_references() as private_references:
-                scorer = self._registry.create_instance_from_external_input(request.type, params=params)
+                scorer = self._construct(scorer_type=request.type, params=params)
             creator = creator_metadata(
                 name=name, requested_private=request.private, private_references=private_references
             )
             return scorer, self._build_instance(name=name, scorer=scorer, origin=RegistryEntryOrigin.SAVED), creator
 
         scorer, instance, creator = await asyncio.to_thread(build)
-        await save_then_register_async(
+        written = await save_then_register_async(
             kind=RegistryRecipeKind.SCORERS,
             name=name,
             recipe=ComponentRecipe(
                 class_module=scorer_cls.__module__, class_name=request.type, params=params, owner=owner
             ),
             source=recipes_source,
-            register=lambda metadata: self._registry.instances.register(
-                scorer, name=name, metadata={**creator, **metadata}
+            register=lambda metadata, replacing: register_saved_entry(
+                instances=self._registry.instances,
+                instance=scorer,
+                name=name,
+                metadata={**creator, **metadata},
+                replacing=replacing,
             ),
+            expected_version=expected_version,
+            instance=scorer,
+            build_unregistered=build_unregistered,
         )
-        return instance
+        return instance, written
+
+
+def _enforce_server_fallback_permission(
+    *, scorer_type: str, scorer_cls: type, params: Mapping[str, Any], is_admin: bool
+) -> None:
+    """
+    Keep this server's credentials away from a destination a non-administrator sets.
+
+    Args:
+        scorer_type (str): The scorer type the request names.
+        scorer_cls (type): The scorer class.
+        params (Mapping[str, Any]): The requested constructor parameters.
+        is_admin (bool): Whether the caller may send this server's credentials to a destination they choose.
+
+    Raises:
+        PermissionError: If a non-administrator sets one of the class's ``destination_parameters`` and leaves
+            one of its ``server_fallback_parameters`` empty, so the scorer would read it from this server.
+    """
+    if is_admin or not sets_destination(cls=scorer_cls, params=params):
+        return
+    for name in get_server_fallback_parameters(scorer_cls):
+        if not params.get(name):
+            raise PermissionError(
+                f"Creating '{scorer_type}' without '{name}' sends this server's stored credential to the "
+                f"destination you choose and requires administrator access. Supply your own '{name}', or ask an "
+                "administrator."
+            )
 
 
 @lru_cache(maxsize=1)
