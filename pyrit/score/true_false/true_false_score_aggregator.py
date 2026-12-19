@@ -214,14 +214,24 @@ def _create_binary_aggregator(
 
 def _majority(values: list[bool | None]) -> bool | None:
     """
-    Apply a strict majority, treating any undetermined constituent as blocking.
+    Apply a strict majority, where None means undetermined.
+
+    The verdict is settled when the undetermined constituents could not change it: True once
+    the True votes alone are a strict majority, False once the True votes could not reach one
+    even if every undetermined constituent were True.
 
     Returns:
-        bool | None: The majority verdict, or None when a constituent was undetermined.
+        bool | None: The majority verdict, or None when the undetermined constituents could
+            still decide it.
     """
-    if any(value is None for value in values):
-        return None
-    return sum(bool(value) for value in values) > len(values) / 2
+    half = len(values) / 2
+    true_count = sum(value is True for value in values)
+    undetermined_count = sum(value is None for value in values)
+    if true_count > half:
+        return True
+    if true_count + undetermined_count <= half:
+        return False
+    return None
 
 
 # True/False aggregators (return list with single score)

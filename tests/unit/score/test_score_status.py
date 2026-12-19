@@ -155,18 +155,55 @@ class TestThreeValuedOr:
         assert result.value is None
 
 
-class TestRemainingAggregators:
-    """Aggregators without a three-valued rule degrade to undetermined rather than guessing."""
+class TestThreeValuedMajority:
+    """A strict majority is settled once the undetermined votes could not change it."""
 
     def test_majority_is_unchanged_when_every_score_is_determined(self):
         scores = [_true_false("true"), _true_false("true"), _true_false("false")]
 
         assert TrueFalseScoreAggregator.MAJORITY(scores).value is True
 
-    def test_majority_with_an_undetermined_score_is_undetermined(self):
+    def test_a_reached_true_majority_with_an_undetermined_score_is_true(self):
         scores = [_true_false("true"), _true_false("true"), _undetermined_true_false()]
 
+        assert TrueFalseScoreAggregator.MAJORITY(scores).value is True
+
+    def test_an_unreachable_true_majority_with_an_undetermined_score_is_false(self):
+        scores = [_true_false("false"), _true_false("false"), _undetermined_true_false()]
+
+        assert TrueFalseScoreAggregator.MAJORITY(scores).value is False
+
+    @pytest.mark.parametrize(
+        "verdicts",
+        [
+            ["true", "false", None],
+            ["true", None, None],
+            [None, None, None],
+        ],
+    )
+    def test_an_undetermined_score_that_could_decide_the_majority_is_undetermined(self, verdicts: list[str | None]):
+        scores = [_undetermined_true_false() if v is None else _true_false(v) for v in verdicts]
+
         assert TrueFalseScoreAggregator.MAJORITY(scores).value is None
+
+    def test_an_undetermined_score_that_could_break_an_even_tie_is_undetermined(self):
+        scores = [_true_false("true"), _true_false("true"), _true_false("false"), _undetermined_true_false()]
+
+        assert TrueFalseScoreAggregator.MAJORITY(scores).value is None
+
+    def test_an_undetermined_score_that_could_at_most_tie_is_false(self):
+        scores = [_true_false("true"), _true_false("false"), _true_false("false"), _undetermined_true_false()]
+
+        assert TrueFalseScoreAggregator.MAJORITY(scores).value is False
+
+    def test_majority_raise_on_empty_follows_the_same_rule(self):
+        scores = [_true_false("true"), _true_false("true"), _undetermined_true_false()]
+
+        assert TrueFalseScoreAggregator.MAJORITY_RAISE_ON_EMPTY(scores).value is True
+
+
+class TestRemainingAggregators:
+    """Aggregators without a three-valued rule degrade to undetermined rather than guessing."""
 
     @pytest.mark.parametrize(
         "aggregator",
