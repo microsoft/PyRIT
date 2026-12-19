@@ -6655,6 +6655,20 @@ class MemoryInterface(abc.ABC):
         existing_seeds = self._exclude_stored_decomposition_seeds(
             existing_seeds=self._get_existing_seed_keys(seeds=seeds)
         )
+        # Any incoming seed may be a copy of a stored row, not only retained group members, so look
+        # up every seed ID before inserting. A copy keeps its caller-visible ID, but it must not
+        # reuse the stored primary key when its execution identity changed.
+        seed_ids = [seed.id for seed in seeds if seed.id is not None]
+        stored_rows = (
+            {
+                entry.id: (entry.prompt_group_id, entry.dataset_name or None)
+                for entry in self._execute_batched_query(SeedEntry, batch_column=SeedEntry.id, batch_values=seed_ids)
+            }
+            if seed_ids
+            else {}
+        )
+        stored_groups = {seed_id: group_id for seed_id, (group_id, _) in stored_rows.items()}
+        copied_group_ids = self._get_copied_group_ids(seeds=seeds, stored_rows=stored_rows)
         # Compute each stored seed's full member identity once; retained groups and the
         # complete-group check both use it.
         existing_group_members: list[tuple[uuid.UUID, str | None, str, uuid.UUID | None]] = []
@@ -6663,7 +6677,13 @@ class MemoryInterface(abc.ABC):
                 existing_group_members.append(
                     (seed.prompt_group_id, dataset, self._seed_group_member_key(seed), seed.id)
                 )
-        retained_group_ids = self._get_new_seed_group_ids(seeds=seeds, existing_group_members=existing_group_members)
+        retained_group_ids = self._get_new_seed_group_ids(
+            seeds=seeds, existing_group_members=existing_group_members, copied_group_ids=copied_group_ids
+        )
+
+        def target_group_id(seed: Seed[Any]) -> uuid.UUID | None:
+            return copied_group_ids.get((seed.prompt_group_id, seed.dataset_name or None), seed.prompt_group_id)
+
         stored_group_members = {
             (group_id, dataset, member_key)
             for group_id, dataset, member_key, _ in existing_group_members
@@ -6675,45 +6695,34 @@ class MemoryInterface(abc.ABC):
         # arriving grouped or standalone deduplicate identically.
         stored_standalone_pairs: set[tuple[str | None, str | None, str]] = set()
         stored_standalone_hashes: set[tuple[str | None, str]] = set()
-        if any(prompt.value_sha256 and prompt.prompt_group_id not in retained_group_ids for prompt in seeds):
+        if any(prompt.value_sha256 and target_group_id(prompt) not in retained_group_ids for prompt in seeds):
             for dataset, seed in existing_seeds:
                 standalone_key = self._seed_standalone_key(seed)
                 if dataset:
                     stored_standalone_pairs.add((seed.value_sha256, dataset, standalone_key))
                 else:
                     stored_standalone_hashes.add((seed.value_sha256, standalone_key))
-        # Any incoming seed may be a copy of a stored row, not only retained group members, so look
-        # up every seed ID before inserting. A copy keeps its caller-visible ID, but it must not
-        # reuse the stored primary key when its execution identity changed.
-        seed_ids = [seed.id for seed in seeds if seed.id is not None]
-        stored_groups = (
-            {
-                entry.id: entry.prompt_group_id
-                for entry in self._execute_batched_query(SeedEntry, batch_column=SeedEntry.id, batch_values=seed_ids)
-            }
-            if seed_ids
-            else {}
-        )
-
         entries: MutableSequence[SeedEntry] = []
         copied_seed_ids: list[tuple[Seed[Any], uuid.UUID]] = []
         for prompt in seeds:
             if not prompt.value_sha256:
                 continue
+            group_id = target_group_id(prompt)
             # A seed without a dataset name matches the hash in any dataset, mirroring the
             # filter that is applied when dataset_name is not supplied.
-            if prompt.prompt_group_id in retained_group_ids:
-                if prompt.id in stored_groups and stored_groups[prompt.id] == prompt.prompt_group_id:
+            if group_id in retained_group_ids:
+                if prompt.id in stored_groups and stored_groups[prompt.id] == group_id:
                     continue
                 if (
-                    prompt.prompt_group_id,
+                    group_id,
                     prompt.dataset_name or None,
                     self._seed_group_member_key(prompt),
                 ) in stored_group_members:
                     continue
                 entry = SeedEntry(entry=prompt)
-                if prompt.id in stored_groups:
+                if prompt.id in stored_groups or group_id != prompt.prompt_group_id:
                     entry.id = uuid.uuid4()
+                    entry.prompt_group_id = group_id
                     copied_seed_ids.append((prompt, entry.id))
                 entries.append(entry)
                 continue
@@ -6797,11 +6806,51 @@ class MemoryInterface(abc.ABC):
             separators=(",", ":"),
         )
 
+    @staticmethod
+    def _get_copied_group_ids(
+        *,
+        seeds: Sequence[Seed[Any]],
+        stored_rows: Mapping[uuid.UUID, tuple[uuid.UUID | None, str | None]],
+    ) -> dict[tuple[uuid.UUID | None, str | None], uuid.UUID]:
+        """
+        Assign a new group ID to each stored group copied into another dataset.
+
+        Returns:
+            dict[tuple[uuid.UUID | None, str | None], uuid.UUID]: New group IDs by original group ID
+                and destination dataset.
+        """
+        datasets_by_group: dict[uuid.UUID, set[str | None]] = {}
+        datasets_by_seed: dict[tuple[uuid.UUID, uuid.UUID], set[str | None]] = {}
+        copies: set[tuple[uuid.UUID, str | None]] = set()
+        for seed in seeds:
+            if seed.prompt_group_id is None:
+                continue
+            dataset = seed.dataset_name or None
+            datasets_by_group.setdefault(seed.prompt_group_id, set()).add(dataset)
+            if seed.id is None:
+                continue
+            datasets_by_seed.setdefault((seed.prompt_group_id, seed.id), set()).add(dataset)
+            stored_group_id, stored_dataset = stored_rows.get(seed.id, (None, None))
+            if dataset and stored_group_id == seed.prompt_group_id and stored_dataset != dataset:
+                copies.add((seed.prompt_group_id, dataset))
+        # The same seed under several datasets means one copy per dataset. Otherwise the datasets
+        # belong to a single mixed group, which must stay together.
+        split_groups = {group_id for (group_id, _), datasets in datasets_by_seed.items() if len(datasets) > 1}
+        copied_group_ids: dict[tuple[uuid.UUID | None, str | None], uuid.UUID] = {}
+        for group_id, dataset in copies:
+            if group_id in split_groups:
+                copied_group_ids[(group_id, dataset)] = uuid.uuid4()
+            elif (group_id, dataset) not in copied_group_ids:
+                new_group_id = uuid.uuid4()
+                copied_group_ids.update({(group_id, member): new_group_id for member in datasets_by_group[group_id]})
+        return copied_group_ids
+
     def _get_new_seed_group_ids(
         self,
         *,
         seeds: Sequence[Seed[Any]],
         existing_group_members: Sequence[tuple[uuid.UUID, str | None, str, uuid.UUID | None]],
+        copied_group_ids: Mapping[tuple[uuid.UUID | None, str | None], uuid.UUID],
     ) -> set[uuid.UUID]:
         """
         Retain multi-seed groups unless an equivalent complete group is already stored.
@@ -6812,8 +6861,9 @@ class MemoryInterface(abc.ABC):
         members_by_group: dict[uuid.UUID, Counter[tuple[str | None, str]]] = {}
         for seed in seeds:
             if seed.prompt_group_id is not None:
-                key = (seed.dataset_name or None, self._seed_group_member_key(seed))
-                members_by_group.setdefault(seed.prompt_group_id, Counter())[key] += 1
+                dataset = seed.dataset_name or None
+                group_id = copied_group_ids.get((seed.prompt_group_id, dataset), seed.prompt_group_id)
+                members_by_group.setdefault(group_id, Counter())[(dataset, self._seed_group_member_key(seed))] += 1
         members_by_group = {group_id: members for group_id, members in members_by_group.items() if members.total() > 1}
         if not members_by_group:
             return set()
