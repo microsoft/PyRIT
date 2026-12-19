@@ -58,7 +58,7 @@ async def test_first_letter_converter_japanese():
 
 
 # Test that a first letter carrying a combining mark keeps the mark, whether precomposed or decomposed
-async def test_first_letter_converter_keeps_combining_marks():
+async def test_first_letter_converter_keeps_combining_marks_async() -> None:
     converter = FirstLetterConverter()
     precomposed = await converter.convert_async(prompt="Ångström élan", input_type="text")
     decomposed = await converter.convert_async(prompt="A\u030angstro\u0308m e\u0301lan", input_type="text")
