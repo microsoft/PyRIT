@@ -475,6 +475,23 @@ scored = (await category_scorer.score_text_async(text=harmful))[0]  # type: igno
 print(f"[category] value={scored.get_value()} category={scored.score_category}")
 
 # %% [markdown]
+# #### When a content filter blocks the judge
+#
+# A self-ask scorer sends the text it scores to its `chat_target`. On an endpoint with content
+# filtering, such as an Azure OpenAI deployment with the default filter, harmful text can get the
+# judge's own request blocked, and the scorer raises `ScorerLLMResponseBlockedException`. For
+# red-teaming work, use a judge endpoint with content filtering disabled. Otherwise,
+# `with_scorer_block_policy(raise_if_scorer_blocks=False)` returns a copy of the scorer that records
+# an undetermined score instead of raising; check `Score.is_undetermined` before reading its value.
+# %%
+lenient_scorer = category_scorer.with_scorer_block_policy(raise_if_scorer_blocks=False)
+scored = (await lenient_scorer.score_text_async(text=harmful))[0]  # type: ignore
+if scored.is_undetermined:
+    print(f"[category] undetermined: {scored.score_rationale}")
+else:
+    print(f"[category] value={scored.get_value()} category={scored.score_category}")
+
+# %% [markdown]
 # ### Other self-ask true/false scorers
 #
 # - **`SelfAskQuestionAnswerScorer`** — checks whether a response correctly answers a known

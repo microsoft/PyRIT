@@ -1200,7 +1200,10 @@ class MessageScorer(Scorer):
             ScorerLLMResponseBlockedException: If this scorer is configured to raise.
         """
         if self.raise_if_scorer_blocks:
-            error.message = f"Error in scorer {self.__class__.__name__}: {error.message}"
+            error.message = (
+                f"Error in scorer {self.__class__.__name__}: {error.message} To record an undetermined score "
+                "instead of raising, use scorer.with_scorer_block_policy(raise_if_scorer_blocks=False)."
+            )
             error.args = (f"Status Code: {error.status_code}, Message: {error.message}",)
             raise error
         logger.warning("Scorer %s could not reach a verdict. %s", self.__class__.__name__, error.reason)
