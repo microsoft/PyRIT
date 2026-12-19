@@ -169,7 +169,7 @@ async def test_convert_async_non_text_input_type_raises() -> None:
         await BidiSwapConverter().convert_async(prompt="Hello", input_type="image_path")
 
 
-@pytest.mark.parametrize("budget", [0, -1, True])
+@pytest.mark.parametrize("budget", [0, -1, True, 2.0, 1.5, "2"])
 def test_init_rejects_invalid_budget(budget: int) -> None:
     with pytest.raises(ValueError, match="budget must be a positive integer"):
         BidiSwapConverter(budget=budget)

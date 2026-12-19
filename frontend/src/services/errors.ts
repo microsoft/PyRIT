@@ -161,6 +161,14 @@ export function isNotSaveableError(error: ApiError): boolean {
   return error.status === 400 && error.type === NOT_SAVEABLE_ERROR_TYPE
 }
 
+/** Problem type the backend gives a write to a registry entry that changed since it was read. */
+const ENTRY_CHANGED_ERROR_TYPE = '/errors/entry-changed'
+
+/** Whether the backend refused a write because the entry changed since it was read, so it should be read again. */
+export function isEntryChangedError(error: ApiError): boolean {
+  return error.status === 409 && error.type === ENTRY_CHANGED_ERROR_TYPE
+}
+
 /** Why the backend refused to save an entry, without its note that the entry can still be created unsaved. */
 export function notSaveableReason(error: ApiError): string | null {
   if (!isNotSaveableError(error) || !isAxiosError(error.raw)) return null
@@ -195,7 +203,7 @@ export function scenarioPresetInUse(error: ApiError): ScenarioPresetInUse | null
 /** Respect a server-directed cooldown before a user retries a busy read. */
 export function retryAfterMilliseconds(error: unknown): number {
   if (!isAxiosError(error) || error.response?.status !== 503) return 0
-  const header: unknown = error.response.headers?.['retry-after']
+  const header: unknown = error.response.headers['retry-after']
   if (typeof header !== 'string' && typeof header !== 'number') return 0
   const seconds = Number(header)
   if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000

@@ -46,6 +46,8 @@ import type {
   AttackListResponse,
   DatasetInfo,
   DatasetListResponse,
+  DatasetManifest,
+  DatasetMutationResponse,
   SeedExampleDetailResponse,
   SeedExampleListParams,
   SeedExampleListResponse,
@@ -353,7 +355,7 @@ apiClient.interceptors.response.use(
     const apiError = toApiError(error)
     const method = err?.config?.method?.toUpperCase() ?? '?'
     const url = err?.config?.url ?? '?'
-    const rawRequestId: unknown = err?.config?.headers?.['X-Request-ID']
+    const rawRequestId: unknown = err?.config?.headers['X-Request-ID']
     const requestId = typeof rawRequestId === 'string' ? rawRequestId : ''
 
     console.error(
@@ -467,9 +469,22 @@ export const configurationApi = {
   },
 }
 
+/** The query a registry delete sends, so an entry that changed since it was read isn't deleted. */
+function deleteParams(expectedHash?: string): { params: Record<string, string> } {
+  return { params: expectedHash ? { expected_hash: expectedHash } : {} }
+}
+
 export const runtimeApi = {
   getReadiness: async (): Promise<RuntimeReadiness> => {
     return (await apiClient.get<RuntimeReadiness>('/runtime')).data
+  },
+}
+
+/** The saved files the runtime lists as failed to restore; delete any other entry through its own kind. */
+export const savedEntriesApi = {
+  delete: async (kind: RegistryRecipeKind, name: string, expectedVersion: string | null): Promise<void> => {
+    const params = expectedVersion === null ? {} : { expected_version: expectedVersion }
+    await apiClient.delete(`/saved-entries/${kind}/${encodeURIComponent(name)}`, { params })
   },
 }
 
@@ -497,6 +512,10 @@ export const targetsApi = {
   getTarget: async (targetRegistryName: string): Promise<TargetInstance> => {
     const response = await apiClient.get<TargetInstance>(`/targets/${encodeURIComponent(targetRegistryName)}`)
     return response.data
+  },
+
+  deleteTarget: async (targetRegistryName: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/targets/${encodeURIComponent(targetRegistryName)}`, deleteParams(expectedHash))
   },
 
   createTarget: async (request: CreateTargetRequest): Promise<TargetInstance> => {
@@ -531,6 +550,11 @@ export const techniquesApi = {
     signal?: AbortSignal,
   ): Promise<SaveabilityResponse> =>
     (await apiClient.post<SaveabilityResponse>('/techniques/saveability', request, withConfig({ signal }))).data,
+  getTechnique: async (name: string): Promise<TechniqueInstance> =>
+    (await apiClient.get<TechniqueInstance>(`/techniques/${encodeURIComponent(name)}`)).data,
+  deleteTechnique: async (name: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/techniques/${encodeURIComponent(name)}`, deleteParams(expectedHash))
+  },
   getConfiguration: async (name: string): Promise<TechniqueConfiguration> =>
     (await apiClient.get<TechniqueConfiguration>(`/techniques/${encodeURIComponent(name)}/configuration`)).data,
   validateEdit: async (request: TechniqueOverride): Promise<TechniqueEditResponse> =>
@@ -569,8 +593,8 @@ export const convertersApi = {
     return response.data
   },
 
-  deleteConverter: async (converterId: string): Promise<void> => {
-    await apiClient.delete(`/converters/${encodeURIComponent(converterId)}`)
+  deleteConverter: async (converterId: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/converters/${encodeURIComponent(converterId)}`, deleteParams(expectedHash))
   },
 
   previewConversion: async (request: ConverterPreviewRequest): Promise<ConverterPreviewResponse> => {
@@ -765,6 +789,11 @@ export const scoresApi = {
 }
 
 export const scorersApi = {
+  getScorer: async (scorerRegistryName: string): Promise<import('@/types').ScorerInstance> =>
+    (await apiClient.get<import('@/types').ScorerInstance>(`/scorers/${encodeURIComponent(scorerRegistryName)}`)).data,
+  deleteScorer: async (scorerRegistryName: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/scorers/${encodeURIComponent(scorerRegistryName)}`, deleteParams(expectedHash))
+  },
   listTypes: async (signal?: AbortSignal): Promise<{ items: import('@/types').ScorerTypeEntry[] }> => {
     const response = await apiClient.get<{ items: import('@/types').ScorerTypeEntry[] }>(
       '/scorers/types',
@@ -1152,6 +1181,7 @@ function seedListQuery(params: SeedExampleListParams): Record<string, string | n
   if (params.modality && params.modality.length > 0) query.modality = params.modality
   if (params.seed_type && params.seed_type.length > 0) query.seed_type = params.seed_type
   if (params.harm_category && params.harm_category.length > 0) query.harm_category = params.harm_category
+  if (params.editable) query.editable = 'true'
   return query
 }
 
@@ -1194,19 +1224,39 @@ export const datasetsApi = {
   /**
    * Loads every stored member of one logical example in that dataset.
    * The example id alone is not enough: the selection key keeps the group scoped.
+   * `editable` adds the row's submit-ready seeds and the dataset's version, for an update.
    */
   getSeedExample: async (
     exampleId: string,
     selectionKey: string,
     signal?: AbortSignal,
+    { editable = false }: { readonly editable?: boolean } = {},
   ): Promise<SeedExampleDetailResponse> => {
     if (!selectionKey) {
       throw new Error('A dataset selection key is required to read a seed example.')
     }
     const response = await apiClient.get<SeedExampleDetailResponse>(`/datasets/seeds/${encodeURIComponent(exampleId)}`, withConfig({
-      params: { selection_key: selectionKey },
+      params: editable ? { selection_key: selectionKey, editable: 'true' } : { selection_key: selectionKey },
       signal,
     }))
+    return response.data
+  },
+
+  /**
+   * Creates a dataset or applies one update to it (`manifest.mode`), with the files that
+   * `upload:<part>` values name. An update fails with 409 when `expected_version` is stale.
+   */
+  updateDataset: async (
+    manifest: DatasetManifest,
+    files: Readonly<Record<string, File>> = {},
+  ): Promise<DatasetMutationResponse> => {
+    const form = new FormData()
+    form.append('manifest', JSON.stringify(manifest))
+    for (const [part, file] of Object.entries(files)) form.append(part, file, file.name)
+    // Without a multipart type the client's JSON default would serialize the form; the browser adds the boundary.
+    const response = await apiClient.post<DatasetMutationResponse>('/datasets', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
     return response.data
   },
 
@@ -1309,4 +1359,8 @@ export const promptGenerationsApi = {
   },
 }
 
-import type { RuntimeReadiness, RuntimeStatus } from '@/types'
+import type {
+  RegistryRecipeKind,
+  RuntimeReadiness,
+  RuntimeStatus,
+} from '@/types'

@@ -9,6 +9,15 @@ import type {
   ScenarioDatasetSourceSettings,
 } from '@/types'
 
+/** A limit control in the dataset table: Maximum objectives (`total`) or one dataset's objective limit. */
+export type DatasetLimitKey = 'total' | `source:${string}`
+
+/** One dataset setting that can't be used, with the limit control that owns it when a limit is the problem. */
+export interface DatasetSettingProblem {
+  message: string
+  limitKey: DatasetLimitKey | null
+}
+
 /**
  * The scenario's declared dataset defaults, or a stand-in built from its legacy fields.
  *

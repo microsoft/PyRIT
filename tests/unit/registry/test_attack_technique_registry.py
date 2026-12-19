@@ -434,6 +434,35 @@ class TestAttackTechniqueRegistryScorerOverridePolicy:
 
         assert conflict.value.field == field
 
+    def test_replace_expected_checks_the_new_technique_against_the_others(self) -> None:
+        saved = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
+        self.registry.instances.register_runtime(saved, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"})
+        self.registry.instances.register_runtime(AttackTechniqueFactory(name="patient", attack_class=_StubAttack))
+        expected = self.registry.instances.get_entry("formal")
+        assert expected is not None
+        clash = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["patient"])
+
+        with pytest.raises(TechniqueSelectorConflictError, match="conflicts with a technique name"):
+            self.registry.instances.replace_expected(
+                clash, name="formal", expected=expected, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"}
+            )
+
+        assert self.registry.instances.get("formal") is saved
+
+    def test_replace_expected_doesnt_count_the_technique_it_replaces(self) -> None:
+        saved = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
+        self.registry.instances.register_runtime(saved, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"})
+        expected = self.registry.instances.get_entry("formal")
+        assert expected is not None
+        new = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom", "patient"])
+
+        entry = self.registry.instances.replace_expected(
+            new, name="formal", expected=expected, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"}
+        )
+
+        assert self.registry.instances.get_entry("formal") is entry
+        assert (entry.instance, entry.tags) == (new, {"custom": "", "patient": ""})
+
     def test_register_runtime_records_no_tag_clash_with_a_startup_technique(self) -> None:
         startup = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
         self.registry.instances.register_runtime(startup)

@@ -411,9 +411,11 @@ class ScenarioRunService:
         """
         Resolve a saved exact selection so rerun readiness reads the launch population.
 
+        The seed groups are built from stored inspection data, as for any readiness preview.
+
         Returns:
-            DatasetAttackConfiguration | None: The exact-population configuration, or
-                None when the saved launch had no exact selection.
+            DatasetAttackConfiguration | None: The selected seed groups, or None when the
+                saved launch had no exact selection.
 
         Raises:
             DatasetExampleSelectionError: If a saved selected example is missing or changed.
@@ -426,6 +428,7 @@ class ScenarioRunService:
             datasets=request.dataset_request,
             example_selection=request.example_selection,
             memory=self._memory,
+            inspect_only=True,
         )
 
     def _validate_rerun_references(
@@ -1134,8 +1137,8 @@ class ScenarioRunService:
         original configuration for those. Only the saved selection is read, so the rest of
         an older saved body does not block a run API continuation. The saved selection wins,
         including when the caller omits the field, and a different supplied selection is
-        rejected. On resume the selection only keeps the run in exact mode: the scenario runs
-        the seed groups stored with the run and the examples are not resolved against memory again.
+        rejected. On resume the scenario runs the seed groups stored with the run, and the
+        examples are not resolved against memory again.
 
         Returns:
             DatasetExampleSelection | None: The selection for this run.
