@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 import aiofiles
 import httpx
 
+from pyrit.exceptions import pyrit_target_retry
 from pyrit.models import (
     ComponentIdentifier,
     Message,
@@ -208,6 +209,7 @@ class HTTPXAPITarget(HTTPTarget):
             },
         )
 
+    @pyrit_target_retry
     @limit_requests_per_minute
     async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
         """
@@ -226,6 +228,8 @@ class HTTPXAPITarget(HTTPTarget):
             httpx.TimeoutException: If the request times out.
             httpx.RequestError: If the request fails.
             FileNotFoundError: If the specified file to upload is not found.
+            RateLimitException: If the target still returns 429 after retries.
+            httpx.HTTPStatusError: If the target returns any other error status.
         """
         message = normalized_conversation[-1]
         message_piece: MessagePiece = message.message_pieces[0]
@@ -287,6 +291,12 @@ class HTTPXAPITarget(HTTPTarget):
             except FileNotFoundError as e:
                 logger.error(f"File not found: {self.file_path}. Exception: {e}")
                 raise
+
+        blocked_response = self._handle_error_status(
+            response=response, request=http_request, request_piece=message_piece
+        )
+        if blocked_response:
+            return [blocked_response]
 
         response_content = response.text
 
