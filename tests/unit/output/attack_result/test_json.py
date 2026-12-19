@@ -16,8 +16,8 @@ from pyrit.models import (
     MessagePiece,
     Score,
 )
+from pyrit.output import FileSink
 from pyrit.output.attack_result.json import JsonAttackResultMemoryPrinter, JsonAttackResultPrinter
-from pyrit.output.sink import FileSink
 
 
 class _StubAttackResultJsonPrinter(JsonAttackResultPrinter):
