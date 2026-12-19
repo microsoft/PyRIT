@@ -154,9 +154,11 @@ class Decomposition(Scenario):
     #: expected. A block gives an undetermined verdict instead of an error, so resume doesn't re-send every
     #: step only to be blocked again.
     RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
-    #: Initialization reads named datasets through its own ``DecompositionDatasetConfiguration`` and plans plain
-    #: objectives first, so an exact example selection's attack groups can't be used.
-    SUPPORTS_EXACT_EXAMPLE_SELECTION: ClassVar[bool] = False
+    #: Initialization reads named datasets through its own ``DecompositionDatasetConfiguration``, which keeps only
+    #: original objectives, and rejects any other configuration, such as the one an exact list arrives in.
+    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
+        "Decomposition selects the original objectives from named datasets itself, leaving out their steps."
+    )
     #: There are no default decomposition datasets, so a run needs at least one selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
     #: The one-prompt control's message, a template with ``numbered_requests``.

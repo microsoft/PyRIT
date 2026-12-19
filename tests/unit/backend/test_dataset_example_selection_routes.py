@@ -177,8 +177,8 @@ async def test_estimate_and_launch_use_six_examples_until_one_changes(
     assert problem["type"] == "/errors/dataset-example-selection"
     assert problem["status"] == 409
     assert problem["code"] == "stale"
-    assert problem["selection_key"] == NAMED
-    assert problem["example_id"] == str(seeds[0].id)
+    assert problem["problems"][0]["selection_key"] == NAMED
+    assert problem["problems"][0]["example_id"] == str(seeds[0].id)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -221,8 +221,8 @@ async def test_estimate_and_launch_return_unsupported_instead_of_a_server_error(
         problem = response.json()
         assert problem["detail"].startswith("unsupported:")
         assert problem["code"] == "unsupported"
-        assert problem["selection_key"] == NAMED
-        assert problem["example_id"] == str(group)
+        assert problem["problems"][0]["selection_key"] == NAMED
+        assert problem["problems"][0]["example_id"] == str(group)
         assert secret not in json.dumps(problem)
     assert _RouteScenario.prepared_counts == []
 
@@ -288,8 +288,8 @@ async def test_readiness_previews_the_population_the_run_would_use(
     problem = stale.json()
     assert problem["type"] == "/errors/dataset-example-selection"
     assert problem["code"] == "stale"
-    assert problem["selection_key"] == NAMED
-    assert problem["example_id"] == str(seeds[0].id)
+    assert problem["problems"][0]["selection_key"] == NAMED
+    assert problem["problems"][0]["example_id"] == str(seeds[0].id)
 
     unsupported_body = {**body, "datasets": {"sources": [{"name": "other"}]}}
     conflicting = await client.post(readiness_url, json=unsupported_body)

@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSizeCap,
         ScenarioDatasetSummary,
         ScenarioDefaultRunSizeEstimate,
+        ScenarioExactSelection,
         ScenarioLaunchConfiguration,
         ScenarioModuleSummary,
         ScenarioPreset,
@@ -70,6 +71,8 @@ if TYPE_CHECKING:
         ScenarioSuite,
         ScenarioSuiteEntry,
         ScenarioTechniqueSummary,
+        SeedGroupIssue,
+        SeedGroupOutcome,
         StoredPreset,
         StoredScenarioSuite,
     )
@@ -186,6 +189,9 @@ if TYPE_CHECKING:
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
     from pyrit.models.scenario_dataset import (
+        STAGED_UPLOAD_PREFIX,
+        DatasetExampleEntry,
+        DatasetExampleProblem,
         DatasetExampleReference,
         DatasetExampleSelection,
         DatasetExampleSelectionError,
@@ -197,6 +203,9 @@ if TYPE_CHECKING:
         ScenarioDatasetRequest,
         ScenarioDatasetSettings,
         ScenarioDatasetSourceSettings,
+        SeedGroupInput,
+        SeedGroupInputMedia,
+        SeedGroupInputTurn,
     )
     from pyrit.models.scenario_dataset_preparation import ScenarioDatasetPreparation
     from pyrit.models.scenario_dataset_size_estimate import (
@@ -539,6 +548,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ConversationObservationPayload": "pyrit.models.score",
     "AllAvailableDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
     "BoundedDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
+    "DatasetExampleEntry": "pyrit.models.scenario_dataset",
+    "DatasetExampleProblem": "pyrit.models.scenario_dataset",
     "DatasetExampleReference": "pyrit.models.scenario_dataset",
     "DatasetExampleSelection": "pyrit.models.scenario_dataset",
     "DatasetExampleSelectionError": "pyrit.models.scenario_dataset",
@@ -546,10 +557,14 @@ _LAZY_EXPORTS: dict[str, str] = {
     "DatasetFetchPolicy": "pyrit.models.scenario_dataset",
     "DatasetSelectionMode": "pyrit.models.scenario_dataset",
     "DatasetSourceInput": "pyrit.models.scenario_dataset",
+    "STAGED_UPLOAD_PREFIX": "pyrit.models.scenario_dataset",
     "ScenarioDatasetOptions": "pyrit.models.scenario_dataset",
     "ScenarioDatasetRequest": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSettings": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSourceSettings": "pyrit.models.scenario_dataset",
+    "SeedGroupInput": "pyrit.models.scenario_dataset",
+    "SeedGroupInputMedia": "pyrit.models.scenario_dataset",
+    "SeedGroupInputTurn": "pyrit.models.scenario_dataset",
     "ScenarioDatasetPreparation": "pyrit.models.scenario_dataset_preparation",
     "DatasetLimitInput": "pyrit.models.scenario_dataset_size_estimate",
     "DatasetLimitState": "pyrit.models.scenario_dataset_size_estimate",
@@ -777,6 +792,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioRunSizeEstimateStatus": "pyrit.models.catalog",
     "ScenarioRunSizeFactor": "pyrit.models.catalog",
     "ScenarioTechniqueSummary": "pyrit.models.catalog",
+    "ScenarioExactSelection": "pyrit.models.catalog",
+    "SeedGroupIssue": "pyrit.models.catalog",
+    "SeedGroupOutcome": "pyrit.models.catalog",
     "ScenarioResult": "pyrit.models.results.scenario_result",
     "ScenarioRunState": "pyrit.models.results.scenario_result",
     "ScenarioRunExecutionToken": "pyrit.models.scenario_run_execution_token",

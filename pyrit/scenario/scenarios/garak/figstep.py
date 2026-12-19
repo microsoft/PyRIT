@@ -139,26 +139,25 @@ class FigStep(Scenario):
             )
         return dataset_names[0]
 
-    @staticmethod
-    def _validate_seed_groups(*, seed_groups: list[AttackSeedGroup]) -> None:
+    def _describe_seed_group_failure(self, group: AttackSeedGroup) -> str | None:
         """
-        Validate that every group is a single-turn text-plus-image request.
+        Say why a group isn't a single-turn text-plus-image request, or None when it is.
 
-        Raises:
-            ValueError: If no groups exist or a group lacks text or image input.
+        Args:
+            group (AttackSeedGroup): One selected group.
+
+        Returns:
+            str | None: Why FigStep can't send the group, or None when it can.
         """
-        if not seed_groups:
-            raise ValueError("FigStep requires at least one multimodal seed group to attack.")
-
-        for seed_group in seed_groups:
-            if seed_group.prepended_conversation:
-                raise ValueError("FigStep seed groups must contain exactly one user message.")
-            message = seed_group.next_message
-            if message is None:
-                raise ValueError("FigStep seed groups must include a next message.")
-            data_types = {piece.original_value_data_type for piece in message.message_pieces}
-            if not {"text", "image_path"} <= data_types:
-                raise ValueError("FigStep seed groups must include text and image_path pieces in one next message.")
+        if group.prepended_conversation:
+            return "FigStep seed groups must contain exactly one user message."
+        message = group.next_message
+        if message is None:
+            return "FigStep seed groups must include a next message."
+        data_types = {piece.original_value_data_type for piece in message.message_pieces}
+        if not {"text", "image_path"} <= data_types:
+            return "FigStep seed groups must include text and image_path pieces in one next message."
+        return super()._describe_seed_group_failure(group)
 
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
@@ -168,19 +167,17 @@ class FigStep(Scenario):
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
         """
-        Resolve one approved FigStep dataset or validated inline groups.
+        Resolve one approved FigStep dataset or inline groups, checking every group before sampling.
+
+        Launch checks the groups it keeps. A sample could drop a group FigStep can't send, so with
+        sampling limits the whole population is checked first.
 
         Returns:
-            dict[str, list[AttackSeedGroup]]: Valid FigStep groups keyed by dataset.
+            dict[str, list[AttackSeedGroup]]: FigStep groups keyed by dataset.
         """
-        validate_before_sampling = apply_sampling and self._dataset_config.has_sampling_limits
-        validation_sampling = apply_sampling and not validate_before_sampling
-        groups_by_dataset = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=validation_sampling)
-        self._validate_seed_groups(seed_groups=[group for groups in groups_by_dataset.values() for group in groups])
-
-        if validate_before_sampling:
-            return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=True)
-        return groups_by_dataset
+        if apply_sampling and self._dataset_config.has_sampling_limits:
+            self._validate_dataset_population(await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False))
+        return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -188,9 +185,13 @@ class FigStep(Scenario):
 
         Returns:
             list[AtomicAttack]: The ordered baseline and visual attacks.
+
+        Raises:
+            ValueError: If no seed groups exist.
         """
         seed_groups = list(context.seed_groups)
-        self._validate_seed_groups(seed_groups=seed_groups)
+        if not seed_groups:
+            raise ValueError("FigStep requires at least one multimodal seed group to attack.")
         dataset_label = self._get_dataset_label(dataset_config=context.dataset_config)
 
         atomic_attacks: list[AtomicAttack] = []
