@@ -34,11 +34,11 @@ _SENTENCE_OPENERS = "A|After|As|At|Before|By|During|For|From|In|Meet|On|Once|The
 _ABBREVIATION = r"(?:(?i:Dr|Jr|Mr|Mrs|Ms|Mx|Prof|Rev|Sr|St)\.|(?:\p{Lu}\.){1,3})"
 _CAPITALIZED_WORD = (
     r"\p{Lu}[\p{L}\p{M}]*+"
-    r"(?:[-\u2010\u2011]\p{L}[\p{L}\p{M}]*+|['’](?![sS]\b)(?:\p{Lu}|\p{L}{3})[\p{L}\p{M}]*+)*+"
+    r"(?:[-\u2010\u2011]\p{L}[\p{L}\p{M}]*+|['’](?!(?i:s|d|ll|re|ve|m|t)\b)\p{L}[\p{L}\p{M}]*+)*+"
 )
 _NAME_PART = rf"(?:{_ABBREVIATION}|{_CAPITALIZED_WORD})"
 _FULL_NAME_PATTERN = regex.compile(
-    r"(?<![\p{L}\p{M}\p{N}'’\-\u2010\u2011])"
+    r"(?<![\p{L}\p{M}\p{N}\-\u2010\u2011])"
     rf"(?!(?:{_SENTENCE_OPENERS})\s)"
     rf"{_NAME_PART}(?:\s+{_NAME_PART}){{1,3}}"
 )
