@@ -548,6 +548,42 @@ async def test_dataset_seed_examples_match_pairs_without_a_tuple_in_async(
     assert not any(isinstance(element, Tuple) for statement in statements for element in visitors.iterate(statement))
 
 
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {},
+        {"value_search": "prompt"},
+        {"harm_categories": ["violence"], "value_search": "prompt"},
+        {"data_types": ["text"], "harm_categories": ["violence"], "seed_types": ["prompt"], "value_search": "prompt"},
+    ],
+)
+async def test_dataset_seed_examples_bind_the_dataset_names_once_whatever_the_filters_async(
+    sqlite_instance: MemoryInterface, filters: dict[str, Any]
+) -> None:
+    await _add(
+        sqlite_instance, SeedPrompt(value="prompt", dataset_name="alpha", harm_categories=["violence"], date_added=T0)
+    )
+    bound: list[tuple[Any, ...]] = []
+
+    def capture(_connection: Any, _cursor: Any, _statement: str, parameters: Any, *_args: Any) -> None:
+        bound.append(tuple(parameters or ()))
+
+    engine = sqlite_instance._get_async_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        examples, total, _ = await sqlite_instance.get_dataset_seed_examples_async(
+            dataset_names=["alpha", "beta"], limit=1, **filters
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+    assert ([name for name, _ in examples], total) == (["alpha"], 1)
+    # The count and the page each bind the list once; one copy per filter stopped SQL Server from planning a
+    # two-filter search over 65 datasets. The member read binds only the page's names.
+    assert [parameters.count("beta") for parameters in bound if "beta" in parameters] == [1, 1]
+    assert all(parameters.count("alpha") <= 1 for parameters in bound)
+
+
 async def test_dataset_seed_examples_need_names_and_a_named_cursor(sqlite_instance: MemoryInterface) -> None:
     with pytest.raises(ValueError, match="at least one named dataset"):
         await sqlite_instance.get_dataset_seed_examples_async(dataset_names=[], limit=1)

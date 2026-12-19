@@ -100,9 +100,9 @@ async def test_dataset_seed_examples_on_azure_sql(azuresql_instance: AzureSQLMem
     ]
     await azuresql_instance.add_seeds_to_memory_async(seeds=seeds, added_by=test_id)
 
-    async def keys(**filters) -> list:
+    async def keys(names: list[str] | None = None, **filters) -> list:
         examples, _, _ = await azuresql_instance.get_dataset_seed_examples_async(
-            dataset_names=[alpha, beta], limit=100, **filters
+            dataset_names=names or [alpha, beta], limit=100, **filters
         )
         return list(examples)
 
@@ -111,6 +111,9 @@ async def test_dataset_seed_examples_on_azure_sql(azuresql_instance: AzureSQLMem
         assert await keys(harm_categories=["VIOLENCE"]) == [(alpha, shared)]
         assert await keys(value_search="goodbye") == [(beta, shared)]
         assert await keys(harm_categories=["violence"], value_search="goodbye") == []
+        # SQL Server once failed to plan multi-filter searches over long name lists (error 8623).
+        padded = [alpha, beta, *(f"2748-unused-{test_id}-{i}" for i in range(98))]
+        assert await keys(padded, seed_types=["objective"], data_types=["text"]) == [(beta, shared), (alpha, shared)]
 
         first, total, after = await azuresql_instance.get_dataset_seed_examples_async(
             dataset_names=[alpha, beta], limit=2

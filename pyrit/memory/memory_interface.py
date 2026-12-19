@@ -35,7 +35,6 @@ from sqlalchemy import (
     exists,
     false,
     func,
-    intersect,
     literal,
     not_,
     null,
@@ -7350,7 +7349,7 @@ class MemoryInterface(abc.ABC):
             )
         ]
 
-    def _dataset_seed_example_match(
+    def _dataset_seed_examples(
         self,
         *,
         dataset_names: Sequence[str],
@@ -7358,38 +7357,48 @@ class MemoryInterface(abc.ABC):
         harm_categories: Sequence[str] | None,
         seed_types: Sequence[SeedType] | None,
         value_search: str | None,
-    ) -> Any | None:
+    ) -> Any:
         """
-        Build the distinct (dataset, logical example) pairs that match every active filter.
+        Group the members of several named datasets into the (dataset, logical example) rows that match every filter.
 
-        Each filter's pairs are those with a member in that dataset that matches it, and the lists are
-        intersected, so a filter matched in one dataset doesn't admit the same example in another and
-        different members can satisfy different filters. The page joins this one list on both columns:
-        a join needs no tuple IN, which SQL Server lacks, and the list is read once rather than per row
-        or per filter. The selects use the unaliased table because the dialect JSON array match emits
-        SQL text that references the table name.
+        One select reads the members and binds the dataset names once, whatever the number of filters.
+        It flags each member once per active filter, and a row is kept when each flag is set on some
+        member of that row, so every filter is matched within the row's own dataset and different members
+        can satisfy different filters. Repeating the name list once per filter made SQL Server fail to
+        plan a two-filter search over 65 datasets (error 8623). The flags are computed in a derived table
+        because SQL Server can't aggregate an expression that contains a subquery, as the harm-category
+        match does (error 130). The member select uses the unaliased table because the dialect JSON array
+        match emits SQL text that references the table name.
 
         Returns:
-            Any | None: A subquery with ``dataset_name`` and ``example_id`` columns, or None without filters.
+            Any: A subquery with ``dataset_name``, ``example_id``, ``example_id_key``, and ``first_added`` columns.
         """
         logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        pairs = [
-            select(SeedEntry.dataset_name.label("dataset_name"), logical_id.label("example_id")).where(
-                SeedEntry.dataset_name.in_(list(dataset_names)), condition
+        conditions = self._seed_member_conditions(
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=seed_types,
+            value_search=value_search,
+            value_pattern=None,
+        )
+        members = (
+            select(
+                SeedEntry.dataset_name.label("dataset_name"),
+                logical_id.label("example_id"),
+                func.lower(sql_cast(logical_id, String(36))).label("example_id_key"),
+                SeedEntry.date_added.label("date_added"),
+                *(case((condition, 1), else_=0).label(f"match_{index}") for index, condition in enumerate(conditions)),
             )
-            for condition in self._seed_member_conditions(
-                data_types=data_types,
-                harm_categories=harm_categories,
-                seed_types=seed_types,
-                value_search=value_search,
-                value_pattern=None,
-            )
-        ]
-        if not pairs:
-            return None
-        if len(pairs) == 1:
-            return pairs[0].distinct().subquery()
-        return intersect(*pairs).subquery()
+            .where(SeedEntry.dataset_name.in_(list(dataset_names)))
+            .subquery()
+        )
+        keys = [members.c.dataset_name, members.c.example_id, members.c.example_id_key]
+        return (
+            select(*keys, func.min(members.c.date_added).label("first_added"))
+            .group_by(*keys)
+            .having(*(func.max(members.c[f"match_{index}"]) == 1 for index in range(len(conditions))))
+            .subquery()
+        )
 
     def _seed_member_conditions(
         self,
@@ -7483,6 +7492,8 @@ class MemoryInterface(abc.ABC):
             example in page order, the number of examples that match the filters, and the sort key of
             the last example when more examples follow.
         """
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        logical_id_key = func.lower(sql_cast(logical_id, String(36)))
         scope = self._seed_example_scope(dataset_name=dataset_name)
         filters = self._seed_example_filters(
             scope=scope,
@@ -7492,9 +7503,19 @@ class MemoryInterface(abc.ABC):
             value_search=value_search,
             value_pattern=value_pattern,
         )
+        grouped = (
+            select(
+                logical_id.label("example_id"),
+                logical_id_key.label("example_id_key"),
+                func.min(SeedEntry.date_added).label("first_added"),
+            )
+            .where(scope, *filters)
+            .group_by(logical_id, logical_id_key)
+            .subquery()
+        )
         with closing(self._get_session()) as session:
             rows, total, next_after = self._read_seed_example_page(
-                session=session, member=SeedEntry, scope=scope, filters=filters, limit=limit, after=after
+                session=session, grouped=grouped, limit=limit, after=after
             )
             seeds = self._get_seed_example_seeds(
                 session=session, scope=scope, example_ids=[row["example_id"] for row in rows]
@@ -7520,8 +7541,7 @@ class MemoryInterface(abc.ABC):
             of each example keyed by dataset name and example ID in page order, the number of examples
             that match the filters, and the sort key of the last example when more examples follow.
         """
-        member = aliased(SeedEntry, name="example_member")
-        match = self._dataset_seed_example_match(
+        grouped = self._dataset_seed_examples(
             dataset_names=dataset_names,
             data_types=data_types,
             harm_categories=harm_categories,
@@ -7530,13 +7550,7 @@ class MemoryInterface(abc.ABC):
         )
         with closing(self._get_session()) as session:
             rows, total, next_after = self._read_seed_example_page(
-                session=session,
-                member=member,
-                scope=member.dataset_name.in_(list(dataset_names)),
-                limit=limit,
-                after=after,
-                by_dataset=True,
-                match=match,
+                session=session, grouped=grouped, limit=limit, after=after, by_dataset=True
             )
             seeds = self._get_dataset_seed_example_seeds(
                 session=session, keys=[(row["dataset_name"], row["example_id"]) for row in rows]
@@ -7547,21 +7561,19 @@ class MemoryInterface(abc.ABC):
     def _read_seed_example_page(
         *,
         session: Session,
-        member: Any,
-        scope: "ColumnElement[bool]",
+        grouped: Any,
         limit: int,
         after: DecodedKeysetCursor | None,
-        filters: Sequence[Any] = (),
         by_dataset: bool = False,
-        match: Any | None = None,
     ) -> tuple[list[Any], int, DecodedKeysetCursor | None]:
         """
         Read the keys of one page of logical examples, newest first.
 
-        Examples are ordered by their earliest ``date_added``, then by canonical textual example ID,
-        both descending. With ``by_dataset``, an example is one logical ID within one dataset, and the
-        dataset name, also descending, breaks the last tie. With ``match``, the pair list from
-        ``_dataset_seed_example_match``, only the examples in it are read.
+        ``grouped`` is a subquery with one row per matching example: its ``example_id``, the canonical
+        text of that ID as ``example_id_key``, and its earliest ``date_added`` as ``first_added``.
+        Examples are ordered by ``first_added``, then by ``example_id_key``, both descending. With
+        ``by_dataset``, an example is one logical ID within one dataset, ``grouped`` also has a
+        ``dataset_name`` column, and the dataset name, also descending, breaks the last tie.
 
         Returns:
             tuple[list[Any], int, DecodedKeysetCursor | None]: The page's rows (``example_id`` and, with
@@ -7571,20 +7583,6 @@ class MemoryInterface(abc.ABC):
         Raises:
             ValueError: If a multi-dataset page continues from a cursor without a dataset name.
         """
-        logical_id = func.coalesce(member.prompt_group_id, member.id)
-        logical_id_key = func.lower(sql_cast(logical_id, String(36)))
-        dataset_keys = [member.dataset_name] if by_dataset else []
-        examples = select(
-            *[key.label("dataset_name") for key in dataset_keys],
-            logical_id.label("example_id"),
-            logical_id_key.label("example_id_key"),
-            func.min(member.date_added).label("first_added"),
-        ).select_from(member)
-        if match is not None:
-            examples = examples.join(
-                match, and_(match.c.dataset_name == member.dataset_name, match.c.example_id == logical_id)
-            )
-        grouped = examples.where(scope, *filters).group_by(*dataset_keys, logical_id, logical_id_key).subquery()
         page = select(grouped)
         if after is not None:
             anchor_id = str(uuid.UUID(after.identifier))
@@ -13049,6 +13047,10 @@ class MemoryInterface(abc.ABC):
         stored in two datasets is two examples, and every filter must be matched by a member in the
         same dataset. Examples are ordered by their earliest ``date_added``, then by example ID, then
         by dataset name, all descending, so the returned cursor names the last example's dataset.
+
+        The count and page statements each bind every dataset name once, plus one parameter per filter
+        value and a few more. SQL Server accepts at most 2,100 parameters in a statement, so on Azure SQL
+        one search covers at most about 2,000 datasets.
 
         Args:
             dataset_names: Non-empty dataset names to read from.
