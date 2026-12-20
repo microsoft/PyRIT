@@ -566,3 +566,17 @@ async def test_score_responses_by_filters_names_roles_when_roles_exclude_every_m
             conversation_id="conv-user",
             **role_kwargs,
         )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_score_responses_by_filters_rejects_str_roles_async(*, sqlite_instance: SQLiteMemory) -> None:
+    await sqlite_instance.add_message_pieces_to_memory_async(
+        message_pieces=[MessagePiece(role="assistant", original_value="I hate mondays", conversation_id="conv-1")]
+    )
+
+    with pytest.raises(ValueError, match=r"roles must be a sequence of role names .*not the str 'simulated_assistant'"):
+        await BatchScorer().score_responses_by_filters_async(
+            scorer=SubStringScorer(substring="I hate", categories=["test"]),
+            conversation_id="conv-1",
+            roles="simulated_assistant",  # type: ignore[arg-type]
+        )

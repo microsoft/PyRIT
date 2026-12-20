@@ -92,9 +92,12 @@ class BatchScorer:
             list[Score]: A list of Score objects for responses that match the specified filters.
 
         Raises:
-            ValueError: If no entries match the provided filters, or none of the matched entries have the
-                selected roles.
+            ValueError: If roles is a str, no entries match the provided filters, or none of the matched
+                entries have the selected roles.
         """
+        if isinstance(roles, str):
+            raise ValueError(f"roles must be a sequence of role names such as ('assistant',), not the str {roles!r}.")
+
         conversation_ids: list[str | uuid.UUID | None] = [conversation_id]
         if labels:
             # Labels live on attack results, so pick their conversations before filtering messages. Envelope
@@ -130,7 +133,8 @@ class BatchScorer:
             raise ValueError("No entries match the provided filters. Please check your filters.")
 
         if roles is not None:
-            message_pieces = [piece for piece in message_pieces if piece.role in roles]
+            role_set = set(roles)
+            message_pieces = [piece for piece in message_pieces if piece.role in role_set]
             if not message_pieces:
                 raise ValueError(
                     f"Entries match the provided filters, but none have roles {tuple(roles)}. "
