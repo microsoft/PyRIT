@@ -35,6 +35,10 @@ if TYPE_CHECKING:
         compute_paired_outcome_statistics,
         get_paired_outcome_details,
     )
+    from pyrit.analytics.paired_rate_difference import (
+        PairedSuccessRateDifference,
+        compute_paired_success_rate_difference,
+    )
     from pyrit.analytics.result_analysis import (
         AttackStats,
         analyze_results,
@@ -65,6 +69,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "compute_outcome_statistics": "pyrit.analytics.outcome_statistics",
     "compute_paired_outcome_statistics": "pyrit.analytics.paired_outcome_statistics",
     "get_paired_outcome_details": "pyrit.analytics.paired_outcome_statistics",
+    "compute_paired_success_rate_difference": "pyrit.analytics.paired_rate_difference",
     "compute_producer_counts": "pyrit.analytics.scenario_statistics",
     "compute_scenario_statistics": "pyrit.analytics.scenario_statistics",
     "compute_objective_summaries": "pyrit.analytics.scenario_statistics",
@@ -80,6 +85,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PairedOutcomeDetailPage": "pyrit.analytics.paired_outcome_statistics",
     "PairedOutcomeDetailSide": "pyrit.analytics.paired_outcome_statistics",
     "PairedOutcomeTransition": "pyrit.analytics.paired_outcome_statistics",
+    "PairedSuccessRateDifference": "pyrit.analytics.paired_rate_difference",
     "ExactTextMatching": "pyrit.analytics.text_matching",
     "get_cached_results_for_technique": "pyrit.analytics.result_analysis",
     "get_cached_results_for_technique_async": "pyrit.analytics.result_analysis",
