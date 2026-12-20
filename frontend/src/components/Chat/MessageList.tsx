@@ -65,6 +65,8 @@ interface MessageListProps {
   announceUpdates?: boolean
   /** Only show temperature evidence when the viewed target supports runtime temperature. */
   showGenerationInfo?: boolean
+  /** Endpoint of the active target, displayed in target error bubbles. */
+  targetEndpoint?: string | null | undefined
   /** Conversation-wide default: render message text as Markdown. */
   globalMarkdown?: boolean
 }
@@ -415,6 +417,57 @@ function MessageScores({ scores, groupId }: { scores: DisplayScore[]; groupId: s
   )
 }
 
+function splitErrorDescription(description?: string): { summary: string; traceback: string } {
+  if (!description) return { summary: '', traceback: '' }
+  const lines = description.split(/\r?\n/)
+  const firstNonEmptyIndex = lines.findIndex((line: string) => line.trim().length > 0)
+  if (firstNonEmptyIndex === -1) return { summary: '', traceback: '' }
+  return {
+    summary: lines[firstNonEmptyIndex]?.trim() ?? '',
+    traceback: lines.slice(firstNonEmptyIndex + 1).join('\n').trim(),
+  }
+}
+
+interface ErrorTracebackProps {
+  traceback: string
+  label: string
+  testId: string
+}
+
+function ErrorTraceback({ traceback, label, testId }: ErrorTracebackProps) {
+  const styles = useMessageListStyles()
+  const tracebackId = useId()
+  const [expanded, setExpanded] = useState(false)
+
+  return (
+    <div className={styles.errorTracebackContainer}>
+      <Button
+        appearance="transparent"
+        size="small"
+        className={styles.errorTracebackToggle}
+        icon={expanded ? <ChevronUpRegular /> : <ChevronDownRegular />}
+        iconPosition="after"
+        aria-expanded={expanded}
+        aria-controls={tracebackId}
+        aria-label={`${expanded ? 'Hide' : 'Show'} traceback for ${label}`}
+        data-testid={testId}
+        onClick={() => setExpanded((current: boolean) => !current)}
+      >
+        {expanded ? 'Hide traceback' : 'Show traceback'}
+      </Button>
+      {expanded && (
+        <pre
+          id={tracebackId}
+          className={styles.errorTracebackBlock}
+          data-testid={`${testId}-content`}
+        >
+          {traceback}
+        </pre>
+      )}
+    </div>
+  )
+}
+
 interface CollapsibleMessageContentProps {
   children: ReactNode
   label: string
@@ -482,7 +535,7 @@ export default function MessageList({
   conversationId, messages, onCopyToInput, onCopyToNewConversation, onCopyToNewAttack, onUseInTechnique, copyConversationDisabled = false,
   copyConversationDisabledReason,
   newConversationDisabledReason, getBranchConversationDisabledReason, getBranchConversationDescription, copyToInputDisabledReason,
-  isLoading, savedEvidence = false, announceUpdates = !savedEvidence, showGenerationInfo = false, globalMarkdown = false, onEditConversation,
+  isLoading, savedEvidence = false, announceUpdates = !savedEvidence, showGenerationInfo = false, targetEndpoint, globalMarkdown = false, onEditConversation,
 }: MessageListProps) {
   const styles = useMessageListStyles()
   const listRef = useRef<HTMLDivElement>(null)
@@ -578,6 +631,7 @@ export default function MessageList({
             : message.role === 'developer' ? 'Developer' : 'Assistant'
         const messageLabel = `${avatarName.toLowerCase()} message ${index + 1}`
         const renderPieces = getRenderMessagePieces(message, index)
+        const errorDetails = message.error ? splitErrorDescription(message.error.description) : null
 
         return (
           <div
@@ -589,17 +643,41 @@ export default function MessageList({
               color={isUser ? 'colorful' : isSimulated ? 'steel' : 'brand'}
             />
             <div
-              className={mergeClasses(styles.messageContent, isUser && styles.userMessageContent)}
+              className={mergeClasses(
+                styles.messageContent,
+                isUser && styles.userMessageContent,
+                Boolean(message.error) && styles.errorMessageContent,
+              )}
               data-testid={`message-bubble-${index}`}
             >
               {/* Error rendering */}
-              {message.error && (
+              {message.error && errorDetails && (
                 <div className={styles.errorContainer}>
                   <MessageBar intent="error">
                     <MessageBarBody>
-                      <Text weight="semibold">{message.error.type}</Text>
-                      {message.error.description && (
-                        <Text className={styles.errorDetails}>: {message.error.description}</Text>
+                      <div className={styles.errorSummaryRow}>
+                        <Text weight="semibold">{message.error.type}</Text>
+                        {errorDetails.summary && (
+                          <Text className={styles.errorDetails}>: {errorDetails.summary}</Text>
+                        )}
+                      </div>
+                      {targetEndpoint && (
+                        <Text
+                          size={200}
+                          className={styles.errorEndpoint}
+                          block
+                          data-testid={`message-${index}-error-endpoint`}
+                        >
+                          Target endpoint: {targetEndpoint}
+                        </Text>
+                      )}
+                      {errorDetails.traceback && (
+                        <ErrorTraceback
+                          key={`${conversationId ?? ''}:${index}`}
+                          traceback={errorDetails.traceback}
+                          label={messageLabel}
+                          testId={`toggle-message-${index}-traceback-btn`}
+                        />
                       )}
                     </MessageBarBody>
                   </MessageBar>

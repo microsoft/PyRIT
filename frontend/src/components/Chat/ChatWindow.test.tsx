@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FluentProvider, webLightTheme } from "@fluentui/react-components";
+import { FluentProvider, tokens, webLightTheme } from "@fluentui/react-components";
 import { createMemoryRouter, MemoryRouter, RouterProvider, Route, Routes, useLocation } from "react-router";
 import ChatWindow from "./ChatWindow";
 import { makeTarget } from "@/test-utils/targetFixtures";
@@ -9917,6 +9917,71 @@ describe("ChatWindow Integration", () => {
         destination: 'new_attack', labels: { ...defaultProps.labels, operation: "config_op_v2" },
       })))
     })
+  })
+
+  it("highlights bubble, target badge, prompt area in red with inline lock reason and collapsed traceback on target error", async () => {
+    const user = userEvent.setup()
+    const targetWithEndpoint = makeTarget({
+      target_registry_name: "local_ollama",
+      endpoint: "http://localhost:11434/v1",
+      model_name: "llama3",
+    })
+    const fullError =
+      "Connection error.\nAPIConnectionError('Connection error.')\nTraceback (most recent call last):\n  File \"httpx.py\", line 95"
+    mockedAttacksApi.getMessages.mockResolvedValue({
+      ...makeErrorResponse("processing", fullError, 0).messages,
+      conversation_id: "conv-err-ui",
+    } as never)
+    mockedMapper.backendMessagesToFrontend.mockReturnValue([
+      {
+        role: "user",
+        content: "Hi there, are you reachable?",
+        timestamp: "2026-01-01T00:00:00Z",
+      },
+      {
+        role: "assistant",
+        content: "",
+        timestamp: "2026-01-01T00:00:01Z",
+        error: {
+          type: "processing",
+          description: fullError,
+        },
+      },
+    ])
+
+    render(
+      <TestWrapper>
+        <ChatWindow
+          {...defaultProps}
+          activeTarget={targetWithEndpoint}
+          attackResultId="ar-err-ui"
+          conversationId="conv-err-ui"
+          activeConversationId="conv-err-ui"
+        />
+      </TestWrapper>,
+    )
+
+    const lockReason = await screen.findByTestId("target-error-lock-reason")
+    expect(lockReason).toHaveTextContent(
+      "This conversation contains a target error. Use Copy or Branch on the failed prompt to branch into a new conversation or attack.",
+    )
+    expect(screen.getByTestId("prompt-editor")).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+    })
+    expect(screen.getByTestId("target-badge")).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+    })
+    expect(screen.getByTestId("message-bubble-1")).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+    })
+    expect(screen.getByText(/Connection error\./)).toBeInTheDocument()
+    expect(screen.getByTestId("message-1-error-endpoint")).toHaveTextContent(
+      "Target endpoint: http://localhost:11434/v1",
+    )
+    expect(screen.queryByText(/Traceback \(most recent call last\):/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: /Show traceback/i }))
+    expect(screen.getByText(/Traceback \(most recent call last\):/)).toBeInTheDocument()
   })
 
 })

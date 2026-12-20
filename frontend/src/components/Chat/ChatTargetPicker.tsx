@@ -18,10 +18,11 @@ interface ChatTargetPickerProps {
   disabled: boolean
   onSelect: (target: TargetInstance | null) => void
   disabledReason?: ((target: TargetInstance) => string | undefined) | undefined
+  hasError?: boolean | undefined
 }
 
 export default function ChatTargetPicker({
-  target, targets, loading, error, disabled, onSelect, disabledReason,
+  target, targets, loading, error, disabled, onSelect, disabledReason, hasError = false,
 }: ChatTargetPickerProps) {
   const styles = useChatTargetPickerStyles()
   const selectId = useId()
@@ -57,7 +58,7 @@ export default function ChatTargetPicker({
       <ContextualHelpLabel term="Objective target" labelProps={{ size: 'small', htmlFor: selectId }}>
         {HELP_DEFINITIONS.objectiveTarget}
       </ContextualHelpLabel>
-      <TargetBadge target={target} picker={picker} emptyLabel={placeholder} />
+      <TargetBadge target={target} picker={picker} emptyLabel={placeholder} hasError={hasError} />
     </span>
   )
 }

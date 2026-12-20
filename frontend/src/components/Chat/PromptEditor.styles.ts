@@ -143,6 +143,23 @@ export const usePromptEditorStyles = makeStyles({
       boxShadow: `0 0 0 2px ${tokens.colorBrandBackground2}`,
     },
   },
+  inputWrapperError: {
+    backgroundColor: tokens.colorStatusDangerBackground1,
+    border: `1px solid ${tokens.colorStatusDangerBorder1}`,
+  },
+  targetErrorNotice: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalS,
+    padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
+    backgroundColor: tokens.colorStatusDangerBackground1,
+    border: `1px solid ${tokens.colorStatusDangerBorder1}`,
+    borderRadius: tokens.borderRadiusMedium,
+    color: tokens.colorStatusDangerForeground1,
+  },
+  targetErrorText: {
+    color: tokens.colorStatusDangerForeground1,
+  },
   inputColumns: {
     display: 'flex',
     alignItems: 'center',
