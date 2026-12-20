@@ -371,11 +371,13 @@ def test_limit_setters_use_constructor_defaults(default: DatasetLimit) -> None:
 async def test_compound_default_and_all_preserve_child_caps_async(default: DatasetLimit) -> None:
     child = DatasetAttackConfiguration(seeds=dataset("inline").seeds, max_total=3)
     compound = CompoundDatasetAttackConfiguration(configurations=[child], max_total=default)
-    assert compound.max_total == "all"
+    # An unset compound cap reports the combined child caps (the effective default selection).
+    assert compound.max_total == 3
     assert len(await compound.get_attack_seed_groups_async()) == 3
     capped = compound.with_overrides(max_total=2)
     assert len(await capped.with_overrides(max_total=default).get_attack_seed_groups_async()) == 2
-    assert len(await capped.with_overrides(max_total="all").get_attack_seed_groups_async()) == 3
+    # "all" removes every total cap, including the children's, so the full selection runs.
+    assert len(await capped.with_overrides(max_total="all").get_attack_seed_groups_async()) == 12
 
 
 def test_compound_source_override_rejects_inline_child_cap() -> None:

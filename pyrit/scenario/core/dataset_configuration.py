@@ -1524,10 +1524,28 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         """
         if not configurations:
             raise ValueError("CompoundDatasetAttackConfiguration requires at least one child configuration.")
+        # Children are stored before the base initializer runs so a compound without its own
+        # ``max_total`` can resolve the default from the combined child caps.
+        self._configurations = list(configurations)
         super().__init__(
             max_total=max_total, max_dataset_size=max_dataset_size, max_per_dataset="all", validators=validators
         )
-        self._configurations = list(configurations)
+
+    def _default_max_total(self) -> ResolvedDatasetLimit:
+        """
+        Resolve the combined child caps when the compound declares no cap of its own.
+
+        A compound whose every child has a numeric ``max_total`` can never select more than
+        the sum of those caps, so reporting "all" would overstate the default selection.
+        Any uncapped child leaves the compound uncapped, since no finite bound applies.
+
+        Returns:
+            ResolvedDatasetLimit: The summed child caps, or "all" when any child is uncapped.
+        """
+        totals = [child.max_total for child in self._configurations]
+        if not totals or any(total == "all" for total in totals):
+            return "all"
+        return sum(totals)
 
     @property
     def configurations(self) -> tuple[DatasetAttackConfiguration, ...]:
@@ -1564,9 +1582,26 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
             raise DatasetConstraintError("Replace named sources on individual compound children, not the compound.")
         result = super().with_overrides(max_total=max_total)
         _warn_if_fetch_never(fetch)
+        # An explicit total override that would select more than the children's combined caps
+        # (including "all") must also raise the children's own caps, otherwise the combined
+        # selection stays bounded by the sum of the child defaults (e.g. 10 + 10) whatever
+        # total was requested. Overrides at or below the combined caps, and default-valued or
+        # unset overrides, leave every child cap untouched.
+        child_total: DatasetLimit | _Unset = _Unset.VALUE
+        if not isinstance(max_total, _Unset) and max_total != "default":
+            limit = normalize_dataset_limit(max_total)
+            child_totals = [child.max_total for child in self._configurations]
+            numeric = all(isinstance(total, int) for total in child_totals)
+            if limit == "all" or (numeric and isinstance(limit, int) and limit > sum(child_totals)):
+                child_total = limit
         with _without_fetch_deprecation():
             result._configurations = [
-                child.with_overrides(max_per_dataset=max_per_dataset, fetch=fetch, filters=filters)
+                child.with_overrides(
+                    max_per_dataset=max_per_dataset,
+                    max_total=child_total,
+                    fetch=fetch,
+                    filters=filters,
+                )
                 for child in self._configurations
             ]
         if filters is not None:

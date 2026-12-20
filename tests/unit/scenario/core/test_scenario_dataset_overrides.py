@@ -308,6 +308,27 @@ async def test_encoding_global_overrides_preserve_child_caps() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("requested", "child_caps"),
+    [(50, [50, 50]), ("all", ["all", "all"])],
+)
+async def test_encoding_global_overrides_raise_or_remove_child_caps(*, requested, child_caps) -> None:
+    """A total above the combined child caps (10 + 10) raises the children's caps with it."""
+    scenario = Encoding()
+    scenario.set_params_from_args(args={"dataset_overrides": {"max_total": requested}})
+    estimate = await scenario.get_run_size_estimate_async()
+    assert [child.max_total for child in scenario._dataset_config.configurations] == child_caps
+    assert estimate.effective_datasets.max_total == requested
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_encoding_default_reports_combined_child_caps() -> None:
+    """The default compound reports the 10 + 10 combined cap, not "all"."""
+    config = Encoding()._default_dataset_config
+    assert config.max_total == 20
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_catalog_dataset_controls_do_not_depend_on_estimates() -> None:
     with patch.object(ScenarioRegistry, "_discover"):
         registry = ScenarioRegistry()
