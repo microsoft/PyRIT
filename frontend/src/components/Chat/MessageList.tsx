@@ -419,9 +419,11 @@ interface CollapsibleMessageContentProps {
   children: ReactNode
   label: string
   testId: string
+  /** Called when the reader opens or closes the message, so the transcript keeps their place. */
+  onReaderResize: () => void
 }
 
-function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessageContentProps) {
+function CollapsibleMessageContent({ children, label, testId, onReaderResize }: CollapsibleMessageContentProps) {
   const styles = useMessageListStyles()
   const contentId = useId()
   const contentRef = useRef<HTMLDivElement>(null)
@@ -452,6 +454,7 @@ function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessa
           // Pointer focus must not move the control before its click completes.
           if (!expanded && overflowing && event.target.matches(':focus-visible')) {
             focusTargetRef.current = event.target
+            onReaderResize()
             setExpanded(true)
           }
         }}
@@ -469,7 +472,10 @@ function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessa
           aria-controls={contentId}
           aria-label={`${expanded ? 'Show less' : 'Show more'} of ${label}`}
           data-testid={testId}
-          onClick={() => setExpanded((current: boolean) => !current)}
+          onClick={() => {
+            onReaderResize()
+            setExpanded((current: boolean) => !current)
+          }}
         >
           {expanded ? 'Show less' : 'Show more'}
         </Button>
@@ -488,6 +494,13 @@ export default function MessageList({
   const listRef = useRef<HTMLDivElement>(null)
   const followedListRef = useRef<HTMLDivElement | null>(null)
   const followLatestRef = useRef(true)
+  // Where the transcript last scrolled itself; a scroll event at that spot is ours, not the reader's.
+  const autoScrollTopRef = useRef<number | null>(null)
+  // The reader opened or closed a long message: keep their place instead of jumping to the end.
+  const stopFollowing = useMemo(() => () => {
+    followLatestRef.current = false
+    autoScrollTopRef.current = null
+  }, [])
   const copyMenuId = useId()
   const isCopyConversationDisabled = copyConversationDisabled || Boolean(copyConversationDisabledReason)
   const [downloadErrors, setDownloadErrors] = useState<Record<string, string>>({})
@@ -527,6 +540,11 @@ export default function MessageList({
     }
   }
 
+  const scrollToLatest = (list: HTMLDivElement): void => {
+    list.scrollTop = list.scrollHeight
+    autoScrollTopRef.current = list.scrollTop
+  }
+
   // Historical pages keep their reading position; live/manual transcripts follow near the end.
   useLayoutEffect(() => {
     const list = listRef.current
@@ -535,8 +553,19 @@ export default function MessageList({
       followedListRef.current = list
       followLatestRef.current = true
     }
-    if (followLatestRef.current) list.scrollTop = list.scrollHeight
-  }, [messages, savedEvidence])
+    if (followLatestRef.current) scrollToLatest(list)
+  }, [messages, savedEvidence, isLoading])
+
+  // Images and rendered Markdown can reach their final height after the first layout; keep following them.
+  useEffect(() => {
+    const list = listRef.current
+    if (!list || savedEvidence || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (followLatestRef.current) scrollToLatest(list)
+    })
+    for (const child of Array.from(list.children)) observer.observe(child)
+    return () => observer.disconnect()
+  }, [messages, savedEvidence, isLoading])
 
   if (isLoading) {
     return (
@@ -562,6 +591,9 @@ export default function MessageList({
       aria-relevant={announceUpdates ? 'additions text' : undefined} aria-atomic={announceUpdates ? false : undefined}
       onScroll={(event: UIEvent<HTMLDivElement>) => {
         const list = event.currentTarget
+        // Content can grow between our own scroll and its event; that event must not stop following.
+        if (autoScrollTopRef.current !== null && Math.abs(list.scrollTop - autoScrollTopRef.current) < 1) return
+        autoScrollTopRef.current = null
         followLatestRef.current = list.scrollHeight - list.clientHeight - list.scrollTop <= FOLLOW_LATEST_THRESHOLD_PX
       }} onDoubleClick={(event) => {
       if (event.target instanceof Element && event.target.closest('button, a, input, textarea, select, audio, video, [role="button"]')) return
@@ -615,6 +647,7 @@ export default function MessageList({
                       key={`${conversationId ?? ''}:${i}`}
                       label={`${messageLabel}, reasoning summary ${i + 1}`}
                       testId={`toggle-message-${index}-reasoning-${i}-btn`}
+                      onReaderResize={stopFollowing}
                     >
                       <Text className={styles.reasoningText} block>
                         {summary}
@@ -633,6 +666,7 @@ export default function MessageList({
                       key={conversationId}
                       label={`${messageLabel}, original text`}
                       testId={`toggle-message-${index}-original-btn`}
+                      onReaderResize={stopFollowing}
                     >
                       <Text className={styles.originalText}>{message.originalContent}</Text>
                     </CollapsibleMessageContent>
@@ -680,6 +714,7 @@ export default function MessageList({
                             key={conversationId}
                             label={`${messageLabel}, text piece ${piece.pieceIndex + 1}`}
                             testId={`toggle-message-${index}-piece-${piece.pieceIndex}-btn`}
+                            onReaderResize={stopFollowing}
                           >
                             {message.isLoading ? (
                               <Text className={styles.loadingEllipsis}>{piece.content}</Text>
