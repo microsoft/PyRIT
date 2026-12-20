@@ -2180,7 +2180,11 @@ export default function ChatWindow({
           conversationId={viewedConversationId}
           messages={isEvidenceUnavailable ? [] : messages}
           showGenerationInfo={activeTarget?.capabilities?.supports_temperature !== false}
-          targetEndpoint={activeTarget ? targetEndpoint(activeTarget) : null}
+          targetEndpoint={
+            attackTarget?.identifier?.endpoint
+            ?? attackTarget?.endpoint
+            ?? (!isCrossTargetLocked && activeTarget ? targetEndpoint(activeTarget) : null)
+          }
           onCopyToInput={handleCopyToInput}
           copyToInputDisabledReason={incompleteTranscriptReason ?? singleTurnDisabledReason}
           onCopyToNewConversation={(index: number) => { void copyConversation(index, 'same_attack') }}
