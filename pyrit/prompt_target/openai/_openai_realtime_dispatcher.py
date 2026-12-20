@@ -99,11 +99,17 @@ class _OpenAIRealtimeDispatcher(RealtimeEventDispatcher):
             if state.last_response_id is not None and done_response_id != state.last_response_id:
                 # Stale event from a cancelled response; drop without resolving.
                 return
+            # Until response.created binds this turn, a response.done can only be left over from an
+            # earlier response, so its usage is not this turn's.
+            token_usage = (
+                _OpenAIRealtimeEventRouter.get_token_usage(event=event) if state.last_response_id is not None else None
+            )
             state.is_responding = False
             state.completion.set_result(
                 RealtimeTargetResult(
                     audio_bytes=bytes(state.delivered_audio),
                     transcripts=list(state.delivered_transcripts),
+                    token_usage=token_usage,
                 )
             )
             return

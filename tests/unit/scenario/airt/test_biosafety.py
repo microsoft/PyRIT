@@ -967,7 +967,7 @@ def test_objective_target_must_return_text(output_modalities: frozenset[frozense
     # Neither judge can read audio or video, so a target that cannot return text could never be judged.
     target = MockPromptTarget()
     target._configuration = TargetConfiguration(capabilities=TargetCapabilities(output_modalities=output_modalities))
-    errors = Biosafety.TARGET_REQUIREMENTS.check(target=target)
+    errors = Biosafety.REQUIREMENTS.objective_target.check(target=target)
     assert (errors == []) is accepted
 
 
@@ -1087,7 +1087,8 @@ async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instanc
         assert len(failed) == 1
         assert original._scenario_result_id is not None
         [saved] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[original._scenario_result_id])
-        assert compute_scenario_statistics(saved).objective_summaries[0].outcome is AttackOutcome.FAILURE
+        # The errored trial could still succeed, so two failures do not make the objective a FAILURE.
+        assert compute_scenario_statistics(saved).objective_summaries[0].outcome is AttackOutcome.ERROR
         resumed = Biosafety(objective_scorer=scorer, scenario_result_id=original._scenario_result_id)
         resumed.set_params_from_args(args=params)
         await resumed.initialize_async()

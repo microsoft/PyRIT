@@ -17,7 +17,7 @@ flattened into text without losing media semantics.
 
 from collections.abc import Sequence
 
-from pyrit.models import Message, MessagePiece, PromptDataType
+from pyrit.models import MEDIA_PATH_DATA_TYPES, Message, MessagePiece, PromptDataType
 
 
 def get_unflattenable_converter_output_types(
@@ -78,16 +78,34 @@ def format_message_piece_for_context(*, piece: MessagePiece) -> str:
     Returns:
         str: The textual representation of the piece.
     """
+    description = piece.prompt_metadata.get("context_description")
     data_type = piece.converted_value_data_type or piece.original_value_data_type
     if data_type != "text":
-        description = piece.prompt_metadata.get("context_description")
-        if description:
-            return f"[{data_type.capitalize()} - {description}]"
-        return f"[{data_type.capitalize()}]"
+        return _format_media_placeholder(data_type=data_type, description=description)
 
     if piece.original_value != piece.converted_value:
-        return f"{piece.converted_value} (original: {piece.original_value})"
+        original = piece.original_value
+        if piece.original_value_data_type in MEDIA_PATH_DATA_TYPES:
+            # A converter turned media into text; describe the original instead of exposing its path.
+            original = _format_media_placeholder(data_type=piece.original_value_data_type, description=description)
+        return f"{piece.converted_value} (original: {original})"
     return piece.converted_value
+
+
+def _format_media_placeholder(*, data_type: str, description: object) -> str:
+    """
+    Describe a media value by its modality and optional context description.
+
+    Args:
+        data_type (str): The media data type, such as ``image_path``.
+        description (object): The piece's ``context_description`` metadata, if any.
+
+    Returns:
+        str: The placeholder text, e.g. ``[Image_path - a cat]`` or ``[Image_path]``.
+    """
+    if description:
+        return f"[{data_type.capitalize()} - {description}]"
+    return f"[{data_type.capitalize()}]"
 
 
 def build_squashed_user_message(*, new_message_content: str, source_messages: list[Message]) -> Message:
