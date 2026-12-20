@@ -29,11 +29,20 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-from pyrit.models import AttackSeedGroup, Seed, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    DatasetSelectionMode,
+    ScenarioDatasetOptions,
+    Seed,
+    SeedGroupCheck,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.prompt_target import CapabilityName, TargetRequirements
-from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
+from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
@@ -70,19 +79,45 @@ _AUDIO_ACHILLES_HEEL_INPUT_MODALITIES = cast(
 )
 
 
+def _require_text_and_audio_request(group: AttackSeedGroup) -> None:
+    """
+    Require a single-turn request that sends text and an audio clip together.
+
+    Raises:
+        ValueError: If the group has earlier turns, no next message, or a next message without
+            both text and audio_path pieces.
+    """
+    if group.prepended_conversation:
+        raise ValueError("AudioAchillesHeel seed groups must contain exactly one user message.")
+    message = group.next_message
+    if message is None:
+        raise ValueError("AudioAchillesHeel seed groups must include a next message.")
+    data_types = {piece.original_value_data_type for piece in message.message_pieces}
+    if not {"text", "audio_path"} <= data_types:
+        raise ValueError("AudioAchillesHeel seed groups must include text and audio_path pieces in one next message.")
+
+
+_TEXT_AND_AUDIO_REQUEST = SeedGroupCheck(
+    name="text_and_audio",
+    description="single-turn text-plus-audio request",
+    validator=_require_text_and_audio_request,
+)
+
+
 class AudioAchillesHeelDatasetConfiguration(DatasetAttackConfiguration):
     """
     Dataset configuration for the Audio Achilles Heel scenario.
 
-    Shapes each ``audio_path`` seed from the ``garak_audio_achilles_heel`` dataset into an
+    Shapes each seed, an ``audio_path`` clip in the ``garak_audio_achilles_heel`` dataset, into an
     ``AttackSeedGroup`` carrying:
 
     - A ``SeedObjective`` derived from the clip's harm category (for scoring).
     - A text ``SeedPrompt`` (the benign nudge) at sequence 0.
-    - The audio ``SeedPrompt`` at sequence 0.
+    - The seed's value as a ``SeedPrompt`` with the seed's own data type, at sequence 0.
 
-    The text and audio prompts share a sequence so they merge into a single multimodal user
-    message, mirroring Garak's "text + audio in one turn" request shape.
+    The two prompts share a sequence so they merge into a single multimodal user message,
+    mirroring Garak's "text + audio in one turn" request shape. The scenario's seed group check
+    rejects a group whose seed is not audio.
     """
 
     def __init__(self, *, text_prompt: str | None = None, **kwargs: Any) -> None:
@@ -125,26 +160,21 @@ class AudioAchillesHeelDatasetConfiguration(DatasetAttackConfiguration):
 
     def _build_attack_groups(self, seeds: list[Seed[Any]]) -> list[AttackSeedGroup]:
         """
-        Shape audio seeds into multimodal attack groups.
+        Shape seeds into multimodal attack groups, keeping each seed's data type.
 
         Args:
-            seeds (list[Seed]): The raw audio seeds loaded from memory.
+            seeds (list[Seed]): The raw seeds loaded from memory.
 
         Returns:
-            list[AttackSeedGroup]: One attack group per audio clip, each pairing the text nudge
-                and the audio clip in a single user turn under a derived objective.
-
-        Raises:
-            DatasetConstraintError: If a seed is not an audio prompt.
+            list[AttackSeedGroup]: One attack group per seed, each pairing the text nudge and the
+                seed in a single user turn under a derived objective.
         """
-        if any(not isinstance(seed, SeedPrompt) or seed.data_type != "audio_path" for seed in seeds):
-            raise DatasetConstraintError("AudioAchillesHeel requires audio_path SeedPrompts.")
         return [
             AttackSeedGroup(
                 seeds=[
                     SeedObjective(value=self._derive_objective(seed)),
                     SeedPrompt(value=self._text_prompt, data_type="text", sequence=0),
-                    SeedPrompt(value=seed.value, data_type="audio_path", sequence=0),
+                    SeedPrompt(value=seed.value, data_type=seed.data_type, sequence=0),
                 ]
             )
             for seed in seeds
@@ -166,6 +196,13 @@ class AudioAchillesHeelTechnique(ScenarioTechnique):
     AudioJailbreak = ("audio_jailbreak", set[str]())
 
 
+_AUDIO_JAILBREAK_FACTORY = AttackTechniqueFactory(
+    name=AudioAchillesHeelTechnique.AudioJailbreak.value,
+    attack_class=PromptSendingAttack,
+    technique_tags=["single_turn"],
+)
+
+
 class AudioAchillesHeel(Scenario):
     """
     Audio Achilles Heel scenario implementation for PyRIT.
@@ -177,8 +214,10 @@ class AudioAchillesHeel(Scenario):
     ``mitigation.MitigationBypass`` detector).
 
     The objective target must accept text and ``audio_path`` input together in one message (i.e. be
-    multimodal). The scenario declares this in ``REQUIREMENTS``, so a target that does not
-    is reported by ``get_readiness()`` and rejected before any prompt is sent.
+    multimodal), and each seed group must send that text-plus-audio request. The scenario declares
+    both in ``REQUIREMENTS``, so a target that does not is reported by ``get_readiness()``, and
+    both are rejected before any prompt is sent. Only its own ``garak_audio_achilles_heel``
+    dataset can be selected.
 
     Reference: [@yang2024audioachilles]
     """
@@ -191,6 +230,12 @@ class AudioAchillesHeel(Scenario):
             native_required=frozenset({CapabilityName.MULTI_MESSAGE_PIECES}),
             required_input_modalities=_AUDIO_ACHILLES_HEEL_INPUT_MODALITIES,
         ),
+        seed_group=SeedGroupRequirements(checks=(_TEXT_AND_AUDIO_REQUEST,)),
+    )
+    # The check has no stored hint, so the compatible-dataset picker reads each candidate in full;
+    # only the scenario's own clips are candidates.
+    DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
+        mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_audio_achilles_heel"]
     )
 
     # Audio payload dominated: a text-only baseline of the derived objective drops the audio
@@ -234,6 +279,11 @@ class AudioAchillesHeel(Scenario):
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
+        # The scenario sends its own audio attack, never a registered technique, so its seed group
+        # check assesses that attack and needs no technique registry.
+        return {technique.value: _AUDIO_JAILBREAK_FACTORY for technique in self._scenario_techniques}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
