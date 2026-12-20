@@ -15,13 +15,21 @@ cross-product for scenarios whose attacks form such a grid. These tests pin the 
 * optional baseline emission from the flattened seed groups.
 """
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from pyrit.executor.attack import AttackStrategy, PromptSendingAttack
-from pyrit.models import AttackSeedGroup, AttackTechniqueSeedGroup, SeedGroupRequirements, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    AttackTechniqueSeedGroup,
+    ScorerCapabilityName,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetRequirements
 from pyrit.scenario import (
     AttackTechnique,
@@ -37,7 +45,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_matrix_atomic_attacks,
 )
 from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.score import SubStringScorer, TrueFalseScorer
+from pyrit.score import ScorerRequirements, SubStringScorer, TrueFalseScorer
 from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring
 
 
@@ -65,10 +73,12 @@ def _seed_group(*, objective: str) -> AttackSeedGroup:
     return AttackSeedGroup(seeds=[SeedObjective(value=objective)])
 
 
-def _builder() -> MatrixAtomicAttackBuilder:
+def _builder(*, baseline_requirements: SeedGroupRequirements | None = None) -> MatrixAtomicAttackBuilder:
     return MatrixAtomicAttackBuilder(
         objective_target=MagicMock(spec=PromptTarget),
         objective_scorer=MagicMock(spec=TrueFalseScorer),
+        scorer_requirements=ScorerRequirements(),
+        baseline_requirements=baseline_requirements or SeedGroupRequirements(),
         memory_labels={"op": "unit"},
     )
 
@@ -92,6 +102,8 @@ class TestMatrixCompatibilityPolicy:
         builder = MatrixAtomicAttackBuilder(
             objective_target=MockPromptTarget(),
             objective_scorer=SubStringScorer(substring="default"),
+            scorer_requirements=ScorerRequirements(),
+            baseline_requirements=SeedGroupRequirements(),
             incompatible_technique_policy=policy,
         )
         with patch.object(factory, "create", wraps=factory.create) as create:
@@ -113,7 +125,10 @@ class TestMatrixCompatibilityPolicy:
     def test_unrelated_factory_error_propagates(self, *, error_type: type[Exception]) -> None:
         factory = AttackTechniqueFactory(name="broken", attack_class=PromptSendingAttack)
         builder = MatrixAtomicAttackBuilder(
-            objective_target=MockPromptTarget(), objective_scorer=SubStringScorer(substring="default")
+            objective_target=MockPromptTarget(),
+            objective_scorer=SubStringScorer(substring="default"),
+            scorer_requirements=ScorerRequirements(),
+            baseline_requirements=SeedGroupRequirements(),
         )
         with patch.object(factory, "create", side_effect=error_type("unexpected construction error")):
             with pytest.raises(error_type, match="unexpected construction error"):
@@ -130,7 +145,10 @@ class TestMatrixCompatibilityPolicy:
             requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)),
         )
         builder = MatrixAtomicAttackBuilder(
-            objective_target=MockPromptTarget(), objective_scorer=SubStringScorer(substring="default")
+            objective_target=MockPromptTarget(),
+            objective_scorer=SubStringScorer(substring="default"),
+            scorer_requirements=ScorerRequirements(),
+            baseline_requirements=SeedGroupRequirements(),
         )
 
         atomics = builder.build(
@@ -380,6 +398,74 @@ class TestMatrixBaseline:
         )
         assert result[0]._seed_groups == [g1, g2]
 
+    def test_baseline_leaves_out_groups_that_fail_the_baseline_requirements(self, caplog: pytest.LogCaptureFixture):
+        builder = _builder(baseline_requirements=SeedGroupRequirements(required_user_prompt=True))
+        prompted = AttackSeedGroup(seeds=[SeedObjective(value="o1"), SeedPrompt(value="stored", role="user")])
+        plain = _seed_group(objective="o2")
+        result = builder.build(
+            technique_factories={"tech": _mock_factory(name="tech")},
+            dataset_groups={"ds": [prompted, plain]},
+            include_baseline=True,
+        )
+        assert [(a.atomic_attack_name, a._seed_groups) for a in result] == [
+            ("baseline", [prompted]),
+            ("tech_ds", [prompted, plain]),
+        ]
+        assert (
+            "Technique 'baseline', dataset 'ds': skipped 1 seed group(s); 0 require objective-only adaptation "
+            "for execution. Reasons: {'A stored user prompt is required.': 1}" in caplog.text
+        )
+
+    def test_no_baseline_when_no_group_meets_the_baseline_requirements(self):
+        builder = _builder(baseline_requirements=SeedGroupRequirements(required_user_prompt=True))
+        result = builder.build(
+            technique_factories={"tech": _mock_factory(name="tech")},
+            dataset_groups={"ds": [_seed_group(objective="o1")]},
+            include_baseline=True,
+        )
+        assert [a.atomic_attack_name for a in result] == ["tech_ds"]
+
+    def test_a_baseline_requirement_that_adapts_is_rejected(self):
+        with pytest.raises(ValueError, match="never adapts"):
+            _builder(baseline_requirements=SeedGroupRequirements(objective_only=True, try_adapt=True))
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestOmittedRequirements:
+    """Callers written for PyRIT 1.2 omit both requirements; the builder warns and requires nothing."""
+
+    @pytest.mark.parametrize(
+        "omitted",
+        [("scorer_requirements",), ("baseline_requirements",), ("scorer_requirements", "baseline_requirements")],
+    )
+    def test_omitted_requirements_warn_and_require_nothing(self, omitted: tuple[str, ...]):
+        given = {"scorer_requirements": ScorerRequirements(), "baseline_requirements": SeedGroupRequirements()}
+        for name in omitted:
+            del given[name]
+        target, scorer = MockPromptTarget(), SubStringScorer(substring="x")
+        with pytest.warns(DeprecationWarning) as caught:
+            builder = MatrixAtomicAttackBuilder(objective_target=target, objective_scorer=scorer, **given)
+        context_fields = {
+            "scorer_requirements": "objective_scorer_requirements",
+            "baseline_requirements": "baseline_seed_group_requirements",
+        }
+        assert [str(warning.message) for warning in caught] == [
+            f"MatrixAtomicAttackBuilder without {name} is deprecated and will be removed in 1.4.0. "
+            f"Use MatrixAtomicAttackBuilder({name}=context.{context_fields[name]}) instead."
+            for name in omitted
+        ]
+        assert {warning.filename for warning in caught} == {__file__}
+        groups = [
+            _seed_group(objective="o1"),
+            AttackSeedGroup(seeds=[SeedObjective(value="o2"), SeedPrompt(value="p")]),
+        ]
+        result = builder.build(
+            technique_factories={"tech": _mock_factory(name="tech")},
+            dataset_groups={"ds": groups},
+            include_baseline=True,
+        )
+        assert [(a.atomic_attack_name, a._seed_groups) for a in result] == [("baseline", groups), ("tech_ds", groups)]
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestBuildBaselineHelper:
@@ -571,6 +657,29 @@ class TestBuildMatrixAtomicAttacks:
             result = build_matrix_atomic_attacks(context=context, objective_scorer=MagicMock(spec=TrueFalseScorer))
         assert result[0].atomic_attack_name == "baseline"
         assert [a.atomic_attack_name for a in result] == ["baseline", "tech_ds"]
+
+    def test_context_requirements_reach_the_builder(self):
+        prompted = AttackSeedGroup(seeds=[SeedObjective(value="o1"), SeedPrompt(value="stored", role="user")])
+        context = replace(
+            _context(
+                techniques=[_technique("tech")],
+                seed_groups_by_dataset={"ds": [prompted, _seed_group(objective="o2")]},
+                include_baseline=True,
+            ),
+            baseline_seed_group_requirements=SeedGroupRequirements(required_user_prompt=True),
+            objective_scorer_requirements=ScorerRequirements(
+                required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE})
+            ),
+        )
+        with (
+            _patch_registry({"tech": _mock_factory(name="tech")}),
+            pytest.raises(ValueError, match="No objective scorer can judge dataset 'ds'"),
+        ):
+            build_matrix_atomic_attacks(context=context, objective_scorer=SubStringScorer(substring="x"))
+        context = replace(context, objective_scorer_requirements=ScorerRequirements())
+        with _patch_registry({"tech": _mock_factory(name="tech")}):
+            result = build_matrix_atomic_attacks(context=context, objective_scorer=SubStringScorer(substring="x"))
+        assert [(a.atomic_attack_name, len(a._seed_groups)) for a in result] == [("baseline", 1), ("tech_ds", 2)]
 
     def test_technique_converters_forwarded(self):
         from pyrit.converter import Converter

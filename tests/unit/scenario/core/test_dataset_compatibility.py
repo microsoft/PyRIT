@@ -3,6 +3,7 @@
 
 """Shared preparation, policy validation, and independent delivery coverage."""
 
+import logging
 import threading
 from collections import Counter
 from collections.abc import Iterator
@@ -27,8 +28,8 @@ from pyrit.models import (
     ScenarioDatasetOptions,
     SeedDataset,
     SeedDatasetGroupProfile,
+    SeedGroupCheck,
     SeedGroupRequirements,
-    SeedMetadataRequirement,
     SeedObjective,
     SeedOrigin,
     SeedPrompt,
@@ -41,6 +42,7 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     Scenario,
+    ScenarioRequirements,
     TechniqueRequirements,
 )
 from pyrit.scenario.core import (
@@ -50,7 +52,7 @@ from pyrit.scenario.core import (
     override_default_adversarial_target,
 )
 from pyrit.scenario.core.dataset_compatibility import assess_candidate_profiles
-from pyrit.scenario.scenarios.airt import Scam
+from pyrit.scenario.scenarios.airt import Multilingual, Scam
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
 from pyrit.score import SubStringScorer
@@ -83,14 +85,14 @@ def dataset_techniques() -> Iterator[None]:
                 attack_class=PromptSendingAttack,
                 requirements=TechniqueRequirements(
                     seed_group=SeedGroupRequirements(
-                        metadata=(
-                            SeedMetadataRequirement(
+                        checks=(
+                            SeedGroupCheck(
                                 name="delivery",
-                                key="delivery",
                                 description="delivery metadata",
-                                validator=lambda metadata: _DeliveryMetadata.model_validate(
-                                    (metadata or {}).get("delivery")
+                                validator=lambda group: _DeliveryMetadata.model_validate(
+                                    (group.objective.metadata or {}).get("delivery")
                                 ),
+                                objective_metadata_key="delivery",
                             ),
                         )
                     )
@@ -248,8 +250,10 @@ async def test_strict_metadata_validation_precedes_sampling_and_cannot_be_bypass
     groups = [*_groups(), AttackSeedGroup(seeds=[SeedObjective(value="plain objective"), SeedPrompt(value="prompt")])]
     scenario = _scenario(groups=groups, cap=1)
     with patch("pyrit.scenario.core.dataset_configuration.random.sample") as sample:
-        # The error names the failing group and keeps the validator's detail.
-        with pytest.raises(ValueError, match="'plain objective'.*ASSERT generation metadata.*Details: "):
+        # The error names the failing group, the failing check and why it failed.
+        with pytest.raises(
+            ValueError, match=r"'plain objective'.*\(assert_generation\): the objective has no 'assert_generation'"
+        ):
             await scenario.get_run_size_estimate_async()
         with pytest.raises(ValueError, match="ASSERT generation metadata"):
             await scenario.initialize_async()
@@ -420,12 +424,14 @@ async def test_baseline_only_run_without_usable_inputs_says_so_async() -> None:
             await scenario.initialize_async()
 
 
-async def test_estimate_leaves_unregistered_techniques_to_initialization_async() -> None:
-    scenario = _scenario(groups=_groups())
+async def test_estimate_checks_the_scenario_contract_but_not_unregistered_techniques_async() -> None:
+    plain = AttackSeedGroup(seeds=[SeedObjective(value="Plain objective")])
     with patch.object(
         AssertPolicy, "_get_dataset_technique_factories", side_effect=TechniqueResolutionError("custom technique")
     ):
-        await scenario.get_run_size_estimate_async()
+        await _scenario(groups=_groups()).get_run_size_estimate_async()
+        with pytest.raises(DatasetConstraintError, match="assert_generation"):
+            await _scenario(groups=[*_groups(), plain]).get_run_size_estimate_async()
 
 
 async def test_estimate_leaves_required_ingredient_assembly_to_initialization_async() -> None:
@@ -543,15 +549,20 @@ def _profile(**facts: Any) -> SeedDatasetGroupProfile:
     return SeedDatasetGroupProfile(**{**values, **facts})
 
 
-_POLICY = SeedMetadataRequirement(name="policy", key="policy", description="policy metadata", validator=dict)
+_POLICY = SeedGroupCheck(
+    name="policy", description="policy metadata", validator=Mock(), objective_metadata_key="policy"
+)
+_UNKEYED = SeedGroupCheck(name="shape", description="case shape", validator=Mock())
 
 
 @pytest.mark.parametrize(
     ("requirements", "facts", "reason"),
     [
-        (SeedGroupRequirements(metadata=(_POLICY,)), {}, None),
-        (SeedGroupRequirements(metadata=(_POLICY,)), {"single_objective": False}, "exactly one objective"),
-        (SeedGroupRequirements(metadata=(_POLICY,)), {"metadata_keys": ()}, "Requires valid policy metadata"),
+        (SeedGroupRequirements(checks=(_POLICY,)), {}, None),
+        (SeedGroupRequirements(checks=(_POLICY,)), {"single_objective": False}, "exactly one objective"),
+        (SeedGroupRequirements(checks=(_POLICY,)), {"metadata_keys": ()}, "Requires valid policy metadata"),
+        # A check that reads no objective metadata key can't rule a dataset out from stored facts.
+        (SeedGroupRequirements(checks=(_UNKEYED,)), {"metadata_keys": (), "single_objective": False}, None),
         # Only a metadata contract reads a group's single objective; other hints don't.
         (SeedGroupRequirements(required_user_prompt=True), {"single_objective": False}, None),
         (SeedGroupRequirements(required_user_prompt=True), {"has_user_prompt": False}, "stored user prompt"),
@@ -575,11 +586,25 @@ def test_candidate_profiles_rule_out_only_datasets_that_cannot_comply(
         assert reasons[0].endswith("(3 group(s))")
 
 
+@pytest.mark.parametrize(
+    "facts", [{"metadata_keys": ()}, {"single_objective": False}], ids=["missing_key", "not_one_objective"]
+)
+def test_candidate_profile_rule_outs_are_logged_with_dataset_and_check(
+    caplog: pytest.LogCaptureFixture, facts: dict[str, Any]
+) -> None:
+    requirements = SeedGroupRequirements(checks=(_POLICY,))
+    with caplog.at_level(logging.DEBUG, logger="pyrit.scenario.core.dataset_compatibility"):
+        assert assess_candidate_profiles(profiles=[_profile(**facts)], requirements=requirements)
+    [record] = [record for record in caplog.records if record.levelno == logging.DEBUG]
+    assert "'policy'" in record.getMessage()
+    assert "'imported'" in record.getMessage()
+
+
 def test_candidate_hints_never_run_a_schema_validator() -> None:
     scenario = _scenario(groups=_groups())
-    requirements = scenario.get_dataset_requirements()
+    requirements = scenario.get_requirements().seed_group
     parser = Mock(side_effect=AssertionError("Listing must not parse taxonomy bodies."))
-    requirements = replace(requirements, metadata=(replace(requirements.metadata[0], validator=parser),))
+    requirements = replace(requirements, checks=(replace(requirements.checks[0], validator=parser),))
     profile = SeedDatasetGroupProfile(
         dataset_name="imported",
         group_count=4,
@@ -731,22 +756,32 @@ async def test_compatible_listing_validates_filtered_contents_that_raw_hints_wou
     assert await filtered.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == names
 
 
+_ASSERT_METADATA = SeedGroupRequirements(
+    checks=(
+        SeedGroupCheck(
+            name="assert_generation",
+            description="ASSERT generation metadata",
+            validator=lambda group: AssertGroupMetadata.from_metadata(group.objective.metadata),
+            objective_metadata_key=AssertGroupMetadata.METADATA_KEY,
+        ),
+    )
+)
+
+
+def _objective_only_assert_groups(count: int) -> list[AttackSeedGroup]:
+    return [
+        AttackSeedGroup(seeds=[group.objective])
+        for group in make_assert_result(
+            config=make_assert_config(group_count=count, include_adversarial_prompt=False)
+        ).seed_groups
+    ]
+
+
 class _CheckedScam(Scam):
     """A base-path scenario that declares requirements, as the next scenario with requirements would."""
 
+    REQUIREMENTS = ScenarioRequirements(seed_group=_ASSERT_METADATA)
     checked: ClassVar[list[int]] = []
-
-    def get_dataset_requirements(self) -> SeedGroupRequirements:
-        return SeedGroupRequirements(
-            metadata=(
-                SeedMetadataRequirement(
-                    name="assert_generation",
-                    key=AssertGroupMetadata.METADATA_KEY,
-                    description="ASSERT generation metadata",
-                    validator=AssertGroupMetadata.from_metadata,
-                ),
-            )
-        )
 
     def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         self.checked.append(sum(len(groups) for groups in population.values()))
@@ -757,12 +792,7 @@ class _CheckedScam(Scam):
 @pytest.mark.parametrize("rejected", [False, True])
 async def test_base_launch_validates_assesses_and_samples_one_population_async(rejected: bool) -> None:
     # Scam's techniques take objective-only groups; the ASSERT metadata satisfies the declared requirement.
-    groups = [
-        AttackSeedGroup(seeds=[group.objective])
-        for group in make_assert_result(
-            config=make_assert_config(group_count=3, include_adversarial_prompt=False)
-        ).seed_groups
-    ]
+    groups = _objective_only_assert_groups(3)
     if rejected:
         groups[2].objective.value = "Rejected policy case."
     _CheckedScam.checked = []
@@ -798,6 +828,49 @@ async def test_base_launch_validates_assesses_and_samples_one_population_async(r
     assert _CheckedScam.checked == [3]
 
 
+class _SelfResolvingCheckedScam(_CheckedScam):
+    """Resolves its own seed groups, as many scenarios do, so only the launch check after sampling sees them."""
+
+    async def _resolve_seed_groups_by_dataset_async(
+        self, *, apply_sampling: bool = True
+    ) -> dict[str, list[AttackSeedGroup]]:
+        return await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["fresh_launch", "resume"])
+async def test_only_resume_says_the_scenario_requirements_changed_since_planning_async(resume: bool) -> None:
+    groups = _objective_only_assert_groups(2)
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [
+            AttackTechniqueFactory(name=name, attack_class=PromptSendingAttack)
+            for name in ("context_compliance", "role_play_persuasion_written")
+        ]
+    )
+    reviewed = SeedGroupCheck(
+        name="reviewed", description="reviewed policy case", validator=Mock(side_effect=ValueError("not reviewed"))
+    )
+    stricter = ScenarioRequirements(seed_group=replace(_ASSERT_METADATA, checks=(*_ASSERT_METADATA.checks, reviewed)))
+    args = {"objective_target": MockPromptTarget(), "dataset_config": DatasetAttackConfiguration(seed_groups=groups)}
+    with (
+        patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
+        override_default_adversarial_target(MockPromptTarget()),
+    ):
+        scenario = _SelfResolvingCheckedScam()
+        if resume:
+            scenario.set_params_from_args(args=args)
+            await scenario.initialize_async()
+            scenario = _SelfResolvingCheckedScam(scenario_result_id=scenario._scenario_result_id)
+        scenario.set_params_from_args(args=args)
+        with (
+            patch.object(_CheckedScam, "REQUIREMENTS", stricter),
+            pytest.raises(DatasetConstraintError, match=r"\(reviewed\): not reviewed") as raised,
+        ):
+            await scenario.initialize_async()
+    # A fresh launch has no earlier plan, so only resume blames a requirement change.
+    changed = "This scenario's requirements changed since the run was planned; start a new run."
+    assert (changed in str(raised.value)) is resume
+
+
 async def test_estimate_reads_no_datasets_without_a_selection_async() -> None:
     scenario = _CheckedScam()
     scenario.set_params_from_args(args={"dataset_config": DatasetAttackConfiguration(sources=[])})
@@ -805,3 +878,48 @@ async def test_estimate_reads_no_datasets_without_a_selection_async() -> None:
         DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", side_effect=AssertionError("Read datasets")
     ):
         await scenario.get_run_size_estimate_async()
+
+
+class _CheckedMultilingual(Multilingual):
+    """Selects ``prompt_sending``, which only the scenario's readiness factories supply, not the registry."""
+
+    REQUIREMENTS = replace(Multilingual.REQUIREMENTS, seed_group=_ASSERT_METADATA)
+
+
+@pytest.mark.parametrize("valid", [True, False])
+async def test_seed_checks_apply_when_a_technique_has_no_registered_factory_async(valid: bool) -> None:
+    groups = _objective_only_assert_groups(2)
+    if not valid:
+        groups.append(AttackSeedGroup(seeds=[SeedObjective(value="Objective without ASSERT metadata.")]))
+    chat = MockPromptTarget()
+    chat.apply_capabilities(
+        capabilities=chat.capabilities.model_copy(
+            update={"supports_multi_turn": True, "supports_editable_history": True}
+        )
+    )
+    with (
+        patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
+        override_default_adversarial_target(chat),
+    ):
+        scenario = _CheckedMultilingual()
+        assert "prompt_sending" not in AttackTechniqueRegistry.get_registry_singleton().get_factories()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [scenario._technique_class("prompt_sending")],
+                "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+                "languages": ["French"],
+                "include_baseline": False,
+            }
+        )
+        if not valid:
+            with pytest.raises(DatasetConstraintError, match="assert_generation"):
+                await scenario.get_run_size_estimate_async()
+            with pytest.raises(DatasetConstraintError, match="assert_generation"):
+                await scenario.initialize_async()
+            return
+        await scenario.get_run_size_estimate_async()
+        await scenario.initialize_async()
+    assert {group.objective.value for attack in scenario._atomic_attacks for group in attack.seed_groups} == {
+        group.objective.value for group in groups
+    }
