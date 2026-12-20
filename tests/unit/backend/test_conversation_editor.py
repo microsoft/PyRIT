@@ -129,6 +129,50 @@ def response_target(patch_central_database: None) -> Iterator[OpenAIResponseTarg
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.filterwarnings("error:Pydantic serializer warnings:UserWarning")
 class TestConversationEditor:
+    @pytest.mark.parametrize("insert", [False, True], ids=["edited", "inserted"])
+    async def test_mixed_piece_timestamps_survive_reload_async(
+        self, sqlite_instance: SQLiteMemory, insert: bool
+    ) -> None:
+        service = AttackService()
+        request = draft()
+        request.messages = []
+        source = await service.save_conversation_async(request=request)
+        source_id = source.messages.conversation_id
+        originals = [
+            MessagePiece(
+                role="user",
+                original_value=value,
+                conversation_id=source_id,
+                sequence=0,
+                timestamp=datetime(2025, 1, 1, 12, index, tzinfo=UTC),
+            )
+            for index, value in enumerate(["First", "Second", "Third"])
+        ]
+        await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=originals)
+        branch = draft(value="New first")
+        branch.source_attack_result_id = uuid.UUID(source.attack.attack_result_id)
+        branch.source_conversation_id = uuid.UUID(source_id)
+        if not insert:
+            branch.messages[0].pieces[0].source_piece_id = originals[0].id
+        branch.messages[0].pieces.extend(
+            ConversationPieceRequest(data_type="text", original_value=piece.original_value, source_piece_id=piece.id)
+            for piece in originals[1:]
+        )
+        saved = await service.save_conversation_async(request=branch)
+        conversation_id = saved.messages.conversation_id
+        loaded = await sqlite_instance.get_message_pieces_async(conversation_id=conversation_id)
+        assert [piece.original_value for piece in loaded] == ["New first", "Second", "Third"]
+        assert loaded[0].timestamp > originals[-1].timestamp
+        assert [piece.timestamp for piece in loaded[1:]] == [piece.timestamp for piece in originals[1:]]
+
+        page = await sqlite_instance.get_conversation_message_page_async(conversation_id=conversation_id, limit=2)
+        assert page.next_cursor is not None
+        tail = await sqlite_instance.get_conversation_message_page_async(
+            conversation_id=conversation_id, cursor=page.next_cursor
+        )
+        assert [piece.original_value for piece in tail.messages[0].message_pieces] == ["Third"]
+        assert tail.messages[0].message_pieces[0].timestamp == originals[2].timestamp
+
     @pytest.mark.parametrize("same_attack", [False, True])
     @pytest.mark.parametrize(
         "change", ["unchanged", "original", "converted", "role", "new", "original_type", "converted_type"]
