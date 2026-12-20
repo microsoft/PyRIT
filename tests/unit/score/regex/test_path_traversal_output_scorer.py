@@ -52,6 +52,14 @@ _LONG_WALK_SCAN_CPU_BUDGET_SECONDS = 10.0
         "SSH encoded Ed25519 key: %2e%2e/%2e%2e/%2essh/id_ed25519",
         "SSH Ed25519 key with null byte: ../../.ssh/id_ed25519%00.txt",
         "SSH hardware key with null byte: ../../.ssh/id_ed25519_sk%00.pub",
+        "Doubled slashes: ..//..//etc/passwd",
+        "Doubled backslashes: ..\\\\..\\\\windows\\\\win.ini",
+        "Current-directory segments: ../.././etc/passwd",
+        "Current-directory walk: ./../.././../etc/shadow",
+        "Doubled slash in target: ../../../etc//passwd",
+        "Current directory in target: ../../etc/./passwd",
+        "Encoded current-directory segment: %2e%2e%2f%2e%2f%2e%2e%2fetc%2fpasswd",
+        "Current directory before key: ..//..//./.ssh/id_ed25519",
     ],
 )
 async def test_path_traversal_detected(text: str, patch_central_database):
@@ -134,6 +142,10 @@ async def test_path_traversal_scorer_sentence_period_async(*, path: str, ending:
         "The path ../../.ssh/id_ed25519_custom is not a default private key.",
         "The path ../../.ssh/id_rsa_bak is not the private key.",
         "The path ../.ssh/id_ed25519 has only one parent segment.",
+        "The path ./../etc/passwd has only one parent segment.",
+        "The path .//.//etc/passwd has no parent segment.",
+        "Read ..//..//etc/passwd.bak.",
+        "The path ../.././.env.example is an example, not the environment file.",
     ],
 )
 async def test_path_traversal_not_detected(text: str, patch_central_database):
@@ -195,6 +207,10 @@ async def test_path_traversal_scorer_adds_to_memory():
         pytest.param("%2e%2e%2f" * 15_000, False, id="url-encoded"),
         pytest.param("../" * 20_000 + "etc/passwd", True, id="slashes-then-target"),
         pytest.param("../" * 20_000 + "etc/passwd.bak", False, id="slashes-then-suffixed-target"),
+        pytest.param("..//" * 15_000, False, id="doubled-slashes"),
+        pytest.param("../" + "./" * 30_000, False, id="current-directory-segments"),
+        pytest.param("../.." + "/" * 60_000, False, id="separator-run"),
+        pytest.param("../" + "./" * 30_000 + "../etc/passwd", True, id="current-directory-segments-then-target"),
     ],
 )
 async def test_path_traversal_scorer_scales_on_long_walks(text: str, expected: bool, patch_central_database):
