@@ -6,6 +6,7 @@ import base64
 import json
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -156,6 +157,7 @@ class TestConversationEditor:
                 original_value=str(content_path) if change.endswith("_type") else f"Original {index}",
                 conversation_id=source.messages.conversation_id,
                 sequence=0,
+                timestamp=datetime(2025, 1, 1, 12, index, tzinfo=UTC),
                 prompt_metadata={**evidence, "custom": "source"},
             )
             for index in range(2)
@@ -199,6 +201,10 @@ class TestConversationEditor:
         )
         stored = await sqlite_instance.get_message_pieces_async(conversation_id=saved.messages.conversation_id)
         assert len(stored) == 2
+        if change == "unchanged":
+            assert sorted(piece.timestamp for piece in stored) == [piece.timestamp for piece in originals]
+        else:
+            assert all(piece.timestamp > originals[-1].timestamp for piece in stored)
         for piece in [*stored, *saved.messages.messages[0].message_pieces]:
             if change == "unchanged":
                 assert (
