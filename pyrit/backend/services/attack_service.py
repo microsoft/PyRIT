@@ -1303,6 +1303,8 @@ class AttackService:
                     RequestGenerationInfo.clear_metadata(saved.prompt_metadata)
                 if source:
                     saved.prompt_metadata["source_piece_id"] = str(source.id)
+                    if same_values:
+                        saved.timestamp = source.timestamp
                 if same_values and source and piece.applied_converter_ids is None:
                     saved.converter_identifiers = list(source.converter_identifiers)
                     saved.response_error = source.response_error
