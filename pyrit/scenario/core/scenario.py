@@ -1495,8 +1495,15 @@ class Scenario(ABC):
         requirements = self.get_requirements().seed_group
         required = set(self._required_data.dataset_names) if self._required_data is not None else set()
         metadata_keys = [check.objective_metadata_key for check in requirements.checks if check.objective_metadata_key]
+        condition_types = [
+            check.objective_condition_type.get_discriminator()
+            for check in requirements.checks
+            if check.objective_condition_type is not None
+        ]
         profiles: dict[str, list[SeedDatasetGroupProfile]] = {}
-        for profile in await self._memory.get_seed_dataset_group_profiles_async(metadata_keys=metadata_keys):
+        for profile in await self._memory.get_seed_dataset_group_profiles_async(
+            metadata_keys=metadata_keys, condition_types=condition_types
+        ):
             profiles.setdefault(profile.dataset_name, []).append(profile)
         # Stored facts describe raw contents, so they can't rule out data that filters or custom grouping reshape.
         use_hints = not self._dataset_config.filters and type(self._dataset_config) is DatasetAttackConfiguration
