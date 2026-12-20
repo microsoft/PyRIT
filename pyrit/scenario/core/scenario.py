@@ -1506,16 +1506,16 @@ class Scenario(ABC):
         """
         Check selected contents for an estimate, without fetching providers or calling a model.
 
-        Passed seed groups are reported, not rejected: see ``_get_seed_group_issues``. Stored named
-        datasets are checked as at launch. A selection assembled from required ingredients or not
-        stored yet is checked when the run is initialized instead.
+        Passed seed groups are reported, not rejected: see ``_get_seed_group_issues``. They run as
+        given, so they're assessed without reading the scenario's required data; a technique built
+        from that data can't be resolved yet and is named in the report instead. Stored named datasets
+        are checked as at launch. A selection assembled from required ingredients or not stored yet is
+        checked when the run is initialized instead.
 
         Returns:
             SeedGroupIssueReport | None: The passed seed groups' issues, or None without passed seed groups.
         """
         config = self._dataset_config
-        if self._required_data is not None:
-            return None
         passed = config._passed_seed_groups()
         if passed is not None:
             if not passed:
@@ -1523,6 +1523,8 @@ class Scenario(ABC):
             # The population holds the same group objects, so each issue finds its group's position.
             population = await config.get_attack_groups_by_dataset_async(apply_sampling=False)
             return await asyncio.to_thread(self._get_seed_group_issues, passed=passed, population=population)
+        if self._required_data is not None:
+            return None
         if not self._has_seed_group_requirements():
             return None
         if not config.dataset_names and config.source_kind is not DatasetSourceKind.INLINE:

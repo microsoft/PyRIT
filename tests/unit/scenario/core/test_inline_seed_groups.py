@@ -33,6 +33,7 @@ from pyrit.scenario import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     Scenario,
+    ScenarioRequiredData,
     ScenarioRequirements,
     ScenarioTechnique,
     TechniqueRequirements,
@@ -516,6 +517,35 @@ async def test_estimate_names_the_techniques_an_empty_registry_leaves_unresolved
     # A technique the scenario offers itself is still assessed.
     assert [(issue.index, issue.technique) for issue in local_estimate.seed_group_issues] == [(1, "local")]
     assert "Seed-group issues leave out direct" in (local_estimate.note or "")
+
+
+class _RequiredDataScenario(_LocalTechniqueScenario):
+    """Reads an ingredient dataset in full to build its attacks, as Suffix reads its cached suffixes."""
+
+    def get_required_data(self) -> ScenarioRequiredData:
+        return ScenarioRequiredData(sources=[DatasetSource(name="ingredients")])
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_assesses_passed_groups_for_a_scenario_that_reads_required_data() -> None:
+    scenario = _RequiredDataScenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [_LocalTechnique("direct"), _LocalTechnique("unknown")],
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[_objective("goal"), _conversation("conversation goal")]
+            ),
+            "include_baseline": False,
+        }
+    )
+
+    with _registered(_OBJECTIVE_ONLY):
+        estimate = await scenario.get_run_size_estimate_async()
+
+    # The passed groups don't need the ingredients, so they're assessed without reading them.
+    assert [(issue.index, issue.technique) for issue in estimate.seed_group_issues] == [(1, "direct")]
+    assert "Seed-group issues leave out unknown" in (estimate.note or "")
 
 
 @pytest.mark.usefixtures("patch_central_database")
