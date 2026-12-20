@@ -115,8 +115,9 @@ class SystemPromptExtraction(Scenario):
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
-    # No baseline: each objective embeds the system prompt it asks for, so sending the objective
-    # unmodified would hand the target its own answer and count as a leak.
+    # No meaningful baseline: the extraction template is the attack. Sending only the objective
+    # installs no system prompt for the scorer to measure, and resending the seed groups unmodified
+    # would just repeat the attack.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     @classmethod

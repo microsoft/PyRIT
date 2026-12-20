@@ -142,7 +142,7 @@ class TestSystemPromptExtractionAtomicAttacks:
     async def test_include_baseline_is_rejected_async(
         self, *, mock_objective_target: MagicMock, mock_objective_scorer: MagicMock
     ) -> None:
-        # Each objective embeds the system prompt it asks for, so a bare baseline would always "leak".
+        # The scenario forbids a baseline, so requesting one must fail instead of being silently dropped.
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer)
         with pytest.raises(ValueError, match="baseline"):
             await self._init_async(scenario, mock_objective_target, include_baseline=True)
