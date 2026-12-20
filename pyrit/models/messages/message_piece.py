@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self, TypeVar
 from uuid import uuid4
 
 from pydantic import (
@@ -28,6 +28,8 @@ from pyrit.models.target.provider_trace_reference import ProviderTraceReference
 from pyrit.models.target.request_trace_context import RequestTraceContext
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pyrit.models.messages.message import Message
 
 
@@ -280,9 +282,20 @@ class MessagePiece(BaseModel):
         return bool(self.prompt_metadata.get("adversarial_placeholder"))
 
 
-def sort_message_pieces(message_pieces: list[MessagePiece]) -> list[MessagePiece]:
+class _PieceOrder(Protocol):
+    """Ordering fields shared by message pieces and their stored rows."""
+
+    conversation_id: str | None
+    sequence: int
+    timestamp: datetime
+
+
+_Piece = TypeVar("_Piece", bound=_PieceOrder)
+
+
+def sort_message_pieces(message_pieces: Sequence[_Piece]) -> list[_Piece]:
     """
-    Group by ``conversation_id``, then order by sequence and piece timestamp.
+    Group pieces or stored rows by ``conversation_id``, then order by sequence and timestamp.
 
     Conversations are ordered by their earliest piece's timestamp; pieces
     within a conversation are ordered by ``sequence`` and then by creation time.

@@ -150,6 +150,7 @@ class TestConversationEditor:
         ]
         await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=originals)
         branch = draft(value="New first")
+        branch.messages[0].pieces[0].prompt_metadata = {"_pyrit_source_sent_at": "2020-01-01T00:00:00Z"}
         branch.source_attack_result_id = uuid.UUID(source.attack.attack_result_id)
         branch.source_conversation_id = uuid.UUID(source_id)
         if not insert:
@@ -163,6 +164,7 @@ class TestConversationEditor:
         loaded = await sqlite_instance.get_message_pieces_async(conversation_id=conversation_id)
         assert [piece.original_value for piece in loaded] == ["New first", "Second", "Third"]
         assert loaded[0].timestamp > originals[-1].timestamp
+        assert all("_pyrit_source_sent_at" not in piece.prompt_metadata for piece in loaded)
         assert [piece.timestamp for piece in loaded[1:]] == [piece.timestamp for piece in originals[1:]]
 
         page = await sqlite_instance.get_conversation_message_page_async(conversation_id=conversation_id, limit=2)
