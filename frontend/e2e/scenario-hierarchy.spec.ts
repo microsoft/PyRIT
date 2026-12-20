@@ -390,9 +390,7 @@ test('opens an actual saved child chat and retains the existing scenario breadcr
     await controls.getByRole('button', { name: 'Load more conversations', exact: true }).click()
     await expect(controls).toContainText(`${count} of 121 saved conversations loaded.`)
   }
-  await page.getByTestId('conversation-panel').getByRole('button', {
-    name: `Select conversation ${FIRST_PRUNED_ID}`, exact: true,
-  }).click()
+  await page.getByTestId(`conversation-item-${FIRST_PRUNED_ID}`).click()
   await expect(page).toHaveURL(attackConversationRoutePath(SAVED_ATTACK_ID, FIRST_PRUNED_ID, scenarioResultId))
   // In-app selection reuses metadata from the initial main-conversation load.
   await reads.beforeNavigation(SAVED_ATTACK_ID, SAVED_MAIN_ID, () => page.reload())
@@ -690,7 +688,7 @@ test('owns pending continuations across rapid selection, attack navigation and u
   expect(await transcript.evaluate((element: HTMLElement | SVGElement): number => element.scrollTop)).toBeGreaterThan(0)
   expect(reads.requests.filter((url: URL): boolean => url.pathname.endsWith('/messages') && url.searchParams.has('cursor'))).toHaveLength(1)
   const selected = waitForSavedRead(page, 'messages', false, OFF_PAGE_ID)
-  await panel.getByRole('button', { name: `Select conversation ${OFF_PAGE_ID}`, exact: true }).focus()
+  await panel.getByTestId(`conversation-item-${OFF_PAGE_ID}`).focus()
   await page.keyboard.press('Enter')
   expect((await selected).status()).toBe(200)
   await expect(page).toHaveURL(attackConversationRoutePath(SAVED_ATTACK_ID, OFF_PAGE_ID, scenarioResultId))
@@ -704,7 +702,7 @@ test('owns pending continuations across rapid selection, attack navigation and u
   await expect(page.getByRole('region', { name: 'Saved transcript paging' })).toContainText('End of saved transcript. 2 message pieces loaded.')
 
   const returnRead = waitForSavedRead(page, 'messages', false)
-  await panel.getByRole('button', { name: `Select conversation ${SAVED_MAIN_ID}`, exact: true }).click()
+  await panel.getByTestId(`conversation-item-${SAVED_MAIN_ID}`).click()
   expect((await returnRead).status()).toBe(200)
   await controlSavedRead(page, 'hold_messages')
   const unmounted = waitForSavedRead(page, 'messages', true)
@@ -823,7 +821,7 @@ test.describe('on a narrow touch screen', () => {
       await expect(page.getByRole('dialog', { name: 'Attack Conversations', exact: true })).toBeVisible()
       await expect(controls.getByRole('status')).toBeFocused()
     }
-    const row = panel.getByRole('button', { name: `Select conversation ${OFF_PAGE_ID}`, exact: true })
+    const row = panel.getByTestId(`conversation-item-${OFF_PAGE_ID}`)
     expect((await row.boundingBox())?.height).toBeGreaterThanOrEqual(44)
     await row.focus()
     await page.keyboard.press('Space')

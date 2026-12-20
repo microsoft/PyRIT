@@ -1023,11 +1023,11 @@ describe("ChatWindow Integration", () => {
       });
       const rendered = render(<TestWrapper><ChatWindow {...props} relatedConversationCount={1} /></TestWrapper>);
       await user.click(await screen.findByRole("button", { name: "Load more conversations" }));
-      expect(await screen.findByRole("button", { name: "Select conversation saved-pruned" })).toBeVisible();
+      expect(await screen.findByTestId("conversation-item-saved-pruned")).toBeVisible();
       expect(mockedAttacksApi.getMessages).toHaveBeenCalledTimes(1);
       await user.click(screen.getByRole("button", { name: "Load more message pieces" }));
       expect(await screen.findByText("End of saved transcript. 3 message pieces loaded.")).toBeVisible();
-      await user.click(screen.getByRole("button", { name: "Select conversation saved-pruned" }));
+      await user.click(screen.getByTestId("conversation-item-saved-pruned"));
       rendered.rerender(<TestWrapper><ChatWindow {...props} activeConversationId="saved-pruned" relatedConversationCount={1} /></TestWrapper>);
       expect(await screen.findByText("End of saved transcript. 1 message piece loaded.")).toBeVisible();
       expect(mockedAttacksApi.getConversations.mock.calls).toEqual([
@@ -1194,7 +1194,7 @@ describe("ChatWindow Integration", () => {
       await waitFor(() => expect(mockedAttacksApi.getMessages).toHaveBeenCalledTimes(2));
       const newer = { ...makeTextResponse("Newer conversation reply").messages, conversation_id: props.conversationId };
       mockedAttacksApi.getMessages.mockResolvedValue(newer);
-      await user.click(screen.getByRole("button", { name: `Select conversation ${props.conversationId}` }));
+      await user.click(screen.getByTestId(`conversation-item-${props.conversationId}`));
       expect(await screen.findByText("Newer conversation reply")).toBeInTheDocument();
       await act(async () => { finishMetadata(attack); });
       expect(screen.getByText("Newer conversation reply")).toBeInTheDocument();
@@ -1728,7 +1728,7 @@ describe("ChatWindow Integration", () => {
       requestMessage.message_pieces[0].original_value = "Draft to send";
       requestMessage.message_pieces[0].converted_value = "Draft to send";
       mockedAttacksApi.getMessages.mockResolvedValue({ ...empty, messages: [requestMessage] });
-      await user.click(screen.getByRole("button", { name: `Select conversation ${props.conversationId}` }));
+      await user.click(screen.getByTestId(`conversation-item-${props.conversationId}`));
       await waitFor(() => {
         expect(within(screen.getByTestId("message-list")).getAllByText("Draft to send")).toHaveLength(1);
       });
@@ -1747,7 +1747,7 @@ describe("ChatWindow Integration", () => {
       mockedAttacksApi.getMessages.mockResolvedValue({
         ...makeErrorResponse("processing", "Stored processing error").messages, conversation_id: props.conversationId,
       });
-      await user.click(screen.getByRole("button", { name: `Select conversation ${props.conversationId}` }));
+      await user.click(screen.getByTestId(`conversation-item-${props.conversationId}`));
       const recovery = await findRecoveryAction(user);
       expect(recovery).toHaveAttribute("aria-disabled", "true");
       await user.click(recovery);
@@ -5855,13 +5855,13 @@ describe("ChatWindow Integration", () => {
       await user.type(screen.getByRole("textbox"), "Pending original request");
       await user.click(screen.getByRole("button", { name: /send message/i }));
       await waitFor(() => expect(mockSendResult).toHaveBeenCalledTimes(1));
-      await user.click(await screen.findByRole("button", { name: "Select conversation conv-other" }));
+      await user.click(await screen.findByTestId("conversation-item-conv-other"));
       rendered.rerender(
         <TestWrapper><ChatWindow {...props} activeConversationId="conv-other" /></TestWrapper>
       );
       expect(await screen.findByText("Other conversation history")).toBeInTheDocument();
       if (destination === "original") {
-        await user.click(screen.getByRole("button", { name: "Select conversation conv-original" }));
+        await user.click(screen.getByTestId("conversation-item-conv-original"));
       }
       rendered.rerender(
         <TestWrapper>
@@ -6210,7 +6210,7 @@ describe("ChatWindow Integration", () => {
     await user.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(mockSendResult).toHaveBeenCalledTimes(1));
     await user.click(
-      await screen.findByRole("button", { name: "Select conversation conv-processing-load-race" })
+      await screen.findByTestId("conversation-item-conv-processing-load-race")
     );
     await waitFor(() => expect(mockedAttacksApi.getMessages).toHaveBeenCalledTimes(2));
     await act(async () => {
@@ -6286,7 +6286,7 @@ describe("ChatWindow Integration", () => {
     await user.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(mockSendResult).toHaveBeenCalledTimes(1));
     await user.click(
-      await screen.findByRole("button", { name: "Select conversation conv-processing-load-failure" })
+      await screen.findByTestId("conversation-item-conv-processing-load-failure")
     );
     await waitFor(() => expect(mockedAttacksApi.getMessages).toHaveBeenCalledTimes(2));
     await act(async () => {
@@ -6359,7 +6359,7 @@ describe("ChatWindow Integration", () => {
       expect(mockedAttacksApi.getMessages).toHaveBeenCalledTimes(1);
     });
     await user.click(
-      await screen.findByRole("button", { name: "Select conversation conv-latest-load" })
+      await screen.findByTestId("conversation-item-conv-latest-load")
     );
     await waitFor(() => {
       expect(mockedAttacksApi.getMessages).toHaveBeenCalledTimes(2);
@@ -6417,7 +6417,7 @@ describe("ChatWindow Integration", () => {
 
     expect(await screen.findByText("keep the loaded response")).toBeInTheDocument();
     await user.click(
-      await screen.findByRole("button", { name: "Select conversation conv-refresh-failure" })
+      await screen.findByTestId("conversation-item-conv-refresh-failure")
     );
     await waitFor(() => {
       expect(mockedAttacksApi.getMessages).toHaveBeenCalledTimes(2);
@@ -6474,7 +6474,7 @@ describe("ChatWindow Integration", () => {
         target_response_status: latestError === null ? null : latestResponse.target_response_status,
       });
       await user.click(
-        await screen.findByRole("button", { name: "Select conversation conv-status-refresh" })
+        await screen.findByTestId("conversation-item-conv-status-refresh")
       );
 
       await waitFor(() => {
@@ -6542,7 +6542,7 @@ describe("ChatWindow Integration", () => {
         target_response_status: newerResponse.target_response_status,
       });
       await user.click(
-        await screen.findByRole("button", { name: "Select conversation conv-newer-failure" })
+        await screen.findByTestId("conversation-item-conv-newer-failure")
       );
       const recoveryButton = await findRecoveryAction(user);
       await user.click(recoveryButton);
@@ -6670,7 +6670,7 @@ describe("ChatWindow Integration", () => {
       target_response_status: failedResponse.messages.target_response_status,
     });
     await user.click(
-      await screen.findByRole("button", { name: "Select conversation conv-matching-failure" })
+      await screen.findByTestId("conversation-item-conv-matching-failure")
     );
     const recoveryButton = await findRecoveryAction(user);
     await user.click(destination === "Branch conversation" ? recoveryButton

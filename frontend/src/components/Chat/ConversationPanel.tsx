@@ -22,8 +22,12 @@ import {
 import { attacksApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { AttackConversationReferencesView, ConversationReferenceView, ReadAttackConversationReferences } from '@/types'
+import MarkdownPlainText from '@/components/Markdown/MarkdownPlainText'
 import { useConversationPanelStyles } from './ConversationPanel.styles'
 import { fluentRef } from '@/utils/fluentRef'
+
+// The backend builds these labels from file names, so they are not Markdown.
+const MEDIA_PREVIEW = /^\[(?:Image|Audio|Video|File)(?:: .*)?\]$/
 
 interface SavedReferencePage {
   attackResultId: string
@@ -231,6 +235,13 @@ export default function ConversationPanel({
   const showRows = (!isLoading || hasLoadedConversations) && (!error || hasLoadedConversations)
   const selectionOutsidePage = currentPage && activeConversationId
     && !conversations.some((conversation: ConversationReferenceView) => conversation.conversation_id === activeConversationId)
+  const conversationLabels = new Map<string, string>()
+  const numberedLabel = mainConversationId === null ? 'Conversation' : 'Branch'
+  for (const { conversation_id: conversationId } of conversations) {
+    if (conversationId !== mainConversationId) {
+      conversationLabels.set(conversationId, `${numberedLabel} ${conversationLabels.size + 1}`)
+    }
+  }
 
   return (
     <div id="conversation-panel" className={styles.root} data-testid="conversation-panel">
@@ -327,6 +338,8 @@ export default function ConversationPanel({
 
         {showRows && conversations.map((conv: ConversationReferenceView) => {
           const isActive = conv.conversation_id === activeConversationId
+          const label = conversationLabels.get(conv.conversation_id) ?? 'Main'
+          const descriptionId = `conversation-id-${conv.conversation_id}`
           const selectConversation = () => onSelectConversation(conv.conversation_id)
           return (
             <div
@@ -342,15 +355,17 @@ export default function ConversationPanel({
               }}
               role="button"
               tabIndex={0}
-              aria-label={`Select conversation ${conv.conversation_id}`}
+              aria-label={`Select conversation ${label}`}
+              aria-describedby={descriptionId}
               aria-current={isActive ? 'true' : undefined}
               data-testid={`conversation-item-${conv.conversation_id}`}
             >
+              <span id={descriptionId} className={styles.visuallyHidden}>Conversation ID {conv.conversation_id}</span>
               <div className={styles.conversationHeader}>
                 <div className={styles.conversationTitle}>
                   <ChatRegular fontSize={16} />
-                  <Text size={200} weight={isActive ? 'semibold' : 'regular'} truncate>
-                    {conv.conversation_id}
+                  <Text size={200} weight={isActive ? 'semibold' : 'regular'} truncate title={conv.conversation_id}>
+                    {label}
                   </Text>
                 </div>
                 <div style={{ display: 'flex', gap: tokens.spacingHorizontalXXS, alignItems: 'center' }}>
@@ -366,7 +381,7 @@ export default function ConversationPanel({
                       icon={conv.conversation_id === mainConversationId ? <StarFilled /> : <StarRegular />}
                       disabled={conv.conversation_id === mainConversationId || !!lockedReason}
                       aria-label={conv.conversation_id === mainConversationId
-                        ? `Main conversation ${conv.conversation_id}` : `Promote conversation ${conv.conversation_id} to main`}
+                        ? 'Main conversation' : `Promote ${label} to main`}
                       onClick={(e) => {
                         e.stopPropagation()
                         if (conv.conversation_id !== mainConversationId) {
@@ -384,7 +399,8 @@ export default function ConversationPanel({
               </div>
               {conv.last_message_preview && (
                 <Text size={200} className={styles.preview}>
-                  {conv.last_message_preview}
+                  {MEDIA_PREVIEW.test(conv.last_message_preview)
+                    ? conv.last_message_preview : <MarkdownPlainText content={conv.last_message_preview} />}
                 </Text>
               )}
             </div>
