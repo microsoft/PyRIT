@@ -527,7 +527,7 @@ class _RequiredDataScenario(_LocalTechniqueScenario):
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_assesses_passed_groups_for_a_scenario_that_reads_required_data() -> None:
+async def test_estimate_names_every_technique_it_leaves_out_for_a_scenario_that_reads_required_data() -> None:
     scenario = _RequiredDataScenario()
     scenario.set_params_from_args(
         args={
@@ -543,9 +543,10 @@ async def test_estimate_assesses_passed_groups_for_a_scenario_that_reads_require
     with _registered(_OBJECTIVE_ONLY):
         estimate = await scenario.get_run_size_estimate_async()
 
-    # The passed groups don't need the ingredients, so they're assessed without reading them.
-    assert [(issue.index, issue.technique) for issue in estimate.seed_group_issues] == [(1, "direct")]
-    assert "Seed-group issues leave out unknown" in (estimate.note or "")
+    # The run may assemble its population from the ingredients, which the estimate doesn't read, so even a
+    # technique the estimate could resolve isn't assessed against the passed groups.
+    assert estimate.seed_group_issues == []
+    assert "Seed-group issues leave out direct, unknown" in (estimate.note or "")
 
 
 @pytest.mark.usefixtures("patch_central_database")
