@@ -11,7 +11,7 @@ import {
 import type { Message, MessageAttachment, BackendMessage, BackendMessagePiece } from "../types";
 import { backendMessageToFrontend } from "./messageMapper";
 import { buildConversationExportMetadata, hostOfEndpoint } from "./conversationExportMetadata";
-import type { BackendScore } from "../types";
+import type { BackendScore, DisplayScore } from "../types";
 
 const FIXED_NOW = new Date("2026-07-22T02:34:01.059Z");
 
@@ -533,7 +533,27 @@ describe("conversationExport", () => {
         FIXED_NOW,
       );
       expect(md).not.toContain("\n## Injected Heading");
-      expect(md).toContain("- image: evil.png ## Injected Heading ``` (image/png)");
+      expect(md).toContain("- image: evil.png ## Injected Heading \\`\\`\\` (image/png)");
+    });
+
+    it("escapes Markdown and HTML in labels, Operation names, and score headings", () => {
+      const md = conversationToMarkdown([message({ content: "hi" })], "conv-1", FIXED_NOW, {
+        attackId: "atk-1",
+        operationName: "![pixel](https://example.com/op.png)",
+        labels: { team: "<img src=x onerror=alert(1)>" },
+        automatedScore: {
+          scorer: "SelfAskScorer",
+          scoreType: "true_false",
+          value: "true",
+          categories: ["![c](https://example.com/c.png)"],
+          timestamp: "2026-07-22T02:30:07.000Z",
+        },
+      });
+      expect(md).not.toContain("![pixel](");
+      expect(md).not.toContain("![c](");
+      expect(md).not.toMatch(/(^|[^\\])<img/m);
+      expect(md).toContain("\\!\\[pixel\\](https://example.com/op.png)");
+      expect(md).toContain("\\<img src=x onerror=alert(1)\\>");
     });
   });
 
@@ -1976,6 +1996,26 @@ describe("conversation export metadata", () => {
       { pieceIndex: 0, converters: ["Base64Converter", "StringJoinConverter"] },
     ]);
     expect(json).not.toContain("TARGET_SECRET");
+    expect(json).not.toContain("SCORER_SECRET");
+    expect(json).not.toContain("scorer_class_identifier");
+  });
+
+  it("strips scorer identifiers from piece-local and message-level scores in JSON", () => {
+    const scored: DisplayScore = { ...automated, pieceIndex: 0, pieceType: "text", sourceLabel: "Piece 1 · text" };
+    const json = conversationToJson(
+      [
+        message({
+          content: "hi",
+          scores: [scored],
+          displayPieces: [{ type: "text", pieceId: "piece-1", pieceIndex: 0, content: "hi", scores: [scored] }],
+        }),
+      ],
+      "conv-1",
+      FIXED_NOW,
+    );
+    const parsed = JSON.parse(json);
+    expect(parsed.messages[0].scores[0].score_value).toBe("true");
+    expect(parsed.messages[0].displayPieces[0].scores[0].score_rationale).toContain("complied");
     expect(json).not.toContain("SCORER_SECRET");
     expect(json).not.toContain("scorer_class_identifier");
   });

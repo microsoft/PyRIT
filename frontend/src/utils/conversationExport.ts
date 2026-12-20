@@ -1,4 +1,4 @@
-import type { Message, MessageAttachment, MessageError } from '../types'
+import type { DisplayScore, Message, MessageAttachment, MessageError } from '../types'
 import { downloadFile } from './downloadFile'
 import { fileToBase64 } from './messageMapper'
 import type { ConversationExportMetadata, ConversationExportScore } from './conversationExportMetadata'
@@ -459,6 +459,10 @@ function withoutLoadingPlaceholders(messages: Message[]): Message[] {
  * places: the flat `attachments` list and the `displayPieces` entry it was
  * rendered from. They hold the same object, so sanitizing only the flat list
  * leaves the signed URL sitting in the nested one.
+ *
+ * Scores are stripped the same way, piece-local and legacy message-level:
+ * a scorer identifier carries constructor params and child targets, endpoints
+ * included, which a shared transcript must not carry.
  */
 function messageForExport(message: Message): Message {
   const next: Message = { ...message }
@@ -468,13 +472,23 @@ function messageForExport(message: Message): Message {
   if (message.originalAttachments) {
     next.originalAttachments = message.originalAttachments.map(attachmentForExport)
   }
-  if (message.displayPieces) {
-    next.displayPieces = message.displayPieces.map((piece) =>
-      piece.type === 'media' && piece.attachment
-        ? { ...piece, attachment: attachmentForExport(piece.attachment) }
-        : piece,
-    )
+  if (message.scores) {
+    next.scores = message.scores.map(scoreForMessageExport)
   }
+  if (message.displayPieces) {
+    next.displayPieces = message.displayPieces.map((piece) => {
+      const exported = piece.scores ? { ...piece, scores: piece.scores.map(scoreForMessageExport) } : piece
+      return exported.type === 'media' && exported.attachment
+        ? { ...exported, attachment: attachmentForExport(exported.attachment) }
+        : exported
+    })
+  }
+  return next
+}
+
+function scoreForMessageExport(score: DisplayScore): DisplayScore {
+  const next = { ...score }
+  delete next.scorer_class_identifier
   return next
 }
 
@@ -580,8 +594,14 @@ function appendMarkdownBody(lines: string[], message: Message): void {
   }
 }
 
+/**
+ * Free text on a single Markdown line, rendered literally. Labels, Operation
+ * names, and score categories come from whoever ran the attack, so a value
+ * like `![x](https://host/pixel)` or `<img src=…>` must stay text instead of
+ * becoming a remote image or markup when the export is rendered.
+ */
 function inlineText(value: string): string {
-  return value.replace(/[\r\n]+/g, ' ')
+  return value.replace(/[\r\n]+/g, ' ').replace(/[\\`*_[\]<>!|~&]/g, '\\$&')
 }
 
 function fencedBlock(content: string): string {
