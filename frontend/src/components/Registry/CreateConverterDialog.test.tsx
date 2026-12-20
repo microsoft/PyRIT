@@ -602,6 +602,23 @@ describe('CreateConverterDialog', () => {
     expect(nameInput).toHaveValue('caesar_custom')
   })
 
+  it('flags the empty registry name together with the converter type on Save', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
+
+    const nameInput = screen.getByRole('textbox', { name: /registry name/i })
+    expect(screen.getByRole('combobox', { name: /^converter type$/i }))
+      .toHaveAccessibleDescription(expect.stringContaining('Select a converter type'))
+    expect(nameInput).toHaveAccessibleDescription(expect.stringContaining('Name is required.'))
+    expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
+
+    // Choosing a type fills in a valid name, which clears its error.
+    await selectConverterType('CaesarConverter', user)
+    expect(nameInput).toHaveValue('caesar_converter')
+    expect(screen.queryByText('Name is required.')).not.toBeInTheDocument()
+  })
+
   it('requires constructor parameters before creating', async () => {
     const user = userEvent.setup()
     renderDialog()

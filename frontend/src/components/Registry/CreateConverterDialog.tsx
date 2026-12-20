@@ -599,7 +599,8 @@ export default function CreateConverterDialog({
   const nameConflictDetail = nameConflict?.name === nameValue ? nameConflict.detail : null
   const nameMessage = nameConflictDetail
     ?? (nameTaken ? `A converter named '${nameValue}' already exists.` : null)
-    ?? (nameEdited ? validateRegistryName(nameValue) : null)
+    // After Save, an empty name is flagged with the other required fields rather than only once a type is chosen.
+    ?? (nameEdited || showValidation ? validateRegistryName(nameValue) : null)
   const nameBlocked = nameConflictDetail !== null || nameTaken || validateRegistryName(nameValue) !== null
   // The catalog says when no converter of the type can be saved; otherwise the backend checks these values.
   const typeTemporaryReason = editing ? null : selectedConverterType?.not_saveable_reason ?? null
