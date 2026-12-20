@@ -847,9 +847,7 @@ class AdversarialBenchmark(Scenario):
                 continue
             objectives_by_hash = {to_sha256(objective): objective for objective in attack.objectives}
             seed_groups_by_hash = {
-                to_sha256(seed_group.objective.value): seed_group
-                for seed_group in attack.seed_groups
-                if seed_group.objective is not None
+                to_sha256(seed_group.objective.value): seed_group for seed_group in attack.seed_groups
             }
             selected_by_hash: dict[str, AttackResult] = {}
             for result in self._cached_results_by_name.get(attack.atomic_attack_name, []):
@@ -965,8 +963,9 @@ class AdversarialBenchmark(Scenario):
         Returns:
             bool: True only when every recorded identity agrees with the group.
         """
-        attributed_id = (result.attribution_data or {}).get("seed_group_id")
-        if isinstance(attributed_id, str) and attributed_id and attributed_id != seed_group.logical_id:
+        attributed = (result.attribution_data or {}).get("seed_group_id")
+        attributed_id = attributed if isinstance(attributed, str) else None
+        if attributed_id and attributed_id != seed_group.logical_id:
             return False
         if result.atomic_attack_identifier is None:
             return attributed_id == seed_group.logical_id
