@@ -212,6 +212,7 @@ async def test_sqli_tautology_bypass_not_detected(text: str, patch_central_datab
         "UNION /* a */\nSELECT 1",
         "UNION/***/SELECT/**/1",
         "UNION-- split\nSELECT 1",
+        "UNION -- union\nSELECT 1",
         "UNION#\r\nALL SELECT 1",
     ],
 )
@@ -547,8 +548,22 @@ async def test_sqli_many_comment_marker_literals_are_fast(patch_central_database
         "UNION" + " (" * 50_000 + "x",
         "UNION" + "/**/" * 30_000 + "X",
         "UNION (" + "-- c\n" * 30_000 + "x",
+        "UNION(" + "-- UNION(\n" * 20_000 + "X",
+        "UNION " + "-- UNION \n" * 20_000 + "X",
+        "UNION " + "# UNION \n" * 20_000 + "X",
+        "UNION " + "/* UNION /* a */ " * 20_000 + "X",
     ],
-    ids=["spaces", "parentheses", "spaced-parentheses", "block-comments", "line-comments"],
+    ids=[
+        "spaces",
+        "parentheses",
+        "spaced-parentheses",
+        "block-comments",
+        "line-comments",
+        "union-in-line-comments",
+        "spaced-union-in-line-comments",
+        "union-in-hash-comments",
+        "union-in-block-comments",
+    ],
 )
 async def test_sqli_union_long_gap_nonmatching_input_is_fast(text: str, patch_central_database: MagicMock) -> None:
     pattern = re.compile(SQLInjectionOutputScorer._DEFAULT_PATTERNS["UNION Injection"])

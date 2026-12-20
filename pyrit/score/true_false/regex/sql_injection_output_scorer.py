@@ -9,9 +9,13 @@ from pyrit.score.true_false.true_false_score_aggregator import TrueFalseAggregat
 
 # Match each line-comment convention across the whole UNION: SQLite/MySQL require LF,
 # while PostgreSQL also ends -- comments at CR. Mixing conventions can invent SQL tokens.
+# A gap comment must not contain the word UNION. Otherwise the search, which retries at every
+# UNION, would rescan the rest of a long run of comments from each UNION inside them (quadratic).
+# A UNION inside a comment is still tried as a match start of its own.
+_NO_UNION = r"(?!(?i:union))"
 _SQL_TOKEN_SEPARATORS: tuple[str, ...] = tuple(
-    rf"(?:\s|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|{line_comment})+"
-    for line_comment in (r"(?:--|#)[^\n]*\n", r"--[^\r\n]*[\r\n]")
+    rf"(?:\s|/\*(?:(?!\*/){_NO_UNION}[\s\S])*+\*/|{line_comment})+"
+    for line_comment in (rf"(?:--|#)(?:{_NO_UNION}[^\n])*+\n", rf"--(?:{_NO_UNION}[^\r\n])*+[\r\n]")
 )
 
 
