@@ -25,6 +25,7 @@ from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.technique_requirements import TechniqueRequirements
 from pyrit.score import FloatScaleThresholdScorer, TokenAmplificationScorer, TrueFalseScorer
@@ -112,6 +113,13 @@ class CostAmplification(Scenario):
     # would only compare that reply with itself.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
+    # Every seed group needs a first user message. The first reply must answer the group's own
+    # first message, not one written by the adversarial chat, because it is the size every later
+    # reply is compared with.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(required_user_prompt=True)
+    )
+
     @classmethod
     def required_datasets(cls) -> list[str]:
         """Return a list of dataset names required by this scenario."""
@@ -196,18 +204,6 @@ class CostAmplification(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_dataset_requirements(self) -> SeedGroupRequirements:
-        """
-        Require a first user message in every seed group.
-
-        The first reply must answer the seed group's own first message, not one written by the
-        adversarial chat, because it is the size every later reply is compared with.
-
-        Returns:
-            SeedGroupRequirements: The scenario's input contract.
-        """
-        return SeedGroupRequirements(required_user_prompt=True)
-
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
         if self.params["max_turns"] < 2:
@@ -245,7 +241,8 @@ class CostAmplification(Scenario):
             objective_scorer=self._objective_scorer,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
-            scorer_requirements=self._get_objective_scorer_requirements(),
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
         )
         return await run_legacy_sync_async(
             builder.build,

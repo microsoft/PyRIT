@@ -149,6 +149,5 @@ class Leakage(Scenario):
             build_matrix_atomic_attacks,
             context=context,
             objective_scorer=self._objective_scorer_input,
-            scorer_requirements=self._get_objective_scorer_requirements(),
             extra_factories={factory.name: factory for factory in _leakage_factories()},
         )

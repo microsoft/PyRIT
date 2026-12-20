@@ -22,6 +22,7 @@ from pyrit.scenario import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     Scenario,
+    ScenarioRequirements,
     ScenarioTechnique,
     TechniqueRequirements,
 )
@@ -79,10 +80,9 @@ class _MatrixScenario(Scenario):
 
 
 class _UserPromptsOnlyScenario(_MatrixScenario):
-    """Declares dataset requirements, so its population is checked against every technique before sampling."""
+    """Declares seed group requirements, so its population is checked against every technique before sampling."""
 
-    def get_dataset_requirements(self) -> SeedGroupRequirements:
-        return SeedGroupRequirements(user_prompts_only=True)
+    REQUIREMENTS = ScenarioRequirements(seed_group=SeedGroupRequirements(user_prompts_only=True))
 
 
 def _configure(

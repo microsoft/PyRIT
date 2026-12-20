@@ -19,7 +19,12 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import CompoundDatasetAttackConfiguration, DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import (
+    CompoundDatasetAttackConfiguration,
+    DatasetAttackConfiguration,
+    DatasetSource,
+    ScenarioRequirements,
+)
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.atomic_attack import compute_atomic_group_id
 from pyrit.scenario.scenarios.airt import Cyber, Jailbreak, Leakage, RapidResponse
@@ -455,8 +460,8 @@ class TestRapidResponseScorerPool:
         with (
             patch.object(
                 RapidResponse,
-                "_get_objective_scorer_requirements",
-                return_value=ScorerRequirements(evaluation="harm.self_harm"),
+                "REQUIREMENTS",
+                ScenarioRequirements(objective_scorer=ScorerRequirements(evaluation="harm.self_harm")),
             ),
             pytest.raises(ValueError, match=r"'harm\.self_harm' \(required by the scenario\)"),
         ):

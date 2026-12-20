@@ -793,9 +793,9 @@ shape. Copy updates and field filters accept either name.
 scenario can run, as a `DatasetListResponse`. It never fetches providers or calls a model. An
 unknown scenario returns 404, and a listing the scenario can't configure returns 400.
 
-- A scenario without dataset requirements gets every named dataset its source options allow:
+- A scenario without seed group requirements gets every named dataset its source options allow:
   all of them for `ANY`, and only the permitted sources for `SUBSET` and `FIXED`.
-- A scenario with dataset requirements reports `dataset_options.compatible_only`, as
+- A scenario with seed group requirements reports `dataset_options.compatible_only`, as
   `foundry.assert_policy` does. It gets only the stored datasets whose full contents pass its
   checks, plus any required ingredient datasets. Datasets that aren't stored are left out.
 
