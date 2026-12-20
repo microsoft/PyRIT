@@ -51,6 +51,7 @@ from pyrit.prompt_target.common.utils import (
     validate_presence_penalty,
     validate_temperature,
     validate_top_p,
+    without_credentials,
 )
 from pyrit.prompt_target.openai._response_adapter import ChatCompletionsResponseAdapter
 from pyrit.prompt_target.openai.openai_chat_audio_config import OpenAIChatAudioConfig
@@ -99,6 +100,8 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
     _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset(
         {CapabilityName.TEMPERATURE, CapabilityName.LOGPROBS}
     )
+    # A health check's test request is one short completion.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,
@@ -285,7 +288,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
                 "presence_penalty": self._presence_penalty,
                 "seed": self._seed,
                 "n": self._n,
-                "extra_body_parameters": self._extra_body_parameters,
+                "extra_body_parameters": without_credentials(self._extra_body_parameters),
                 **self._tool_identifier_params(),
             },
         )

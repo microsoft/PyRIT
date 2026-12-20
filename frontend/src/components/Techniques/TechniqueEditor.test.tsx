@@ -351,7 +351,7 @@ describe('TechniqueEditor', () => {
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'custom_prompt')
     const field = screen.getByRole('textbox', { name: 'Adversarial system prompt' })
     await user.type(field, '   ')
-    const save = screen.getByRole('button', { name: 'Save technique' })
+    const save = await screen.findByRole('button', { name: 'Save technique' })
     await waitFor(() => expect(save).toBeEnabled())
     await user.click(save)
     await waitFor(() => expect(field).toHaveAttribute('aria-invalid', 'true'))

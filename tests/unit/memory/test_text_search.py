@@ -14,7 +14,7 @@ from pyrit.common.text_search import compile_like_pattern, contains_pattern
 from pyrit.memory import AzureSQLMemory, MemoryInterface, SeedEntry, SQLiteMemory
 from pyrit.memory.analytics_sql import text_match
 from pyrit.memory.memory_interface import _AttackResultQuery
-from pyrit.memory.memory_models import ScenarioResultEntry
+from pyrit.memory.memory_models import TargetIdentifierEntry
 from pyrit.models import (
     AttackAnalyticsDimension,
     AttackAnalyticsFacetQuery,
@@ -51,7 +51,7 @@ def test_scalar_json_and_list_search_compilation(
     conditions = memory._build_seed_filter_conditions(value=value, authors=[value])
     conditions.append(
         memory._get_condition_json_property_match(
-            json_column=ScenarioResultEntry.objective_target_identifier,
+            json_column=TargetIdentifierEntry.identifier_json,
             property_path="$.endpoint",
             value=value,
             partial_match=True,

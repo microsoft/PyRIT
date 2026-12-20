@@ -64,7 +64,8 @@ dependencies = [
     "markdown-it-py>=4.0.0,<5",
     "mcp>=2.2,<3",
     "numpy>=1.26.0; python_version < '3.14'",
-    "numpy>=2.3.0; python_version >= '3.14'",
+    "numpy>=2.3.0; python_version == '3.14'",
+    "numpy>=2.5.2; python_version >= '3.15'",  # first release with cp315 wheels
     "openai>=3,<4",
     "openpyxl>=3.1.5",
     "opentelemetry-sdk>=1.36,<2",
@@ -230,6 +231,8 @@ filterwarnings = [
     "error:GET /operations/finding-options:DeprecationWarning",
     # TAP and PAIR take a plain AttackScoringConfig; compatibility tests capture the warning.
     "error:TAPAttackScoringConfig:DeprecationWarning",
+    # Built-in scenarios pass both requirements to MatrixAtomicAttackBuilder; compatibility tests capture the warning.
+    "error:MatrixAtomicAttackBuilder without:DeprecationWarning",
     # Chat and completion targets drop n in 1.5.0; tests of the deprecated argument capture the warning.
     "error:The n argument of \\w+ is deprecated:DeprecationWarning",
     # VariationConverter uses the {"variation": ...} object contract; shim tests capture the warnings.

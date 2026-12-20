@@ -36,7 +36,6 @@ from pyrit.backend.services import (
     ConverterService,
     get_converter_service,
 )
-from pyrit.backend.services.saved_entries import SavedEntryRemovalError
 from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
 from pyrit.common import apply_defaults, reset_default_values, set_default_value
 from pyrit.converter import (
@@ -259,41 +258,29 @@ class TestSaveSourceConverter:
         )
         spec = SourceInstanceSpec(source_name="source", source_hash=source.identifier.hash, params={})
         deleting = asyncio.Event()
-        built = asyncio.Event()
         release = asyncio.Event()
         remove = upload_service._remove_owned_artifacts_async
-        build = upload_service._build_instance_from_object
 
         async def pause_deletion_async(*, paths: list[Path]) -> None:
             deleting.set()
             await asyncio.wait_for(release.wait(), timeout=TEST_WATCHDOG_SECONDS)
             await remove(paths=paths)
 
-        def signal_build(
-            *, converter_id: str, converter_obj: object, origin: RegistryEntryOrigin | None = None
-        ) -> object:
-            result = build(converter_id=converter_id, converter_obj=converter_obj, origin=origin)
-            built.set()
-            return result
-
-        with (
-            patch.object(upload_service, "_remove_owned_artifacts_async", side_effect=pause_deletion_async),
-            patch.object(upload_service, "_build_instance_from_object", side_effect=signal_build),
-        ):
+        with patch.object(upload_service, "_remove_owned_artifacts_async", side_effect=pause_deletion_async):
             deletion = asyncio.create_task(upload_service.delete_converter_async(converter_id="source"))
             await asyncio.wait_for(deleting.wait(), timeout=TEST_WATCHDOG_SECONDS)
-            save = asyncio.create_task(
-                upload_service.create_converter_async(
-                    request=CreateConverterRequest(name="saved", type="ImageOverlayConverter", source=spec)
-                )
-            )
+            # The source is unregistered before its files are removed, so a copy started now can't use them.
             try:
-                await asyncio.wait_for(built.wait(), timeout=TEST_WATCHDOG_SECONDS)
+                with pytest.raises(ValueError, match="missing or ambiguous"):
+                    await asyncio.wait_for(
+                        upload_service.create_converter_async(
+                            request=CreateConverterRequest(name="saved", type="ImageOverlayConverter", source=spec)
+                        ),
+                        timeout=TEST_WATCHDOG_SECONDS,
+                    )
             finally:
                 release.set()
             assert await asyncio.wait_for(deletion, timeout=TEST_WATCHDOG_SECONDS)
-            with pytest.raises(ValueError, match="missing or ambiguous"):
-                await asyncio.wait_for(save, timeout=TEST_WATCHDOG_SECONDS)
         assert upload_service._registry.instances.get_names() == []
 
 
@@ -940,15 +927,14 @@ class TestDeleteConverter:
 
         async def replace_during_cleanup_async(*, paths: list[Path]) -> None:
             assert paths == []
-            original_entry = service._registry.instances.get_entry("converter")
-            assert original_entry is not None
-            service._registry.instances.unregister("converter", expected_entry=original_entry)
+            # The original is unregistered before its files are removed, so a request can take its name meanwhile.
+            assert service._registry.instances.get("converter") is None
             service._registry.instances.register(replacement, name="converter")
 
         with patch.object(service, "_remove_owned_artifacts_async", side_effect=replace_during_cleanup_async):
             removed = await service.delete_converter_async(converter_id="converter")
 
-        assert removed is False
+        assert removed is True
         assert service._registry.instances.get("converter") is replacement
 
     async def test_delete_converter_removes_only_explicitly_owned_uploads(
@@ -1475,7 +1461,7 @@ class TestPersistDataUriParams:
         )
         with (
             patch.object(upload_service, "_persist_data_uri_params_async", side_effect=persist_then_take_name_async),
-            patch.object(upload_service._registry, "create_instance") as create_instance,
+            patch.object(upload_service._registry, "create_instance_from_external_input") as create_instance,
             pytest.raises(ValueError, match="already exists"),
         ):
             await upload_service.create_converter_async(request=request)
@@ -2040,6 +2026,113 @@ class TestPreviewConversion:
         response = await asyncio.to_thread(client.get, "/api/media", params={"path": resumed.converted_value})
         assert response.status_code == 200
 
+    async def test_preview_signs_blob_media_urls_async(self) -> None:
+        """Media in the Azure Blob results container gets a signed display URL, like chat messages."""
+        container = "https://acct.blob.core.windows.net/results"
+        blob_url = f"{container}/prompt-memory-entries/images/preview.png"
+        service = ConverterService()
+        mock_converter = MagicMock(spec=converter.Converter)
+        mock_converter.convert_tokens_async = AsyncMock(
+            return_value=converter.ConverterResult(output_text=blob_url, output_type="image_path")
+        )
+        service._registry.instances.register(mock_converter, name="qr")
+
+        with (
+            patch("pyrit.backend.mappers.attack_mappers.results_container_url", return_value=container),
+            patch(
+                "pyrit.backend.mappers.attack_mappers._get_sas_for_blob_async",
+                new_callable=AsyncMock,
+                return_value="sv=2024&sig=test",
+            ),
+        ):
+            result = await service.preview_conversion_async(
+                request=ConverterPreviewRequest(original_value="hello", converter_ids=["qr"])
+            )
+
+        # The values stay unsigned: the chat sends them back as the stored reference.
+        assert result.converted_value == blob_url
+        assert result.steps[0].output_value == blob_url
+        assert result.steps[0].output_value_url == f"{blob_url}?sv=2024&sig=test"
+        assert result.converted_value_url == f"{blob_url}?sv=2024&sig=test"
+
+    async def test_preview_media_urls_serve_local_files_and_skip_text_async(
+        self, *, upload_service: ConverterService
+    ) -> None:
+        upload_service._registry.instances.register(Base64Converter(), name="b64")
+        upload_service._registry.instances.register(QRCodeConverter(), name="qr")
+        result = await upload_service.preview_conversion_async(
+            request=ConverterPreviewRequest(original_value="media preview", converter_ids=["b64", "qr"])
+        )
+
+        assert result.steps[0].output_value_url is None
+        assert result.steps[1].output_value_url == f"/api/media?path={quote(result.steps[1].output_value)}"
+        assert result.converted_value_url == result.steps[1].output_value_url
+        response = await asyncio.to_thread(TestClient(app).get, result.converted_value_url)
+        assert response.status_code == 200
+
+        unconverted = await upload_service.preview_conversion_async(
+            request=ConverterPreviewRequest(
+                original_value=result.converted_value, original_value_data_type="image_path", converter_ids=[]
+            )
+        )
+        assert unconverted.converted_value_url == f"/api/media?path={quote(unconverted.converted_value)}"
+
+    @staticmethod
+    def _media_output_service(*, output: str) -> ConverterService:
+        service = ConverterService()
+        mock_converter = MagicMock(spec=converter.Converter)
+        mock_converter.convert_tokens_async = AsyncMock(
+            return_value=converter.ConverterResult(output_text=output, output_type="image_path")
+        )
+        service._registry.instances.register(mock_converter, name="draw")
+        return service
+
+    async def test_preview_missing_media_file_url_is_stored_value_async(self) -> None:
+        """A missing local file gets the stored value as its display URL, like chat messages and datasets."""
+        output = "/missing/preview.png"
+        service = self._media_output_service(output=output)
+
+        result = await service.preview_conversion_async(
+            request=ConverterPreviewRequest(original_value="hello", converter_ids=["draw"])
+        )
+
+        assert result.converted_value == output
+        assert result.steps[0].output_value_url == output
+        assert result.converted_value_url == output
+
+    async def test_preview_malformed_media_url_fails_preview_async(
+        self, *, compatibility_headers: dict[str, str]
+    ) -> None:
+        """A malformed media URL fails the preview with 400 instead of hiding the display URL."""
+        output = "https://[malformed/preview.png"
+        service = self._media_output_service(output=output)
+        request = ConverterPreviewRequest(original_value="hello", converter_ids=["draw"])
+
+        with pytest.raises(ValueError, match="Invalid IPv6 URL"):
+            await service.preview_conversion_async(request=request)
+
+        with patch.object(converter_routes, "get_converter_service", return_value=service):
+            response = await asyncio.to_thread(
+                TestClient(app).post,
+                "/api/converters/preview",
+                json=request.model_dump(mode="json"),
+                headers=compatibility_headers,
+            )
+        assert response.status_code == 400
+        assert "Invalid IPv6 URL" in response.json()["detail"]
+
+    async def test_preview_media_file_lookup_error_propagates_async(self) -> None:
+        """An OS error while looking up a media file fails the preview instead of hiding the display URL."""
+        service = self._media_output_service(output="/stored/preview.png")
+
+        with (
+            patch.object(Path, "is_file", side_effect=PermissionError("permission denied")),
+            pytest.raises(PermissionError, match="permission denied"),
+        ):
+            await service.preview_conversion_async(
+                request=ConverterPreviewRequest(original_value="hello", converter_ids=["draw"])
+            )
+
     async def test_preview_conversion_persists_data_uri_for_image_path(self) -> None:
         """Data URIs on *_path types are decoded via the DEFAULT_MEDIA_EXTENSIONS map and persisted."""
         service = ConverterService()
@@ -2123,9 +2216,16 @@ class TestPreviewConversion:
             original_value_data_type="audio_path",
             converter_ids=[],
         )
+        real_is_file = Path.is_file
+
+        def inspect_path(path: Path) -> bool:
+            # Fail only the input inspection; the persisted output's display URL lookup must succeed.
+            if str(path) == raw_b64:
+                raise path_error
+            return real_is_file(path)
 
         with (
-            patch.object(Path, "is_file", side_effect=path_error),
+            patch.object(Path, "is_file", autospec=True, side_effect=inspect_path),
             patch(
                 "pyrit.backend.services.converter_service.data_serializer_factory",
                 return_value=mock_serializer,
@@ -2208,7 +2308,7 @@ class TestPreviewConversion:
             patch.object(converter_routes, "get_converter_service", return_value=upload_service),
             pytest.raises(HTTPException) as exc_info,
         ):
-            await converter_routes.preview_conversion(request)
+            await converter_routes.preview_conversion(body=request, request=MagicMock(spec=Request))
 
         assert exc_info.value.status_code == 400
         assert "outside the allowed results directory" in exc_info.value.detail
@@ -2236,7 +2336,7 @@ class TestPreviewConversion:
             patch.object(converter_routes, "get_converter_service", return_value=upload_service),
             pytest.raises(HTTPException) as exc_info,
         ):
-            await converter_routes.preview_conversion(request)
+            await converter_routes.preview_conversion(body=request, request=MagicMock(spec=Request))
 
         assert exc_info.value.status_code == 500
         convert.assert_not_awaited()
@@ -2339,8 +2439,11 @@ def _try_instantiate_converter(converter_name: str):
         "PromptTemplateConverter": {"template": "Test {{ prompt }}"},
         "ImagePromptStyleConverter": {"filter_name": "gritty_documentary"},
         "JsonFieldConverter": {"json_pointer": "/state"},
+        "BeaufortConverter": {"key": "testvalue"},
         "VigenereConverter": {"key": "testvalue"},
+        "PortaConverter": {"key": "testvalue"},
         "ColumnarTranspositionConverter": {"key": "testvalue"},
+        "FourSquareConverter": {"top_right_key": "testvalue", "bottom_left_key": "keyword"},
         "GridCompositeConverter": {"innocuous_images": ["a.png", "b.png", "c.png"]},
         "FencedCodeConverter": {"languages": ["python"]},
     }
@@ -2801,7 +2904,9 @@ class TestPersistConverter:
         self, upload_service: ConverterService, tmp_path: Path
     ) -> None:
         storage = RegistryRecipeStorage(kind=RegistryRecipeKind.CONVERTERS, source=str(tmp_path))
-        storage.create_recipe(name="base64_converter", recipe=ComponentRecipe(class_module="m", class_name="X"))
+        storage.save_recipe(
+            name="base64_converter", recipe=ComponentRecipe(class_module="m", class_name="X"), expected_version=None
+        )
         before = (tmp_path / "converters" / "base64_converter.json").read_bytes()
 
         with pytest.raises(SavedEntryConflictError, match="A saved converter named 'base64_converter' already exists."):
@@ -2881,20 +2986,19 @@ class TestPersistConverter:
             == registered.get_identifier().params["caesar_offset"]
         )
 
-    async def test_refuses_to_remove_a_saved_converter(self, upload_service: ConverterService, tmp_path: Path) -> None:
+    async def test_deletes_a_saved_converter_with_its_file(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
         await upload_service.create_converter_async(
             request=_persist("base64_converter", "Base64Converter"), recipes_source=str(tmp_path)
         )
 
-        with pytest.raises(SavedEntryRemovalError) as refusal:
-            await upload_service.delete_converter_async(converter_id="base64_converter")
-
-        assert str(refusal.value) == (
-            "Saved converter 'base64_converter' can't be removed yet, since it comes back from its saved file at "
-            "every start."
+        assert await upload_service.delete_converter_async(
+            converter_id="base64_converter", recipes_source=str(tmp_path)
         )
-        assert upload_service._registry.instances.get("base64_converter") is not None
-        assert (tmp_path / "converters" / "base64_converter.json").exists()
+
+        assert upload_service._registry.instances.get("base64_converter") is None
+        assert not (tmp_path / "converters" / "base64_converter.json").exists()
 
     async def test_still_removes_converters_from_configuration_and_temporary_ones(
         self, upload_service: ConverterService

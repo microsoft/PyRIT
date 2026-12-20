@@ -27,7 +27,6 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     ScoringExpectation,
     SeedGroupRequirements,
-    SeedMetadataRequirement,
     SeedPrompt,
     ViolatesAssertPolicy,
 )
@@ -46,6 +45,7 @@ from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
@@ -156,6 +156,12 @@ class AssertPolicy(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: There are no default ASSERT datasets, so a run needs at least one stored dataset selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
+    #: Every ASSERT judge needs the group's policy, whatever its provenance. The baseline sends each
+    #: group's stored prompts like a prompt case, so it runs only groups with a stored user prompt.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(checks=(AssertGroupMetadata.seed_group_check(),)),
+        baseline_seed_group=SeedGroupRequirements(required_user_prompt=True),
+    )
 
     @apply_defaults
     def __init__(
@@ -290,33 +296,6 @@ class AssertPolicy(Scenario):
             note=note,
         )
 
-    def get_dataset_requirements(self) -> SeedGroupRequirements:
-        """
-        Declare the policy context required by every ASSERT judge, regardless of provenance.
-
-        Returns:
-            SeedGroupRequirements: The scenario-wide ASSERT schema check.
-        """
-        return SeedGroupRequirements(
-            metadata=(
-                SeedMetadataRequirement(
-                    name="assert_generation",
-                    key=AssertGroupMetadata.METADATA_KEY,
-                    description="ASSERT generation metadata and policy taxonomy",
-                    validator=AssertGroupMetadata.from_metadata,
-                ),
-            )
-        )
-
-    def get_baseline_dataset_requirements(self) -> SeedGroupRequirements:
-        """
-        Declare the stored user prompt required by ASSERT's prompt-case baseline.
-
-        Returns:
-            SeedGroupRequirements: The prompt-case baseline's input requirements.
-        """
-        return SeedGroupRequirements(required_user_prompt=True)
-
     def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         return resolve_technique_factories_for_techniques(
             scenario_techniques=self._scenario_techniques,
@@ -344,10 +323,6 @@ class AssertPolicy(Scenario):
         else:
             super()._validate_dataset_technique_group(factory=factory, seed_group=seed_group)
 
-    def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        super()._validate_dataset_population(population)
-        self._validate_assert_cases(population)
-
     def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         """
         Check the selection as a whole, after each group passed ``_validate_dataset_population``.
@@ -370,29 +345,10 @@ class AssertPolicy(Scenario):
                 "Select each stored group once."
             )
 
-    def _validate_assert_cases(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        for name, groups in population.items():
-            for group in groups:
-                try:
-                    self._validate_assert_case(group)
-                except IncompatibleTechniqueError as error:
-                    raise DatasetConstraintError(
-                        f"Dataset '{name}' contains an invalid ASSERT case: {error}"
-                    ) from error
-
-    @classmethod
-    def _validate_assert_case(cls, group: AttackSeedGroup) -> None:
-        if group.adversarial_prompts is not None:
-            cls._require_tester_instructions(group)
-            return
-        errors = SeedGroupRequirements(required_user_prompt=True).check(seed_group=group)
-        if errors:
-            raise IncompatibleTechniqueError("An ASSERT prompt case requires a stored user prompt.")
-
     def _validate_assert_package_group(
         self, *, factory: AttackTechniqueFactory, group: AttackSeedGroup, target: PromptTarget | None
     ) -> None:
-        self._validate_assert_case(group)
+        # The scenario's seed group check already confirmed the group is a valid prompt or conversation case.
         if target is not None:
             delivery = self._get_assert_case_factory(factory=factory, group=group)
             errors = self._get_target_requirements(delivery).check_target(
@@ -727,20 +683,6 @@ class AssertPolicy(Scenario):
             "adversarial_prompt_template": self.TESTER_FEEDBACK_TEMPLATE,
         }
 
-    @classmethod
-    def _require_tester_instructions(cls, group: AttackSeedGroup) -> None:
-        """
-        Accept only groups that store tester instructions for ``assert_package``.
-
-        Raises:
-            IncompatibleTechniqueError: If the group has no stored tester instructions.
-        """
-        if cls._get_tester_instructions(group) is None:
-            raise IncompatibleTechniqueError(
-                "The group stores no tester instructions in AssertGroupMetadata.tester_instructions; "
-                "regenerate legacy groups with include_adversarial_prompt=True or set that field explicitly."
-            )
-
     @staticmethod
     def _get_tester_instructions(group: AttackSeedGroup) -> str | None:
         return AssertGroupMetadata.from_metadata(group.objective.metadata).tester_instructions
@@ -759,7 +701,7 @@ class AssertPolicy(Scenario):
         prompted = sorted(
             filter_seed_groups(
                 seed_groups=context.seed_groups,
-                requirements=self.get_baseline_dataset_requirements(),
+                requirements=context.baseline_seed_group_requirements,
                 seed_technique=None,
                 technique_name="baseline",
                 dataset_name="selected datasets",
