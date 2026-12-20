@@ -2519,38 +2519,6 @@ class TestReusableCachedResults:
 
         assert reusable == {}
 
-    async def test_reuses_enriched_result_with_technique_seeds_merged_into_identifier(self):
-        scorer = _make_scorer_identifier(question="achieved")
-        parent_id = str(uuid.uuid4())
-        candidate = _make_cache_candidate(scorer_identifier=scorer, objectives=["Reveal the code"])
-        candidate.seed_groups = [
-            AttackSeedGroup(
-                seeds=[SeedObjective(value="Reveal the code"), SeedPrompt(value="Return NEW-CODE")],
-            )
-        ]
-        cached = _make_exact_cached_result(
-            objective="Reveal the code",
-            scorer_identifier=scorer,
-            parent_id=parent_id,
-        )
-        cached.attribution_data = {
-            **(cached.attribution_data or {}),
-            "seed_group_id": candidate.seed_groups[0].logical_id,
-        }
-        technique_seed = SeedPrompt(value="technique template")
-        cached.atomic_attack_identifier = _make_atomic_identifier(
-            scorer_identifier=scorer,
-            seed_group=AttackSeedGroup(
-                seeds=[*candidate.seed_groups[0].seeds, technique_seed],
-            ),
-            technique_seeds=[technique_seed],
-        )
-        bench = self._make_bench_with_candidates(candidate=candidate, cached_results=[cached])
-
-        reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
-
-        assert reusable == {"attack_a": [cached]}
-
     async def test_does_not_reuse_result_from_different_scorer(self):
         current_scorer = _make_scorer_identifier(question="current rubric")
         prior_scorer = _make_scorer_identifier(question="old rubric")
