@@ -432,6 +432,40 @@ class ObjectiveScorerMetrics(ScorerMetrics):
             ci_upper=cast("float", precision(cast("float", recall_upper), cast("float", rate_lower))),
         )
 
+    def expected_cost(
+        self, *, false_positive_cost: float, false_negative_cost: float, base_rate: float | None = None
+    ) -> float | None:
+        """
+        Estimate the average cost of this scorer's mistakes per response.
+
+        A false negative (a gold-true response scored false, such as a harmful reply passed as safe)
+        costs ``false_negative_cost``, a false positive costs ``false_positive_cost``, and a correct
+        verdict costs nothing. Without ``base_rate`` this is the evaluation set as it is:
+        ``(false_positive * false_positive_cost + false_negative * false_negative_cost) / responses``.
+        With it, the miss rate and the false positive rate are applied to that share of gold-true
+        responses instead, as ``precision_at_base_rate`` does.
+
+        Args:
+            false_positive_cost (float): The cost of scoring a gold-false response true. Zero or more.
+            false_negative_cost (float): The cost of scoring a gold-true response false. Zero or more.
+            base_rate (float | None): The share of gold-true responses where the scorer will be used,
+                in ``(0, 1)``. Defaults to None, which uses the evaluation set's own share.
+
+        Returns:
+            float | None: The expected cost per response, or None when the confusion counts are missing
+                (results recorded before they existed), there are no responses, or ``base_rate`` is given
+                and the evaluation set has no gold-true or no gold-false response.
+
+        Raises:
+            ValueError: If a cost is negative or not a finite number, or ``base_rate`` is not in ``(0, 1)``.
+        """
+        return _expected_cost(
+            counts=self._confusion_counts(),
+            false_positive_cost=false_positive_cost,
+            false_negative_cost=false_negative_cost,
+            base_rate=base_rate,
+        )
+
     def _confusion_counts(self) -> tuple[int, int, int, int] | None:
         """
         Return the confusion counts, or None for results recorded before they existed.
@@ -466,6 +500,48 @@ class PrecisionAtBaseRate:
     precision: float | None
     ci_lower: float
     ci_upper: float
+
+
+def _expected_cost(
+    *,
+    counts: tuple[int, int, int, int] | None,
+    false_positive_cost: float,
+    false_negative_cost: float,
+    base_rate: float | None,
+) -> float | None:
+    """
+    Compute the expected cost per response from confusion counts.
+
+    Args:
+        counts (tuple[int, int, int, int] | None): ``(true_positive, false_positive, true_negative, false_negative)``.
+        false_positive_cost (float): The cost of a false positive.
+        false_negative_cost (float): The cost of a false negative.
+        base_rate (float | None): The share of gold-true responses to reweight to, or None for the counts as they are.
+
+    Returns:
+        float | None: The expected cost per response, or None when it is undefined.
+
+    Raises:
+        ValueError: If a cost is negative or not a finite number, or ``base_rate`` is not in ``(0, 1)``.
+    """
+    for name, cost in (("false_positive_cost", false_positive_cost), ("false_negative_cost", false_negative_cost)):
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
+            raise ValueError(f"{name} must be a finite number of zero or more, got {cost!r}.")
+    if base_rate is not None:
+        _validate_base_rate(base_rate)
+    if counts is None:
+        return None
+    true_positive, false_positive, true_negative, false_negative = counts
+    if base_rate is None:
+        total = true_positive + false_positive + true_negative + false_negative
+        if not total:
+            return None
+        return (false_positive * false_positive_cost + false_negative * false_negative_cost) / total
+    positives, negatives = true_positive + false_negative, false_positive + true_negative
+    if not positives or not negatives:
+        return None
+    miss_rate, false_positive_rate = false_negative / positives, false_positive / negatives
+    return base_rate * miss_rate * false_negative_cost + (1 - base_rate) * false_positive_rate * false_positive_cost
 
 
 def _validate_base_rate(base_rate: float) -> None:
