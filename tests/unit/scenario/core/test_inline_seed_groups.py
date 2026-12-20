@@ -495,6 +495,7 @@ async def test_estimate_names_a_technique_it_cannot_resolve_before_initializatio
         estimate = await scenario.get_run_size_estimate_async()
 
     assert [(issue.index, issue.technique) for issue in estimate.seed_group_issues] == [(1, "direct")]
+    assert estimate.unresolved_techniques == ["unknown"]
     assert estimate.note is not None
     assert (
         "Seed-group issues leave out unknown, which the estimate can't resolve before the run is initialized."

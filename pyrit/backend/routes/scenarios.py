@@ -323,7 +323,7 @@ async def search_scenario_seed_groups_async(
 
     Returns:
         SeedGroupSearchResponse: The page, its pagination data, the number of matches, and the rows' issues
-            with the estimate's note.
+            with a note naming the techniques they leave out.
     """
     try:
         result = await get_scenario_service().search_seed_groups_async(scenario_name=scenario_name, request=request)

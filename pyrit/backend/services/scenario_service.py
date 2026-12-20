@@ -374,18 +374,20 @@ class ScenarioService:
         By default the search reads the loaded datasets the scenario draws from under the request's scan
         settings; requested ``dataset_names`` may name any loaded named dataset instead. The response
         names the datasets in catalog order. Each row is marked with the issues the estimate of an exact
-        list of the page's rows reports, under the same settings, and the response carries that
-        estimate's note, which names what the marks leave out. A row that can't be built into a seed
-        group is marked ``rejected``. Rows are built from the members the page read, so the search reads
-        them once. Rows with issues stay listed, so ``total`` and paging stay exact.
+        list of the page's rows reports, under the same settings, and the note names the selected
+        techniques the marks leave out. A row that can't be built into a seed group is marked
+        ``rejected``. Rows are built from the members the page read, so the search reads them once. Rows
+        with issues stay listed, so ``total`` and paging stay exact. Scan settings the scenario's
+        requirements reject as a whole fail the search before any row is read, as they fail the estimate.
 
         Returns:
             SeedGroupSearchResponse | None: The marked page, or None for an unknown scenario.
 
         Raises:
             DatasetExampleSelectionError: ``unsupported`` if the scenario doesn't run exact seed-group lists.
-            ValueError: If a requested dataset isn't loaded, the search would read more datasets than one
-                read covers, or the cursor is invalid.
+            ValueError: If the technique selection or objective target fails the scenario's requirements, a
+                requested dataset isn't loaded, the search would read more datasets than one read covers, or
+                the cursor is invalid.
         """
         try:
             scenario_class = self._registry.get_class(scenario_name)
@@ -421,15 +423,17 @@ class ScenarioService:
         rows: list[ResolvedDatasetExample],
     ) -> tuple[list[SeedGroupIssue], str | None]:
         """
-        Estimate an exact list of found rows and return its issues by row position, with its note.
+        Estimate an exact list of found rows and return its issues by row position, with what they leave out.
 
         Each row is built once from the members the page read. A row that can't be built into a
         seed group is marked ``rejected`` with its reason, as an exact list holding it is refused,
         and the other rows are estimated without it, so one malformed row doesn't fail the page.
+        The note covers only the marks: the estimate's counts and launch verdicts are about a list
+        nobody has picked yet.
 
         Returns:
-            tuple[list[SeedGroupIssue], str | None]: The rows' issues, in row order, and the estimate's
-                note, or None when no row could be estimated.
+            tuple[list[SeedGroupIssue], str | None]: The rows' issues, in row order, and a note naming
+                the selected techniques the issues leave out, or None when they leave none out.
         """
         groups, failures = await asyncio.to_thread(build_selected_seed_groups, rows, inspect_only=True)
         rejected = [
@@ -446,7 +450,13 @@ class ScenarioService:
             dataset_config=selected_groups_dataset_configuration(list(groups.values())),
         )
         estimated = [issue.model_copy(update={"index": positions[issue.index]}) for issue in estimate.seed_group_issues]
-        return sorted([*rejected, *estimated], key=lambda issue: issue.index), estimate.note
+        left_out = estimate.unresolved_techniques
+        note = (
+            f"The marks leave out {', '.join(left_out)}, which can't be resolved before the run starts."
+            if left_out
+            else None
+        )
+        return sorted([*rejected, *estimated], key=lambda issue: issue.index), note
 
     async def _get_search_datasets_async(
         self, *, scenario_name: str, request: ScenarioSeedGroupSearchRequest

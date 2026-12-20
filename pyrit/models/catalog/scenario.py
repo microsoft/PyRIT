@@ -348,6 +348,13 @@ class ScenarioRunSizeEstimate(BaseModel):
             "ordered by position. Empty for named datasets."
         ),
     )
+    unresolved_techniques: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Selected techniques that seed_group_issues leave out, since they can't be resolved before the run "
+            "is initialized."
+        ),
+    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property

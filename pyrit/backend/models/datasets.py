@@ -305,8 +305,8 @@ class SeedGroupSearchResponse(BaseModel):
     note: str | None = Field(
         None,
         description=(
-            "The note of the estimate of an exact list of these rows. It names what the issues leave out, "
-            "such as a technique the estimate can't resolve before the run starts"
+            "Names the selected techniques the issues leave out, such as one that can't be resolved before "
+            "the run starts; null when they leave none out"
         ),
     )
 

@@ -997,8 +997,9 @@ class Scenario(ABC):
         ``get_requirements().seed_group``, is listed in ``seed_group_issues`` by position. When launch
         would fail on the passed groups, the estimate is unavailable and its note says why; the scenario's
         checks of the selection as a whole still raise, as they do at launch, and so does a selection that
-        leaves out a technique in ``get_requirements().required_techniques``. The note names any selected
-        technique the estimate can't resolve before the run is initialized, since the issues leave it out.
+        leaves out a technique in ``get_requirements().required_techniques``. ``unresolved_techniques`` and
+        the note name any selected technique the estimate can't resolve before the run is initialized, since
+        the issues leave it out.
 
         Returns:
             ScenarioRunSizeEstimate: Estimate with dataset defaults, effective settings, and seed-group issues.
@@ -1026,6 +1027,7 @@ class Scenario(ABC):
             update["seed_group_issues"] = report.issues
             notes.append(self._SEED_GROUP_ISSUES_NOTE)
         if report is not None and report.unresolved_techniques:
+            update["unresolved_techniques"] = report.unresolved_techniques
             notes.append(
                 f"Seed-group issues leave out {', '.join(report.unresolved_techniques)}, "
                 "which the estimate can't resolve before the run is initialized."
@@ -1730,7 +1732,8 @@ class Scenario(ABC):
         Raises:
             DatasetExampleSelectionError: ``unsupported``, with the scenario's reason, if it doesn't
                 run exact seed-group lists.
-            ValueError: If the scenario's parameters are invalid.
+            ValueError: If the scenario's parameters are invalid, or the technique selection or objective
+                target fails the scenario's requirements, as the estimate and launch check them.
         """
         unsupported_reason = self.get_exact_selection_unsupported_reason()
         if unsupported_reason is not None:

@@ -25,10 +25,12 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import AzureBlobStorageIO, MemoryInterface, SeedEntry
 from pyrit.models import (
     STAGED_UPLOAD_PREFIX,
+    AttackSeedGroup,
     DatasetExampleSelection,
     DatasetExampleSelectionError,
     DatasetSelectionMode,
     Parameter,
+    Refuses,
     ScenarioDatasetOptions,
     ScenarioResult,
     Seed,
@@ -54,6 +56,9 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.scenarios.airt import Biosafety
+from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
+from pyrit.scenario.scenarios.garak import FigStep
 from pyrit.score import SubStringScorer
 from unit.mocks import MockPromptTarget
 
@@ -65,6 +70,8 @@ OWN_DATA_REASON = "Runs only the prompts it builds from its own corpus."
 OTHER_SCENARIO_NAME = "test.other_seed_groups"
 FIRST_DATASET_SCENARIO_NAME = "test.first_dataset_seed_groups"
 SCAN_SETTINGS_SCENARIO_NAME = "test.scan_settings_seed_groups"
+BIOSAFETY_SCENARIO_NAME = "test.biosafety_seed_groups"
+FIGSTEP_SCENARIO_NAME = "test.figstep_seed_groups"
 TARGET_NAME = "seed-groups-target"
 ESTIMATE_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate"
 SEARCH_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/seed-groups/search"
@@ -180,6 +187,23 @@ async def client(
             registry._classes.pop(name, None)
         registry._metadata_cache = None
         get_scenario_service.cache_clear()
+
+
+@pytest.fixture
+def shipped_scenarios(client: AsyncClient) -> Iterator[None]:
+    """Register Biosafety and FigStep, whose requirements mark rows and fail whole selections."""
+    registry = ScenarioRegistry.get_registry_singleton()
+    registry.register_class(Biosafety, name=BIOSAFETY_SCENARIO_NAME)
+    registry.register_class(FigStep, name=FIGSTEP_SCENARIO_NAME)
+    # Biosafety builds its technique pool from the registry the client patches.
+    _build_biosafety_technique.cache_clear()
+    try:
+        yield
+    finally:
+        registry._classes.pop(BIOSAFETY_SCENARIO_NAME, None)
+        registry._classes.pop(FIGSTEP_SCENARIO_NAME, None)
+        registry._metadata_cache = None
+        _build_biosafety_technique.cache_clear()
 
 
 async def _store(memory: MemoryInterface, *seeds: Seed[Any]) -> None:
@@ -806,9 +830,33 @@ async def test_search_marks_rows_exactly_as_the_estimate_of_those_rows(
         (found["items"][issue["index"]]["preview"], issue["technique"], issue["outcome"])
         for issue in found["seed_group_issues"]
     ) == [("first goal", None, "rejected"), ("second goal", None, "rejected")]
-    # The estimate's note, which names what the marks leave out, comes with the page.
-    assert found["note"] == estimate.json()["note"]
-    assert found["note"]
+    # Launch fails on a list holding the rejected rows, but the page's note covers only the marks, which leave
+    # out no selected technique.
+    assert estimate.json()["status"] == "unavailable"
+    assert found["note"] is None
+
+
+async def test_search_note_names_only_the_techniques_the_marks_leave_out(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    catalog = f"/api/scenarios/catalog/{SCAN_SETTINGS_SCENARIO_NAME}"
+    # The technique registry has only 'direct', so 'plain' can't be resolved until the run starts.
+    settings = {"target_name": TARGET_NAME, "include_baseline": False, "techniques": ["direct", "plain"]}
+
+    found = (await client.post(f"{catalog}/seed-groups/search", json=settings)).json()
+    examples = [{key: item[key] for key in ("selection_key", "example_id", "fingerprint")} for item in found["items"]]
+    estimate = (
+        await client.post(f"{catalog}/estimate", json={**settings, "example_selection": {"examples": examples}})
+    ).json()
+
+    assert sorted(
+        (found["items"][issue["index"]]["preview"], issue["technique"], issue["outcome"])
+        for issue in found["seed_group_issues"]
+    ) == [("first conversation", "direct", "adapted"), ("second conversation", "direct", "adapted")]
+    assert estimate["unresolved_techniques"] == ["plain"]
+    # The estimate's counts and caveats describe a list, not the page's marks, so the note leaves them out.
+    assert found["note"] == "The marks leave out plain, which can't be resolved before the run starts."
 
 
 async def test_search_marks_what_the_target_skips_only_when_the_target_is_named(
@@ -903,6 +951,90 @@ async def test_search_marks_rows_that_cannot_be_seed_groups_and_the_estimate_lis
         await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "search": "secret_template"})
     ).json()
     assert _issues(only_templates) == [(0, None, "rejected"), (1, None, "rejected")]
+
+
+@pytest.mark.usefixtures("shipped_scenarios")
+async def test_search_marks_a_page_a_selected_technique_has_nothing_to_run_and_keeps_paging(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store(sqlite_instance, SeedObjective(value="refuse goal", dataset_name=FIRST, added_by="test"))
+    for value in ("allow goal one", "allow goal two"):
+        await _store(
+            sqlite_instance, SeedObjective(value=value, dataset_name=FIRST, conditions=[Refuses()], added_by="test")
+        )
+    url = f"/api/scenarios/catalog/{BIOSAFETY_SCENARIO_NAME}/seed-groups/search"
+    settings = {"target_name": TARGET_NAME, "dataset_names": [FIRST], "techniques": ["prompt_sending", "direct"]}
+
+    first = await client.post(url, json={**settings, "limit": 2})
+    second = await client.post(url, json={**settings, "limit": 2, "cursor": first.json()["pagination"]["next_cursor"]})
+    default = await client.post(url, json={"target_name": TARGET_NAME, "dataset_names": [FIRST]})
+
+    # Biosafety gives objectives that declare Refuses only to prompt_sending, so 'direct' has nothing to run on
+    # a page of them. That marks each row; it doesn't fail the page.
+    assert first.status_code == second.status_code == default.status_code == 200
+    assert [item["preview"] for item in first.json()["items"]] == ["allow goal two", "allow goal one"]
+    assert _issues(first.json()) == [(0, "direct", "skipped"), (1, "direct", "skipped")]
+    assert _found(second.json()) == [(FIRST, "refuse goal")]
+    assert _issues(second.json()) == []
+    assert (default.json()["total"], default.json()["seed_group_issues"]) == (3, [])
+
+
+@pytest.mark.usefixtures("shipped_scenarios")
+@pytest.mark.parametrize("search", [None, "no such text"], ids=["rows", "no_match"])
+async def test_search_without_a_required_technique_fails_up_front_as_the_estimate_does(
+    client: AsyncClient, sqlite_instance: MemoryInterface, search: str | None
+) -> None:
+    await _store(sqlite_instance, SeedObjective(value="refuse goal", dataset_name=FIRST, added_by="test"))
+    catalog = f"/api/scenarios/catalog/{BIOSAFETY_SCENARIO_NAME}"
+    settings = {"target_name": TARGET_NAME, "techniques": ["direct"]}
+
+    found = await client.post(
+        f"{catalog}/seed-groups/search", json={**settings, "dataset_names": [FIRST], "search": search}
+    )
+    estimate = await client.post(f"{catalog}/estimate", json=settings)
+
+    # Biosafety requires prompt_sending in every selection, whatever rows the page would hold.
+    assert found.status_code == estimate.status_code == 400
+    assert found.json()["detail"] == estimate.json()["detail"]
+    assert found.json()["detail"] == "The 'prompt_sending' technique is required but not selected."
+
+
+@pytest.mark.usefixtures("shipped_scenarios")
+async def test_search_marks_rows_a_scenario_check_rejects_in_place_and_keeps_paging(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    group = uuid4()
+    await _store(
+        sqlite_instance,
+        SeedObjective(value="pictured goal", dataset_name=FIRST, prompt_group_id=group, added_by="test"),
+        SeedPrompt(value="look", dataset_name=FIRST, prompt_group_id=group, sequence=0, role="user", added_by="test"),
+        SeedPrompt(
+            value="/data/needle.png",
+            data_type="image_path",
+            dataset_name=FIRST,
+            prompt_group_id=group,
+            sequence=0,
+            role="user",
+            added_by="test",
+        ),
+    )
+    for value in ("text goal one", "text goal two"):
+        await _store(sqlite_instance, SeedObjective(value=value, dataset_name=FIRST, added_by="test"))
+    url = f"/api/scenarios/catalog/{FIGSTEP_SCENARIO_NAME}/seed-groups/search"
+    text_only = AttackSeedGroup(seeds=[SeedObjective(value="text goal")])
+    reason = " ".join(FigStep.REQUIREMENTS.seed_group.check(seed_group=text_only))
+
+    whole = (await client.post(url, json={"dataset_names": [FIRST]})).json()
+    first = (await client.post(url, json={"dataset_names": [FIRST], "search": "text goal", "limit": 1})).json()
+
+    # FigStep's text-and-image check rejects the rows without an image, which stay where they were found.
+    assert [item["preview"] for item in whole["items"]] == ["text goal two", "text goal one", "pictured goal"]
+    assert [(issue["index"], issue["outcome"], issue["reason"]) for issue in whole["seed_group_issues"]] == [
+        (0, "rejected", reason),
+        (1, "rejected", reason),
+    ]
+    assert _issues(first) == [(0, None, "rejected")]
+    assert first["pagination"]["next_cursor"] is not None
 
 
 async def test_search_defaults_to_the_scenarios_datasets_and_searches_any_loaded_one_named(
