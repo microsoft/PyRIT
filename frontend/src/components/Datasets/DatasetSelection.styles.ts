@@ -44,6 +44,12 @@ export const useDatasetSelectionStyles = makeStyles({
     gap: tokens.spacingHorizontalM,
     minWidth: 0,
   },
+  headerActions: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalM,
+  },
   title: {
     margin: 0,
     color: tokens.colorNeutralForeground1,

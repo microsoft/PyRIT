@@ -3,6 +3,7 @@
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -59,7 +60,7 @@ def test_unresolved_links_lists_each_link_once_with_its_status() -> None:
 def test_run_build_echoes_output_and_returns_status(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
     command = [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"]
 
-    status, output = check_docs_links.run_build(command=command, cwd=tmp_path)
+    status, output = check_docs_links.run_build(command=command, cwd=tmp_path, build_log=tmp_path / "build.json")
 
     assert status == 3
     assert output.split() == ["out", "err"] or output.split() == ["err", "out"]
@@ -89,10 +90,44 @@ def test_run_build_echoes_each_line_before_the_build_exits(tmp_path: Path, monke
 
     # The child's deadline only guards against a hang; the handshake above is what proves streaming.
     command = [sys.executable, "-c", script, str(released), str(TEST_WATCHDOG_SECONDS)]
-    status, output = check_docs_links.run_build(command=command, cwd=tmp_path)
+    status, output = check_docs_links.run_build(command=command, cwd=tmp_path, build_log=tmp_path / "build.json")
 
     assert status == 0
     assert output.split() == ["first", "released"]
+
+
+def test_run_build_stops_a_passed_build_that_keeps_running(tmp_path: Path) -> None:
+    build_log = tmp_path / "build.json"
+    script = (
+        "import pathlib, subprocess, sys, time\n"
+        "watchdog = float(sys.argv[2])\n"
+        # Like the node process jupyter-book starts, a child holds the output pipe open.
+        "subprocess.Popen([sys.executable, '-c', f'import time; time.sleep({watchdog})'], stdout=sys.stdout)\n"
+        "print('built', flush=True)\n"
+        "pathlib.Path(sys.argv[1]).write_text('{}')\n"
+        "time.sleep(watchdog)\n"
+    )
+    command = [sys.executable, "-c", script, str(build_log), str(TEST_WATCHDOG_SECONDS)]
+
+    started = time.monotonic()
+    status, output = check_docs_links.run_build(
+        command=command, cwd=tmp_path, build_log=build_log, exit_grace=0.1, timeout=TEST_WATCHDOG_SECONDS
+    )
+
+    assert status == 0
+    assert output.split() == ["built"]
+    # Returning before the child's sleep ends shows the whole process tree was stopped.
+    assert time.monotonic() - started < TEST_WATCHDOG_SECONDS
+
+
+def test_run_build_stops_an_attempt_that_does_not_finish(tmp_path: Path) -> None:
+    build_log = tmp_path / "build.json"
+    build_log.write_text("{}")  # Left by an earlier attempt; it must not count for this one.
+    command = [sys.executable, "-c", f"import time; time.sleep({TEST_WATCHDOG_SECONDS})"]
+
+    status, _ = check_docs_links.run_build(command=command, cwd=tmp_path, build_log=build_log, exit_grace=0, timeout=1)
+
+    assert status == check_docs_links.TIMED_OUT
 
 
 @pytest.mark.parametrize(

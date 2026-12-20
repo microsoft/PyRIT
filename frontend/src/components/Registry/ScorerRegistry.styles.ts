@@ -26,8 +26,9 @@ export const useScorerRegistryStyles = makeStyles({
   nameColumn: {
     width: '20%',
   },
+  // Narrower than the others need, so the fixed Actions column fits; long type names wrap at their parentheses.
   typeColumn: {
-    width: '22%',
+    width: '16%',
   },
   scorableColumn: {
     width: '11%',

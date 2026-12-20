@@ -384,7 +384,7 @@ async def test_all_builtin_default_size_contracts_are_bounded_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_preview_five_becomes_exact_three_in_persisted_run_plan_async() -> None:
+async def test_preview_counts_the_three_inline_groups_the_persisted_run_plan_runs_async() -> None:
     groups = [AttackSeedGroup(seeds=[SeedObjective(value=f"objective-{index}")]) for index in range(3)]
     scenario = _MatrixEstimateScenario()
     scenario.set_params_from_args(
@@ -394,7 +394,7 @@ async def test_preview_five_becomes_exact_three_in_persisted_run_plan_async() ->
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
-    assert estimate.estimated_attack_count == 15
+    assert estimate.estimated_attack_count == 9
     with patch.object(scenario, "_resolve_seed_groups_by_dataset_async", return_value={"inline": groups}):
         await scenario.initialize_async()
     [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id])
