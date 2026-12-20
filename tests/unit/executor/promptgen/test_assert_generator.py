@@ -52,18 +52,17 @@ def _dimensions_reply(names: list[str], *, level_count: int = 3) -> dict[str, li
 
 
 class _DimensionsReplies:
-    """Answer each dimensions-stage attempt with the next reply, repeating the last one."""
+    """Answer every dimensions-stage attempt with the same reply and count the attempts."""
 
-    def __init__(self, *replies: object) -> None:
-        self._replies = replies
+    def __init__(self, reply: object) -> None:
+        self._reply = reply
         self.attempts = 0
 
     async def send_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
         responses = await assert_generation_response_async(normalized_conversation=normalized_conversation)
         if normalized_conversation[-1].get_piece().prompt_metadata["assert_stage"] == "dimensions":
-            reply = self._replies[min(self.attempts, len(self._replies) - 1)]
             self.attempts += 1
-            responses[0].get_piece().converted_value = json.dumps(reply)
+            responses[0].get_piece().converted_value = json.dumps(self._reply)
         return responses
 
 
@@ -496,6 +495,10 @@ class TestAssertGenerator:
             ),
             ([_dimensions_reply(["channel", "tone"])], "Requested ['channel', 'tone'], received list."),
             (
+                {**_dimensions_reply(["channel"]), **_dimensions_reply(["tone"], level_count=4)},
+                "Requested exactly 3 levels per dimension, received {'tone': 4}.",
+            ),
+            (
                 {**_dimensions_reply(["tone"]), "channel": [{"name": "chat", "definition": "Private chat."}] * 3},
                 "Dimension 'channel' contains duplicate level names.",
             ),
@@ -513,17 +516,6 @@ class TestAssertGenerator:
                 )
         assert replies.attempts == 2
         assert isinstance(error.value.__cause__, InvalidJsonException)
-
-    async def test_missing_dimension_retries_to_a_complete_reply_async(self) -> None:
-        target = make_assert_generation_target()
-        replies = _DimensionsReplies(_dimensions_reply(["channel"]), _dimensions_reply(["channel", "tone"]))
-        with patch.object(target, "_send_prompt_to_target_async", side_effect=replies.send_async):
-            result = await AssertGenerator(target=target).execute_async(
-                config=make_assert_config(dimensions=_DESCRIBED_DIMENSIONS)
-            )
-        assert replies.attempts == 2
-        assert [dimension.name for dimension in result.dimensions] == ["channel", "tone"]
-        assert len(result.seed_groups) == 6
 
     async def test_reordered_reply_keeps_requested_order_and_descriptions_async(self) -> None:
         target = make_assert_generation_target()

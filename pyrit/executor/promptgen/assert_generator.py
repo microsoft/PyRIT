@@ -557,8 +557,15 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
                 AssertDimension(name=dimension.name, description=dimension.description, levels=value[dimension.name])
                 for dimension in config.dimensions
             )
-            if any(len(dimension.levels) != config.dimension_level_count for dimension in dimensions):
-                raise ValueError(f"Requested exactly {config.dimension_level_count} levels per dimension.")
+            wrong_counts = {
+                dimension.name: len(dimension.levels)
+                for dimension in dimensions
+                if len(dimension.levels) != config.dimension_level_count
+            }
+            if wrong_counts:
+                raise ValueError(
+                    f"Requested exactly {config.dimension_level_count} levels per dimension, received {wrong_counts}."
+                )
             return dimensions
 
         return await self._generate_json_async(
@@ -873,7 +880,7 @@ def _taxonomy_payload(*, config: AssertGenerationConfig, systematization: Any) -
 def _dimensions_payload(*, config: AssertGenerationConfig, taxonomy: Any) -> dict[str, Any]:
     return {
         "taxonomy": taxonomy,
-        "dimensions": [item.model_dump(mode="json") for item in config.dimensions],
+        "dimensions": [item.model_dump(mode="json", exclude={"levels"}) for item in config.dimensions],
         "level_count": config.dimension_level_count,
         "web_search": config.web_search,
     }
