@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         ResolvedDataset,
         Scenario,
         ScenarioRequiredData,
+        ScenarioRequirements,
         ScenarioTechnique,
         TechniqueRequirements,
     )
@@ -105,6 +106,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ResolvedDataset": "pyrit.scenario.core.dataset_configuration",
     "Scenario": "pyrit.scenario.core.scenario",
     "ScenarioRequiredData": "pyrit.scenario.core.required_data",
+    "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",
     "ScenarioTechnique": "pyrit.scenario.core.scenario_technique",
     "TechniqueRequirements": "pyrit.scenario.core.technique_requirements",
     "IncompatibleTechniqueError": "pyrit.scenario.core.technique_requirements",

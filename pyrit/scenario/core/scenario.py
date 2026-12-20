@@ -10,7 +10,7 @@ AtomicAttack instances sequentially, enabling comprehensive security testing cam
 
 import ast
 import asyncio
-import contextlib
+import inspect
 import logging
 import threading
 import uuid
@@ -110,7 +110,6 @@ from pyrit.scenario.core.dataset_compatibility import (
     SeedGroupIssueReport,
     assess_candidate_profiles,
     assess_technique_groups,
-    describe_scenario_group_failure,
     describe_skips,
     validate_scenario_groups,
 )
@@ -131,6 +130,7 @@ from pyrit.scenario.core.dataset_overrides import (
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.required_data import ScenarioRequiredData
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_target_defaults import (
     TargetRoleConfigurationError,
     get_default_adversarial_target,
@@ -196,6 +196,22 @@ class BaselineAttackPolicy(Enum):
     Forbidden = "forbidden"
 
 
+class _DeprecatedTargetRequirements:
+    """
+    Read the PyRIT 1.2 ``TARGET_REQUIREMENTS`` attribute as ``REQUIREMENTS.objective_target``, with a warning.
+
+    Remove in 1.4.0, together with the class-body move in ``Scenario.__init_subclass__``.
+    """
+
+    def __get__(self, instance: "Scenario | None", owner: "type[Scenario]") -> TargetRequirements:
+        print_deprecation_message(
+            old_item=f"{owner.__name__}.TARGET_REQUIREMENTS",
+            new_item=f"{owner.__name__}.REQUIREMENTS.objective_target",
+            removed_in="1.4.0",
+        )
+        return owner.REQUIREMENTS.objective_target
+
+
 class Scenario(ABC):
     """
     Groups and executes multiple AtomicAttack instances sequentially.
@@ -210,9 +226,13 @@ class Scenario(ABC):
     ``.github/instructions/scenarios.instructions.md`` for the full contract.
     """
 
-    #: Capability requirements placed on ``objective_target``. Subclasses override to declare
-    #: what the scenario needs. Validated in ``initialize_async`` once the target is supplied.
-    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements()
+    #: What the scenario needs from its objective target, seed groups, baseline, objective scorer
+    #: and default adversarial chat. Subclasses declare their needs here; ``get_requirements``
+    #: reads them, and a scenario overrides it only when a requirement depends on the run.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements()
+
+    #: Deprecated: returns ``REQUIREMENTS.objective_target`` with a warning until 1.4.0.
+    TARGET_REQUIREMENTS = _DeprecatedTargetRequirements()
 
     #: How this scenario type treats the default baseline atomic attack. Subclasses override
     #: when their semantics call for a different default (``Disabled``) or when a baseline
@@ -270,15 +290,41 @@ class Scenario(ABC):
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """
-        Enforce the keyword-only constructor contract on subclasses.
+        Enforce the keyword-only constructor contract on subclasses, and move a deprecated target declaration.
 
-        See ``.github/instructions/scenarios.instructions.md`` for the contract.
+        A ``TARGET_REQUIREMENTS`` still declared in the class body, or inherited from a non-scenario
+        base listed before the scenario base, is moved into ``REQUIREMENTS.objective_target``,
+        replacing the inherited target requirement. The class then reads ``TARGET_REQUIREMENTS``
+        through the deprecated accessor, which returns the moved requirement with a warning. See
+        ``.github/instructions/scenarios.instructions.md`` for the contract.
+
+        Raises:
+            TypeError: If the class declares or inherits a ``TARGET_REQUIREMENTS`` to move and its body
+                declares a ``REQUIREMENTS`` with its own objective target requirement.
         """
         super().__init_subclass__(**kwargs)
         # Local import to avoid a circular dependency at package init time.
         from pyrit.common import enforce_keyword_only_init
 
         enforce_keyword_only_init(cls, base_name="Scenario")
+        # Looked up through the MRO, so a mixin listed before the scenario base is found as PyRIT 1.2 found it.
+        target_requirements: Any = inspect.getattr_static(cls, "TARGET_REQUIREMENTS")
+        if isinstance(target_requirements, _DeprecatedTargetRequirements):
+            return
+        print_deprecation_message(
+            old_item=f"{cls.__name__}.TARGET_REQUIREMENTS",
+            new_item="REQUIREMENTS = ScenarioRequirements(objective_target=...)",
+            removed_in="1.4.0",
+        )
+        declared = cls.__dict__.get("REQUIREMENTS")
+        if declared is not None and declared.objective_target != TargetRequirements():
+            raise TypeError(
+                f"{cls.__name__} declares its objective target requirement twice. "
+                "Keep only REQUIREMENTS = ScenarioRequirements(objective_target=...)."
+            )
+        cls.REQUIREMENTS = replace(cls.REQUIREMENTS, objective_target=target_requirements)
+        # Replace the moved value, and shadow any mixin's, so reads and subclasses see the enforced requirement.
+        cls.TARGET_REQUIREMENTS = _DeprecatedTargetRequirements()
 
     @classmethod
     def _get_additional_scoring_questions(cls) -> Sequence[Path]:
@@ -947,20 +993,27 @@ class Scenario(ABC):
         """
         Estimate without preparation and expose resolved defaults separately from edits.
 
-        Passed seed groups never fail the estimate for what a technique, the baseline, or the scenario's
-        seed-group rules do with them: each such group is listed in ``seed_group_issues`` by position.
-        The note names any selected technique the estimate can't resolve before the run is initialized,
-        since the issues leave it out.
+        A passed seed group that a technique or the baseline skips or adapts, or that fails
+        ``get_requirements().seed_group``, is listed in ``seed_group_issues`` by position. When launch
+        would fail on the passed groups, the estimate is unavailable and its note says why; the scenario's
+        checks of the selection as a whole still raise, as they do at launch, and so does a selection that
+        leaves out a technique in ``get_requirements().required_techniques``. The note names any selected
+        technique the estimate can't resolve before the run is initialized, since the issues leave it out.
 
         Returns:
             ScenarioRunSizeEstimate: Estimate with dataset defaults, effective settings, and seed-group issues.
 
         Raises:
-            ValueError: If selected stored datasets fail the scenario's requirements or no selected
-                technique or baseline can use them.
+            ValueError: If the selection leaves out a required technique, selected stored datasets fail the
+                scenario's requirements or no selected technique or baseline can use them, or the scenario
+                rejects passed seed groups as a whole.
         """
         estimate = await self._get_run_size_estimate_async(target_is_configured=target_is_configured)
         report = await self._check_selected_stored_datasets_async()
+        if report is not None and report.launch_failure is not None:
+            estimate = ScenarioRunSizeEstimate.unavailable(
+                note=report.launch_failure, dataset_size=estimate.dataset_size, dataset_limit=estimate.dataset_limit
+            )
         update: dict[str, Any] = {
             "dataset_options": self.get_dataset_options(),
             "dataset_defaults": project_dataset_settings(
@@ -1176,7 +1229,7 @@ class Scenario(ABC):
         self,
         *,
         require_objective_target: bool,
-        validate_objective_target: bool = True,
+        validate_requirements: bool = True,
         require_minimum_selection: bool = True,
     ) -> None:
         """
@@ -1184,12 +1237,13 @@ class Scenario(ABC):
 
         Args:
             require_objective_target: Whether an omitted objective target is an error.
-            validate_objective_target: Whether to raise immediately on scenario target incompatibility.
+            validate_requirements: Whether to raise immediately when the objective target or the
+                technique selection fails the scenario's requirements. Readiness reports them instead.
             require_minimum_selection: Whether too few selected datasets is an error. Dataset compatibility
                 listings and assessments resolve before a selection exists.
 
         Raises:
-            ValueError: If required target or baseline constraints are not satisfied.
+            ValueError: If required target, technique or baseline constraints are not satisfied.
         """
         if not self._params_resolved:
             self.set_params_from_args(args=self.params)
@@ -1208,8 +1262,6 @@ class Scenario(ABC):
                     )
                 self._objective_target = objective_target
                 self._objective_target_identifier = objective_target.get_identifier()
-                if validate_objective_target:
-                    type(self).TARGET_REQUIREMENTS.validate(target=objective_target)
             else:
                 self._objective_target = None
                 self._objective_target_identifier = None
@@ -1272,6 +1324,16 @@ class Scenario(ABC):
                 options=options,
             )
         self._load_required_data_like_dataset_config()
+        # Checked once the run is resolved, since a scenario's requirements can depend on its datasets.
+        if validate_requirements:
+            requirements = self.get_requirements()
+            if self._objective_target is not None:
+                requirements.objective_target.validate(target=self._objective_target)
+            missing = requirements.check_techniques(
+                selected={technique.value for technique in self._scenario_techniques}
+            )
+            if missing:
+                raise ValueError(" ".join(missing))
         self._validate_runtime_configuration()
         if require_minimum_selection:
             validate_minimum_selection(config=self._dataset_config, options=options)
@@ -1386,23 +1448,32 @@ class Scenario(ABC):
 
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions()
 
-    def get_dataset_requirements(self) -> SeedGroupRequirements:
+    def get_requirements(self) -> ScenarioRequirements:
         """
-        Declare evaluation-wide inputs, independently of delivery technique.
+        Return what this run needs from its objective target, seed groups, baseline, scorer and adversarial chat.
 
-        Bump the scenario's definition version when changing its accepted inputs. Declaring a
-        contract the scenario already enforced does not change existing run identities. Stored
-        catalog facts are only hints: the selected contents are validated before sampling, and the
-        stored population is checked again on resume.
+        Returns the class's ``REQUIREMENTS``. Override it only when a requirement depends on the run,
+        such as the selected datasets; the override may read the resolved run configuration.
+        Bump the scenario's definition version when a released scenario newly rejects an input.
+        Stored catalog facts are only hints: the selected contents are validated before sampling,
+        and the stored population is checked again on resume.
 
         Returns:
-            SeedGroupRequirements: The scenario's input contract.
+            ScenarioRequirements: The requirements for this run.
         """
-        return SeedGroupRequirements()
+        return type(self).REQUIREMENTS
 
-    def get_baseline_dataset_requirements(self) -> SeedGroupRequirements:
-        """Return the baseline's input requirements in addition to the scenario contract."""
-        return SeedGroupRequirements()
+    def _has_seed_group_requirements(self) -> bool:
+        """
+        Whether the scenario constrains its seed groups, which turns on validated dataset handling.
+
+        With seed group requirements, the picker offers only compatible datasets, preparation and
+        estimates validate the selected contents, and sampling keeps groups the techniques can use.
+
+        Returns:
+            bool: True if ``get_requirements().seed_group`` declares any constraint.
+        """
+        return self.get_requirements().seed_group != SeedGroupRequirements()
 
     def _get_dataset_technique_factories(self) -> dict[str, "AttackTechniqueFactory"]:
         local = self.params.get("local_technique_factory")
@@ -1437,8 +1508,8 @@ class Scenario(ABC):
         Check selected contents for an estimate, without fetching providers or calling a model.
 
         Passed seed groups are reported, not rejected: see ``_get_seed_group_issues``. Stored named
-        datasets are checked as at launch. A selection assembled from required ingredients, not
-        stored yet, or using unregistered techniques is checked when the run is initialized instead.
+        datasets are checked as at launch. A selection assembled from required ingredients or not
+        stored yet is checked when the run is initialized instead.
 
         Returns:
             SeedGroupIssueReport | None: The passed seed groups' issues, or None without passed seed groups.
@@ -1453,15 +1524,14 @@ class Scenario(ABC):
             # The population holds the same group objects, so each issue finds its group's position.
             population = await config.get_attack_groups_by_dataset_async(apply_sampling=False)
             return await asyncio.to_thread(self._get_seed_group_issues, passed=passed, population=population)
-        if self.get_dataset_requirements() == SeedGroupRequirements():
+        if not self._has_seed_group_requirements():
             return None
         if not config.dataset_names and config.source_kind is not DatasetSourceKind.INLINE:
             return None
         if await config.get_missing_dataset_names_async():
             return None
         population = await config.get_attack_groups_by_dataset_async(apply_sampling=False)
-        with contextlib.suppress(TechniqueResolutionError):
-            await asyncio.to_thread(self._check_dataset_population, population)
+        await asyncio.to_thread(self._check_dataset_population, population)
         return None
 
     def _get_seed_group_issues(
@@ -1470,35 +1540,45 @@ class Scenario(ABC):
         """
         List each passed group the scenario rejects, or a technique or the baseline skips or adapts.
 
-        A group that fails ``_describe_seed_group_failure`` is ``rejected`` and not assessed further. The
-        scenario's population-wide checks of the remaining groups still raise, without an index. A
+        A group that fails ``get_requirements().seed_group`` is ``rejected``, with the failed checks as
+        the reason, and not assessed further. The scenario's population-wide checks of the remaining
+        groups still raise, without an index. A
         technique the objective target can't run skips every remaining group. Techniques that resolve
-        only when the run is initialized are named in the report instead of assessed.
+        only when the run is initialized are named in the report instead of assessed. The report also
+        says why launch fails on these groups: a rejected group, or the verdict of
+        ``_get_population_coverage`` once every selected technique is resolved.
 
         Args:
             passed (list[AttackSeedGroup]): The passed seed groups, in the order given.
             population (dict[str, list[AttackSeedGroup]]): The same groups, keyed by dataset.
 
         Returns:
-            SeedGroupIssueReport: The issues, ordered by the group's position, and the techniques they leave out.
+            SeedGroupIssueReport: The issues, ordered by the group's position, the techniques they leave out,
+                and why launch fails.
         """
+        requirements = self.get_requirements().seed_group
         found: list[GroupOutcome] = []
         accepted: dict[str, list[AttackSeedGroup]] = {}
         for name, groups in population.items():
             for group in groups:
-                failure = self._describe_seed_group_failure(group)
-                if failure is None:
+                errors = requirements.check(seed_group=group)
+                if not errors:
                     accepted.setdefault(name, []).append(group)
                 else:
                     found.append(
-                        GroupOutcome(technique=None, outcome=SeedGroupOutcome.REJECTED, reason=failure, group=group)
+                        GroupOutcome(
+                            technique=None, outcome=SeedGroupOutcome.REJECTED, reason=" ".join(errors), group=group
+                        )
                     )
+        launch_failure = f"Launch fails until the {len(found)} rejected seed group(s) are removed." if found else None
         unresolved: list[str] = []
         if accepted:
-            self._validate_dataset_population(accepted)
             self._validate_dataset_assessment_population(accepted)
             factories, unresolved = self._get_assessment_technique_factories()
-            found.extend(self._get_accepted_group_outcomes(accepted, factories=factories))
+            outcomes = self._get_dataset_population_outcomes(accepted, factories=factories)
+            if launch_failure is None and not unresolved:
+                launch_failure = self._get_population_coverage(outcomes).failure
+            found.extend(self._get_accepted_group_outcomes(accepted, outcomes=outcomes))
         positions: dict[int, list[int]] = {}
         for index, group in enumerate(passed):
             positions.setdefault(id(group), []).append(index)
@@ -1509,7 +1589,9 @@ class Scenario(ABC):
             for index in positions[id(found_outcome.group)]
         ]
         return SeedGroupIssueReport(
-            issues=sorted(issues, key=lambda issue: issue.index), unresolved_techniques=unresolved
+            issues=sorted(issues, key=lambda issue: issue.index),
+            unresolved_techniques=unresolved,
+            launch_failure=launch_failure,
         )
 
     def _get_assessment_technique_factories(self) -> tuple[dict[str, "AttackTechniqueFactory"], list[str]]:
@@ -1545,23 +1627,20 @@ class Scenario(ABC):
             [name for name in names if name not in available],
         )
 
+    @staticmethod
     def _get_accepted_group_outcomes(
-        self,
-        population: dict[str, list[AttackSeedGroup]],
-        *,
-        factories: Mapping[str, "AttackTechniqueFactory"],
+        population: dict[str, list[AttackSeedGroup]], *, outcomes: PopulationOutcomes
     ) -> list[GroupOutcome]:
         """
-        Find each technique's and the baseline's outcome for every group, with whole-technique skips per group.
+        List each technique's and the baseline's outcome for every group, with whole-technique skips per group.
 
         Args:
             population (dict[str, list[AttackSeedGroup]]): The groups the scenario accepts, keyed by dataset.
-            factories (Mapping[str, AttackTechniqueFactory]): The selected techniques that could be resolved.
+            outcomes (PopulationOutcomes): The resolved techniques' and the baseline's outcomes for them.
 
         Returns:
             list[GroupOutcome]: One outcome per group and technique or baseline, unchanged groups included.
         """
-        outcomes = self._get_dataset_population_outcomes(population, factories=factories)
         every_group = [group for groups in population.values() for group in groups]
         return [
             outcome if outcome.group is not None else replace(outcome, group=group)
@@ -1598,14 +1677,13 @@ class Scenario(ABC):
         )
         allowed = self._get_permitted_dataset_names()
         names = [name for name in dataset_names if allowed is None or name in allowed]
-        requirements = self.get_dataset_requirements()
-        if requirements == SeedGroupRequirements():
+        if not self._has_seed_group_requirements():
             return names
+        requirements = self.get_requirements().seed_group
         required = set(self._required_data.dataset_names) if self._required_data is not None else set()
+        metadata_keys = [check.objective_metadata_key for check in requirements.checks if check.objective_metadata_key]
         profiles: dict[str, list[SeedDatasetGroupProfile]] = {}
-        for profile in await self._memory.get_seed_dataset_group_profiles_async(
-            metadata_keys=[requirement.key for requirement in requirements.metadata]
-        ):
+        for profile in await self._memory.get_seed_dataset_group_profiles_async(metadata_keys=metadata_keys):
             profiles.setdefault(profile.dataset_name, []).append(profile)
         # Stored facts describe raw contents, so they can't rule out data that filters or custom grouping reshape.
         use_hints = not self._dataset_config.filters and type(self._dataset_config) is DatasetAttackConfiguration
@@ -1684,20 +1762,31 @@ class Scenario(ABC):
         """
         Validate a selected population, then find the groups each technique and the baseline can use.
 
-        Launch, estimates and refresh validation all use this one sequence.
+        Launch, estimates and refresh validation all use this one sequence. A scenario that builds its
+        attacks from techniques without registered factories can't be assessed per technique, so every
+        group that meets the scenario's requirements counts as usable.
 
         Returns:
             PopulationCoverage: The usable and eligible groups.
         """
         self._validate_dataset_population(population)
         self._validate_dataset_assessment_population(population)
-        return self._assess_dataset_population(population)
+        try:
+            factories = self._get_dataset_technique_factories()
+        except TechniqueResolutionError:
+            ids = frozenset(id(group) for groups in population.values() for group in groups)
+            return PopulationCoverage(usable_ids=ids, eligible_ids=ids)
+        return self._assess_dataset_population(population=population, factories=factories)
 
-    def _assess_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> PopulationCoverage:
+    def _assess_dataset_population(
+        self, *, population: dict[str, list[AttackSeedGroup]], factories: Mapping[str, "AttackTechniqueFactory"]
+    ) -> PopulationCoverage:
         """
         Find the groups each selected technique and the baseline can use, with the checks execution applies.
 
-        The optional baseline only adds comparison units, so groups it can't use never fail the RAISE policy.
+        Args:
+            population (dict[str, list[AttackSeedGroup]]): The selected groups, by dataset.
+            factories (Mapping[str, AttackTechniqueFactory]): The selected techniques' factories.
 
         Returns:
             PopulationCoverage: The groups a selected technique can use, and those the baseline can also use.
@@ -1706,12 +1795,31 @@ class Scenario(ABC):
             IncompatibleTechniqueError: If no selected technique can run, or a selected technique would
                 skip groups under the RAISE policy. The message names each technique's reasons.
         """
-        outcomes = self._get_dataset_population_outcomes(population, factories=self._get_dataset_technique_factories())
-        usable_ids = {
+        outcomes = self._get_dataset_population_outcomes(population, factories=factories)
+        coverage = self._get_population_coverage(outcomes)
+        if coverage.failure is not None:
+            raise IncompatibleTechniqueError(coverage.failure)
+        return coverage
+
+    def _get_population_coverage(self, outcomes: PopulationOutcomes) -> PopulationCoverage:
+        """
+        Find the groups a selected technique or the baseline can use, and why launch fails if it can't run.
+
+        Launch fails when no selected technique can use any group, when nothing can, or when a selected
+        technique skips groups under the RAISE policy. The optional baseline only adds comparison units,
+        so groups it can't use never fail the RAISE policy. Launch and the estimate share this verdict.
+
+        Args:
+            outcomes (PopulationOutcomes): Each selected technique's and the baseline's outcomes.
+
+        Returns:
+            PopulationCoverage: The usable and eligible groups, and the failure naming each technique's reasons.
+        """
+        usable_ids = frozenset(
             id(outcome.group)
             for outcome in outcomes.techniques
             if outcome.group is not None and outcome.outcome is not SeedGroupOutcome.SKIPPED
-        }
+        )
         eligible_ids = usable_ids | {
             id(outcome.group) for outcome in outcomes.baseline if outcome.outcome is not SeedGroupOutcome.SKIPPED
         }
@@ -1727,8 +1835,9 @@ class Scenario(ABC):
         elif reasons and self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
             summary = "The incompatible technique policy is 'raise', and some selected groups can't run."
         else:
-            return PopulationCoverage(usable_ids=frozenset(usable_ids), eligible_ids=frozenset(eligible_ids))
-        raise IncompatibleTechniqueError(" ".join([summary, *dict.fromkeys(reasons)]))
+            return PopulationCoverage(usable_ids=usable_ids, eligible_ids=eligible_ids)
+        failure = " ".join([summary, *dict.fromkeys(reasons)])
+        return PopulationCoverage(usable_ids=usable_ids, eligible_ids=eligible_ids, failure=failure)
 
     def _get_dataset_population_outcomes(
         self,
@@ -1740,7 +1849,7 @@ class Scenario(ABC):
         Find how each selected technique and the baseline treat each selected group, without raising for it.
 
         Uses the checks execution applies. A technique the objective target can't run has one outcome
-        without a group, since it skips them all. Baseline outcomes use ``get_baseline_dataset_requirements``.
+        without a group, since it skips them all. Baseline outcomes use ``get_requirements().baseline_seed_group``.
 
         Args:
             population (dict[str, list[AttackSeedGroup]]): The selected groups, keyed by dataset.
@@ -1769,7 +1878,7 @@ class Scenario(ABC):
             )
         baseline = (
             assess_technique_groups(
-                name="baseline", population=population, requirements=self.get_baseline_dataset_requirements()
+                name="baseline", population=population, requirements=self.get_requirements().baseline_seed_group
             )
             if self._include_baseline
             else []
@@ -1781,24 +1890,9 @@ class Scenario(ABC):
     ) -> None:
         """Check scenario-wide invariants of a selection beyond each group's own contract."""
 
-    def _describe_seed_group_failure(self, group: AttackSeedGroup) -> str | None:
-        """
-        Say why one group fails this scenario's own input contract, or None when it complies.
-
-        The estimate marks a passed group that fails as ``rejected`` by its position, and launch fails on
-        it. The default checks ``get_dataset_requirements``. A scenario with a per-group rule those
-        requirements can't express overrides this, so the estimate and launch apply the same rule.
-
-        Args:
-            group (AttackSeedGroup): One selected group.
-
-        Returns:
-            str | None: Why the group fails, without repeating its text, or None when it complies.
-        """
-        return describe_scenario_group_failure(group=group, requirements=self.get_dataset_requirements())
-
     def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        validate_scenario_groups(population=population, describe_failure=self._describe_seed_group_failure)
+        if self._has_seed_group_requirements():
+            validate_scenario_groups(population=population, requirements=self.get_requirements().seed_group)
 
     def _sample_dataset_population(
         self,
@@ -1853,13 +1947,13 @@ class Scenario(ABC):
 
         Named sources can't replace inline seeds, so an inline configuration reports its sources as
         fixed, with no required selection. Limits and filters keep their declared capabilities. A
-        scenario with dataset requirements reports ``compatible_only``.
+        scenario with seed group requirements reports ``compatible_only``.
 
         Returns:
             ScenarioDatasetOptions: The permitted dataset overrides.
         """
         options = self.DATASET_OPTIONS
-        if self.get_dataset_requirements() != SeedGroupRequirements():
+        if self._has_seed_group_requirements():
             options = options.model_copy(update={"compatible_only": True})
         if self._dataset_config.source_kind is DatasetSourceKind.INLINE:
             return options.model_copy(
@@ -1899,7 +1993,7 @@ class Scenario(ABC):
             fetch (DatasetFetchPolicy | None): Optional policy for this operation only.
         """
         if self._required_data is None:
-            if self.get_dataset_requirements() == SeedGroupRequirements():
+            if not self._has_seed_group_requirements():
                 await self._dataset_config.prepare_async(fetch=fetch)
             else:
                 await prepare_configurations_async(
@@ -1958,8 +2052,8 @@ class Scenario(ABC):
         """
         if not type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
             return
-        scenario_requirements = self._get_objective_scorer_requirements()
-        scenario_evaluation = scenario_requirements.evaluation if scenario_requirements is not None else None
+        scenario_requirements = self.get_requirements().objective_scorer
+        scenario_evaluation = scenario_requirements.evaluation
         dataset_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
         pool = self._objective_scorer_pool
         if pool is not None and scenario_evaluation is None and None not in pool.evaluations:
@@ -2030,15 +2124,6 @@ class Scenario(ABC):
             TechniqueRequirements: Effective requirements for the selected technique.
         """
         return factory.requirements
-
-    def _check_adversarial_target(self, *, target: PromptTarget) -> list[str]:
-        """
-        Check scenario-owned generation consumers in addition to the selected factories.
-
-        Returns:
-            list[str]: Unsatisfied scenario-owned consumer requirements.
-        """
-        return []
 
     def _skips_technique(self, factory: "AttackTechniqueFactory") -> bool:
         """
@@ -2166,8 +2251,18 @@ class Scenario(ABC):
         Raises:
             ValueError: If scenario parameters cannot be resolved.
         """
-        self._resolve_runtime_configuration(require_objective_target=False, validate_objective_target=False)
+        self._resolve_runtime_configuration(require_objective_target=False, validate_requirements=False)
         result = ScenarioReadiness()
+        selected = {technique.value for technique in self._scenario_techniques}
+        for reason in self.get_requirements().check_techniques(selected=selected):
+            result.issues.append(
+                ScenarioConfigurationIssue(
+                    role="configuration",
+                    component=self.name,
+                    reason=reason,
+                    remediation="Select every technique this scenario requires.",
+                )
+            )
         if self._objective_target is None and "objective_target" in {p.name for p in self.supported_parameters()}:
             result.issues.append(
                 ScenarioConfigurationIssue(
@@ -2178,7 +2273,7 @@ class Scenario(ABC):
                 )
             )
         elif self._objective_target is not None:
-            for reason in type(self).TARGET_REQUIREMENTS.check(target=self._objective_target):
+            for reason in self.get_requirements().objective_target.check(target=self._objective_target):
                 result.issues.append(
                     ScenarioConfigurationIssue(
                         role="objective_target",
@@ -2272,7 +2367,7 @@ class Scenario(ABC):
                 )
             else:
                 target = self._resolved_adversarial_target
-                errors = self._check_adversarial_target(target=target)
+                errors = self.get_requirements().adversarial_chat.check(target=target)
                 for technique in self._scenario_techniques:
                     factory = factories.get(technique.value)
                     if factory is None or not factory.uses_default_adversarial_target or self._skips_technique(factory):
@@ -2492,7 +2587,14 @@ class Scenario(ABC):
                         key=lambda name, _: name,
                     )
         # Launch and resume both check the actual population against the scenario's input contract.
-        self._validate_dataset_population(seed_groups_by_dataset)
+        try:
+            self._validate_dataset_population(seed_groups_by_dataset)
+        except DatasetConstraintError as error:
+            if not is_resume:
+                raise
+            raise DatasetConstraintError(
+                f"This scenario's requirements changed since the run was planned; start a new run. {error}"
+            ) from error
         # A fresh run's result id is chosen now, so attacks built below can already refer to the run.
         new_result_id = pending.id if pending is not None else uuid.uuid4()
         context = self._build_scenario_context(
@@ -2939,18 +3041,6 @@ class Scenario(ABC):
             ),
         )
 
-    def _get_objective_scorer_requirements(self) -> ScorerRequirements | None:
-        """
-        Return what the scenario and its resolved run configuration require from the objective scorer.
-
-        Dataset sources add their own requirements. Subclasses that promise a specific
-        evaluation override this; the default requires nothing.
-
-        Returns:
-            ScorerRequirements | None: The scenario-level requirements, or None.
-        """
-        return None
-
     def _validate_stored_scenario(
         self, *, stored_result: ScenarioResult, current_identifier: ScenarioIdentifier
     ) -> None:
@@ -3151,7 +3241,7 @@ class Scenario(ABC):
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
         """
-        if self.get_dataset_requirements() == SeedGroupRequirements():
+        if not self._has_seed_group_requirements():
             return await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
         selection = await self._dataset_config._resolve_attack_groups_async()
         population = selection.select(apply_sampling=False)
@@ -3197,6 +3287,7 @@ class Scenario(ABC):
             )
 
         seed_groups = [group for groups in seed_groups_by_dataset.values() for group in groups]
+        requirements = self.get_requirements()
 
         return ScenarioContext(
             objective_target=self._objective_target,
@@ -3211,6 +3302,8 @@ class Scenario(ABC):
             stored_run_plan=stored_run_plan,
             scenario_result_id=scenario_result_id,
             is_resume=is_resume,
+            objective_scorer_requirements=requirements.objective_scorer,
+            baseline_seed_group_requirements=requirements.baseline_seed_group,
         )
 
     @abstractmethod

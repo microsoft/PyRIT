@@ -158,7 +158,7 @@ class _DatasetRequestModel(BaseModel):
     example_selection: DatasetExampleSelection | None = Field(
         None,
         description=(
-            "Exact stored examples. Omit for named-dataset behavior. "
+            "Exact seed groups: stored example references and typed seed groups. Omit for named-dataset behavior. "
             "Cannot be combined with sources, filters, limits, fetch, or deprecated dataset fields."
         ),
     )

@@ -4,10 +4,12 @@
 """Exact lists of stored and typed seed groups: row issues, listed problems, launch media, and search."""
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import pytest
@@ -47,6 +49,7 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     Scenario,
+    ScenarioRequirements,
     ScenarioTechnique,
     TechniqueRequirements,
 )
@@ -134,8 +137,11 @@ class _ScanSettingsScenario(_SeedGroupScenario):
             Parameter(name="requires_user_prompt", description="Refuse rows without a user prompt", param_type=bool)
         ]
 
-    def get_dataset_requirements(self) -> SeedGroupRequirements:
-        return SeedGroupRequirements(required_user_prompt=bool(self.params.get("requires_user_prompt")))
+    def get_requirements(self) -> ScenarioRequirements:
+        return replace(
+            super().get_requirements(),
+            seed_group=SeedGroupRequirements(required_user_prompt=bool(self.params.get("requires_user_prompt"))),
+        )
 
 
 @pytest.fixture
@@ -182,13 +188,10 @@ async def _store(memory: MemoryInterface, *seeds: Seed[Any]) -> None:
         await session.commit()
 
 
-def _conversation(value: str, *, dataset_name: str, harm: str | None = None) -> list[Seed[Any]]:
+def _conversation(value: str, *, dataset_name: str) -> list[Seed[Any]]:
     group = uuid4()
-    categories = [harm] if harm else None
     return [
-        SeedObjective(
-            value=value, dataset_name=dataset_name, prompt_group_id=group, harm_categories=categories, added_by="test"
-        ),
+        SeedObjective(value=value, dataset_name=dataset_name, prompt_group_id=group, added_by="test"),
         SeedPrompt(
             value=f"{value} turn",
             dataset_name=dataset_name,
@@ -384,13 +387,21 @@ def _saved_media_values(registry: MagicMock) -> list[str]:
 
 def _media_files(memory: MemoryInterface) -> set[Path]:
     assert memory.results_path is not None
-    return {path for path in Path(memory.results_path).rglob("*") if path.is_file() and path.suffix == ".png"}
+    return {path.resolve() for path in Path(memory.results_path).rglob("*") if path.is_file() and path.suffix == ".png"}
 
 
-@pytest.mark.usefixtures("patch_central_database")
-async def test_launch_saves_typed_media_and_a_rerun_keeps_the_stored_file(
-    sqlite_instance: MemoryInterface, tmp_path: Path
-) -> None:
+@pytest.fixture
+def noncanonical_results_path(sqlite_instance: MemoryInterface) -> Iterator[None]:
+    """Name results storage by a path that isn't canonical, as temp directories are on macOS and Windows CI."""
+    assert sqlite_instance.results_path is not None
+    alias = Path(sqlite_instance.results_path) / "alias"
+    alias.mkdir()
+    with patch.object(sqlite_instance, "results_path", str(alias / "..")):
+        yield
+
+
+@pytest.mark.usefixtures("patch_central_database", "noncanonical_results_path")
+async def test_launch_saves_typed_media_to_results_storage(sqlite_instance: MemoryInterface, tmp_path: Path) -> None:
     registry = _run_registry()
     with patch.object(staged_media_store, "_directory", tmp_path / "uploads"):
         upload = await staged_media_store.stage_async(PNG)
@@ -407,20 +418,9 @@ async def test_launch_saves_typed_media_and_a_rerun_keeps_the_stored_file(
     ((group,),) = [run_config._inline_attack_groups()]
     assert [(prompt.value, prompt.data_type) for prompt in group.prompts] == [("look", "text"), (stored, "image_path")]
 
-    # A rerun sends the saved launch request back: its stored file is kept and nothing new is written.
-    files = _media_files(sqlite_instance)
-    rerun_registry = _run_registry()
-    await _prepare_async(
-        registry=rerun_registry, selection=DatasetExampleSelection(examples=[_image_group("image goal", stored)])
-    )
-    assert _saved_media_values(rerun_registry) == [stored]
-    assert _media_files(sqlite_instance) == files
 
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_a_saved_typed_media_run_restores_for_rerun_and_resumes_without_new_media(
-    sqlite_instance: MemoryInterface, tmp_path: Path
-) -> None:
+async def _saved_typed_media_run_async(tmp_path: Path) -> tuple[MagicMock, str]:
+    """Launch a typed group with an uploaded image; return the stored run and its saved media path."""
     registry = _run_registry()
     with patch.object(staged_media_store, "_directory", tmp_path / "uploads"):
         upload = await staged_media_store.stage_async(PNG)
@@ -437,7 +437,43 @@ async def test_a_saved_typed_media_run_restores_for_rerun_and_resumes_without_ne
     stored.scenario_identifier = MagicMock(techniques=["direct"], datasets=None, params={})
     stored.labels = {}
     stored.operation_id = None
+    return stored, path
+
+
+@pytest.mark.usefixtures("patch_central_database", "noncanonical_results_path")
+async def test_a_rerun_relaunches_the_saved_media_file_without_writing_new_media(
+    sqlite_instance: MemoryInterface, tmp_path: Path
+) -> None:
+    stored, path = await _saved_typed_media_run_async(tmp_path)
     files = _media_files(sqlite_instance)
+    service = ScenarioRunService()
+
+    with (
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=_run_registry()),
+        patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
+        patch.object(service, "_validate_rerun_references"),
+    ):
+        rerun = await service.get_launch_configuration_async(str(stored.id))
+    assert rerun is not None
+    assert rerun.example_selection is not None
+    (group,) = rerun.example_selection.examples
+    assert isinstance(group, SeedGroupInput)
+    assert [media.value for media in group.turns[0].media] == [path]
+
+    rerun_registry = _run_registry()
+    with patch.object(staged_media_store, "read_async", side_effect=AssertionError("no upload is read again")):
+        await _prepare_async(registry=rerun_registry, selection=rerun.example_selection)
+
+    assert _saved_media_values(rerun_registry) == [path]
+    assert _media_files(sqlite_instance) == files
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_resume_runs_its_stored_seed_groups_after_the_saved_media_file_is_gone(
+    sqlite_instance: MemoryInterface, tmp_path: Path
+) -> None:
+    stored, path = await _saved_typed_media_run_async(tmp_path)
+    Path(path).unlink()
     service = ScenarioRunService()
     resume_registry = _run_registry()
 
@@ -446,25 +482,16 @@ async def test_a_saved_typed_media_run_restores_for_rerun_and_resumes_without_ne
         patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
         patch.object(type(service._configuration_resolver), "resolve_target", return_value=MockPromptTarget()),
         patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
-        patch.object(service, "_validate_rerun_references"),
-        patch.object(staged_media_store, "read_async", side_effect=AssertionError("no upload is read again")),
     ):
-        rerun = await service.get_launch_configuration_async(str(stored.id))
         await service._prepare_run_async(
             request=RunScenarioRequest(
                 scenario_name=SCENARIO_NAME, target_name="target", scenario_result_id=str(stored.id)
             )
         )
 
-    # A rerun launches the stored file; resume runs the stored seed groups, writing and reading no media.
-    assert rerun is not None
-    assert rerun.example_selection is not None
-    (group,) = rerun.example_selection.examples
-    assert isinstance(group, SeedGroupInput)
-    assert [media.value for media in group.turns[0].media] == [path]
+    # Resume runs the seed groups stored with the run, so it never checks the saved media again.
+    resume_registry.create_and_initialize_async.assert_awaited_once()
     assert resume_registry.create_and_initialize_async.call_args.kwargs["dataset_config"]._inline_attack_groups() == []
-    assert _media_files(sqlite_instance) == files
-    assert Path(path).read_bytes() == PNG
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -569,13 +596,52 @@ async def test_launch_keeps_a_blob_media_url_only_while_its_file_exists(
         else:
             with pytest.raises(DatasetExampleSelectionError, match="no longer exists") as caught:
                 await _prepare_async(registry=registry, selection=selection)
+            assert [(problem.index, problem.code) for problem in caught.value.problems] == [(0, "media_unavailable")]
 
     storage.is_file_async.assert_awaited_once_with(url)
     if exists:
         assert _saved_media_values(registry) == [url]
     else:
-        assert [(problem.index, problem.code) for problem in caught.value.problems] == [(0, "media_unavailable")]
         registry.create_and_initialize_async.assert_not_called()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_launch_saves_the_stored_file_an_api_media_reference_names(managed_media_path: Path) -> None:
+    registry = _run_registry()
+    selection = DatasetExampleSelection(
+        examples=[_image_group("image", f"/api/media?path={quote(str(managed_media_path))}")]
+    )
+
+    await _prepare_async(registry=registry, selection=selection)
+
+    # The reference the API serves a stored file under resolves to that file, as it does for messages.
+    assert _saved_media_values(registry) == [str(managed_media_path)]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("form", ["reference_outside_storage", "drive_prefixed_reference"])
+async def test_launch_refuses_an_api_media_reference_it_cannot_use_without_writing_media(
+    sqlite_instance: MemoryInterface, tmp_path: Path, form: str
+) -> None:
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(PNG)
+    value = {
+        "reference_outside_storage": f"/api/media?path={quote(str(outside))}",
+        # Only parses as a reference, so it is a stored path, and never read as base64.
+        "drive_prefixed_reference": "C:/api/media?path=/a.png",
+    }[form]
+    results = Path(sqlite_instance.results_path)
+    files_before = {path for path in results.rglob("*") if path.is_file()}
+    registry = _run_registry()
+
+    with pytest.raises(DatasetExampleSelectionError, match="outside the allowed results directory") as caught:
+        await _prepare_async(
+            registry=registry, selection=DatasetExampleSelection(examples=[_image_group("image", value)])
+        )
+
+    assert [(problem.index, problem.code) for problem in caught.value.problems] == [(0, "media_unavailable")]
+    assert {path for path in results.rglob("*") if path.is_file()} == files_before
+    registry.create_and_initialize_async.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")
