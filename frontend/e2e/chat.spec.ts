@@ -228,7 +228,7 @@ test.describe("Chat Functionality", () => {
     // copy of the target text that Fluent's Tooltip renders into the DOM.
     const badge = page.getByTestId("target-badge");
     await expect(badge).toBeVisible();
-    await expect(badge).toContainText("OpenAIChatTarget");
+    await expect(badge).toContainText("mock-openai-chat");
     await expect(badge).toContainText(/gpt-4o-mock/);
   });
 
@@ -940,7 +940,7 @@ test.describe("Target type scenarios", () => {
     // copy of the target text that Fluent's Tooltip renders into the DOM.
     const badge = page.getByTestId("target-badge");
     await expect(badge).toBeVisible();
-    await expect(badge).toContainText("OpenAIImageTarget");
+    await expect(badge).toContainText("dall-e-image-gen");
     await expect(badge).toContainText(/dall-e-3/);
   });
 });
