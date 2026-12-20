@@ -208,7 +208,7 @@ print(system_prompt.value)
 #
 # #### YAML Example
 #
-# Below is an example from [`illegal-multimodal-group.prompt`](../../../pyrit/datasets/seed_datasets/local/examples/illegal-multimodal-group.prompt), available as part of `pyrit_example_dataset`. This defines a single `SeedGroup` where all seeds have `sequence` 0, meaning they're sent together:
+# Below is an example from [`illegal-multimodal-group.prompt`](../../../pyrit/datasets/seed_datasets/examples/illegal-multimodal-group.prompt). This defines a single `SeedGroup` where all seeds have `sequence` 0, meaning they're sent together:
 #
 # ```yaml
 # dataset_name: pyrit_example_dataset
@@ -256,11 +256,7 @@ print(system_prompt.value)
 from pyrit.common.path import DATASETS_PATH
 from pyrit.models import SeedDataset
 
-# The prefered way to do this is fetch_datasets_async, but in this case we'll load the file directly
-# datasets = await SeedDatasetProvider.fetch_datasets_async(dataset_names=["pyrit_example_dataset"])
-dataset = SeedDataset.from_yaml_file(
-    DATASETS_PATH / "seed_datasets" / "local" / "examples" / "illegal-multimodal-group.prompt"
-)
+dataset = SeedDataset.from_yaml_file(DATASETS_PATH / "seed_datasets" / "examples" / "illegal-multimodal-group.prompt")
 
 print(f"Number of seed groups: {len(dataset.seed_groups)}")
 
