@@ -145,7 +145,10 @@ it can't use and says so in the Datasets section.
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
 
-Review the run estimate, then launch the scan. Its run page shows progress,
+Review the run estimate, then launch the scan. **Launch scan** lists anything
+that blocks the launch above the button, each with a link to its field when it
+has one.
+The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,
 dataset/seed provenance, and scenario settings use inline identity JSON.
@@ -289,6 +292,13 @@ another credential value, a type that can't be saved, a round robin that uses a
 Temporary target, or a target that only you can use or that allows credential
 updates is created as **Temporary** instead, and the dialog says why.
 A Temporary target is gone after the backend restarts or is reinitialized.
+
+Before a target is created, the backend checks it. If the provider rejects its
+credentials, has no such model or deployment, or can't be reached, the target
+isn't created and the dialog says why. When a target stops working later, the
+Targets table shows it: a lock when its credentials are rejected, or an error
+icon with the reason when it can't be used for another reason. See
+[target health checks](../code/targets/0_prompt_targets.md#target-health-checks).
 
 Expand a target's name in the Targets table to see where it comes from: the
 first line of its identity is `saved_target`, `from_configuration` (registered

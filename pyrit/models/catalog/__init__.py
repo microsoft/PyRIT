@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSizeCap,
         ScenarioDatasetSummary,
         ScenarioDefaultRunSizeEstimate,
+        ScenarioExactSelection,
         ScenarioLaunchConfiguration,
         ScenarioModuleSummary,
         ScenarioProducerCategoryCounts,
@@ -54,6 +55,8 @@ if TYPE_CHECKING:
         ScenarioRunSizeFactor,
         ScenarioRunSummary,
         ScenarioTechniqueSummary,
+        SeedGroupIssue,
+        SeedGroupOutcome,
     )
     from pyrit.models.catalog.scenario_preset import (
         PresetEntry,
@@ -100,6 +103,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioDatasetSizeCap": "pyrit.models.catalog.scenario",
     "ScenarioDatasetSummary": "pyrit.models.catalog.scenario",
     "ScenarioDefaultRunSizeEstimate": "pyrit.models.catalog.scenario",
+    "ScenarioExactSelection": "pyrit.models.catalog.scenario",
     "ScenarioPreset": "pyrit.models.catalog.scenario_preset",
     "ScenarioPresetLaunchDefaults": "pyrit.models.catalog.scenario_preset",
     "ResolveScenarioPresetRequest": "pyrit.models.catalog.scenario_preset",
@@ -117,6 +121,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioRunSizeFactor": "pyrit.models.catalog.scenario",
     "ScenarioRunSummary": "pyrit.models.catalog.scenario",
     "ScenarioTechniqueSummary": "pyrit.models.catalog.scenario",
+    "SeedGroupIssue": "pyrit.models.catalog.scenario",
+    "SeedGroupOutcome": "pyrit.models.catalog.scenario",
     "StoredPreset": "pyrit.models.catalog.scenario_preset",
     "StoredRecipe": "pyrit.models.catalog.registry_recipe",
     "StoredScenarioSuite": "pyrit.models.catalog.scenario_suite",
