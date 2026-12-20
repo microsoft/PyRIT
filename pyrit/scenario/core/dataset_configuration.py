@@ -1499,9 +1499,9 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
     Use a compound for independent shaping or validators. Simple per-dataset budgets
     use ``DatasetSource`` instead. ``max_total`` caps the combined child selections. Left
     unset, it reports the sum of the children's ``max_total`` caps, or "all" when any child
-    has no total cap. An explicit ``max_total`` above the sum of the children's capped totals,
-    or "all", also lifts the children's ``max_total`` caps, so the compound cap governs the
-    combined selection. Values at or below that sum keep the child caps.
+    has no total cap. In ``with_overrides``, a ``max_total`` above the sum of the children's
+    capped totals, or "all", also lifts the children's ``max_total`` caps, so the compound cap
+    governs the combined selection. Values at or below that sum keep the child caps.
     """
 
     def __init__(
