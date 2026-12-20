@@ -292,9 +292,7 @@ class HTTPXAPITarget(HTTPTarget):
                 logger.error(f"File not found: {self.file_path}. Exception: {e}")
                 raise
 
-        blocked_response = self._handle_error_status(
-            response=response, request=http_request, request_piece=message_piece
-        )
+        blocked_response = self._handle_error_status(response=response, request_piece=message_piece)
         if blocked_response:
             return [blocked_response]
 

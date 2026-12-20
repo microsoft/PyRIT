@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from pyrit.common.azure_storage import redact_urls
 from pyrit.exceptions import RateLimitException, handle_bad_request_exception, pyrit_target_retry
 from pyrit.models import (
     ComponentIdentifier,
@@ -374,7 +375,7 @@ class HTTPTarget(PromptTarget):
                 http_request = client.build_request(method=http_method, url=url, headers=header_dict, content=http_body)
             response = await self._send_following_redirects_async(client=client, request=http_request)
 
-            blocked_response = self._handle_error_status(response=response, request=http_request, request_piece=request)
+            blocked_response = self._handle_error_status(response=response, request_piece=request)
             if blocked_response:
                 return [blocked_response]
 
@@ -392,19 +393,17 @@ class HTTPTarget(PromptTarget):
                 await client.aclose()
 
     @staticmethod
-    def _handle_error_status(
-        *, response: httpx.Response, request: httpx.Request, request_piece: MessagePiece
-    ) -> Message | None:
+    def _handle_error_status(*, response: httpx.Response, request_piece: MessagePiece) -> Message | None:
         """
         Raise for an error status, so an error body is never stored as the target's answer.
 
         A 429 raises ``RateLimitException`` so the send is retried, and a 400 caused by a content filter
-        comes back as a blocked response, as in ``AzureMLChatTarget``. The error names the URL without
-        its user info, query and fragment, which can carry credentials.
+        comes back as a blocked response, as in ``AzureMLChatTarget``. The error names the request that
+        got the response, after any redirects, and leaves out the user info, query and fragment of its URL
+        and of any URL the body echoes, since they can carry credentials.
 
         Args:
             response (httpx.Response): The response to check.
-            request (httpx.Request): The request that produced the response.
             request_piece (MessagePiece): The request piece a blocked response answers.
 
         Returns:
@@ -416,9 +415,11 @@ class HTTPTarget(PromptTarget):
         """
         if not response.is_error:
             return None
+        request = response.request
         url = request.url.copy_with(username=None, password=None, query=None, fragment=None)
+        body = redact_urls(response.text)
         error = httpx.HTTPStatusError(
-            f"HTTP {response.status_code} {response.reason_phrase} for url '{url}': {response.text}",
+            f"HTTP {response.status_code} {response.reason_phrase} for url '{url}': {body}",
             request=httpx.Request(request.method, url),
             response=response,
         )
@@ -426,7 +427,7 @@ class HTTPTarget(PromptTarget):
             raise error
         except httpx.HTTPStatusError:
             if response.status_code == 400:
-                return handle_bad_request_exception(response_text=response.text, request=request_piece)
+                return handle_bad_request_exception(response_text=body, request=request_piece)
             if response.status_code == 429:
                 raise RateLimitException(message=str(error)) from error
             raise

@@ -735,16 +735,47 @@ async def test_send_prompt_async_raises_for_other_400_async(patch_central_databa
         await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
 
 
-@pytest.mark.parametrize("status", [429, 500])
+_ECHOED_URL_BODY = b"Upstream failed for https://example.com/v1/chat?api_key=sk-secret"
+
+
+@pytest.mark.parametrize("status", [400, 429, 500])
 async def test_send_prompt_async_error_omits_url_credentials_async(patch_central_database, status: int):
-    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(status, status))
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(status, status, body=_ECHOED_URL_BODY))
 
     with pytest.raises((httpx.HTTPStatusError, RateLimitException)) as error:
         await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
 
     stored_text = "".join(traceback.format_exception(error.value))
     assert "https://example.com/v1/chat" in stored_text
+    assert "Upstream failed for" in stored_text
     assert "sk-secret" not in stored_text
+
+
+async def test_send_prompt_async_blocked_response_omits_echoed_url_credentials_async(patch_central_database):
+    body = b'{"error": {"code": "content_filter", "url": "https://example.com/v1/chat?api_key=sk-secret"}}'
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(400, body=body))
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    piece = response[0].get_piece()
+    assert piece.response_error == "blocked"
+    assert "sk-secret" not in piece.converted_value
+
+
+async def test_send_prompt_async_error_names_the_request_after_redirects_async(patch_central_database):
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat":
+            return httpx.Response(303, headers={"Location": "https://example.com/status?token=sk-secret"})
+        return httpx.Response(500, content=b"failed")
+
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=httpx.MockTransport(respond))
+
+    with pytest.raises(httpx.HTTPStatusError) as error:
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert str(error.value) == "HTTP 500 Internal Server Error for url 'https://example.com/status': failed"
+    assert error.value.request.method == "GET"
+    assert str(error.value.request.url) == "https://example.com/status"
 
 
 def test_handle_error_status_omits_userinfo_query_and_fragment():
@@ -753,7 +784,7 @@ def test_handle_error_status_omits_userinfo_query_and_fragment():
 
     with pytest.raises(httpx.HTTPStatusError) as error:
         HTTPTarget._handle_error_status(
-            response=response, request=request, request_piece=MessagePiece(role="user", original_value="prompt")
+            response=response, request_piece=MessagePiece(role="user", original_value="prompt")
         )
 
     assert str(error.value) == "HTTP 500 Internal Server Error for url 'https://example.com/v1': failed"
