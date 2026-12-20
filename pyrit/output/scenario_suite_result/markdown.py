@@ -3,31 +3,22 @@
 
 """Markdown suite execution summaries."""
 
-import html
-import re
 from collections.abc import Mapping, Sequence
 
-from pyrit.common.text_helper import escape_control_characters
 from pyrit.models import ScenarioResult, ScenarioSuiteExecutionSummary
-from pyrit.output._markdown_utils import markdown_code_span
+from pyrit.output._markdown_utils import escape_markdown_table_cell, markdown_code_span
 from pyrit.output.scenario_suite_result.base import ScenarioSuiteResultPrinterBase, SuiteReportEntry
 from pyrit.output.sink import Sink
-
-_MD_SPECIAL_RE = re.compile(r"([\\`*_\[\]()#!|])")
 
 
 def _md_cell(value: object) -> str:
     """
-    Escape terminal controls, HTML entities, Markdown syntax, and line breaks for table cells.
+    Render one table cell: None shows as an em dash, everything else is escaped.
 
     Returns:
         str: The escaped table cell text.
     """
-    text = str(value) if value is not None else "—"
-    normalized = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-    safe_controls = escape_control_characters(normalized)
-    safe_md = _MD_SPECIAL_RE.sub(r"\\\1", safe_controls)
-    return html.escape(safe_md, quote=True)
+    return escape_markdown_table_cell(str(value)) if value is not None else "—"
 
 
 class MarkdownScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
