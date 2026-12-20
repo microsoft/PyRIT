@@ -418,7 +418,7 @@ class ObjectiveScorerMetrics(ScorerMetrics):
         if not positives or not negatives:
             return None
 
-        def precision(recall: float, false_positive_rate: float) -> float | None:
+        def precision(*, recall: float, false_positive_rate: float) -> float | None:
             flagged = recall * base_rate + false_positive_rate * (1 - base_rate)
             return recall * base_rate / flagged if flagged else None
 
@@ -427,9 +427,15 @@ class ObjectiveScorerMetrics(ScorerMetrics):
         # Both totals are nonzero, so every bound is a number, and each upper bound is above 0.
         return PrecisionAtBaseRate(
             base_rate=base_rate,
-            precision=precision(true_positive / positives, false_positive / negatives),
-            ci_lower=cast("float", precision(cast("float", recall_lower), cast("float", rate_upper))),
-            ci_upper=cast("float", precision(cast("float", recall_upper), cast("float", rate_lower))),
+            precision=precision(recall=true_positive / positives, false_positive_rate=false_positive / negatives),
+            ci_lower=cast(
+                "float",
+                precision(recall=cast("float", recall_lower), false_positive_rate=cast("float", rate_upper)),
+            ),
+            ci_upper=cast(
+                "float",
+                precision(recall=cast("float", recall_upper), false_positive_rate=cast("float", rate_lower)),
+            ),
         )
 
     def expected_cost(

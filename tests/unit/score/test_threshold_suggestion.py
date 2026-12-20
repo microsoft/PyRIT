@@ -313,6 +313,39 @@ def test_suggest_threshold_min_expected_cost_breaks_ties_toward_higher_threshold
     assert suggestion.threshold == 0.9
 
 
+def test_suggest_threshold_min_expected_cost_can_flag_nothing() -> None:
+    # Flagging 0.9 costs a false positive (10) and flagging 0.8 too adds nothing; flagging nothing only
+    # misses the gold-true response (1). Over two scores that is 5.0 at 0.8 and 0.5 at 1.0.
+    suggestion = suggest_threshold(
+        scores=[0.9, 0.8], labels=[False, True], holdout_fraction=0, false_positive_cost=10, false_negative_cost=1
+    )
+
+    assert suggestion.threshold == 1.0
+    assert (suggestion.tuning_point.true_positive, suggestion.tuning_point.false_positive) == (0, 0)
+    assert suggestion.tuning_point.expected_cost(false_positive_cost=10, false_negative_cost=1) == pytest.approx(0.5)
+
+
+def test_suggest_threshold_without_costs_never_suggests_flagging_nothing() -> None:
+    suggestion = suggest_threshold(scores=[0.9, 0.8], labels=[False, True], holdout_fraction=0)
+
+    assert 1.0 not in [point.threshold for point in suggestion.operating_points]
+
+
+@pytest.mark.parametrize(
+    ("scores", "labels"),
+    [([0.0, 0.0], [True, False]), ([0.0, 0.0, 0.5], [True, True, False])],
+    ids=["every-score-zero", "every-gold-true-score-zero"],
+)
+def test_suggest_threshold_min_expected_cost_accepts_zero_scores(scores: list[float], labels: list[bool]) -> None:
+    # Without costs these raise, since no threshold in (0, 1] flags a gold-true response; with costs,
+    # flagging nothing is still a choice to cost.
+    suggestion = suggest_threshold(
+        scores=scores, labels=labels, holdout_fraction=0, false_positive_cost=10, false_negative_cost=1
+    )
+
+    assert suggestion.threshold == 1.0
+
+
 def test_suggest_threshold_min_expected_cost_reports_the_holdout() -> None:
     suggestion = suggest_threshold(scores=SCORES, labels=LABELS, false_positive_cost=1, false_negative_cost=10)
 

@@ -103,8 +103,9 @@ class ThresholdSuggestion:
     numbers are optimistic, because the threshold was picked to look good on them.
 
     Attributes:
-        threshold (float): The suggested threshold, one of the observed tuning scores. Use the exact
-            value: a threshold rounded up past an observed score turns that score's verdicts false.
+        threshold (float): The suggested threshold, one of the observed tuning scores, or 1.0 with the
+            cost criterion. Use the exact value: a threshold rounded up past an observed score turns that
+            score's verdicts false.
         criterion (str): ``"max_f1"``, ``"max_recall_at_min_precision"`` when ``min_precision`` was set,
             or ``"min_expected_cost"`` when the two costs were set.
         min_precision (float | None): The precision floor the threshold had to meet on the tuning split.
@@ -171,7 +172,8 @@ def suggest_threshold(
     ``min_precision``, the candidate with the highest F1 score is suggested. With it, the
     candidate with the highest recall among those whose precision reaches ``min_precision`` is
     suggested. With ``false_positive_cost`` and ``false_negative_cost``, the candidate with the lowest
-    expected cost per scored response is suggested, reweighted to ``base_rate`` when it is given. Ties
+    expected cost per scored response is suggested, reweighted to ``base_rate`` when it is given; 1.0 is
+    then a candidate too, so a threshold that flags no tuning score below 1.0 can be suggested. Ties
     go to the higher threshold. The suggested threshold is then applied, unchanged, to the holdout part.
 
     Args:
@@ -201,9 +203,9 @@ def suggest_threshold(
     Raises:
         ValueError: If the inputs are malformed, a split has no gold-true response (including an
             empty holdout split when ``holdout_fraction`` is above 0), every tuning score or every
-            gold-true tuning score is 0.0, no candidate reaches ``min_precision``, the cost options are
-            incomplete or combined with ``min_precision``, or ``base_rate`` is given and the tuning split
-            has no gold-false response.
+            gold-true tuning score is 0.0 without the costs, no candidate reaches ``min_precision``, the
+            cost options are incomplete or combined with ``min_precision``, or ``base_rate`` is given and
+            the tuning split has no gold-false response.
     """
     score_matrix, gold = _validate_scores_and_labels(scores=scores, labels=labels)
     _validate_suggestion_options(
@@ -226,18 +228,23 @@ def suggest_threshold(
             "to tune on every response without a held-out check."
         )
 
+    cost_criterion = false_positive_cost is not None and false_negative_cost is not None
     # A threshold must be in (0, 1], so a score of 0.0 can never count as true.
     candidates = np.unique(tuning_scores[tuning_scores > 0])
-    if candidates.size == 0:
+    if cost_criterion:
+        # Flagging nothing can cost least when false positives cost much more than misses. A threshold
+        # of 1.0 does that whenever every tuning score is below 1.0.
+        candidates = np.union1d(candidates, [1.0])
+    elif candidates.size == 0:
         raise ValueError("Every tuning score is 0.0, so no threshold in (0, 1] separates the responses.")
-    if not (tuning_scores[:, tuning_gold] > 0).any():
+    elif not (tuning_scores[:, tuning_gold] > 0).any():
         raise ValueError(
             "Every gold-true tuning score is 0.0, so no threshold in (0, 1] counts a gold-true response as true."
         )
     operating_points = _operating_points(score_matrix=tuning_scores, gold=tuning_gold, thresholds=candidates)
 
     ranking_key: str | None
-    if false_positive_cost is not None and false_negative_cost is not None:
+    if cost_criterion:
         if base_rate is not None and tuning_gold.all():
             raise ValueError("The tuning split has no gold-false response, so the cost at base_rate is undefined.")
         criterion = "min_expected_cost"

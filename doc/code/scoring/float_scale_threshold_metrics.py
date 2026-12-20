@@ -104,6 +104,8 @@ print(
 #
 # Each operating point also has an `expected_cost` method that takes the same costs, so you can compare
 # thresholds by cost yourself.
+# With the costs, 1.0 is a candidate too, so the suggestion can be to flag nothing when a false alarm
+# costs far more than a miss.
 
 # %% [markdown]
 # ## Tuning a scorer's threshold
