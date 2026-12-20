@@ -525,6 +525,36 @@ async def test_estimate_names_the_techniques_an_empty_registry_leaves_unresolved
     assert "Seed-group issues leave out direct" in (local_estimate.note or "")
 
 
+class _RequiredDataScenario(_LocalTechniqueScenario):
+    """Reads an ingredient dataset in full to build its attacks, as Suffix reads its cached suffixes."""
+
+    def get_required_data(self) -> ScenarioRequiredData:
+        return ScenarioRequiredData(sources=[DatasetSource(name="ingredients")])
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_estimate_names_every_technique_it_leaves_out_for_a_scenario_that_reads_required_data() -> None:
+    scenario = _RequiredDataScenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [_LocalTechnique("direct"), _LocalTechnique("unknown")],
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[_objective("goal"), _conversation("conversation goal")]
+            ),
+            "include_baseline": False,
+        }
+    )
+
+    with _registered(_OBJECTIVE_ONLY):
+        estimate = await scenario.get_run_size_estimate_async()
+
+    # The run may assemble its population from the ingredients, which the estimate doesn't read, so even a
+    # technique the estimate could resolve isn't assessed against the passed groups.
+    assert estimate.seed_group_issues == []
+    assert "Seed-group issues leave out direct, unknown" in (estimate.note or "")
+
+
 class _IngredientScenario(_MatrixScenario):
     """Reads one dataset in full to build its attacks, and runs only some other datasets."""
 
