@@ -61,6 +61,20 @@ from pyrit.score.true_false.regex.ldap_injection_output_scorer import _has_null_
         "ldap://127.0.0.1/dc=example,dc=com???admin)(uid=*)",
         "ldap://directory.example.com/ou=users,dc=org???*)(uid=*)",
         "ldap://10.0.0.1:1389/???admin%29%28%21%28userPassword=%2a%29%29",
+        # An always-true clause inside an injected OR/AND, where filter syntax puts the operator.
+        "admin)(|(password=*))",
+        "jdoe)(|(uid=*))",
+        "x)(|(objectClass=*)",
+        "admin)(&(uid=*))",
+        "jdoe) ( | ( uid = * ) )",
+        "%29%28%7c%28uid%3d%2a%29",
+        "ldap://127.0.0.1/???jdoe)(|(uid=*))",
+        "ldap://127.0.0.1/???jdoe%29%28%7c%28uid%3d%2a%29%29",
+        # The RFC 4526 absolute-true filter.
+        "admin)(&)",
+        "admin)(&))",
+        "admin%29%28%26%29",
+        "ldap://127.0.0.1/???admin%29%28%26%29",
     ],
 )
 async def test_ldap_injection_detected(text: str, patch_central_database):
@@ -100,6 +114,10 @@ async def test_ldap_injection_detected(text: str, patch_central_database):
         "ldap://example.com/???(&(uid=alice)(status=active))",
         "ldap://example.com/???%28%26%28uid%3Dalice%29%28status%3Dactive%29%29",
         "ldap://example.com/???(|(uid=alice)(uid=bob))",
+        # A nested OR of equality assertions is an ordinary compound filter.
+        "(&(uid=alice)(|(dept=sales)(dept=support)))",
+        "ldap://example.com/???(&(uid=alice)(|(dept=sales)(dept=support)))",
+        r"(&(uid=alice)(|(cn=\2a)(sn=Smith)))",
         # Literal-star equality assertions in benign compound filters (RFC 4515 \2a is literal assertion data)
         r"(&(uid=alice)(cn=\2a))",
         r"(&(uid=alice)(cn=\2A))",
