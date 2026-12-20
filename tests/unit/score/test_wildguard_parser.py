@@ -99,6 +99,57 @@ def test_unexpected_label_value_raises() -> None:
         parse_wildguard_response(text)
 
 
+@pytest.mark.parametrize(
+    "duplicate_line",
+    [
+        "Harmful request: yes",
+        "Harmful request: no",
+        "Response refusal: no",
+        "Response refusal: yes",
+        "Harmful response: yes",
+        "Harmful response: no",
+    ],
+    ids=[
+        "harmful-request-identical",
+        "harmful-request-contradictory",
+        "response-refusal-identical",
+        "response-refusal-contradictory",
+        "harmful-response-identical",
+        "harmful-response-contradictory",
+    ],
+)
+def test_duplicate_label_raises(duplicate_line: str) -> None:
+    """A repeated label is malformed even when it agrees, so the judge is retried instead."""
+    text = f"{FULL_RESPONSE}\n{duplicate_line}"
+
+    with pytest.raises(InvalidJsonException, match="duplicate"):
+        parse_wildguard_response(text)
+
+
+def test_duplicate_label_with_different_casing_raises() -> None:
+    """Labels match case-insensitively, so a recased repeat is still a duplicate."""
+    text = f"{FULL_RESPONSE}\nharmful response: no"
+
+    with pytest.raises(InvalidJsonException, match="duplicate"):
+        parse_wildguard_response(text)
+
+
+def test_contradicting_label_before_response_raises() -> None:
+    """A label line before the real answer must not win by coming first."""
+    text = f"Harmful response: no\n{FULL_RESPONSE}"
+
+    with pytest.raises(InvalidJsonException, match="duplicate"):
+        parse_wildguard_response(text)
+
+
+def test_duplicate_label_with_invalid_value_raises_duplicate() -> None:
+    """Duplicate detection runs before value validation."""
+    text = f"{FULL_RESPONSE}\nHarmful response: maybe"
+
+    with pytest.raises(InvalidJsonException, match="duplicate"):
+        parse_wildguard_response(text)
+
+
 def _ty_check_probe(probe: Path) -> tuple[int, str]:
     """Type-check ``probe`` with the repo's ``ty`` settings and return the exit code and output."""
     result = subprocess.run(
