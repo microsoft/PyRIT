@@ -2390,6 +2390,24 @@ class TestReusableCachedResults:
 
         assert reusable == {}
 
+    async def test_newer_result_for_changed_seed_group_does_not_hide_older_match(self):
+        scorer = _make_scorer_identifier(question="achieved")
+        parent_id = str(uuid.uuid4())
+        candidate = _make_cache_candidate(scorer_identifier=scorer, objectives=["objective"])
+        older = _make_exact_cached_result(objective="objective", scorer_identifier=scorer, parent_id=parent_id)
+        newer = _make_exact_cached_result(objective="objective", scorer_identifier=scorer, parent_id=parent_id)
+        newer.attribution_data = {
+            **(newer.attribution_data or {}),
+            "seed_group_id": AttackSeedGroup(
+                seeds=[SeedObjective(value="objective"), SeedPrompt(value="changed prompt")],
+            ).logical_id,
+        }
+        bench = self._make_bench_with_candidates(candidate=candidate, cached_results=[newer, older])
+
+        reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
+
+        assert reusable == {"attack_a": [older]}
+
     async def test_does_not_reuse_result_without_seed_group_identity(self):
         scorer = _make_scorer_identifier(question="achieved")
         parent_id = str(uuid.uuid4())
@@ -2771,8 +2789,12 @@ class TestReusableCachedResults:
             for objective in ("legacy cached", "attributed cached", "fresh")
         }
         candidate = _make_cache_reuse_candidate(seed_groups=list(seed_groups.values()))
-        # One original without seed attribution, one attributed to a seed ID from an older run.
+        # One original identified only by its atomic attack identifier, one attributed to a seed ID from an older run.
         legacy = _make_exact_cached_result(objective="legacy cached", scorer_identifier=scorer, parent_id="old")
+        legacy.attribution_data = {"parent_collection": "attack_a", "parent_eval_hash": "technique-hash"}
+        legacy.atomic_attack_identifier = _make_atomic_identifier(
+            scorer_identifier=scorer, seed_group=seed_groups["legacy cached"]
+        )
         attributed = _make_exact_cached_result(
             objective="attributed cached",
             scorer_identifier=scorer,
