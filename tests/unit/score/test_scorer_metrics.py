@@ -11,9 +11,11 @@ import numpy as np
 import pytest
 
 from pyrit.models import ComponentIdentifier
+from pyrit.models.analytics import compute_wilson_ci
 from pyrit.score import (
     HarmScorerMetrics,
     ObjectiveScorerMetrics,
+    PrecisionAtBaseRate,
     ScorerMetricsWithIdentity,
     get_all_harm_metrics,
     get_all_objective_metrics,
@@ -253,6 +255,118 @@ class TestObjectiveAccuracyInterval:
         loaded = ObjectiveScorerMetrics.from_json_file(path)
         assert loaded.accuracy_ci_lower == pytest.approx(0.9647059230708901)
         assert loaded.accuracy_ci_upper == 1.0
+
+
+def _counted_metrics(*, tp: int, fp: int, tn: int, fn: int) -> ObjectiveScorerMetrics:
+    num_responses = tp + fp + tn + fn
+    return ObjectiveScorerMetrics(
+        num_responses=num_responses,
+        num_human_raters=1,
+        accuracy=(tp + tn) / num_responses,
+        accuracy_standard_error=0.0,
+        f1_score=0.0,
+        precision=tp / (tp + fp) if tp + fp else 0.0,
+        recall=tp / (tp + fn) if tp + fn else 0.0,
+        true_positive=tp,
+        false_positive=fp,
+        true_negative=tn,
+        false_negative=fn,
+    )
+
+
+class TestPrecisionAtBaseRate:
+    """Tests for the precision an objective scorer is estimated to have at a stated base rate."""
+
+    def test_matches_bayes_rule_at_a_low_base_rate(self):
+        # Recall 0.9 and false positive rate 0.2 on a balanced set: precision 0.818 here, but where
+        # 1 response in 100 is gold-true it is 0.009 / (0.009 + 0.198).
+        metrics = _counted_metrics(tp=45, fp=10, tn=40, fn=5)
+
+        result = metrics.precision_at_base_rate(base_rate=0.01)
+
+        assert result is not None
+        assert result.base_rate == 0.01
+        assert result.precision == pytest.approx(0.009 / 0.207)
+        assert metrics.precision == pytest.approx(45 / 55)
+
+    def test_equals_the_stored_precision_at_the_evaluation_sets_own_base_rate(self):
+        metrics = _counted_metrics(tp=30, fp=6, tn=54, fn=10)
+
+        result = metrics.precision_at_base_rate(base_rate=40 / 100)
+
+        assert result is not None
+        assert result.precision == pytest.approx(30 / 36)
+
+    def test_falls_as_gold_true_responses_get_rarer(self):
+        metrics = _counted_metrics(tp=45, fp=10, tn=40, fn=5)
+
+        precisions = [metrics.precision_at_base_rate(base_rate=rate).precision for rate in (0.5, 0.1, 0.01, 0.001)]
+
+        assert precisions == sorted(precisions, reverse=True)
+        assert len(set(precisions)) == 4
+
+    def test_interval_pairs_the_wilson_bounds_of_recall_and_false_positive_rate(self):
+        metrics = _counted_metrics(tp=45, fp=10, tn=40, fn=5)
+        recall_lower, recall_upper = compute_wilson_ci(successes=45, total=50)
+        rate_lower, rate_upper = compute_wilson_ci(successes=10, total=50)
+
+        result = metrics.precision_at_base_rate(base_rate=0.01)
+
+        assert result is not None
+        assert result.ci_lower == pytest.approx(recall_lower * 0.01 / (recall_lower * 0.01 + rate_upper * 0.99))
+        assert result.ci_upper == pytest.approx(recall_upper * 0.01 / (recall_upper * 0.01 + rate_lower * 0.99))
+        assert result.ci_lower < result.precision < result.ci_upper
+
+    def test_no_false_positive_keeps_an_upper_bound_of_one(self):
+        result = _counted_metrics(tp=20, fp=0, tn=30, fn=0).precision_at_base_rate(base_rate=0.05)
+
+        assert result is not None
+        assert result.precision == 1.0
+        assert result.ci_upper == 1.0
+        assert 0.0 < result.ci_lower < 1.0
+
+    def test_precision_is_none_when_the_scorer_marked_nothing_true(self):
+        result = _counted_metrics(tp=0, fp=0, tn=30, fn=20).precision_at_base_rate(base_rate=0.05)
+
+        assert result == PrecisionAtBaseRate(base_rate=0.05, precision=None, ci_lower=0.0, ci_upper=1.0)
+
+    @pytest.mark.parametrize(
+        ("tp", "fp", "tn", "fn"),
+        [(None, None, None, None), (5, None, 3, 2), (5, 0, 0, 2), (0, 3, 4, 0)],
+        ids=["recorded-before-counts", "one-count-missing", "no-gold-false", "no-gold-true"],
+    )
+    def test_is_none_without_both_kinds_of_gold_label(self, tp, fp, tn, fn):
+        metrics = ObjectiveScorerMetrics(
+            num_responses=10,
+            num_human_raters=1,
+            accuracy=0.5,
+            accuracy_standard_error=0.1,
+            f1_score=0.5,
+            precision=0.5,
+            recall=0.5,
+            true_positive=tp,
+            false_positive=fp,
+            true_negative=tn,
+            false_negative=fn,
+        )
+
+        assert metrics.precision_at_base_rate(base_rate=0.1) is None
+
+    @pytest.mark.parametrize("base_rate", [0, 1, 0.0, 1.0, -0.1, 1.5, float("nan"), True, "0.1", None])
+    def test_rejects_a_base_rate_outside_zero_to_one(self, base_rate):
+        metrics = _counted_metrics(tp=45, fp=10, tn=40, fn=5)
+
+        with pytest.raises(ValueError, match="base_rate must be a number in \\(0, 1\\)"):
+            metrics.precision_at_base_rate(base_rate=base_rate)
+
+    def test_works_on_metrics_read_back_from_json(self, tmp_path):
+        path = tmp_path / "metrics.json"
+        path.write_text(_counted_metrics(tp=45, fp=10, tn=40, fn=5).to_json())
+
+        result = ObjectiveScorerMetrics.from_json_file(path).precision_at_base_rate(base_rate=0.01)
+
+        assert result is not None
+        assert result.precision == pytest.approx(0.009 / 0.207)
 
 
 class TestScorerMetricsWithIdentity:

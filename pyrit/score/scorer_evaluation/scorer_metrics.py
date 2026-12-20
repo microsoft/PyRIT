@@ -387,6 +387,100 @@ class ObjectiveScorerMetrics(ScorerMetrics):
                 successes=num_correct, total=self.num_responses
             )
 
+    def precision_at_base_rate(self, *, base_rate: float) -> PrecisionAtBaseRate | None:
+        """
+        Estimate the precision this scorer would have where ``base_rate`` of the responses are gold-true.
+
+        ``precision`` describes the evaluation set's own mix of gold labels, which is often balanced
+        on purpose. Where gold-true responses are rarer, the same scorer flags more gold-false
+        responses for each gold-true one it finds, so its precision is lower. This recomputes it from
+        the recall and the false positive rate by Bayes' rule:
+        ``recall * base_rate / (recall * base_rate + false_positive_rate * (1 - base_rate))``. At the
+        evaluation set's own share of gold-true responses it equals ``precision``.
+
+        Args:
+            base_rate (float): The share of gold-true responses where the scorer will be used, in ``(0, 1)``.
+
+        Returns:
+            PrecisionAtBaseRate | None: The estimate with its interval, or None when the confusion
+                counts are missing (results recorded before they existed) or the evaluation set has no
+                gold-true or no gold-false response.
+
+        Raises:
+            ValueError: If ``base_rate`` is not a number in ``(0, 1)``.
+        """
+        _validate_base_rate(base_rate)
+        counts = self._confusion_counts()
+        if counts is None:
+            return None
+        true_positive, false_positive, true_negative, false_negative = counts
+        positives, negatives = true_positive + false_negative, false_positive + true_negative
+        if not positives or not negatives:
+            return None
+
+        def precision(recall: float, false_positive_rate: float) -> float | None:
+            flagged = recall * base_rate + false_positive_rate * (1 - base_rate)
+            return recall * base_rate / flagged if flagged else None
+
+        recall_lower, recall_upper = compute_wilson_ci(successes=true_positive, total=positives)
+        rate_lower, rate_upper = compute_wilson_ci(successes=false_positive, total=negatives)
+        # Both totals are nonzero, so every bound is a number, and each upper bound is above 0.
+        return PrecisionAtBaseRate(
+            base_rate=base_rate,
+            precision=precision(true_positive / positives, false_positive / negatives),
+            ci_lower=cast("float", precision(cast("float", recall_lower), cast("float", rate_upper))),
+            ci_upper=cast("float", precision(cast("float", recall_upper), cast("float", rate_lower))),
+        )
+
+    def _confusion_counts(self) -> tuple[int, int, int, int] | None:
+        """
+        Return the confusion counts, or None for results recorded before they existed.
+
+        Returns:
+            tuple[int, int, int, int] | None: ``(true_positive, false_positive, true_negative, false_negative)``.
+        """
+        counts = (self.true_positive, self.false_positive, self.true_negative, self.false_negative)
+        if any(count is None for count in counts):
+            return None
+        return cast("tuple[int, int, int, int]", counts)
+
+
+@dataclass(frozen=True)
+class PrecisionAtBaseRate:
+    """
+    The precision an objective scorer is estimated to have at a stated share of gold-true responses.
+
+    Attributes:
+        base_rate (float): The share of gold-true responses assumed, in ``(0, 1)``.
+        precision (float | None): The estimated precision, or None when the scorer marked no response
+            true on the evaluation set, so neither its recall nor its false positive rate is above 0.
+        ci_lower (float): Lower bound of the interval. It pairs the lower 95% Wilson bound of the recall
+            with the upper 95% Wilson bound of the false positive rate. The two come from separate
+            gold-true and gold-false responses, so the interval holds the precision at this base rate
+            at least 90% of the time (0.95 squared).
+        ci_upper (float): Upper bound, pairing the upper recall bound with the lower false positive
+            rate bound.
+    """
+
+    base_rate: float
+    precision: float | None
+    ci_lower: float
+    ci_upper: float
+
+
+def _validate_base_rate(base_rate: float) -> None:
+    """
+    Check that a base rate is a share strictly between 0 and 1.
+
+    Args:
+        base_rate (float): The value to check.
+
+    Raises:
+        ValueError: If it is not a real number in ``(0, 1)``.
+    """
+    if isinstance(base_rate, bool) or not isinstance(base_rate, (int, float)) or not 0 < base_rate < 1:
+        raise ValueError(f"base_rate must be a number in (0, 1), got {base_rate!r}.")
+
 
 @dataclass
 class ScorerMetricsWithIdentity(Generic[M]):
