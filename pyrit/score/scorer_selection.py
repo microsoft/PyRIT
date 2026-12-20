@@ -159,7 +159,7 @@ class ScorerRequirements:
             question; it does not claim two judges are calibrated alike.
         conditions (frozenset[frozenset[type[Condition]]]): The condition types the scorer must
             evaluate. The scorer must support at least one type from each set, such as
-            ``[{OutputMatches, DisclosesSecret}]``. Any iterable of iterables is accepted. Only a
+            ``frozenset({frozenset({OutputMatches, DisclosesSecret})})``. Any iterable of iterables is accepted. Only a
             scenario declares them, for the conditions its whole population carries.
     """
 
