@@ -356,6 +356,21 @@ function pieceToError(piece: BackendMessagePiece): MessageError | undefined {
   return undefined
 }
 
+/** PyRIT records provider usage once, on the first response piece. */
+function responseTokenUsage(metadata?: Record<string, unknown> | null): string {
+  const counts: string[] = []
+  for (const [label, count] of [
+    ['Input', metadata?.token_usage_input_tokens],
+    ['Output', metadata?.token_usage_output_tokens],
+    ['Total', metadata?.token_usage_total_tokens],
+  ] as const) {
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+      counts.push(`${label} tokens: ${count}.`)
+    }
+  }
+  return counts.join(' ')
+}
+
 /**
  * Convert a single backend Message DTO to a frontend Message for rendering.
  */
@@ -455,6 +470,9 @@ export function backendMessageToFrontend(msg: BackendMessage): Message {
     ? msg.role
     : 'user'
 
+  const metadata = msg.message_pieces[0]?.prompt_metadata
+  const tokenUsageDetails = role === 'assistant' ? responseTokenUsage(metadata) : ''
+
   const convertedContent = textParts.join('\n')
   const originalContent = originalTextParts.join('\n')
 
@@ -467,7 +485,8 @@ export function backendMessageToFrontend(msg: BackendMessage): Message {
     role: role as Message['role'],
     content: convertedContent,
     timestamp: msg.created_at,
-    ...(role === 'user' || role === 'assistant' ? generationDisplay(msg.message_pieces[0]?.prompt_metadata) : {}),
+    ...(role === 'user' || role === 'assistant' ? generationDisplay(metadata) : {}),
+    ...(tokenUsageDetails ? { tokenUsageDetails } : {}),
     attachments: attachments.length > 0 ? attachments : undefined,
     displayPieces: displayPieces.length > 0 ? displayPieces : undefined,
     error,

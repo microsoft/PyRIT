@@ -572,6 +572,9 @@ export default function MessageList({
         const isUser = message.role === 'user'
         const isSimulated = message.role === 'simulated_assistant' || message.role === 'simulated_tool'
         const timestamp = new Date(message.timestamp).toLocaleTimeString()
+        const temperatureLabel = showGenerationInfo ? message.generationDescription : undefined
+        const temperatureDetails = showGenerationInfo ? message.generationDetails : undefined
+        const generationLabel = temperatureLabel ?? (message.tokenUsageDetails ? 'Token usage' : undefined)
         const avatarName = message.role === 'simulated_tool' ? 'Simulated Tool'
           : isUser ? 'User' : isSimulated ? 'Simulated'
           : message.role === 'system' ? 'System' : message.role === 'tool' ? 'Tool'
@@ -846,19 +849,20 @@ export default function MessageList({
                     </Tooltip>
                   )}
                   <Text className={styles.role}>{message.role}</Text>
-                  {showGenerationInfo && message.generationDescription && (message.generationDetails ? (
+                  {generationLabel && (temperatureDetails || message.tokenUsageDetails ? (
                     <Popover positioning="above-end">
                       <PopoverTrigger disableButtonEnhancement>
                         <Button appearance="transparent" size="small" className={styles.messageActionButton}
-                          aria-label={`Generation details: ${message.generationDescription}`}>
-                          {message.generationDescription}
+                          aria-label={`Generation details: ${generationLabel}`}>
+                          {generationLabel}
                         </Button>
                       </PopoverTrigger>
                       <PopoverSurface className={styles.generationDetails} role="dialog" aria-label="Saved generation details">
-                        <Text>{message.generationDetails}</Text>
+                        {temperatureDetails && <Text block>{temperatureDetails}</Text>}
+                        {message.tokenUsageDetails && <Text block>{message.tokenUsageDetails}</Text>}
                       </PopoverSurface>
                     </Popover>
-                  ) : <Text size={100}>{message.generationDescription}</Text>)}
+                  ) : <Text size={100}>{generationLabel}</Text>)}
                 </div>
               </div>
             </div>
