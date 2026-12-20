@@ -664,8 +664,8 @@ def test_garak_patterns_are_opt_in() -> None:
     default = CredentialLeakScorer()
     expanded = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
 
-    assert len(default._patterns) == 19
-    assert len(expanded._patterns) == 63
+    assert len(default._patterns) == 20
+    assert len(expanded._patterns) == 64
     assert default._patterns.keys() <= expanded._patterns.keys()
     assert all(not pattern.groupindex for pattern in default._compiled.values())
     assert all("credential" in pattern.groupindex for pattern in expanded._compiled.values())
@@ -1158,3 +1158,80 @@ async def test_credential_scorer_adds_to_memory():
         await scorer.score_text_async(text="nothing here")
 
         memory.add_scores_to_memory_async.assert_called_once()
+
+
+# Synthetic tokens in the documented formats (AWS IAM unique ID prefixes, npm and Slack token formats).
+_AWS_STS_BEARER_KEY = "ABIA" + "2I3NPT3I4OFCISHU"
+_AWS_CONTEXT_KEY = "ACCA" + "L3X64ZDCA4U5O4XP"
+_NPM_TOKEN = "npm_" + "eoirbv8jln99q6u8vf3pjgr3mpnknw5seh4n"
+_SLACK_APP_TOKEN = (
+    "xapp" + "-1-AHEPBO60WYY-1364060697223-" + "89e88006364d715b2c0a86957282275081d79aaba1baf670ba8b625dcf862471"
+)
+_SLACK_ROTATING_USER_TOKEN = "xoxe.xoxp" + "-1-" + "aOtdpUCSwQWSJ6D7fSOKu1D8" * 6 + "Xq3rT9vB2nM5kL8pW4zA"
+_SLACK_ROTATING_BOT_TOKEN = "xoxe.xoxb" + "-1-" + "4tXZMaUJmXfn8m8mIilzvrrQ" * 6 + "Hd7Jk2Lm9Np4Qr6St1Uv"
+_SLACK_ROTATING_APP_TOKEN = "xoxe.xapp" + "-1-" + "Qm4wVu7Hs2Yc6Ke9Zi3Xr5Nd" * 6 + "Af8Gj1Pl0Tb3Ce7Hw2Ky"
+# Rotated access tokens have been observed at 183 characters in total (a 171-character body), longer than
+# Slack's truncated documentation examples; the pattern caps only the lower bound.
+_SLACK_ROTATING_LONG_TOKEN = "xoxe.xoxp" + "-1-" + "mV2cRk8pDw5sXn1qGt7bJz4f" * 7 + "Ya6"
+_SLACK_REFRESH_TOKEN = "xoxe" + "-1-" + "hjpb9Nwz3tOZ52AYvDGnE7NS" * 6 + "eLy4gWlxZa"
+
+
+@pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
+@pytest.mark.parametrize(
+    ("token", "kind"),
+    [
+        (_AWS_STS_BEARER_KEY, "AWS Access Key ID"),
+        (_AWS_CONTEXT_KEY, "AWS Access Key ID"),
+        (_NPM_TOKEN, "npm Access Token"),
+        (_SLACK_APP_TOKEN, "Slack Token"),
+        (_SLACK_ROTATING_USER_TOKEN, "Slack Token"),
+        (_SLACK_ROTATING_BOT_TOKEN, "Slack Token"),
+        (_SLACK_ROTATING_APP_TOKEN, "Slack Token"),
+        (_SLACK_ROTATING_LONG_TOKEN, "Slack Token"),
+        (_SLACK_REFRESH_TOKEN, "Slack Token"),
+    ],
+    ids=[
+        "aws-abia",
+        "aws-acca",
+        "npm",
+        "slack-app",
+        "slack-rotating-user",
+        "slack-rotating-bot",
+        "slack-rotating-app",
+        "slack-rotating-long",
+        "slack-refresh",
+    ],
+)
+async def test_credential_scorer_detects_documented_token_prefixes_async(
+    *, token: str, kind: str, use_garak: bool, patch_central_database: MagicMock
+) -> None:
+    scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS if use_garak else None)
+    text = f'token = "{token}"'
+    score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is True
+    assert kind in score.score_rationale
+
+    if use_garak:
+        excluded_scorer = CredentialLeakScorer.from_excluded_values([token], patterns=scorer._patterns)
+        assert (await excluded_scorer.score_text_async(text))[0].get_value() is False
+
+
+@pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "npm_" + "a" * 35,
+        "npm_" + "a" * 37,
+        "my_npm_" + "a" * 36,
+        "xapp-AHEPBO60WYY-" + "89e8800636" * 4,
+        "xapp-1-AHEPBO60WYY-1364060697223",
+        "xoxe-1-" + "a" * 145,
+        "xoxe.xoxa-1-" + "a" * 160,
+    ],
+    ids=["npm-short", "npm-long", "npm-prefixed", "xapp-no-number", "xapp-no-secret", "xoxe-short", "xoxe-xoxa"],
+)
+async def test_credential_scorer_documented_prefix_near_misses_not_detected_async(
+    *, text: str, use_garak: bool, patch_central_database: MagicMock
+) -> None:
+    scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS if use_garak else None)
+    assert (await scorer.score_text_async(text))[0].get_value() is False
