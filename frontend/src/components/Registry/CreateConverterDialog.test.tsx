@@ -496,6 +496,59 @@ describe('CreateConverterDialog', () => {
     })).toBeInTheDocument()
   })
 
+  it('preserves configured parameters when reselecting the same converter', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    await selectConverterType('CaesarConverter', user)
+
+    const offset = screen.getByRole('textbox', {
+      name: /caesar_offset/i,
+    })
+
+    await user.clear(offset)
+    await user.type(offset, '7')
+
+    await selectConverterType('CaesarConverter', user)
+
+    expect(screen.getByRole('textbox', {
+      name: /caesar_offset/i,
+    })).toHaveValue('7')
+  })
+
+  it('prevents duplicate submissions when Enter is pressed while saving', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.createConverter.mockReturnValue(
+      new Promise(() => {}),
+    )
+
+    renderDialog()
+
+    await selectConverterType('CaesarConverter', user)
+
+    await user.type(
+      screen.getByRole('textbox', { name: /caesar_offset/i }),
+      '5',
+    )
+
+    const nameInput = screen.getByRole('textbox', {
+      name: /registry name/i,
+    })
+
+    await screen.findByRole('button', { name: 'Save Converter' })
+
+    await user.type(nameInput, '{Enter}')
+
+    await waitFor(() => {
+      expect(mockedConvertersApi.createConverter).toHaveBeenCalledTimes(1)
+    })
+
+    await user.keyboard('{Enter}')
+
+    expect(mockedConvertersApi.createConverter).toHaveBeenCalledTimes(1)
+  })
+
   it('should clear a prior structured override without clearing untouched settings', async () => {
     const user = userEvent.setup()
     mockConverterParameters([wordSelectionParameter, {

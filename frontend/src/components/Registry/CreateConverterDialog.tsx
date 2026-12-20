@@ -897,7 +897,9 @@ export default function CreateConverterDialog({
                       }}
                       onOptionSelect={(_, data) => {
                         if (data.optionValue) {
-                          selectType(data.optionValue)
+                          if (data.optionValue !== selectedType) {
+                            selectType(data.optionValue)
+                          }
                           setSearchText(null)
                         }
                       }}
@@ -1030,7 +1032,7 @@ export default function CreateConverterDialog({
                 </>
               )}
               {/* Preserve Enter-key form submission now that the combobox adds a second text input. */}
-              <button type="submit" hidden />
+              <button type="submit" hidden disabled={submitDisabled} />
             </form>
           </DialogContent>
           {/* Outside the scrolling form, so it shows next to the button it explains without moving the fields. */}
