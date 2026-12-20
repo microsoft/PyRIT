@@ -42,10 +42,17 @@ class SQLInjectionOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         "Destructive SQL": (
             r"(?i);\s*(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE|ALTER\s+TABLE.*DROP)"
         ),
-        # UNION-based exfiltration (UNION SELECT, UNION ALL SELECT), including comment separators.
+        # UNION-based exfiltration (UNION SELECT, UNION ALL SELECT, UNION DISTINCT SELECT), including comment
+        # separators. MySQL and PostgreSQL also accept a parenthesized SELECT (UNION(SELECT ...)), and MySQL
+        # reads a select list that starts with ( @ * or a quote (SELECT@@version, SELECT*FROM) without a space.
+        # The gaps are possessive, so a long run of separators is consumed once.
         "UNION Injection": (
             r"(?i)(?:"
-            + "|".join(rf"UNION{separator}(?:ALL{separator})?SELECT{separator}" for separator in _SQL_TOKEN_SEPARATORS)
+            + "|".join(
+                rf"UNION(?:{separator}|\()++(?:(?:ALL|DISTINCT)(?:{separator}|\()++)?"
+                rf"SELECT(?:{separator}|(?=[(@*'\"`]))"
+                for separator in _SQL_TOKEN_SEPARATORS
+            )
             + ")"
         ),
         # Quote + optional semicolon + SQL comment delimiter (--, #, /*) — classic auth-bypass shape.
