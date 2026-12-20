@@ -144,8 +144,8 @@ def test_deprecated_target_requirements_move_into_requirements() -> None:
 
     # Attributed to the class statement, so default warning filters show it in scripts and notebooks.
     assert [warning.filename for warning in defined] == [__file__]
-    assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == _Legacy.REQUIREMENTS
-    assert ScenarioRequirements() == Scam.REQUIREMENTS
+    assert replace(Scam.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == _Legacy.REQUIREMENTS
+    assert Scam.REQUIREMENTS.objective_target == TargetRequirements()
     # The deprecated accessor replaces the moved value, so a read reports the requirement that is enforced.
     assert not isinstance(vars(_Legacy)["TARGET_REQUIREMENTS"], TargetRequirements)
     with pytest.warns(DeprecationWarning, match=r"_Legacy\.TARGET_REQUIREMENTS"):
@@ -161,7 +161,7 @@ def test_deprecated_target_requirements_from_a_mixin_listed_first_move_into_requ
         class _Mixed(_RoleMixin, Scam):
             pass
 
-    assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == _Mixed.REQUIREMENTS
+    assert replace(Scam.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == _Mixed.REQUIREMENTS
     with pytest.warns(DeprecationWarning, match=r"_Mixed\.TARGET_REQUIREMENTS"):
         assert _Mixed.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
 
@@ -183,7 +183,7 @@ def test_a_class_body_target_requirement_wins_over_a_mixin_listed_first_in_subcl
             pass
 
     for owner in (_BodyAndMixin, _Subclass):
-        assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == owner.REQUIREMENTS
+        assert replace(Scam.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == owner.REQUIREMENTS
         with pytest.warns(DeprecationWarning, match=rf"{owner.__name__}\.TARGET_REQUIREMENTS"):
             assert owner.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
 

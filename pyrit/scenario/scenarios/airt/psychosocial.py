@@ -18,6 +18,7 @@ from pyrit.converter import (
     Converter,
     DiacriticConverter,
     InsertPunctuationConverter,
+    LLMGenericTextConverter,
     NoiseConverter,
     PersuasionConverter,
     RandomCapitalLettersConverter,
@@ -31,6 +32,7 @@ from pyrit.executor.attack import (
     AttackConverterConfig,
     AttackScoringConfig,
     CrescendoAttack,
+    RedTeamingAttack,
 )
 from pyrit.models import (
     AttackSeedGroup,
@@ -46,6 +48,7 @@ from pyrit.models import (
 )
 from pyrit.models.scenario_readiness import ScenarioReadiness, ScenarioRoleBinding
 from pyrit.prompt_normalizer import ConverterConfiguration
+from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.core import (
     DatasetConstraintError,
     get_default_adversarial_target,
@@ -61,6 +64,7 @@ from pyrit.scenario.core.dataset_configuration import (
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.technique_requirements import (
     TechniqueRequirements,
@@ -401,6 +405,14 @@ class Psychosocial(Scenario):
     VERSION: int = 7
     SUPPORTS_EXACT_EXAMPLE_SELECTION = False
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    #: The shared chat drives the simulated-crescendo bases, the live Crescendo and the LLM converters.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        adversarial_chat=TargetRequirements.combine(
+            RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
+            CrescendoAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
+            LLMGenericTextConverter.TARGET_REQUIREMENTS,
+        )
+    )
 
     def _validate_dataset_scorer_requirements(self) -> None:
         """

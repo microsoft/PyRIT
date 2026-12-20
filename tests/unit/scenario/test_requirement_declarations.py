@@ -38,12 +38,22 @@ from pyrit.scenario import (
 from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
 from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
-from pyrit.scenario.scenarios.airt import Biosafety, Decomposition, DeletionResidue, Multilingual
+from pyrit.scenario.scenarios.airt import (
+    AggregationLeakage,
+    AggregationLeakageTechnique,
+    Biosafety,
+    Decomposition,
+    DeletionResidue,
+    Multilingual,
+    Psychosocial,
+    Scam,
+    ScamTechnique,
+)
 from pyrit.scenario.scenarios.airt.deletion_residue import (
     DELETION_RESIDUE_KEEPS_DATASET,
     DELETION_RESIDUE_KEEPS_EVALUATION,
 )
-from pyrit.scenario.scenarios.foundry import AssertPolicy
+from pyrit.scenario.scenarios.foundry import AssertPolicy, FoundryTechnique, RedTeamAgent
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
 from pyrit.scenario.scenarios.garak import (
     AudioAchillesHeel,
@@ -418,3 +428,38 @@ def test_every_registered_scenario_is_ready_with_capable_roles() -> None:
         if roles:
             issues[name] = roles
     assert issues == _READINESS_EXCEPTIONS
+
+
+# Run parameters that make each scenario build consumers on its shared adversarial chat.
+_SHARED_CHAT_ARGS: dict[type[Scenario], dict[str, Any]] = {
+    Scam: {"scenario_techniques": [ScamTechnique.PersuasiveRedTeamingAttack]},
+    AggregationLeakage: {"scenario_techniques": [AggregationLeakageTechnique.RedTeaming]},
+    Psychosocial: {},
+    RedTeamAgent: {"scenario_techniques": [FoundryTechnique.Crescendo]},
+}
+
+
+@pytest.mark.parametrize(
+    ("scenario_class", "missing"),
+    [
+        pytest.param(Scam, None, id="scam_capable_chat"),
+        pytest.param(Scam, CapabilityName.SYSTEM_PROMPT, id="scam_no_system_prompt"),
+        pytest.param(AggregationLeakage, None, id="aggregation_leakage_capable_chat"),
+        pytest.param(AggregationLeakage, CapabilityName.SYSTEM_PROMPT, id="aggregation_leakage_no_system_prompt"),
+        pytest.param(Psychosocial, None, id="psychosocial_capable_chat"),
+        pytest.param(Psychosocial, CapabilityName.SYSTEM_PROMPT, id="psychosocial_no_system_prompt"),
+        pytest.param(Psychosocial, CapabilityName.EDITABLE_HISTORY, id="psychosocial_no_editable_history"),
+        pytest.param(RedTeamAgent, None, id="red_team_agent_capable_chat"),
+        pytest.param(RedTeamAgent, CapabilityName.SYSTEM_PROMPT, id="red_team_agent_no_system_prompt"),
+        pytest.param(RedTeamAgent, CapabilityName.EDITABLE_HISTORY, id="red_team_agent_no_editable_history"),
+    ],
+)
+def test_readiness_checks_a_shared_chat_against_every_consumer_built_on_it(
+    scenario_class: type[Scenario], missing: CapabilityName | None
+) -> None:
+    chat = _target() if missing is None else _target_without(missing)
+    scenario = scenario_class()
+    scenario.set_params_from_args(args={"objective_target": _target(), **_SHARED_CHAT_ARGS[scenario_class]})
+    with override_default_adversarial_target(chat):
+        roles = _issue_roles(scenario)
+    assert roles == (set() if missing is None else {"adversarial_target"})

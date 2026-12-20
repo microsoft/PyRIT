@@ -32,6 +32,7 @@ from pyrit.converter import (
     DiacriticConverter,
     FlipConverter,
     LeetspeakConverter,
+    LLMGenericTextConverter,
     MorseConverter,
     ROT13Converter,
     StringJoinConverter,
@@ -60,7 +61,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.prompt_target import PromptTarget
+from pyrit.prompt_target import PromptTarget, TargetRequirements
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
@@ -68,6 +69,7 @@ from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.technique_requirements import TechniqueRequirements, check_target_compatibility
 
@@ -263,6 +265,15 @@ class RedTeamAgent(Scenario):
 
     VERSION: int = 1
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    #: Crescendo, MultiTurn, Pair and TAP run on the shared chat, and the Tense converter rewrites through it.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        adversarial_chat=TargetRequirements.combine(
+            CrescendoAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
+            RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
+            TreeOfAttacksWithPruningAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
+            LLMGenericTextConverter.TARGET_REQUIREMENTS,
+        )
+    )
     _DEFAULT_ATTACK_SPECIFICATION: ClassVar[_AttackSpecification] = _AttackSpecification(PromptSendingAttack)
     _ATTACK_SPECIFICATIONS: ClassVar[Mapping[FoundryTechnique, _AttackSpecification]] = MappingProxyType(
         {
