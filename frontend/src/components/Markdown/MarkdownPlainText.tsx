@@ -10,6 +10,9 @@ interface MarkdownPlainTextProps {
   content: string
 }
 
+// The parser adds a "Footnotes" heading and return arrows that the source does not have.
+const FOOTNOTE_OPTIONS = { footnoteLabel: ' ', footnoteBackContent: ' ' }
+
 interface ParsedNode {
   type: string
   tagName?: string
@@ -42,7 +45,7 @@ function PlainTextCode({ children, className }: ComponentPropsWithoutRef<'code'>
 
 const PLAIN_TEXT_COMPONENTS: Components = {
   code: PlainTextCode,
-  img: ({ src, alt }) => <>{alt || src}</>,
+  img: ({ src, alt }) => <>{alt || src || '[Image]'}</>,
 }
 
 /** Renders the text of Markdown source without its markup, for one-line previews. Raw HTML stays literal text. */
@@ -52,6 +55,7 @@ function MarkdownPlainText({ content }: MarkdownPlainTextProps) {
       allowedElements={PLAIN_TEXT_ELEMENTS}
       components={PLAIN_TEXT_COMPONENTS}
       remarkPlugins={REMARK_PLUGINS}
+      remarkRehypeOptions={FOOTNOTE_OPTIONS}
       rehypePlugins={REHYPE_PLUGINS}
       unwrapDisallowed
     >

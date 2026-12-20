@@ -61,10 +61,25 @@ describe("ConversationPanel", () => {
       const row = await screen.findByRole("button", { name: `Select conversation ${labels[index]}` });
       expect(row).toHaveAttribute("data-testid", `conversation-item-${conversationId}`);
       expect(row).toHaveAccessibleDescription(`Conversation ID ${conversationId}`);
-      expect(within(row).getByText(labels[index])).toHaveAttribute("title", conversationId);
+      expect(within(row).getByText(labels[index])).toBeInTheDocument();
     }
     expect(screen.getByRole("button", { name: "Main conversation" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Promote Branch 1 to main" })).toBeEnabled();
+  });
+
+  it("shows a short conversation ID next to the label", async () => {
+    const conversationId = "3f2a9c1b-7d42-4c1e-9a55-0b6d8e1f2a34";
+    mockedAttacksApi.getConversations.mockResolvedValue({
+      attack_result_id: defaultProps.attackResultId,
+      main_conversation_id: conversationId,
+      conversations: [{ conversation_id: conversationId, message_count: 1 }],
+    });
+
+    render(<TestWrapper><ConversationPanel {...defaultProps} /></TestWrapper>);
+
+    const row = await screen.findByRole("button", { name: "Select conversation Main" });
+    expect(within(row).getByText("3f2a9c1b")).toBeVisible();
+    expect(row).toHaveAccessibleDescription(`Conversation ID ${conversationId}`);
   });
 
   it("changes derived labels after promotion", async () => {
@@ -514,8 +529,8 @@ describe("ConversationPanel", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("Main")).toHaveAttribute("title", "attack-123");
-      expect(screen.getByText("Branch 1")).toHaveAttribute("title", "branch-1");
+      expect(within(screen.getByTestId("conversation-item-attack-123")).getByText("Main")).toBeInTheDocument();
+      expect(within(screen.getByTestId("conversation-item-branch-1")).getByText("Branch 1")).toBeInTheDocument();
     });
   });
 

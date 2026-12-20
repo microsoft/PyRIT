@@ -26,6 +26,8 @@ import MarkdownPlainText from '@/components/Markdown/MarkdownPlainText'
 import { useConversationPanelStyles } from './ConversationPanel.styles'
 import { fluentRef } from '@/utils/fluentRef'
 
+const SHORT_ID_LENGTH = 8
+
 // The backend builds these labels from file names, so they are not Markdown.
 const MEDIA_PREVIEW = /^\[(?:Image|Audio|Video|File)(?:: .*)?\]$/
 
@@ -364,8 +366,11 @@ export default function ConversationPanel({
               <div className={styles.conversationHeader}>
                 <div className={styles.conversationTitle}>
                   <ChatRegular fontSize={16} />
-                  <Text size={200} weight={isActive ? 'semibold' : 'regular'} truncate title={conv.conversation_id}>
+                  <Text size={200} weight={isActive ? 'semibold' : 'regular'} truncate>
                     {label}
+                  </Text>
+                  <Text size={100} className={styles.shortId} title={conv.conversation_id}>
+                    {conv.conversation_id.slice(0, SHORT_ID_LENGTH)}
                   </Text>
                 </div>
                 <div style={{ display: 'flex', gap: tokens.spacingHorizontalXXS, alignItems: 'center' }}>

@@ -57,10 +57,22 @@ describe('MarkdownPlainText', () => {
     expect(normalizedText()).toBe('A B 1 2 Before **unfinished')
   })
 
+  it('keeps footnote text without the generated heading and return arrow', () => {
+    render(<div data-testid="plain-text"><MarkdownPlainText content={'A claim[^a].\n\n[^a]: The source.'} /></div>)
+
+    expect(normalizedText()).toBe('A claim1. The source.')
+  })
+
   it('falls back to the image address when there is no alt text', () => {
     render(<div data-testid="plain-text"><MarkdownPlainText content="![](https://example.com/cat.png)" /></div>)
 
     expect(normalizedText()).toBe('https://example.com/cat.png')
+  })
+
+  it('names an image that has neither alt text nor a safe address', () => {
+    render(<div data-testid="plain-text"><MarkdownPlainText content="![](data:image/png;base64,AA)" /></div>)
+
+    expect(normalizedText()).toBe('[Image]')
   })
 
   it.each([

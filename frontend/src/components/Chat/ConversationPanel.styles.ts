@@ -93,6 +93,11 @@ export const useConversationPanelStyles = makeStyles({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
+  shortId: {
+    color: tokens.colorNeutralForeground3,
+    fontFamily: tokens.fontFamilyMonospace,
+    flexShrink: 0,
+  },
   visuallyHidden: {
     position: 'absolute',
     width: '1px',
