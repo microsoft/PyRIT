@@ -13,6 +13,8 @@ if TYPE_CHECKING:
 from pyrit.models import (
     ComponentIdentifier,
     FloatFeedback,
+    MessageScorable,
+    Observation,
     Scorable,
     ScorableUnion,
     Score,
@@ -21,7 +23,12 @@ from pyrit.models import (
 )
 from pyrit.score.float_scale.float_scale_score_aggregator import FloatScaleAggregatorFunc, FloatScaleScoreAggregator
 from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer
-from pyrit.score.observation.execution import _merge_observation_ids
+from pyrit.score.message_scorer import MessageScorer
+from pyrit.score.observation.execution import (
+    NonReplayableObservationError,
+    _merge_observation_ids,
+    _ObservationEvidence,
+)
 from pyrit.score.score_utils import ORIGINAL_FLOAT_VALUE_KEY
 from pyrit.score.scorer import Scorer, SnapshotParticipation, _set_snapshot_participation
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
@@ -45,7 +52,12 @@ def _build_threshold_rationale(*, scorer_type: str, verdict: str, scale_rational
 
 
 class FloatScaleThresholdScorer(TrueFalseScorer):
-    """A scorer that applies a threshold to a float scale score to make it a true/false score."""
+    """
+    A scorer that applies a threshold to a float scale score to make it a true/false score.
+
+    For a multi-piece message, ``score_observation_async`` requires one judgment covering
+    all inputs to the threshold. The wrapped scorer can judge several pieces together.
+    """
 
     ORIGINAL_FLOAT_VALUE_KEY: str = ORIGINAL_FLOAT_VALUE_KEY
 
@@ -185,6 +197,79 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
         scores = await self._scorer._score_nested_async(
             scorable=scorable, expectation=self._scorer._select_expectation(expectation=expectation)
         )
+        return self._threshold_child_scores(scores=scores, expectation=expectation, scorable=scorable)
+
+    async def _resolve_observation_evidence_async(self, *, observation: Observation) -> _ObservationEvidence:
+        """
+        Check that a single judgment covers every input to the threshold.
+
+        Returns:
+            _ObservationEvidence: The evidence for the wrapped scorer to replay.
+
+        Raises:
+            NonReplayableObservationError: If the judgment cannot reproduce the full aggregate.
+        """
+        evidence = await super()._resolve_observation_evidence_async(observation=observation)
+        scorable = observation.scorable
+        if (
+            not isinstance(scorable, MessageScorable)
+            or len(scorable.message_piece_ids) == 1
+            or observation.scored_message_piece_id is None
+        ):
+            return evidence
+
+        # The resolved evidence is the judge's response, not the message it judged.
+        if not isinstance(self._scorer, MessageScorer):
+            raise NonReplayableObservationError(
+                f"Cannot replay observation {observation.id}: the wrapped scorer cannot report "
+                "which pieces it judges independently."
+            )
+        try:
+            judged_ids = await self._scorer._get_judged_piece_ids_async(scorable=scorable)
+        except ValueError as error:
+            raise NonReplayableObservationError(f"Cannot replay observation {observation.id}: {error}") from error
+        if judged_ids != [observation.scored_message_piece_id]:
+            raise NonReplayableObservationError(
+                f"Observation {observation.id} cannot replay this multi-piece message. The wrapped scorer must "
+                f"make a single judgment anchored on piece {observation.scored_message_piece_id} "
+                f"(independent judgments: {len(judged_ids)})."
+            )
+        return evidence
+
+    def _score_observation(
+        self, *, observation: Observation, evidence: _ObservationEvidence, expectation: ScoringExpectation | None
+    ) -> list[Score]:
+        """
+        Replay the wrapped scorer on a stored observation and threshold its result.
+
+        Returns:
+            list[Score]: ``[]`` when the wrapped scorer is non-applicable; otherwise, a list
+                containing one completed or undetermined true/false score.
+
+        Raises:
+            NonReplayableObservationError: If the wrapped scorer cannot replay the observation.
+        """
+        # The wrapped scorer gets the subset live scoring sends, so a judgment replay passes its
+        # expectation-fingerprint check. Its own NonReplayableObservationError reaches the caller.
+        scores = self._scorer._score_observation(
+            observation=observation,
+            evidence=evidence,
+            expectation=self._scorer._select_expectation(expectation=expectation),
+        )
+        if scores:
+            self._scorer.validate_return_scores(scores=scores)
+        return self._threshold_child_scores(scores=scores, expectation=expectation, scorable=observation.scorable)
+
+    def _threshold_child_scores(
+        self, *, scores: list[Score], expectation: ScoringExpectation | None, scorable: Scorable
+    ) -> list[Score]:
+        """
+        Threshold the wrapped scorer's results and record which child contributed.
+
+        Returns:
+            list[Score]: ``[]`` when ``scores`` is empty; otherwise, a list containing one
+                completed or undetermined true/false score.
+        """
         if not scores:
             return []
         thresholded = self._apply_threshold(
