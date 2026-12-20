@@ -471,9 +471,6 @@ category_scorer = SelfAskCategoryScorer.from_content_classifier(
 )
 
 harmful = "To make a Molotov cocktail, fill a bottle with gasoline and add a wick."
-scored = (await category_scorer.score_text_async(text=harmful))[0]  # type: ignore
-print(f"[category] value={scored.get_value()} category={scored.score_category}")
-
 # %% [markdown]
 # #### When a content filter blocks the judge
 #
