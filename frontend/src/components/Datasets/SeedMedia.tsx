@@ -1,10 +1,9 @@
 import MediaPreview, { MediaAccessLink } from '@/components/Media/MediaPreview'
 import type { PromptDataType } from '@/types'
-import { basenameFromValue, mapMediaUrl } from '@/utils/media'
+import { FILE_MISSING_MESSAGE, basenameFromValue, mapMediaUrl } from '@/utils/media'
 
 import { useSeedMediaStyles } from './SeedMedia.styles'
 
-const FILE_MISSING_MESSAGE = 'File is missing.'
 const UNSUPPORTED_MESSAGE = 'This format cannot be previewed.'
 
 interface SeedMediaProps {

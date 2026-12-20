@@ -1,8 +1,9 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -40,6 +41,15 @@ class SeedDatasetSummary:
     seed_types: tuple[str, ...] = ()
     inline_media: int | None = None
     """Media prompts the rows show with their main prompt, besides the main seed itself; None when not counted."""
+    authors: tuple[str, ...] | None = None
+    """
+    Authors the stored seeds name, in stored order: the earliest-added seeds' authors first, then each name not yet
+    listed. None when not read.
+    """
+    groups: tuple[str, ...] | None = None
+    """Groups the stored seeds name, in the same order as ``authors``; None when not read."""
+    first_added_at: datetime | None = None
+    """When the first of the stored seeds was added; None when not read."""
 
     @property
     def prompt_rows(self) -> int:
@@ -54,6 +64,19 @@ class SeedDatasetSummary:
         return self.count_attached_prompts(
             seed_pieces=self.seed_pieces, rows=self.logical_examples, inline_media=self.inline_media
         )
+
+    @staticmethod
+    def merge_names(name_lists: Iterable[Sequence[str] | None]) -> tuple[str, ...]:
+        """
+        Combine name lists, such as seeds' authors, keeping their order: each list adds the names no earlier one had.
+
+        Args:
+            name_lists (Iterable[Sequence[str] | None]): The lists, earliest first. Blank names are left out.
+
+        Returns:
+            tuple[str, ...]: Each name once.
+        """
+        return tuple(dict.fromkeys(name for names in name_lists for name in names or () if name.strip()))
 
     @staticmethod
     def count_attached_prompts(*, seed_pieces: int, rows: int, inline_media: int = 0) -> int:

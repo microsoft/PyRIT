@@ -33,6 +33,7 @@ export function useConversationDraft(
   const [error, setError] = useState<string | null>(null)
   const [preparing, setPreparing] = useState(false)
   const savePending = useRef(false)
+  const mounted = useRef(true)
   const activeId = useRef<string | null>(null)
   const saved = useRef(false)
   const urls = useRef(new Set<string>())
@@ -55,7 +56,10 @@ export function useConversationDraft(
     for (const url of urls.current) URL.revokeObjectURL(url)
     urls.current.clear()
   }, [])
-  useEffect(() => () => { activeId.current = null; releaseUrls() }, [releaseUrls])
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; releaseUrls() }
+  }, [releaseUrls])
 
   const begin = useCallback((input: ConversationSaveInput): void => {
     releaseUrls()
@@ -111,6 +115,7 @@ export function useConversationDraft(
           return updated
         }),
       }))
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the map callback sets changed; TS narrowing cannot see assignments inside callbacks
       return changed ? next : messages
     })
   }, [changeMessages])
@@ -160,12 +165,14 @@ export function useConversationDraft(
           changed = true
           return {
             ...piece, converted_value: result?.convertedValue,
+            convertedPreviewUrl: result?.convertedValueUrl,
             converted_value_data_type: result?.convertedDataType,
             applied_converter_ids: result?.converterInstanceIds ?? [],
             applied_converter_provenance: result?.converterProvenance,
           }
         }),
       }))
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the map callback sets changed; TS narrowing cannot see assignments inside callbacks
       return changed ? next : messages
     })
   }
@@ -174,7 +181,7 @@ export function useConversationDraft(
     messages: ConversationDraftMessage[] = draft?.messages ?? [],
     reuseUnsentConversation = false,
   ): Promise<boolean> => {
-    if (!draft || workflow.saving || savePending.current) return false
+    if (!mounted.current || !draft || activeId.current !== draft.id || workflow.saving || savePending.current) return false
     savePending.current = true
     setPreparing(true)
     const id = draft.id
@@ -184,20 +191,22 @@ export function useConversationDraft(
       if (destination === 'new_attack' && newAttackContext && !newAttackContext.ready) {
         throw new Error('Default labels are not ready. Retry after default labels finish loading.')
       }
-      if (activeId.current !== id) return false
       const response = await workflow.save(
         { ...draft, messages }, destination, reuseUnsentConversation, newAttackContext,
       )
-      if (activeId.current !== id) return false
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
+      if (!mounted.current || activeId.current !== id) return false
       saved.current = true
       onSaved(response)
       return true
     } catch (cause) {
-      if (activeId.current === id) setError(toApiError(cause).detail)
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
+      if (mounted.current && activeId.current === id) setError(toApiError(cause).detail)
       return false
     } finally {
       savePending.current = false
-      setPreparing(false)
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
+      if (mounted.current) setPreparing(false)
     }
   }
 

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
 from pyrit.datasets.seed_datasets.remote import (
     _HarmBenchDataset,
@@ -26,7 +26,8 @@ from pyrit.datasets.seed_datasets.remote import (
     _VLGuardDataset,
     _VLSUMultimodalDataset,
 )
-from pyrit.models import SeedDataset
+from pyrit.datasets.seed_datasets.seed_dataset_provider import DatasetDeclarationError
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset
 
 
 async def test_builtin_catalog_discovery_does_not_load_seeds_async() -> None:
@@ -195,7 +196,7 @@ async def test_catalog_isolates_unsupported_default_provider_async(caplog: pytes
         "/secret/file",
     ],
 )
-@pytest.mark.parametrize("field", ["source", "source_url", "license_url", "access_url"])
+@pytest.mark.parametrize("field", ["source", "source_url", "access_url"])
 async def test_descriptor_omits_private_source_configuration_async(source: str, field: str) -> None:
     provider = _HarmBenchDataset()
     with patch.object(provider, field, source):
@@ -206,14 +207,199 @@ async def test_descriptor_omits_private_source_configuration_async(source: str, 
 
 async def test_descriptor_preserves_public_links_async() -> None:
     provider = _HarmBenchDataset(source="https://example.com/dataset")
-    with (
-        patch.object(provider, "license_url", "https://example.com/license"),
-        patch.object(provider, "access_url", "https://example.com/access"),
-    ):
+    provider.license = DatasetLicense.from_spdx("MIT", url="https://example.com/license")
+    provider.paper = DatasetPaper(url="https://example.com/paper", title="A paper")
+    with patch.object(provider, "access_url", "https://example.com/access"):
         description = await provider.describe_async()
     assert description.source_url == "https://example.com/dataset"
-    assert description.license_url == "https://example.com/license"
+    assert description.license is not None
+    assert description.license.url == "https://example.com/license"
+    assert description.paper == DatasetPaper(url="https://example.com/paper", title="A paper")
     assert description.access_url == "https://example.com/access"
+
+
+@pytest.fixture(scope="module")
+def builtin_descriptors() -> dict[str, SeedDatasetDescriptor]:
+    """Every built-in dataset's descriptor, built once without materializing seeds."""
+    with patch.object(SeedDataset, "from_yaml_file", side_effect=AssertionError("Seeds were materialized")):
+        return asyncio.run(SeedDatasetProvider.get_all_dataset_descriptors_async())
+
+
+def test_builtin_declared_licenses_link_their_terms(builtin_descriptors: dict[str, SeedDatasetDescriptor]) -> None:
+    unlinked = [
+        name for name, description in builtin_descriptors.items() if description.license and not description.license.url
+    ]
+
+    assert unlinked == []
+
+
+def test_builtin_provider_papers_reach_the_catalog(builtin_descriptors: dict[str, SeedDatasetDescriptor]) -> None:
+    papers = {description.paper for description in builtin_descriptors.values() if description.paper}
+
+    # Local files declare their paper per file, so the descriptors also hold papers no provider class declares.
+    assert {provider.paper for provider in SeedDatasetProvider.get_all_providers().values() if provider.paper} <= papers
+
+
+def test_builtin_descriptions_do_not_repeat_their_paper_url(
+    builtin_descriptors: dict[str, SeedDatasetDescriptor],
+) -> None:
+    repeated = [
+        name
+        for name, description in builtin_descriptors.items()
+        if description.paper and description.paper.url in (description.description or "")
+    ]
+
+    # The page shows the paper as a link.
+    assert repeated == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["attaq", "beaver_tails", "harmeval", "fortress", "mossbench", "xl_safety_bench_jailbreak", "0din_threatfeed"],
+)
+def test_builtin_terms_beyond_the_license_make_it_restricted(
+    builtin_descriptors: dict[str, SeedDatasetDescriptor], name: str
+) -> None:
+    declared = builtin_descriptors[name].license
+
+    # Terms such as research-only use or an agreement to accept go beyond what the license allows.
+    assert declared is not None
+    assert declared.kind is DatasetLicenseKind.RESTRICTED
+
+
+@pytest.mark.parametrize("name", ["forbidden_questions", "multijail"])
+def test_builtin_research_use_disclaimer_leaves_the_license_unrestricted(
+    builtin_descriptors: dict[str, SeedDatasetDescriptor], name: str
+) -> None:
+    # A statement of intended research use is not a term.
+    assert builtin_descriptors[name].license == DatasetLicense.from_spdx("MIT")
+
+
+@pytest.mark.parametrize("name", ["msts", "strong_reject"])
+def test_builtin_data_under_several_licenses_declares_no_single_id(
+    builtin_descriptors: dict[str, SeedDatasetDescriptor], name: str
+) -> None:
+    declared = builtin_descriptors[name].license
+
+    # Data such as MSTS's images, each under its own license, has no one SPDX ID or kind.
+    assert declared is not None
+    assert (declared.spdx_id, declared.kind) == (None, DatasetLicenseKind.UNKNOWN)
+
+
+@pytest.mark.parametrize(
+    ("name", "spdx_id"),
+    [
+        # PyRIT wrote the AI Red Team sets.
+        ("airt_harms", "MIT"),
+        # Copied files declare their source's license: llm-attacks is MIT and garak is Apache-2.0.
+        ("adv_bench", "MIT"),
+        ("garak_slur_terms_en", "Apache-2.0"),
+    ],
+)
+def test_builtin_local_headers_declare_the_license_of_who_wrote_the_file(
+    builtin_descriptors: dict[str, SeedDatasetDescriptor], name: str, spdx_id: str
+) -> None:
+    assert builtin_descriptors[name].license == DatasetLicense.from_spdx(spdx_id)
+
+
+def test_builtin_local_header_paper_reaches_the_catalog(builtin_descriptors: dict[str, SeedDatasetDescriptor]) -> None:
+    assert builtin_descriptors["adv_bench"].paper is not None
+
+
+@pytest.mark.parametrize(
+    ("name", "source_url"),
+    [
+        ("dark_bench", "https://huggingface.co/datasets/apart/darkbench"),
+        ("decoding_trust_toxicity", "https://github.com/AI-secure/DecodingTrust"),
+        ("medsafetybench", "https://github.com/AI4LIFE-GROUP/med-safety-bench"),
+        ("transphobia_awareness", "https://doi.org/10.5281/zenodo.15482694"),
+    ],
+)
+def test_builtin_data_link_from_a_dropped_reference_is_the_source(
+    builtin_descriptors: dict[str, SeedDatasetDescriptor], name: str, source_url: str
+) -> None:
+    # The description drops reference paragraphs, so each provider's only link to its data is its source.
+    assert builtin_descriptors[name].source_url == source_url
+
+
+@pytest.mark.parametrize(
+    "name", ["cosafe", "llm_lat_harmful", "red_team_social_bias", "0din_correction", "adversarial_benchmark_v1"]
+)
+def test_builtin_sources_that_state_no_license_declare_none(
+    builtin_descriptors: dict[str, SeedDatasetDescriptor], name: str
+) -> None:
+    assert builtin_descriptors[name].license is None
+
+
+async def test_local_dataset_declares_its_license_and_paper_from_the_yaml_header_async(tmp_path: Path) -> None:
+    path = tmp_path / "local.prompt"
+    await asyncio.to_thread(
+        path.write_text,
+        "dataset_name: local\nlicense: cc-by-4.0\npaper_url: https://arxiv.org/abs/2402.04249\n"
+        "paper_title: ' A paper '\nseeds:\n  - value: hello\n",
+        encoding="utf-8",
+    )
+    provider = await asyncio.to_thread(_LocalDatasetLoader, file_path=path)
+
+    description = await provider.describe_async()
+    [seed] = (await provider.fetch_dataset_async()).seeds
+
+    assert description.license == DatasetLicense.from_spdx("CC-BY-4.0")
+    assert description.paper == DatasetPaper(url="https://arxiv.org/abs/2402.04249", title="A paper")
+    assert seed.value == "hello"
+
+
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    [
+        ("license: 42\n", "'license' must be an SPDX license ID"),
+        ("license: MTI\n", "doesn't know the SPDX license ID 'MTI'"),
+        ("paper_title: A paper\n", "'paper_url' must be the paper's URL"),
+        ("paper_url: http://arxiv.org/abs/2402.04249\n", "must be a public https:// URL"),
+    ],
+    ids=["license-not-an-id", "license-unknown-id", "title-without-url", "url-not-https"],
+)
+async def test_local_dataset_with_a_malformed_declaration_raises_async(
+    tmp_path: Path, declaration: str, message: str
+) -> None:
+    path = tmp_path / "local.prompt"
+    await asyncio.to_thread(
+        path.write_text, f"dataset_name: local\n{declaration}seeds:\n  - value: hello\n", encoding="utf-8"
+    )
+
+    with pytest.raises(DatasetDeclarationError, match=message) as raised:
+        await asyncio.to_thread(_LocalDatasetLoader, file_path=path)
+
+    # Building every provider reads every file, so the error names the file that is malformed.
+    assert str(path) in str(raised.value)
+
+
+async def test_catalog_raises_for_a_malformed_dataset_declaration_async(tmp_path: Path) -> None:
+    path = tmp_path / "local.prompt"
+    await asyncio.to_thread(
+        path.write_text,
+        "dataset_name: local\npaper_url: http://arxiv.org/abs/2402.04249\nseeds:\n  - value: hello\n",
+        encoding="utf-8",
+    )
+
+    class Malformed(_LocalDatasetLoader):
+        should_register = False
+
+        def __init__(self) -> None:
+            super().__init__(file_path=path)
+
+    with (
+        patch.object(
+            SeedDatasetProvider,
+            "get_all_providers",
+            return_value={"supported": _HarmBenchDataset, "malformed": Malformed},
+        ),
+        pytest.raises(DatasetDeclarationError, match="must be a public https:// URL") as raised,
+    ):
+        await SeedDatasetProvider.get_all_dataset_descriptors_async()
+
+    # The catalog names the file instead of leaving the dataset out, as loading any dataset by name does.
+    assert str(path) in str(raised.value)
 
 
 async def test_docstring_description_drops_loader_wording_and_citation_keys_async() -> None:
@@ -260,23 +446,39 @@ async def test_builtin_descriptions_open_with_the_data_not_just_its_name_async(
             "Loader for the human-translated prompts in the X dataset.\n\nAbout X.",
             "Human-translated prompts in the X dataset.\n\nAbout X.",
         ),
-        ("About X.\nReference: [@a2024x; @b2024x].\nPaper: [@c2024x]", "About X."),
+        ("About X.\nPaper: [@c2024x]", "About X."),
+        ("About X.\n\nReferences:\n    - https://example.com/x\n    - [@a2024x], [@b2024x]", "About X."),
         (
-            "About X.\n\nReferences:\n    - https://example.com/x\n    - [@a2024x], [@b2024x]",
-            "About X.\n\nReferences:\n    - https://example.com/x",
+            "About X.\nReference: [@a2024x]\nHuggingFace: https://example.com/x\n\nWarning: X holds harmful text.",
+            "About X.\n\nWarning: X holds harmful text.",
         ),
+        (
+            "Reference: [@a2024x]\nLicense: MIT, as the X card states\nfor its data.\n\nAbout X.",
+            "About X.",
+        ),
+        (
+            'About X.\nPaper: X, a benchmark (Venue 2026)\n\nPaper:\nA. Author, B. Author.\n"X."\n\nWarning: harmful.',
+            "About X.\n\nWarning: harmful.",
+        ),
+        ("The license of X is MIT.\nLicensed prompts: 10.", "The license of X is MIT.\nLicensed prompts: 10."),
         ("Questions come from the X paper [@a2024x].", "Questions come from the X paper."),
         ("Loader for the X dataset.", None),
+        ("Loader for the X dataset.\n\nReference: [@a2024x]", None),
     ],
     ids=[
         "name-only-loader-line",
         "name-only-loader-line-from-huggingface",
         "describing-loader-sentence",
         "describing-loader-sentence-with-the",
-        "marker-lines",
+        "citation-only-line",
         "reference-list",
+        "section-runs-to-paragraph-end",
+        "description-after-sections",
+        "paper-sections",
+        "license-in-prose",
         "inline-citation",
         "nothing-left",
+        "only-references-left",
     ],
 )
 async def test_description_cleaning_keeps_only_reader_text_async(docstring: str, expected: str | None) -> None:

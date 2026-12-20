@@ -261,13 +261,15 @@ describe('LaunchSuiteDialog', () => {
     expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
     await user.selectOptions(screen.getByRole('combobox', { name: 'Target' }), 'objective-target')
     rendered.rerender(dialog({ targets: [ADVERSARIAL_TARGET], defaultObjectiveTarget: ADVERSARIAL_TARGET }))
+    await waitFor(() => expect(screen.queryAllByText(/Scorer: Resolving/)).toHaveLength(0))
     expect(screen.getByRole('combobox', { name: 'Target' })).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
     expect(mockLaunch).not.toHaveBeenCalled()
   })
 
-  it('shows every entry in declared order', () => {
+  it('shows every entry in declared order', async () => {
     renderDialog()
+    await waitFor(() => expect(screen.queryAllByText(/Scorer: Resolving/)).toHaveLength(0))
 
     const entries = within(screen.getByTestId('launch-suite-entries')).getAllByRole('listitem')
     expect(entries).toHaveLength(2)
@@ -653,12 +655,13 @@ describe('LaunchSuiteDialog', () => {
     ))
   })
 
-  it('blocks launch until the global context and objective target are ready', () => {
+  it('blocks launch until the global context and objective target are ready', async () => {
     const first = renderDialog({ defaultsReady: false })
     expect(screen.getByTestId('confirm-launch-suite')).toBeDisabled()
     first.unmount()
 
     renderDialog({ defaultObjectiveTarget: null })
+    await waitFor(() => expect(screen.queryAllByText(/Scorer: Resolving/)).toHaveLength(0))
     expect(screen.getByTestId('confirm-launch-suite')).toBeDisabled()
   })
 

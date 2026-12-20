@@ -46,7 +46,7 @@ export const useLabelsBarStyles = makeStyles({
     padding: '0',
     margin: '-1px',
     overflow: 'hidden',
-    clip: 'rect(0,0,0,0)',
+    clipPath: 'inset(50%)',
     whiteSpace: 'nowrap',
   },
   operatorEditor: { position: 'relative', display: 'flex', flexDirection: 'column' },

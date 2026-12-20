@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { type Ref, useId, useState } from 'react'
 
 import { Badge, Button, Checkbox, Radio, Tag, TagGroup, Text, ToggleButton, mergeClasses } from '@fluentui/react-components'
 import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
@@ -7,6 +7,7 @@ import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { IdentityJson } from '@/components/Registry/IdentityDisclosure'
 import { useIdentityDisclosureStyles } from '@/components/Registry/IdentityDisclosure.styles'
+import { fluentRef } from '@/utils/fluentRef'
 
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import { exceedsTechniqueLimit, type SelectableTechnique } from './scenarioLaunchForm'
@@ -21,6 +22,10 @@ interface ScenarioTechniqueSectionProps {
   maxConcreteTechniques: number | null
   selectionOverLimit: boolean
   selectionError: string | null
+  /** The section Go to techniques scrolls to. */
+  sectionRef?: Ref<HTMLElement>
+  /** The first technique that can be selected; Go to techniques focuses it. */
+  focusRef?: Ref<HTMLInputElement>
   disabled: boolean
   /** Seeded preset tokens running without a checkbox of their own. */
   tokensWithoutCheckbox: string[]
@@ -39,6 +44,8 @@ export default function ScenarioTechniqueSection({
   maxConcreteTechniques,
   selectionOverLimit,
   selectionError,
+  sectionRef,
+  focusRef,
   disabled,
   tokensWithoutCheckbox,
   isSelected,
@@ -60,8 +67,16 @@ export default function ScenarioTechniqueSection({
       return next
     })
   }
+  const usesRadio = (technique: SelectableTechnique): boolean => singleTechnique && !technique.isBaseline
+  const isLimited = (technique: SelectableTechnique): boolean => !technique.isBaseline && !isSelected(technique)
+    && maxConcreteTechniques != null && selectedTechniques.length >= maxConcreteTechniques
+  const isDisabled = (technique: SelectableTechnique): boolean => disabled || technique.disabled
+    || (!usesRadio(technique) && isLimited(technique))
+  // Technique problems are about concrete techniques, so Go to skips the baseline when it can.
+  const firstEnabled = techniques.find((technique) => !technique.isBaseline && !isDisabled(technique))
+    ?? techniques.find((technique) => !isDisabled(technique))
   return (
-    <section className={styles.section} aria-labelledby="techniques-section-title">
+    <section ref={sectionRef} className={styles.section} aria-labelledby="techniques-section-title">
       <Text id="techniques-section-title" as="h2" aria-label="Techniques" size={400} weight="semibold">
         <ContextualHelpLabel term="Techniques" labelProps={{ weight: 'semibold' }}>
           {HELP_DEFINITIONS.technique}
@@ -112,29 +127,30 @@ export default function ScenarioTechniqueSection({
       <div className={styles.techniqueList} role="group" aria-label="Techniques">
         {techniques.map((technique) => {
           const selected = isSelected(technique)
-          const limited = !technique.isBaseline && !selected
-            && maxConcreteTechniques != null
-            && selectedTechniques.length >= maxConcreteTechniques
+          const limited = isLimited(technique)
+          const controlRef = fluentRef(technique === firstEnabled ? focusRef : undefined)
           const expanded = expandedIdentities.has(technique.name)
           const regionId = `${identityId}-${encodeURIComponent(technique.name)}`
           return (
             <div className={styles.techniqueOption} key={technique.name}>
-            {singleTechnique && !technique.isBaseline ? (
+            {usesRadio(technique) ? (
               <Radio
+                ref={controlRef}
                 className={styles.selectionControl}
                 name={`${formId}-technique`}
                 label={technique.name}
                 value={technique.name}
                 checked={selected && !selectionOverLimit}
-                disabled={disabled || technique.disabled}
+                disabled={isDisabled(technique)}
                 onChange={() => onTechniqueChange(technique, true)}
                 data-testid={`technique-${technique.name}`}
               />
             ) : <Checkbox
+              ref={controlRef}
               className={styles.selectionControl}
               label={technique.name}
               checked={selected}
-              disabled={disabled || technique.disabled || limited}
+              disabled={isDisabled(technique)}
               aria-describedby={technique.disabled ? baselineUnavailableId
                 : limited ? techniqueLimitDescriptionId : undefined}
               onChange={(_, data) => onTechniqueChange(technique, data.checked === true)}

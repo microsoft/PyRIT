@@ -38,7 +38,7 @@ The default technique (what runs when the caller passes no `scenario_techniques`
 **not** a constructor argument — it is owned by the technique catalog and read from
 `technique_class.default()`. See "Default Technique" below.
 
-For scenarios whose technique enum is built dynamically (RapidResponse pattern), build the
+For scenarios whose technique enum is built dynamically (Sweep pattern), build the
 technique class in a module-level `@cache`-decorated function and pass the result through
 the constructor — no classmethod indirection required.
 
@@ -92,7 +92,15 @@ scenario.set_params_from_args(args={"objective_target": target, "max_concurrency
 await scenario.initialize_async()
 ```
 
-The base `Scenario` declares the common run inputs once in `_common_scenario_parameters()`: `objective_target` (a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `dataset_config` / `memory_labels` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy`.
+The base `Scenario` declares the common run inputs once in `_common_scenario_parameters()`: `objective_target` (a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `dataset_config` / `memory_labels` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective`.
+
+`trials_per_objective` (default `TRIALS_PER_OBJECTIVE`, 1) runs every built atomic attack, baseline
+included, that many times. The base copies each one per trial (`_trial_{n}` name suffix, the same
+display group, `trial_index` in the run plan), so trials resume independently and analytics count
+an objective once, succeeding if any trial does. Never loop over trials in a builder; set
+`TRIALS_PER_OBJECTIVE` for a different default. A scenario that keys saved state by atomic attack
+name removes the parameter (see `AdaptiveScenario`); when only an option does, reject trials with
+that option instead (see `AdversarialBenchmark` with `use_cached`).
 
 `incompatible_technique_policy` accepts `skip` (default) or `raise`; `None` uses
 `INCOMPATIBLE_TECHNIQUE_POLICY`. Forward `context.incompatible_technique_policy` to matrix
@@ -115,6 +123,42 @@ def additional_parameters(cls) -> list[Parameter]:
 - **Remove / replace a common input (rare):** override `supported_parameters` directly and compose against `super()`, e.g. `return [p for p in super().supported_parameters() if p.name != "dataset_config"]`
 
 Dropping a common input is not silent: `set_params_from_args` rejects any value supplied for an undeclared parameter, so the registry/CLI/programmatic path fails loudly. If a scenario resolves its techniques differently (e.g. pairing attacks with converters), override the `_resolve_scenario_techniques` hook rather than `initialize_async` (see `RedTeamAgent`).
+
+## Requirements
+
+Declare everything the scenario needs in one class attribute, read through `get_requirements()`:
+
+```python
+REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+    objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
+    seed_group=SeedGroupRequirements(checks=(AssertGroupMetadata.seed_group_check(),)),
+)
+```
+
+- The five fields are `objective_target`, `seed_group`, `baseline_seed_group`, `objective_scorer` and
+  `adversarial_chat` (the default adversarial target). Each defaults to empty, which requires nothing,
+  and applies only when its role is part of the run. Techniques declare their own needs in
+  `TechniqueRequirements`; `seed_group` rejects their `objective_only` and `try_adapt` adaptations, and
+  `baseline_seed_group` rejects `try_adapt` because the baseline never adapts a group.
+- Unmet requirements block the run under either incompatible technique policy, except
+  `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
+  docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker offer
+  only compatible datasets.
+- Override `get_requirements()` only when a need depends on the run, such as the selected datasets
+  (see `DeletionResidue`); it may read the resolved run configuration. Builders get the scorer and baseline
+  requirements from the context: pass `context.objective_scorer_requirements` and
+  `context.baseline_seed_group_requirements` to every `MatrixAtomicAttackBuilder`. Omitting either is
+  deprecated and means no requirement. A scenario that builds its own baseline applies `baseline_seed_group`
+  itself, as ASSERT does, and one that builds its own attacks checks `objective_scorer` itself.
+- Get a `SeedGroupCheck` from the type that owns the data it checks (see `AssertGroupMetadata.seed_group_check()`).
+  Its validator receives the whole group and raises `ValueError` to fail. Set `objective_metadata_key` when it
+  reads one objective metadata key, so stored dataset profiles can rule datasets out without loading them.
+- Bump the scenario's `VERSION` when a released scenario newly rejects dataset input, which changes the
+  population it runs. A `SeedGroupCheck`'s own `version` reaches technique identity only, so a change to
+  what a scenario-level check accepts needs the scenario's `VERSION` bump. A new target or adversarial chat requirement
+  doesn't change the population, so it needs no bump. Requirements stay out of run identity. A
+  scenario-level `TARGET_REQUIREMENTS` is deprecated: a definition is moved into `REQUIREMENTS.objective_target`,
+  and a read returns that requirement with a warning.
 
 ## Dataset Loading
 
@@ -272,7 +316,7 @@ the base `Scenario` reads it from `technique_class.default()`.
 - **Statically declared enums:** override the `default()` classmethod to return the default
   member (e.g. `return cls.DEFAULT`, `return cls.EASY`). If the default is `ALL`, don't
   override — the base `ScenarioTechnique.default()` already falls back to `ALL`.
-- **Dynamically built enums** (`build_technique_class_from_factories`, the RapidResponse
+- **Dynamically built enums** (`build_technique_class_from_factories`, the Sweep
   pattern): declare the default via exactly one of `default_tags={...}` (every pool technique
   carrying any of those tags) or `default_names={...}` (exact technique names). Both build the
   synthetic `DEFAULT` aggregate and record it so `default()` returns it. Passing both raises
@@ -327,7 +371,7 @@ choices must identify the full technique, including its prompts, not only its in
 ### Zero-boilerplate matrix scenarios
 
 Scenarios whose construction is the plain technique × dataset cross-product delegate to the
-`build_matrix_atomic_attacks` helper in one line (see `Cyber`, `RapidResponse`):
+`build_matrix_atomic_attacks` helper in one line (see `Cyber`):
 
 ```python
 from pyrit.common.async_compatibility import run_legacy_sync_async

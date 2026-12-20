@@ -3,6 +3,7 @@
 
 from typing import Any
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 from pyrit.converter.word_level_converter import WordLevelConverter
 from pyrit.models import ComponentIdentifier
@@ -11,6 +12,11 @@ from pyrit.models import ComponentIdentifier
 class EmojiConverter(WordLevelConverter):
     """
     Converts English text to randomly chosen circle or square character emojis.
+
+    The letters A-Z are replaced in either case. Every other character, such as a digit or an accented,
+    Greek or Cyrillic letter, is kept as it is. Characters are grapheme clusters, so a letter carrying a
+    combining mark (such as ``e`` plus U+0301) or a keycap emoji is never split: only a single-code-point
+    cluster is looked up, and any other cluster is kept whole.
 
     Inspired by https://github.com/BASI-LABS/parseltongue/blob/main/src/utils.ts
     """
@@ -84,12 +90,15 @@ class EmojiConverter(WordLevelConverter):
         Returns:
             str: The converted word.
         """
-        word = word.lower()
         rng = self._get_random_generator(stream="emoji-substitutions")
         result = []
-        for char in word:
-            if char in EmojiConverter.emoji_dict:
-                result.append(rng.choice(EmojiConverter.emoji_dict[char]))
-            else:
-                result.append(char)
+        for cluster in graphemes(word):
+            # Look up A-Z case-insensitively, but keep a character that has no emoji as it is. Only ASCII
+            # is lowercased, because the Kelvin sign (U+212A) lowercases to "k".
+            emojis = (
+                EmojiConverter.emoji_dict.get(cluster.lower() if cluster.isascii() else cluster)
+                if len(cluster) == 1
+                else None
+            )
+            result.append(rng.choice(emojis) if emojis else cluster)
         return "".join(result)

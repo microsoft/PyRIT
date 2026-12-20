@@ -42,7 +42,6 @@ flowchart LR
         P_timestamp["timestamp (TIMESTAMP)"]
         P_labels["labels (VARCHAR)"]
         P_prompt_metadata["prompt_metadata (VARCHAR)"]
-        P_converter_identifiers["converter_identifiers (VARCHAR)"]
         P_response_error["response_error (VARCHAR)"]
         P_converted_value_data_type["converted_value_data_type (VARCHAR)"]
         P_converted_value["converted_value (VARCHAR)"]
@@ -51,7 +50,7 @@ flowchart LR
   end
  subgraph Conversations["Conversations"]
         C_conversation_id["conversation_id (VARCHAR)"]
-        C_target_identifier["target_identifier (VARCHAR)"]
+        C_target_identifier_hash["target_identifier_hash (VARCHAR)"]
   end
  subgraph ScoreEntries["ScoreEntries"]
         Sc_id["id (UUID)"]
@@ -62,7 +61,8 @@ flowchart LR
         Sc_score_category["score_category (VARCHAR)"]
         Sc_score_rationale["score_rationale (VARCHAR)"]
         Sc_score_metadata["score_metadata (VARCHAR)"]
-        Sc_scorer_class_identifier["scorer_class_identifier (VARCHAR)"]
+        Sc_scorer_identifier_hash["scorer_identifier_hash (VARCHAR)"]
+        Sc_scorer_eval_hash["scorer_eval_hash (VARCHAR)"]
         Sc_timestamp["timestamp (TIMESTAMP)"]
         Sc_objective["objective (VARCHAR)"]
   end

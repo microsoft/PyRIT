@@ -70,6 +70,16 @@ Each `SeedPrompt` / `SeedObjective` must carry:
 - `harm_categories=[item["category"]]` — preserve the source's original casing,
 - `metadata={...}` for distinguishing per-row fields the loader filters on (label, subcategory, source-side IDs) so downstream users can post-filter without re-fetching.
 
+## Declare the license and paper the source states
+
+The dataset page and `describe_async()` show a provider's `license` and `paper`; a provider without a license shows "Not declared".
+
+- Read the license where the loader reads the data: the Hugging Face dataset card's license tag and text (or, for a repository without a card, its loading script's license), the README and LICENSE of the GitHub repository it downloads from, or the record's license. Read the source itself, not only the docstring. Declare `license = DatasetLicense.from_spdx("<SPDX ID>")` for what it states, and quote it in the docstring's `License:` line. A repository LICENSE counts unless its README gives the data other terms or the files are third-party works it can't license. When sources disagree, declare the one the loader reads and name both in the docstring. When the loader pins a revision, check the license at that revision too. If the authors added it later, declare it only when the files the loader reads are unchanged between the pin and the commit that added the license, and say when in the docstring, as MASK does. Never guess: if the source states none, or you can't read it, leave `license` unset.
+- `from_spdx` derives the kind (permissive, attribution, share-alike, non-commercial) and the SPDX page for the IDs PyRIT knows, and raises a `ValueError` for any other ID unless you pass its `kind` and `url`, so a typo fails. When the source adds a term beyond the license, such as research or academic use only, no training use, an agreement to accept before access, or not identifying the people in the data, pass `kind=DatasetLicenseKind.RESTRICTED` and a `url` to the page that states it, as AttaQ, FORTRESS, and HarmEval do. A statement of intent ("intended for research"), a content warning, or a disclaimer is not a term. Terms without an SPDX ID use `DatasetLicense(name=..., kind=..., url=...)`.
+- Declare `paper = DatasetPaper(title=..., url=...)` for the paper that introduces the dataset, with the title and link of its `doc/references.bib` entry (reuse an existing `PAPER_URL`). Skip blog posts, competition pages, and frameworks that only redistribute the data.
+- Declared links must be public `https://` URLs without whitespace, credentials, a query, or a fragment; `DatasetLicense`, `DatasetPaper`, and the YAML header raise a `ValueError` for any other link. A paper with no title leaves `title` unset rather than blank.
+- Local YAML datasets declare the same facts in their header: `license: <SPDX ID>`, `paper_url:`, and `paper_title:`. A file PyRIT wrote itself, such as the AI Red Team sets, is MIT; a file copied from a source declares that source's license. `load_seed_dataset_from_yaml` checks and removes them, so every reader of the file keeps working. The header takes only an SPDX ID PyRIT knows, so it can't state terms beyond the license: don't copy data whose source adds such terms into a packaged file; load it with a remote provider that declares its `kind` and `url`.
+
 ## Write the class docstring for the dataset page
 
 Without a `description`, the GUI's dataset page shows the loader's class docstring.
@@ -78,6 +88,9 @@ Set `description` when the reader-facing text should differ from the class docst
 The legacy cleanup recognizes some name-only loader paragraphs and strips leading
 "Loader for (the)" words; it is not a general dataset-name parser. Citation keys
 (`[@citekey]`) and citation-only lines such as `Reference: [@citekey]` are removed.
+Each `Reference:`, `References:`, `Paper:`, or `License:` section is also dropped from
+that line to the end of its paragraph, because the page shows the paper and license as
+facts; keep warnings and notes in paragraphs of their own so they stay.
 
 ## Set class-level dataset metadata when known
 

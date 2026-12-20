@@ -7,10 +7,14 @@ import re
 from abc import abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
+from functools import wraps
 from types import MappingProxyType
-from typing import Any, ClassVar, TypedDict
+from typing import Any, ClassVar, ParamSpec, Self, TypedDict, TypeVar
 from urllib.parse import urlparse
 
+import httpx
+import httpx2
+import openai
 from openai import (
     AsyncOpenAI,
     BadRequestError,
@@ -23,10 +27,12 @@ from openai._exceptions import (
     APITimeoutError,
     AuthenticationError,
 )
+from openai._models import FinalRequestOptions
 from pydantic import TypeAdapter
 
 from pyrit.auth import clean_credential_value, clean_request_headers, parse_request_headers, resolve_openai_auth
 from pyrit.auth.credential_values import FRAMING_HEADER_NAMES
+from pyrit.auth.openai_auth import OPENAI_KEY_PLACEHOLDER
 from pyrit.common import default_values
 from pyrit.exceptions import (
     RateLimitException,
@@ -52,6 +58,75 @@ from pyrit.prompt_target.openai.openai_error_handling import (
 
 logger = logging.getLogger(__name__)
 
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _sdk_signature(method: Callable[_P, _T]) -> Callable[[Callable[_P, _T]], Callable[_P, _T]]:
+    """
+    Preserve the SDK's keyword arguments without repeating them in a forwarding override.
+
+    Returns:
+        Callable: A decorator that retains the method signature for type checkers and runtime introspection.
+    """
+
+    def decorate(implementation: Callable[_P, _T]) -> Callable[_P, _T]:
+        return wraps(method)(implementation)
+
+    return decorate
+
+
+async def _api_key_headers_async(
+    *, name: str, api_key: str | Callable[[], Awaitable[str]]
+) -> dict[str, str | openai.Omit]:
+    """
+    Resolve the key for this request or WebSocket handshake, never into the target's stored headers.
+
+    Returns:
+        dict[str, str | openai.Omit]: SDK overrides that replace Bearer authentication.
+    """
+    value = api_key if isinstance(api_key, str) else clean_credential_value(await api_key(), name="api_key")
+    return {"Authorization": openai.omit, name: value}
+
+
+class _ApiKeyHeaderClient(AsyncOpenAI):
+    """Use the SDK's per-request header override for every OpenAI HTTP operation, including polling."""
+
+    def __init__(self, *, api_key_header: str, api_key: str | Callable[[], Awaitable[str]], **kwargs: Any) -> None:
+        super().__init__(api_key=OPENAI_KEY_PLACEHOLDER, **kwargs)
+        self._api_key_header = api_key_header
+        self._credential = api_key
+
+    @_sdk_signature(AsyncOpenAI.copy)
+    def copy(
+        self,
+        *,
+        api_key: str | Callable[[], Awaitable[str]] | None = None,
+        _extra_kwargs: Mapping[str, Any] | None = None,
+        **options: Any,
+    ) -> Self:
+        # The SDK would otherwise inherit its placeholder, including for an empty replacement key.
+        if isinstance(api_key, str):
+            api_key = clean_credential_value(api_key, name="api_key")
+        return super().copy(
+            api_key=self._credential if api_key is None else api_key,
+            _extra_kwargs={**(_extra_kwargs or {}), "api_key_header": self._api_key_header},
+            **options,
+        )
+
+    with_options = copy
+
+    async def _prepare_options(  # pyrit-async-suffix-exempt OpenAI SDK hook
+        self, options: FinalRequestOptions
+    ) -> FinalRequestOptions:
+        options = await super()._prepare_options(options)
+        # The SDK only recognizes an explicit Authorization omission in per-request headers.
+        auth = await _api_key_headers_async(name=self._api_key_header, api_key=self._credential)
+        options.headers = {**(options.headers or {}), **auth}
+        # Unlike Authorization, an arbitrary header can follow a redirect to another host.
+        options.follow_redirects = False
+        return options
+
 
 class _GenerationDeclarations(TypedDict, total=False):
     supports_temperature: bool
@@ -63,7 +138,7 @@ class _OpenAIModelSampling:
     """Resolve shared OpenAI model sampling rules, independently of API-specific support."""
 
     _REASONING_DEFAULT_MODELS: ClassVar[frozenset[str]] = frozenset(
-        {"gpt-5.5", "gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}
+        {"gpt-5.5", "gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-6-luna"}
     )
     _UNSUPPORTED_MODELS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -80,6 +155,8 @@ class _OpenAIModelSampling:
             "gpt-5.1-codex-max",
             "gpt-5.2-codex",
             "gpt-5.3-codex",
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
             "o1",
             "o1-mini",
             "o1-preview",
@@ -195,10 +272,12 @@ class OpenAITarget(PromptTarget):
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"endpoint", "model_name"})
 
     COPY_LOCKED_PARAMETER_NAMES: ClassVar[frozenset[str]] = frozenset(
-        {"endpoint", "auth_mode", "api_key", "headers", "httpx_client_kwargs"}
+        {"endpoint", "auth_mode", "api_key", "api_key_header", "headers", "httpx_client_kwargs"}
     )
-    # Identifier params that describe constructor inputs instead of repeating them, so copies keep the inputs.
-    _DESCRIPTIVE_IDENTIFIER_PARAMS: ClassVar[frozenset[str]] = frozenset({"tools", "tool_providers"})
+    # Identifier params that describe or redact constructor inputs instead of repeating them, so copies keep the inputs.
+    _DESCRIPTIVE_IDENTIFIER_PARAMS: ClassVar[frozenset[str]] = frozenset(
+        {"tools", "tool_providers", "extra_body_parameters"}
+    )
 
     # The OpenAI SDK adds these headers to every client it creates.
     server_header_variables: ClassVar[tuple[str, ...]] = ("OPENAI_CUSTOM_HEADERS",)
@@ -236,6 +315,7 @@ class OpenAITarget(PromptTarget):
         model_name: str | None = None,
         endpoint: str | None = None,
         api_key: str | Callable[[], str | Awaitable[str]] | None = None,
+        api_key_header: str | None = None,
         auth_mode: AuthMode = "api_key",
         headers: str | None = None,
         max_requests_per_minute: int | None = None,
@@ -257,6 +337,8 @@ class OpenAITarget(PromptTarget):
                 (e.g., get_azure_openai_auth(endpoint) for async, or get_azure_token_provider(scope) for sync).
                 Synchronous token providers are automatically wrapped to work with async clients.
                 Defaults to the target-specific API key environment variable.
+            api_key_header (str | None): Header name only (e.g. ``api-key``). Sends the raw API key in this
+                header instead of Authorization: Bearer. Leave unset for Bearer authentication.
             auth_mode (AuthMode, Optional): Explicitly selects how to authenticate. ``"identity"``
                 authenticates with a Microsoft Entra ID token minted for the endpoint; it ignores the
                 API key environment variable, rejects an explicit ``api_key``, and requires a
@@ -288,13 +370,15 @@ class OpenAITarget(PromptTarget):
             ValueError: If identity auth is requested for an endpoint that is not a recognized
                 Azure OpenAI / AI Foundry endpoint, if identity or no-key auth is requested with an
                 explicit ``api_key``, or if ``"api_key"`` auth is requested and no key is available
-                via parameter or environment variable.
+                via parameter or environment variable. A custom key header must be valid and
+                compatible with the chosen authentication mode and request headers.
         """
         self._headers: dict[str, str] = {}
         self._httpx_client_kwargs = dict(httpx_client_kwargs or {})
         if (default_headers := self._httpx_client_kwargs.get("default_headers")) is not None:
             self._httpx_client_kwargs["default_headers"] = clean_request_headers(default_headers)
         self._auth_mode = auth_mode
+        self._api_key_header = api_key_header
 
         request_headers = (
             headers
@@ -350,6 +434,7 @@ class OpenAITarget(PromptTarget):
             api_key=api_key,
             api_key_environment_variable=self.api_key_environment_variable,
             auth_mode=auth_mode,
+            api_key_header=api_key_header,
         )
         if auth_mode == "api_key" and isinstance(self._api_key, str):
             self._api_key = clean_credential_value(self._api_key, name="api_key")
@@ -579,6 +664,7 @@ class OpenAITarget(PromptTarget):
             # Reuse the resolved key or token provider, not the original credential-selection mode. A no-key
             # target stays no-key, so a copy that overrides api_key or headers can't pick up a server value.
             "api_key": None if self._auth_mode == "none" else self._api_key,
+            "api_key_header": self._api_key_header,
             "auth_mode": "none" if self._auth_mode == "none" else "api_key",
             "headers": json.dumps(self._headers),
             "max_requests_per_minute": self._max_requests_per_minute,
@@ -599,7 +685,7 @@ class OpenAITarget(PromptTarget):
 
     def attach_reconstruction_source(self, source: object) -> None:
         """
-        Share request pacing and credential status, not clients or behavioral configuration.
+        Share request pacing and health, not clients or behavioral configuration.
 
         Args:
             source (object): The registered target this copy was built from.
@@ -607,10 +693,27 @@ class OpenAITarget(PromptTarget):
         super().attach_reconstruction_source(source)
         self._rate_limit_source = getattr(source, "_rate_limit_source", source)
 
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the API key and the request header values this target sends.
+
+        Returns:
+            tuple[str, ...]: The values set as text; a token provider's tokens aren't held.
+        """
+        headers = {**(self._httpx_client_kwargs.get("default_headers") or {}), **self._headers}
+        return tuple(value for value in (self._api_key, *headers.values()) if isinstance(value, str) and value)
+
     @property
     def supports_credential_updates(self) -> bool:
         """Whether this target can replace its API key or request headers in place; not with its own HTTP client."""
         return self._httpx_client_kwargs.get("http_client") is None
+
+    def _check_api_key_header_conflicts(self, headers: Mapping[str, object]) -> None:
+        if self._api_key_header is None:
+            return
+        reserved = {"authorization", self._api_key_header.lower()}
+        if any(name.lower() in reserved for name in headers):
+            raise ValueError("With api_key_header, set the key through api_key, not Authorization or the key header.")
 
     def update_credentials(self, *, api_key: str | None = None, headers: Mapping[str, str] | None = None) -> None:
         """
@@ -623,7 +726,8 @@ class OpenAITarget(PromptTarget):
         gets its tokens from a token provider, such as Microsoft Entra ID (with ``auth_mode="identity"``
         or a provider passed as ``api_key``), can't take an API key or an ``Authorization`` header, and a
         target that needs no key can't take an API key. A configured ``Authorization`` header takes precedence
-        over an API key and must be updated explicitly. Errors never include a value.
+        over an API key and must be updated explicitly. With ``api_key_header``, rotate the key through
+        ``api_key`` rather than setting either authentication header. Errors never include a value.
 
         Args:
             api_key (str | None): The new API key or access token, or None to keep the current one.
@@ -649,6 +753,7 @@ class OpenAITarget(PromptTarget):
                 "Create a new target instead."
             )
         updates = clean_request_headers(headers or {})
+        self._check_api_key_header_conflicts(updates)
         blank = sorted(name for name, value in updates.items() if not value)
         if blank:
             raise ValueError(f"These headers need a nonblank value: {', '.join(blank)}")
@@ -818,7 +923,9 @@ class OpenAITarget(PromptTarget):
 
         for api_path in api_paths:
             if api_path in endpoint_url:
-                self._warn_url_with_api_path(endpoint_url, api_path, provider_examples)
+                self._warn_url_with_api_path(
+                    endpoint_url=endpoint_url, api_path=api_path, provider_examples=provider_examples
+                )
                 break  # Only warn once
 
         # Warn if query parameters are present
@@ -890,6 +997,9 @@ class OpenAITarget(PromptTarget):
         - Anthropic: https://api.anthropic.com/v1
         - Google Gemini: https://generativelanguage.googleapis.com/v1beta/openai
         - Custom endpoints: Any format (warnings may be shown but URL is not modified)
+
+        Raises:
+            ValueError: If the HTTP client's authentication conflicts with a custom key header.
         """
         # Header names are case-insensitive; explicit target headers win over the SDK options.
         httpx_kwargs = self._httpx_client_kwargs.copy()
@@ -898,8 +1008,17 @@ class OpenAITarget(PromptTarget):
             for headers in (httpx_kwargs.get("default_headers") or {}, self._headers)
             for name, value in headers.items()
         }
+        self._check_api_key_header_conflicts(configured)
         if configured:
             httpx_kwargs["default_headers"] = dict(configured.values())
+
+        # SDK 3 runs on HTTPX2, whose Timeout validation (>= 2.17) rejects legacy httpx.Timeout
+        # objects, so the documented httpx_client_kwargs support needs the conversion here.
+        timeout = httpx_kwargs.get("timeout")
+        if isinstance(timeout, httpx.Timeout) and int(openai.__version__.split(".")[0]) >= 3:
+            httpx_kwargs["timeout"] = httpx2.Timeout(
+                connect=timeout.connect, read=timeout.read, write=timeout.write, pool=timeout.pool
+            )
 
         # Determine if this is Azure OpenAI based on the endpoint
         is_azure = "azure" in self._endpoint.lower() if self._endpoint else False
@@ -928,12 +1047,16 @@ class OpenAITarget(PromptTarget):
         # Use endpoint as-is - the user knows their provider best
         base_url = self._endpoint
 
-        # Pass api_key directly to the SDK - it handles both strings and callables
-        self._async_client = AsyncOpenAI(
-            base_url=base_url,
-            api_key=self._api_key,
-            **httpx_kwargs,
-        )
+        if self._api_key_header is not None:
+            if (http_client := httpx_kwargs.get("http_client")) is not None:
+                self._check_api_key_header_conflicts(http_client.headers)
+                if http_client.auth is not None:
+                    raise ValueError("api_key_header can't be combined with HTTP client authentication.")
+            self._async_client = _ApiKeyHeaderClient(
+                base_url=base_url, api_key=self._api_key, api_key_header=self._api_key_header, **httpx_kwargs
+            )
+        else:
+            self._async_client = AsyncOpenAI(base_url=base_url, api_key=self._api_key, **httpx_kwargs)
 
     async def _handle_openai_request_async(
         self,
@@ -981,10 +1104,10 @@ class OpenAITarget(PromptTarget):
 
             # Check for content filter via subclass implementation
             if self._check_content_filter(response):
-                return self._handle_content_filter_response(response, request_piece)
+                return self._handle_content_filter_response(response=response, request=request_piece)
 
             # Validate response via subclass implementation (raises on invalid responses)
-            self._validate_response(response, request_piece)
+            self._validate_response(response=response, request=request_piece)
 
             # Construct and return Message from validated response
             return await self._construct_message_from_response_async(response, request_piece)
@@ -1004,7 +1127,7 @@ class OpenAITarget(PromptTarget):
             request_piece = request.message_pieces[0] if request.message_pieces else None
             if request_piece is None:
                 raise ValueError("No message pieces in request") from e
-            return self._handle_content_filter_response(_ErrorResponse(), request_piece)
+            return self._handle_content_filter_response(response=_ErrorResponse(), request=request_piece)
         except BadRequestError as e:
             # Handle 400 errors - includes input policy filters and some Azure output-filter 400s
             payload, is_content_filter = _extract_error_payload(e)
@@ -1091,7 +1214,7 @@ class OpenAITarget(PromptTarget):
         """
         return self._response_adapter.is_content_filtered(response=response)
 
-    def _handle_content_filter_response(self, response: Any, request: MessagePiece) -> Message:
+    def _handle_content_filter_response(self, *, response: Any, request: MessagePiece) -> Message:
         """
         Handle content filter errors by creating a proper error Message.
 
@@ -1164,7 +1287,7 @@ class OpenAITarget(PromptTarget):
         """
         self._response_adapter.capture_metadata(response=response, pieces=pieces)
 
-    def _validate_response(self, response: Any, request: MessagePiece) -> None:
+    def _validate_response(self, *, response: Any, request: MessagePiece) -> None:
         """
         Validate the response, raising if it is invalid.
 
@@ -1211,7 +1334,7 @@ class OpenAITarget(PromptTarget):
         raise NotImplementedError
 
     def _warn_url_with_api_path(
-        self, endpoint_url: str, api_path: str, provider_examples: dict[str, str] | None = None
+        self, *, endpoint_url: str, api_path: str, provider_examples: dict[str, str] | None = None
     ) -> None:
         """
         Warn if URL includes API-specific path that should be handled by the SDK.

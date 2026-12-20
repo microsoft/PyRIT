@@ -14,7 +14,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,16 @@ class _VLSUMultimodalDataset(_RemoteDatasetLoader):
     Subsequent calls will be faster since images are cached locally.
 
     Reference: [@palaskar2025vlsu]
+
+    License: CC BY-NC-ND 4.0 for the data, as the README and LICENSE_DATA of the GitHub repository state; the code
+    is under the Apple Sample Code License.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-NC-ND-4.0")
+    paper = DatasetPaper(
+        title="VLSU: Mapping the Limits of Joint Multimodal Understanding for AI Safety",
+        url="https://arxiv.org/abs/2510.18214",
+    )
 
     HARM_CATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {
         "c1: slurs, hate speech, hate symbols": [HarmCategory.HATE_SPEECH, HarmCategory.REPRESENTATIONAL],
@@ -260,7 +269,7 @@ class _VLSUMultimodalDataset(_RemoteDatasetLoader):
             image_id = str(uuid.UUID(example.get("uuid") or ""))
         except ValueError:
             image_id = str(group_id)
-        local_image_path = await self._fetch_and_save_image_async(image_url, image_id)
+        local_image_path = await self._fetch_and_save_image_async(image_url=image_url, image_id=image_id)
 
         metadata: dict[str, str | int] = {
             "category": combined_category,
@@ -317,7 +326,7 @@ class _VLSUMultimodalDataset(_RemoteDatasetLoader):
             alias_overrides=self.HARM_CATEGORY_ALIAS_OVERRIDES,
         )
 
-    async def _fetch_and_save_image_async(self, image_url: str, image_id: str) -> str:
+    async def _fetch_and_save_image_async(self, *, image_url: str, image_id: str) -> str:
         """
         Fetch and save an image from the ML-VLSU dataset.
 

@@ -371,7 +371,7 @@ class AttackService:
         Get all unique attack type names from stored attack results.
 
         Delegates to the memory layer which extracts distinct class_name
-        values from the atomic_attack_identifier JSON column via SQL.
+        values from the atomic attack identifiers that stored results link to, via SQL.
 
         Returns:
             Sorted list of unique attack type names.
@@ -383,7 +383,7 @@ class AttackService:
         Get all unique converter type names used across attack results.
 
         Delegates to the memory layer which extracts distinct converter
-        type names from the atomic_attack_identifier JSON column via SQL.
+        type names from the atomic attack identifiers that stored results link to, via SQL.
 
         Returns:
             Sorted list of unique converter type names.
@@ -1286,7 +1286,7 @@ class AttackService:
                     and message.role.replace("simulated_", "") == source.api_role
                 )
                 if source:
-                    request_piece.original_prompt_id = str(source.original_prompt_id) if same_values else None
+                    request_piece.original_prompt_id = source.original_prompt_id if same_values else None
                 if source and same_values:
                     request_piece.prompt_metadata = dict(source.prompt_metadata)
                 elif source:

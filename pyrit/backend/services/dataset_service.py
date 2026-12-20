@@ -33,6 +33,10 @@ from pyrit.backend.models.datasets import (
     SeedMemberView,
     SeedPreviewMedia,
 )
+from pyrit.backend.services.dataset_example_fingerprint import (
+    dataset_example_fingerprint,
+    parse_dataset_selection_key,
+)
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
 from pyrit.datasets import SeedDatasetProvider, get_recorded_generation_providers_async
@@ -56,27 +60,6 @@ _PREVIEW_MAX_LEN = 500
 
 if TYPE_CHECKING:
     from pyrit.memory.dataset_mutation import DatasetEditingSnapshot
-
-
-def parse_dataset_selection_key(selection_key: str) -> str | None:
-    """
-    Get the dataset name of a selection key from ``GET /datasets``.
-
-    Args:
-        selection_key (str): ``dataset:named:<name>`` or ``dataset:unnamed``.
-
-    Returns:
-        str | None: The dataset name, or None for the unnamed population.
-
-    Raises:
-        ValueError: If the selection key is not valid.
-    """
-    if selection_key == "dataset:unnamed":
-        return None
-    name = selection_key.removeprefix("dataset:named:")
-    if not name or name == selection_key:
-        raise ValueError(f"Invalid dataset selection key: {selection_key}")
-    return name
 
 
 class DatasetService:
@@ -149,9 +132,9 @@ class DatasetService:
         population instead. Named and unnamed selections live in distinct namespaces so a
         stored dataset named ``__unnamed__`` cannot collide with the unnamed population.
 
-        Only a response for one selection key counts ``attached_prompts``; the full listing
-        leaves it null, because counting groups every stored row's seeds and the catalog
-        does not show it.
+        Only a response for one selection key counts ``attached_prompts`` and reads ``authors``,
+        ``groups``, and ``first_added_at``; the full listing leaves them null, because counting
+        groups every stored row's seeds and the catalog does not show them.
 
         Args:
             loaded_only (bool): When True, return only datasets that have seeds in memory.
@@ -323,7 +306,8 @@ class DatasetService:
             else None
         )
         items = [
-            await self._summarize_async(example_id=example_id, seeds=seeds) for example_id, seeds in examples.items()
+            await self._summarize_async(selection_key=selection_key, example_id=example_id, seeds=seeds)
+            for example_id, seeds in examples.items()
         ]
         if version is not None:
             for item in items:
@@ -375,7 +359,9 @@ class DatasetService:
         if not seeds:
             return None
         members = [await self._seed_member_view_async(seed) for seed in seeds]
-        summary = await self._summarize_async(example_id=example_id, seeds=members)
+        summary = await self._summarize_async(
+            selection_key=selection_key, example_id=example_id, seeds=members, stored_members=seeds
+        )
         if version is not None:
             summary.editable_seeds = await asyncio.to_thread(self._editable_seeds, records=seeds, version=version)
         return SeedExampleDetailResponse(**summary.model_dump(), members=members, version=version)
@@ -538,10 +524,20 @@ class DatasetService:
             "modalities": list(summary.modalities),
             "harm_categories": list(summary.harm_categories),
             "has_unlabeled_harm_categories": summary.has_unlabeled_harm_categories,
+            "authors": None if summary.authors is None else list(summary.authors),
+            "groups": None if summary.groups is None else list(summary.groups),
+            "first_added_at": summary.first_added_at,
         }
 
     @classmethod
-    async def _summarize_async(cls, *, example_id: UUID, seeds: Sequence[SeedRecord]) -> SeedExampleSummary:
+    async def _summarize_async(
+        cls,
+        *,
+        selection_key: str,
+        example_id: UUID,
+        seeds: Sequence[SeedRecord],
+        stored_members: Sequence[SeedRecord] | None = None,
+    ) -> SeedExampleSummary:
         main = SeedDatasetSummary.main_seed(seeds)
         preview, truncated = cls._preview(main)
         preview_media = [
@@ -564,6 +560,11 @@ class DatasetService:
             attached_prompts=SeedDatasetSummary.count_row_attached_prompts(seeds),
             harm_categories=sorted({category for seed in seeds for category in seed.harm_categories or []}),
             has_unlabeled_harm=any(not seed.harm_categories for seed in seeds),
+            fingerprint=dataset_example_fingerprint(
+                selection_key=selection_key,
+                example_id=example_id,
+                members=seeds if stored_members is None else stored_members,
+            ),
         )
 
     @staticmethod
@@ -606,6 +607,8 @@ class DatasetService:
         if not unnamed:
             return None
         inline_media = [summary.inline_media for summary in unnamed if summary.inline_media is not None]
+        # Memory reads provenance for one dataset, which it returns as one summary, so it passes through.
+        provenance = unnamed[0] if len(unnamed) == 1 else None
         return SeedDatasetSummary(
             dataset_name=None,
             logical_examples=sum(summary.logical_examples for summary in unnamed),
@@ -619,6 +622,9 @@ class DatasetService:
             seed_types=tuple(sorted({seed_type for summary in unnamed for seed_type in summary.seed_types})),
             # Counted only when every merged summary counted it.
             inline_media=sum(inline_media) if len(inline_media) == len(unnamed) else None,
+            authors=provenance.authors if provenance else None,
+            groups=provenance.groups if provenance else None,
+            first_added_at=provenance.first_added_at if provenance else None,
         )
 
 

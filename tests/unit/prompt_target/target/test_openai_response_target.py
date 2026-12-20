@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import os
+import sys
 import uuid
 from collections.abc import MutableSequence
 from tempfile import NamedTemporaryFile
@@ -1722,7 +1723,7 @@ def test_validate_response_success(target: OpenAIResponseTarget, dummy_text_mess
     mock_response.status = "completed"
     mock_response.output = [{"type": "message", "content": [{"text": "Hello"}]}]
 
-    result = target._validate_response(mock_response, dummy_text_message_piece)
+    result = target._validate_response(response=mock_response, request=dummy_text_message_piece)
     assert result is None
 
 
@@ -1738,7 +1739,7 @@ def test_validate_response_non_content_filter_error(
     mock_response.status = "completed"
 
     with pytest.raises(PyritException, match="Response error: invalid_request"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_invalid_status(target: OpenAIResponseTarget, dummy_text_message_piece: MessagePiece):
@@ -1749,7 +1750,7 @@ def test_validate_response_invalid_status(target: OpenAIResponseTarget, dummy_te
     mock_response.output = []
 
     with pytest.raises(PyritException, match="Unexpected status: failed"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_empty_output(target: OpenAIResponseTarget, dummy_text_message_piece: MessagePiece):
@@ -1760,7 +1761,7 @@ def test_validate_response_empty_output(target: OpenAIResponseTarget, dummy_text
     mock_response.output = []
 
     with pytest.raises(EmptyResponseException, match="empty response"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def _make_reasoning_section() -> MagicMock:
@@ -1816,7 +1817,7 @@ def test_validate_response_truncated_warns_and_does_not_raise(
     response = _make_truncated_response(output=[_make_reasoning_section(), _make_empty_message_section()])
 
     with caplog.at_level(logging.WARNING):
-        result = target._validate_response(response, dummy_text_message_piece)
+        result = target._validate_response(response=response, request=dummy_text_message_piece)
 
     assert result is None
     assert "max_output_tokens" in caplog.text
@@ -2207,7 +2208,7 @@ async def test_content_filter_captures_usage_status_and_incomplete_reason(target
     response.usage = _make_usage()
     response.model_dump_json.return_value = "{}"
 
-    message = target._handle_content_filter_response(response, request)
+    message = target._handle_content_filter_response(response=response, request=request)
 
     piece = message.message_pieces[0]
     assert piece.response_error == "blocked"
@@ -2499,6 +2500,17 @@ def test_build_identifier_includes_reasoning_params(patch_central_database):
     assert identifier.params["reasoning_summary"] == "concise"
 
 
+def test_build_identifier_excludes_passthrough_credentials(patch_central_database):
+    target = OpenAIResponseTarget(
+        model_name="gpt-5",
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+        extra_body_parameters={"extra_headers": {"api-key": "FAKE-PASSTHROUGH"}, "store": False},
+    )
+    identifier = target._build_identifier()
+    assert identifier.params["extra_body_parameters"] == {"extra_headers": {}, "store": False}
+
+
 def test_get_identifier_ignores_underlying_model_env_var_when_model_name_explicit(patch_central_database):
     """Test that underlying_model env var is NOT used when model_name is explicitly passed."""
     with patch.dict(os.environ, {"OPENAI_RESPONSES_UNDERLYING_MODEL": "gpt-4o"}):
@@ -2553,6 +2565,31 @@ async def test_build_input_for_multi_modal_async_file_only(target: OpenAIRespons
             "content": [{"type": "input_file", "filename": "report.pdf", "file_data": PDF_DATA_URL}],
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "file_name",
+    [
+        "Q3 report #2.pdf",
+        "draft;v2.pdf",
+        pytest.param(
+            "what?.pdf",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows does not allow '?' in a file name"),
+        ),
+    ],
+)
+async def test_build_input_for_multi_modal_async_keeps_url_characters_in_local_file_name(
+    target: OpenAIResponseTarget, tmp_path, file_name: str
+) -> None:
+    # A local path is not a URL, so "#", "?" and ";" are part of the file's name.
+    file_path = tmp_path / file_name
+    file_path.write_bytes(b"%PDF-1.4 sample")
+
+    result = await target._build_input_for_multi_modal_async(
+        [Message(message_pieces=[_file_piece(path=str(file_path))])]
+    )
+
+    assert result[0]["content"] == [{"type": "input_file", "filename": file_name, "file_data": PDF_DATA_URL}]
 
 
 async def test_build_input_for_multi_modal_async_text_and_multiple_files(target: OpenAIResponseTarget, tmp_path):

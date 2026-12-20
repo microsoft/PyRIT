@@ -6,6 +6,7 @@ Tests for backend dataset service.
 """
 
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -464,6 +465,33 @@ class TestListDatasets:
 
         mock_memory.get_seed_dataset_summary_async.assert_awaited_once_with(dataset_name=None)
         assert [(item.selection_key, item.attached_prompts) for item in result.items] == [("dataset:unnamed", 1)]
+
+    async def test_list_datasets_for_one_selection_reads_its_authors_and_first_added_time(
+        self, dataset_service, mock_memory
+    ):
+        added = datetime(2026, 11, 1, tzinfo=UTC)
+        mock_memory.get_seed_dataset_summary_async.return_value = SeedDatasetSummary(
+            dataset_name=None,
+            logical_examples=1,
+            seed_pieces=1,
+            objectives=0,
+            objective_rows=0,
+            modalities=("text",),
+            harm_categories=(),
+            has_unlabeled_harm_categories=True,
+            inline_media=0,
+            authors=("Ada First", "Long Phan"),
+            groups=("Early Lab",),
+            first_added_at=added,
+        )
+        with patch(
+            "pyrit.backend.services.dataset_service.SeedDatasetProvider.get_all_dataset_descriptors_async",
+            new_callable=AsyncMock,
+            return_value={},
+        ):
+            [item] = (await dataset_service.list_datasets_async(selection_key="dataset:unnamed")).items
+
+        assert (item.authors, item.groups, item.first_added_at) == (["Ada First", "Long Phan"], ["Early Lab"], added)
 
     async def test_list_datasets_lists_nothing_for_a_malformed_selection_key(self, dataset_service, mock_memory):
         """No dataset has a malformed key, so the page shows that no dataset matches it."""

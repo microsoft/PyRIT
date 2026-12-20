@@ -69,6 +69,7 @@ export const useDatasetCardStyles = makeStyles({
   },
   descriptionPreview: {
     display: '-webkit-box',
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- Required alongside WebkitLineClamp for multi-line ellipsis.
     WebkitBoxOrient: 'vertical',
     WebkitLineClamp: 3,
     overflow: 'hidden',
@@ -110,7 +111,7 @@ export const useDatasetCardStyles = makeStyles({
     padding: 0,
     margin: '-1px',
     overflow: 'hidden',
-    clip: 'rect(0, 0, 0, 0)',
+    clipPath: 'inset(50%)',
     whiteSpace: 'nowrap',
     border: 0,
   },

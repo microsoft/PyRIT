@@ -1,6 +1,8 @@
 import type { DatasetInfo } from '@/types'
 
-import { counted, httpsUrl, shortUrl, storedModalities } from './datasetFacts'
+import {
+  addedDate, authorsLabel, counted, groupsLabel, httpsUrl, shortUrl, storedModalities,
+} from './datasetFacts'
 
 const BASE: DatasetInfo = {
   name: 'beaver_tails',
@@ -21,7 +23,8 @@ const BASE: DatasetInfo = {
   provider: {
     description: null,
     source_url: null,
-    license_url: null,
+    license: null,
+    paper: null,
     access_url: null,
     required_environment_variables: [],
     modalities: ['text', 'image', 'image'],
@@ -62,5 +65,26 @@ describe('dataset facts', () => {
   it('maps a provider\'s modalities back to stored names until the dataset loads', () => {
     expect(storedModalities(BASE)).toEqual(['text', 'image_path'])
     expect(storedModalities({ ...BASE, loaded: true, modalities: ['audio_path'] })).toEqual(['audio_path'])
+  })
+
+  it('names several authors by the first surname and one author in full', () => {
+    expect(authorsLabel(['Mantas Mazeika', 'Long Phan'])).toBe('Mazeika et al.')
+    expect(authorsLabel(['Ada First'])).toBe('Ada First')
+    expect(authorsLabel(['AI Red Team', 'Other'])).toBe('Team et al.')
+    expect(authorsLabel([])).toBe('')
+  })
+
+  it('counts the groups after the first', () => {
+    expect(groupsLabel(['Center for AI Safety', 'UIUC', 'CMU'])).toBe('Center for AI Safety and 2 more')
+    expect(groupsLabel(['NVIDIA/garak'])).toBe('NVIDIA/garak')
+    expect(groupsLabel([])).toBe('')
+  })
+
+  it('formats when a dataset was added and ignores a missing or malformed time', () => {
+    expect(addedDate('2026-11-30T17:42:10Z')).toBe(
+      new Date('2026-11-30T17:42:10Z').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }),
+    )
+    expect(addedDate(null)).toBeNull()
+    expect(addedDate('not a time')).toBeNull()
   })
 })

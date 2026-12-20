@@ -213,7 +213,7 @@ function AnalyticsDateFilter({ filters, onChange, onClose }: AnalyticsDateFilter
   const [before, setBefore] = useState(filters.updated_before ?? '')
   const [error, setError] = useState<string | null>(null)
 
-  function apply(event: React.FormEvent<HTMLFormElement>): void {
+  function apply(event: React.SubmitEvent<HTMLFormElement>): void {
     event.preventDefault()
     const rangeError = analyticsDateRangeError(after || null, before || null)
     if (rangeError) {

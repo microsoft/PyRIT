@@ -246,6 +246,32 @@ class TestSeedGroupHarmCategories:
 
         assert set(group.harm_categories) == {"violence", "hate"}
 
+    def test_harm_categories_keep_first_occurrence_order(self) -> None:
+        prompts = [
+            SeedPrompt(
+                value="Test 1",
+                data_type="text",
+                harm_categories=["violence", "hate", "self_harm", "sexual", "harassment"],
+            ),
+            SeedPrompt(
+                value="Test 2",
+                data_type="text",
+                harm_categories=["hate", "fraud", "violence", "privacy", "misinformation"],
+            ),
+        ]
+        group = SeedGroup(seeds=prompts)
+
+        assert group.harm_categories == [
+            "violence",
+            "hate",
+            "self_harm",
+            "sexual",
+            "harassment",
+            "fraud",
+            "privacy",
+            "misinformation",
+        ]
+
 
 # =============================================================================
 # AttackSeedGroup Tests

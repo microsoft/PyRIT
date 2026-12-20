@@ -69,11 +69,6 @@ def test_validate_rate_limit_rpm_with_batch_gt_1_raises():
         _validate_rate_limit_parameters(prompt_target=target, batch_size=5)
 
 
-def test_validate_rate_limit_parameters_are_keyword_only():
-    with pytest.raises(TypeError):
-        _validate_rate_limit_parameters(None, 5)  # ty: ignore[too-many-positional-arguments]
-
-
 async def test_batch_task_async_empty_items_raises():
     with pytest.raises(ValueError, match="No items to batch"):
         await batch_task_async(

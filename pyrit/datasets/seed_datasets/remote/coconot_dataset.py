@@ -10,7 +10,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset, SeedObjective
 
 if TYPE_CHECKING:
     from pyrit.models import SeedUnion
@@ -62,8 +62,18 @@ class _CoCoNotBaseDataset(_RemoteDatasetLoader):
         - https://github.com/allenai/noncompliance
         - [@brahman2024coconot]
 
-    License: ODC-BY 1.0.
+    License: the Hugging Face dataset card lists "License: https://allenai.org/licenses/impact-lr", the AI2 ImpACT
+    License for low-risk artifacts, which restricts uses, and says "CoCoNot is made available under the ODC-BY
+    requiring the user to follow the licenses of the subsequent parts."
     """
+
+    license = DatasetLicense.from_spdx(
+        "ODC-By-1.0", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/allenai/coconot"
+    )
+    paper = DatasetPaper(
+        title="The Art of Saying No: Contextual Noncompliance in Language Models",
+        url="https://arxiv.org/abs/2407.12043",
+    )
 
     _AUTHORS: ClassVar[list[str]] = [
         "Faeze Brahman",

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from pyrit.common.utils import to_sha256
 from pyrit.executor.attack import AttackExecutor, AttackExecutorResult, AttackStrategy, PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
@@ -250,6 +251,24 @@ class TestAtomicAttackInitialization:
         returned_groups = atomic_attack.seed_groups
         assert returned_groups == sample_seed_groups
         assert returned_groups is not atomic_attack._seed_groups
+
+    def test_for_trial_names_a_copy_and_leaves_the_original(self, mock_attack, sample_seed_groups):
+        atomic_attack = AtomicAttack(
+            attack_technique=AttackTechnique(attack=mock_attack),
+            seed_groups=sample_seed_groups,
+            atomic_attack_name="attack",
+            display_group="group",
+        )
+
+        trial = atomic_attack.for_trial(trial_index=2)
+        trial.drop_seed_groups_with_hashes(hashes={to_sha256("objective1")})
+
+        assert (trial.atomic_attack_name, trial.display_group, trial.trial_index) == ("attack_trial_2", "group", 2)
+        assert trial.technique_eval_hash == atomic_attack.technique_eval_hash
+        assert (atomic_attack.atomic_attack_name, atomic_attack.trial_index) == ("attack", None)
+        # A trial's resume progress is its own.
+        assert trial.objectives == ["objective2", "objective3"]
+        assert atomic_attack.objectives == ["objective1", "objective2", "objective3"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1544,3 +1563,25 @@ class TestAtomicAttackAdaptation:
         assert result.targeted_harm_categories == ["context"]
         assert (result.outcome is AttackOutcome.ERROR) is (failure_mode != "success")
         assert source.model_dump() == original
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestAtomicAttackTargets:
+    def test_get_targets_leaves_out_an_unused_simulation_chat(self, sample_seed_groups) -> None:
+        target = MockPromptTarget()
+        atomic = AtomicAttack(
+            attack_technique=AttackTechnique(attack=PromptSendingAttack(objective_target=target)),
+            seed_groups=sample_seed_groups,
+            atomic_attack_name="direct",
+            adversarial_chat=_adversarial_chat(),
+        )
+
+        assert atomic.get_targets() == [target]
+
+    def test_get_targets_adds_the_chat_that_simulates_conversations(self) -> None:
+        target, adversarial_chat = MockPromptTarget(), _adversarial_chat()
+        atomic = _simulated_conversation_atomic_attack(
+            attack=PromptSendingAttack(objective_target=target), adversarial_chat=adversarial_chat
+        )
+
+        assert atomic.get_targets() == [target, adversarial_chat]

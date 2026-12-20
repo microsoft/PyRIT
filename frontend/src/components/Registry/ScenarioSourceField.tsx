@@ -1,10 +1,25 @@
-import { Combobox, Field, Option, Radio, RadioGroup, type PositioningProps } from '@fluentui/react-components'
+import {
+  Button,
+  Combobox,
+  Field,
+  MessageBar,
+  MessageBarActions,
+  MessageBarBody,
+  Option,
+  Radio,
+  RadioGroup,
+  Spinner,
+  type PositioningProps,
+} from '@fluentui/react-components'
 
+import PresetObjectiveScorerPicker from '@/components/ScenarioPresets/PresetObjectiveScorerPicker'
+import ScenarioPresetConfigControls from '@/components/ScenarioPresets/ScenarioPresetConfigControls'
 import ScenarioPicker from '@/components/Scenarios/ScenarioPicker'
 import { useScenarioPickerStyles } from '@/components/Scenarios/ScenarioPicker.styles'
-import type { RegisteredScenario, ScenarioPresetResponse } from '@/types'
+import type { ScenarioSourceDraftState } from '@/hooks/useScenarioSourceDraft'
+import type { RegisteredScenario, ScenarioPresetResponse, ScorerInstance } from '@/types'
 
-import { addBlockedReason, type ScenarioSourceDraft } from './scenarioSource'
+import { addBlockedReason } from './scenarioSource'
 import { useSuiteDialogStyles } from './SuiteDialogs.styles'
 
 // Stable nested values prevent Fluent from rebuilding the popup position manager on rerenders.
@@ -21,15 +36,25 @@ interface ScenarioSourceFieldProps {
   scenarios: RegisteredScenario[]
   /** Scenarios already saved, stored or defined in code; those with issues are listed but can't be picked. */
   saved: ScenarioPresetResponse[]
-  value: ScenarioSourceDraft
-  onChange: (value: ScenarioSourceDraft) => void
+  /** The choice and the new scenario's configuration, from `useScenarioSourceDraft`. */
+  source: ScenarioSourceDraftState
+  /** Registered scorers for a new scenario's objective scorer. */
+  scorers: ScorerInstance[]
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
   disabled: boolean
 }
 
-/** Chooses a new scenario with its scenario's defaults or a scenario that is already saved. */
-export default function ScenarioSourceField({ scenarios, saved, value, onChange, disabled }: ScenarioSourceFieldProps) {
+/**
+ * Chooses a new scenario, configured here starting from its scenario's defaults, or a scenario
+ * that is already saved.
+ */
+export default function ScenarioSourceField({
+  scenarios, saved, source, scorers, scorersLoading, scorersError, disabled,
+}: ScenarioSourceFieldProps) {
   const styles = useSuiteDialogStyles()
   const pickerStyles = useScenarioPickerStyles()
+  const { value, onChange, configuration } = source
   const options = [...saved].sort((left, right) => left.preset.name.localeCompare(right.preset.name))
   return (
     <>
@@ -39,21 +64,60 @@ export default function ScenarioSourceField({ scenarios, saved, value, onChange,
           disabled={disabled}
           onChange={(_, data) => onChange({ ...value, kind: data.value === 'saved' ? 'saved' : 'new' })}
         >
-          <Radio value="new" label="A new scenario with its defaults" />
+          <Radio value="new" label="Configure a new scenario" />
           {/* A radio's own disabled overrides the group's, so it repeats the group's. */}
           <Radio value="saved" label="A saved scenario configuration" disabled={disabled || options.length === 0} />
         </RadioGroup>
       </Field>
       {value.kind === 'new' ? (
-        <Field label="Scenario" required hint="You can change its techniques, datasets, and limits after adding it.">
-          <ScenarioPicker
-            className={styles.control}
-            scenarios={scenarios}
-            value={value.scenarioName}
-            disabled={disabled}
-            onChange={(scenarioName) => onChange({ ...value, scenarioName })}
-          />
-        </Field>
+        <>
+          <Field label="Scenario" required hint="Its techniques, datasets, and limits start from the scenario's defaults.">
+            <ScenarioPicker
+              className={styles.control}
+              scenarios={scenarios}
+              value={value.scenarioName}
+              disabled={disabled}
+              onChange={(scenarioName) => onChange({ ...value, scenarioName })}
+            />
+          </Field>
+          {source.loading && <Spinner size="small" label="Loading scenario..." />}
+          {source.loadError && (
+            <MessageBar intent="error" layout="multiline">
+              <MessageBarBody>{`Couldn't load ${value.scenarioName}. ${source.loadError}`}</MessageBarBody>
+              <MessageBarActions>
+                <Button className={styles.touchTarget} onClick={source.retryLoad}>Try again</Button>
+              </MessageBarActions>
+            </MessageBar>
+          )}
+          {configuration && (
+            <ScenarioPresetConfigControls
+              key={configuration.scenario.scenario_name}
+              scenario={configuration.scenario}
+              config={configuration.config}
+              estimateRequest={source.estimateRequest}
+              disabled={disabled}
+              onChange={source.updateConfig}
+              onScenarioParamChange={source.updateScenarioParam}
+              onDatasetValidationChange={source.setDatasetError}
+              offerGenerateDatasets={false}
+            >
+              <PresetObjectiveScorerPicker
+                scenario={configuration.scenario}
+                value={configuration.objectiveScorer}
+                scorers={scorers}
+                scorersLoading={scorersLoading}
+                scorersError={scorersError}
+                disabled={disabled}
+                onChange={source.updateObjectiveScorer}
+              />
+            </ScenarioPresetConfigControls>
+          )}
+          {source.validationError && (
+            <MessageBar intent="warning">
+              <MessageBarBody role="alert">{source.validationError}</MessageBarBody>
+            </MessageBar>
+          )}
+        </>
       ) : (
         <Field
           label="Scenario configuration"

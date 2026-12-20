@@ -9,7 +9,6 @@ from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -18,13 +17,12 @@ from typing import (
     assert_never,
     cast,
 )
-from urllib.parse import urlparse
 
 from openai.types.responses import FunctionToolParam, Response, ResponseOutputRefusal, ResponseOutputText
 from openai.types.shared import ReasoningEffort
 from pydantic import BaseModel, ConfigDict, Field
 
-from pyrit.common import forward_init_parameters
+from pyrit.common import forward_init_parameters, get_file_name
 from pyrit.exceptions import (
     BadRequestException,
     EmptyResponseException,
@@ -73,6 +71,7 @@ from pyrit.prompt_target.common.utils import (
     nested_tools,
     validate_temperature,
     validate_top_p,
+    without_credentials,
     without_tool_settings,
 )
 from pyrit.prompt_target.openai._response_adapter import ResponsesResponseAdapter
@@ -159,6 +158,8 @@ class OpenAIResponseTarget(OpenAITarget):
     RUNS_TOOLS_LOCALLY = True
     _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset({CapabilityName.TEMPERATURE})
     _WEB_SEARCH_TOOL_TYPES = frozenset({"web_search", "web_search_preview"})
+    # A health check's test request is one short completion.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,
@@ -393,7 +394,7 @@ class OpenAIResponseTarget(OpenAITarget):
                 "max_output_tokens": self._max_output_tokens,
                 "reasoning_effort": self._reasoning_effort,
                 "reasoning_summary": self._reasoning_summary,
-                "extra_body_parameters": self._extra_body_parameters,
+                "extra_body_parameters": without_credentials(self._extra_body_parameters),
                 "execute_tools": None if self._execute_tools else False,
                 "tools": sorted(
                     (self._to_openai_function_tool(tool=tool) for tool in self._direct_tools),
@@ -506,7 +507,7 @@ class OpenAIResponseTarget(OpenAITarget):
         file_data = await convert_local_file_to_data_url_async(piece.converted_value)
         file_item: ResponseInputFileParam = {
             "type": "input_file",
-            "filename": Path(urlparse(piece.converted_value).path).name,
+            "filename": get_file_name(piece.converted_value),
             "file_data": file_data,
         }
         return dict(file_item)

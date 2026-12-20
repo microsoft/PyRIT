@@ -4,6 +4,7 @@
 import json
 import tempfile
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,11 +19,16 @@ from sqlalchemy.exc import OperationalError
 from pyrit.backend.main import app
 from pyrit.backend.models.common import MAX_CURSOR_LENGTH, MAX_LABEL_VALUE_LENGTH
 from pyrit.backend.services import get_dataset_service
+from pyrit.backend.services.dataset_example_selection import resolve_dataset_example_selection_async
 from pyrit.common.utils import to_sha256
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import (
     AnswerMatches,
+    DatasetExampleReference,
+    DatasetExampleSelection,
+    DatasetLicense,
+    DatasetPaper,
     MatchesObjective,
     PromptDataType,
     Seed,
@@ -292,6 +298,28 @@ async def test_seed_example_preview_preserves_ordinary_prose_async(
     assert response.json()["items"][0]["preview"] == value
 
 
+async def test_seed_example_fingerprint_matches_on_list_and_detail(client: AsyncClient, sqlite_instance):
+    seed = _prompt("stored text", harm_categories=["violence"], source="unit")
+    await _store(sqlite_instance, seed)
+
+    listed = await client.get(URL, params={"selection_key": NAMED})
+    detail = await client.get(f"{URL}/{seed.id}", params={"selection_key": NAMED})
+
+    assert listed.status_code == detail.status_code == 200
+    fingerprint = listed.json()["items"][0]["fingerprint"]
+    assert fingerprint == detail.json()["fingerprint"]
+    assert len(fingerprint) == 64
+    assert fingerprint == fingerprint.lower()
+    int(fingerprint, 16)
+    browsed = DatasetExampleReference(
+        selection_key=NAMED, example_id=detail.json()["example_id"], fingerprint=fingerprint
+    )
+    resolved = await resolve_dataset_example_selection_async(
+        selection=DatasetExampleSelection(examples=[browsed]), memory=sqlite_instance
+    )
+    assert [member.id for member in resolved[0].members] == [seed.id]
+
+
 async def test_get_seed_example_returns_full_text_of_truncated_preview(client: AsyncClient, sqlite_instance):
     seed = _prompt("x" * 600)
     await _store(sqlite_instance, seed)
@@ -444,6 +472,37 @@ async def test_load_dataset_stores_a_missing_provider_dataset_once_async(client:
     # The page shows the loaded dataset at once, so its attached prompts are counted.
     assert body["attached_prompts"] == 0
     provider.fetch_dataset_async.assert_awaited_once()
+
+
+async def test_one_dataset_lists_its_authors_license_and_paper_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    first = datetime(2026, 11, 1, 12, tzinfo=UTC)
+    await _store(
+        sqlite_instance,
+        _prompt("later", authors=["Mantas Mazeika", "Long Phan"], groups=["CAIS"], date_added=first + timedelta(1)),
+        _prompt("first", authors=["Ada First"], date_added=first),
+    )
+    descriptor = SeedDatasetDescriptor(
+        name=DATASET,
+        license=DatasetLicense.from_spdx("MIT"),
+        paper=DatasetPaper(url="https://arxiv.org/abs/2402.04249", title="HarmBench"),
+    )
+    with patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={DATASET: descriptor}):
+        [catalog_entry] = (await client.get("/api/datasets")).json()["items"]
+        [dataset] = (await client.get("/api/datasets", params={"selection_key": NAMED})).json()["items"]
+
+    assert (dataset["authors"], dataset["groups"]) == (["Ada First", "Mantas Mazeika", "Long Phan"], ["CAIS"])
+    assert datetime.fromisoformat(dataset["first_added_at"]) == first
+    assert [catalog_entry[key] for key in ("authors", "groups", "first_added_at")] == [None, None, None]
+    assert dataset["provider"]["license"] == {
+        "spdx_id": "MIT",
+        "name": "MIT",
+        "kind": "permissive",
+        "url": "https://spdx.org/licenses/MIT.html",
+    }
+    assert dataset["provider"]["paper"] == {"url": "https://arxiv.org/abs/2402.04249", "title": "HarmBench"}
+    assert "license_url" not in dataset["provider"]
 
 
 async def test_list_datasets_lists_nothing_for_a_malformed_selection_key_async(client: AsyncClient) -> None:

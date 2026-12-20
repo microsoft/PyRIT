@@ -175,7 +175,8 @@ const AVAILABLE = makeDataset({
   provider: {
     description: 'Default multimodal dataset',
     source_url: 'https://example.com/dataset',
-    license_url: null,
+    license: null,
+    paper: null,
     access_url: null,
     required_environment_variables: [],
     modalities: ['image', 'text'],
@@ -459,7 +460,7 @@ describe('DatasetCatalog', () => {
       ...AVAILABLE, name: 'harmbench', selection_key: 'dataset:named:harmbench',
       provider: {
         ...AVAILABLE.provider,
-        description: 'HarmBench', source_url: null, license_url: null, access_url: null,
+        description: 'HarmBench', source_url: null, license: null, paper: null, access_url: null,
         required_environment_variables: [], modalities: ['text'],
         harm_categories: ['cybercrime', 'harassment'], size: [], load_time: [], unavailable_reason: null,
       },

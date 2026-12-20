@@ -417,7 +417,7 @@ export default function ScenarioHistory({
             role="search"
             aria-label="Scan history"
             className={styles.lookupForm}
-            onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
+            onSubmit={(event: React.SubmitEvent<HTMLFormElement>) => {
               event.preventDefault()
               submitId(idDraft.value)
             }}
