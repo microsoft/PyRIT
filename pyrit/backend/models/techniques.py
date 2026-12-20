@@ -163,4 +163,10 @@ class TechniqueConflictResponse(BaseModel):
     """A technique to save whose name or tag is taken, with the field that clashes."""
 
     detail: str = Field(..., description="What clashes")
-    errors: list[FieldError] = Field(..., description="The field that clashes: body.name or body.tags")
+    errors: list[FieldError] | None = Field(
+        None,
+        description=(
+            "The field that clashes: body.name or body.tags. Left out when an entry the technique names was deleted "
+            "while it was being saved."
+        ),
+    )

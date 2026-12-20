@@ -14,10 +14,13 @@ from fastapi.responses import JSONResponse
 
 from pyrit.backend.middleware.request_size import RequestTooLargeError, request_too_large_response
 from pyrit.backend.models import DatasetExampleSelectionProblemDetail, FieldError, ProblemDetail
+from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE
 from pyrit.common.azure_storage import redact_urls
 from pyrit.exceptions.analytics_exception import AnalyticsException
 from pyrit.exceptions.dataset_exception import DatasetAPIException
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.models import DatasetExampleSelectionError
+from pyrit.registry import RegistryEntryChangedError
 from pyrit.registry.file_document_storage import DocumentStorageUnavailableError, DocumentUnreadableError
 from pyrit.scenario.core import DatasetFetchError
 
@@ -108,6 +111,33 @@ def register_error_handlers(app: FastAPI) -> None:
             content=problem.model_dump(exclude_none=True),
             headers={"Retry-After": "1"} if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE else None,
         )
+
+    @app.exception_handler(MemoryDataException)
+    async def memory_data_exception_handler_async(
+        request: Request,
+        exc: MemoryDataException,
+    ) -> JSONResponse:  # pyrit-keyword-only-exempt Starlette exception handler (request, exc)
+        """
+        Report stored memory data that can't be read as a logged server error, not a bad request.
+
+        Returns:
+            JSONResponse: RFC 7807 problem detail response with 500 status, naming the damaged row.
+        """
+        logger.error(
+            "Stored memory data could not be read on %s %s request_id=%s: %s",
+            request.method,
+            request.url.path,
+            getattr(request.state, "request_id", None),
+            exc.message,
+        )
+        problem = ProblemDetail(
+            type="/errors/memory-data",
+            title="Stored data unreadable",
+            status=exc.status_code,
+            detail=exc.message,
+            instance=str(request.url.path),
+        )
+        return JSONResponse(status_code=exc.status_code, content=problem.model_dump(exclude_none=True))
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(  # pyrit-async-suffix-exempt
@@ -229,6 +259,26 @@ def register_error_handlers(app: FastAPI) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             content=problem.model_dump(exclude_none=True),
         )
+
+    @app.exception_handler(RegistryEntryChangedError)
+    async def entry_changed_handler(  # pyrit-async-suffix-exempt
+        request: Request,
+        exc: RegistryEntryChangedError,
+    ) -> JSONResponse:  # pyrit-keyword-only-exempt Starlette exception handler (request, exc)
+        """
+        Refuse a write to a registry entry that changed since the caller read it, with a type to read it again by.
+
+        Returns:
+            JSONResponse: RFC 7807 problem detail response with 409 status and type ``ENTRY_CHANGED_PROBLEM_TYPE``.
+        """
+        problem = ProblemDetail(
+            type=ENTRY_CHANGED_PROBLEM_TYPE,
+            title="Changed since it was read",
+            status=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+            instance=str(request.url.path),
+        )
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=problem.model_dump(exclude_none=True))
 
     @app.exception_handler(DocumentStorageUnavailableError)
     async def storage_unavailable_handler(  # pyrit-async-suffix-exempt
