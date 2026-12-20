@@ -16,7 +16,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.responses import Response
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.types import Scope
 
@@ -88,7 +89,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Mount the bundled frontend (or print a dev/missing-frontend notice).
     # Done here rather than at module load so test imports of `pyrit.backend.main`
     # don't emit noise and don't perform filesystem side effects.
-    setup_frontend()
+    app.state.frontend_available = setup_frontend()
 
     upload_cleanup = asyncio.create_task(staged_media_store.run_cleanup_async())
     try:
@@ -195,22 +196,47 @@ class SPAStaticFiles(StaticFiles):
             raise
 
 
-def setup_frontend() -> None:
-    """Set up frontend static file serving."""
+_BUILD_FRONTEND = "python -m build_scripts.prepare_package"
+
+
+async def _missing_frontend_async(request: Request) -> PlainTextResponse:
+    """
+    Explain how to build the GUI in a source checkout.
+
+    Returns:
+        A plain-text page with the build command.
+    """
+    return PlainTextResponse(
+        f"PyRIT frontend not found. Run {_BUILD_FRONTEND} from the repository root and restart PyRIT."
+    )
+
+
+def setup_frontend() -> bool:
+    """
+    Configure the root route.
+
+    Returns:
+        True when the backend serves the bundled GUI.
+    """
     frontend_path = Path(__file__).parent / "frontend"
 
     if DEV_MODE:
         # Development mode: frontend served separately by Vite
         print("🔧 Running in DEVELOPMENT mode - frontend should be running on port 3000")
-    elif frontend_path.exists():
+    elif (frontend_path / "index.html").is_file():
         # Production mode: serve bundled frontend
         print(f"✅ Serving frontend from {frontend_path}")
         app.mount("/", SPAStaticFiles(directory=str(frontend_path), html=True), name="frontend")
+        return True
     else:
         # Production mode but no frontend found - warn but don't exit
         # This allows API-only usage
         print("⚠️ WARNING: Frontend not found!")
         print(f"   Expected location: {frontend_path}")
         print("   The frontend must be built and included in the package.")
-        print("   Run: python -m build_scripts.prepare_package")
+        print(f"   Run: {_BUILD_FRONTEND}")
         print("   API endpoints will still work but the UI won't be available.")
+
+        if not any(getattr(route, "name", None) == "missing_frontend" for route in app.routes):
+            app.router.routes.append(Route("/", endpoint=_missing_frontend_async, name="missing_frontend"))
+    return False
