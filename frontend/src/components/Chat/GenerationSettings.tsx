@@ -51,7 +51,7 @@ function TemperatureControl({ value, onChange, target, disabled }: GenerationSet
       : disabled ? 'Temperature cannot be changed while the prompt is disabled.' : undefined
   const description = reason ?? error ?? (hasOverride
     ? `Temperature override: ${input}.` : `Using target default: ${defaultValue ?? 'not specified; provider default unknown'}.`)
-  const label = supported ? `Adjust temperature: ${hasOverride ? input?.trim() || 'invalid value' : 'target default'}`
+  const label = supported ? `Adjust temperature: ${hasOverride ? input.trim() || 'invalid value' : 'target default'}`
     : 'Temperature unavailable'
 
   // An externally restored or reset draft must not inherit an older edit's cancel value.

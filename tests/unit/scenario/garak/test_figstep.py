@@ -128,7 +128,7 @@ class TestFigStepInitialization:
         assert "variant" not in {parameter.name for parameter in metadata.supported_parameters}
 
     def test_target_requirements_declare_grouped_text_and_image(self):
-        requirements = FigStep.TARGET_REQUIREMENTS
+        requirements = FigStep.REQUIREMENTS.objective_target
 
         assert requirements.native_required == frozenset({CapabilityName.MULTI_MESSAGE_PIECES})
         assert requirements.required_input_modalities == frozenset({frozenset({"text", "image_path"})})
@@ -157,7 +157,7 @@ class TestFigStepInitialization:
         target._configuration = TargetConfiguration(capabilities=capabilities)
 
         with pytest.raises(ValueError, match=expected_error):
-            FigStep.TARGET_REQUIREMENTS.validate(target=target)
+            FigStep.REQUIREMENTS.objective_target.validate(target=target)
 
 
 @pytest.mark.usefixtures("patch_central_database")

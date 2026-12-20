@@ -37,11 +37,13 @@ export function useScenarioQueue(): UseScenarioQueueResult {
       }
       try {
         const snapshot = await scenariosApi.getQueue(controller.signal)
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active during the await; TS narrowing cannot see assignments from other closures
         if (!active) {
           return
         }
         setState({ snapshot, loading: false, stale: false, error: null })
       } catch (error: unknown) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active during the await; TS narrowing cannot see assignments from other closures
         if (!active || controller.signal.aborted) {
           return
         }
@@ -53,6 +55,7 @@ export function useScenarioQueue(): UseScenarioQueueResult {
           error: message,
         }))
       } finally {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active during the await; TS narrowing cannot see assignments from other closures
         if (active) {
           timerRef.current = setTimeout(() => {
             timerRef.current = null

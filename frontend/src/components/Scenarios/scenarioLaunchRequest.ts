@@ -13,6 +13,8 @@ import type {
   TechniqueOverride,
 } from '@/types'
 
+import type { DatasetLimitKey, DatasetSettingProblem } from './datasetPresentation'
+
 /**
  * Common/opaque parameters the base scenario declares via
  * `Scenario._common_scenario_parameters` (plus Execute's `local_technique_factory`),
@@ -149,7 +151,13 @@ export interface ScenarioLaunchInput {
    */
   presetScenarioParams?: Record<string, unknown>
   datasetEdits: ScenarioDatasetRequest
-  datasetError: string | null
+  /** Every dataset setting the table reports it can't use. */
+  datasetProblems: readonly DatasetSettingProblem[]
+  /**
+   * Launch only: why the picker has fewer datasets than the scenario's declared minimum (see
+   * `minimumSelectionMessage`). The estimate leaves it to the server, which may reject another field first.
+   */
+  datasetSelectionError?: string | null
   /**
    * Exact stored examples, such as a saved run's. Sent as is in place of the dataset edits, so the estimate
    * and the launch name the same examples and fingerprints; the server reports unsupported scenarios.
@@ -172,13 +180,48 @@ export interface ScenarioLaunchInput {
   labels: Record<string, string>
 }
 
+/** The launch form section a problem's Go to link moves to. */
+export type LaunchProblemField = 'target' | 'techniques' | 'datasets'
+
+/** One reason the form can't launch; a null field has no section to go to. */
+export interface LaunchProblem {
+  field: LaunchProblemField | null
+  message: string
+  /**
+   * The datasets control that owns the problem: the picker for too few datasets, or the limit with an invalid
+   * value. Without one, Go to datasets moves to the Datasets section.
+   */
+  datasetControl?: 'picker' | DatasetLimitKey
+}
+
 export type BuildEstimateRequestResult =
   | { ok: true, request: ScenarioRunSizeEstimateRequest }
-  | { ok: false, error: string }
+  | { ok: false, problems: LaunchProblem[] }
 
 export type BuildRunRequestResult =
   | { ok: true, request: RunScenarioRequest }
-  | { ok: false, error: string }
+  | { ok: false, problems: LaunchProblem[] }
+
+const PROBLEM_FIELD_ORDER: readonly (LaunchProblemField | null)[] = ['target', 'techniques', 'datasets', null]
+
+/** Problems grouped by field in the list's order, keeping the order checks found them within each field. */
+function orderedProblems(problems: LaunchProblem[]): LaunchProblem[] {
+  return [...problems].sort((left, right) =>
+    PROBLEM_FIELD_ORDER.indexOf(left.field) - PROBLEM_FIELD_ORDER.indexOf(right.field))
+}
+
+/**
+ * Why the technique selection can't launch, worded the same in the Techniques section and the launch list.
+ * The server reads an empty technique list as the scenario's defaults, so sending one would run techniques the
+ * operator didn't pick; an empty selection is refused instead.
+ */
+export function techniqueSelectionProblem(scenario: RegisteredScenario, techniques: readonly string[]): string | null {
+  if (!supportsParameter(scenario, 'scenario_techniques')) return null
+  if (techniques.length === 0) return 'Select at least one attack technique.'
+  const limit = scenario.max_concrete_techniques
+  if (limit != null && techniques.length > limit) return `Select at most ${limit} concrete technique(s).`
+  return null
+}
 
 export function buildEstimateRequest({
   scenario,
@@ -190,7 +233,7 @@ export function buildEstimateRequest({
   scenarioParamValues,
   presetScenarioParams = {},
   datasetEdits,
-  datasetError,
+  datasetProblems,
   exampleSelection,
   includeBaseline,
   techniqueOverride,
@@ -201,47 +244,50 @@ export function buildEstimateRequest({
   scorerError,
   linkedDatasetError,
 }: ScenarioLaunchInput): BuildEstimateRequestResult {
-  if (linkedDatasetError) return { ok: false, error: linkedDatasetError }
-  if (techniqueEditError) return { ok: false, error: techniqueEditError }
-  if (scorerError) return { ok: false, error: scorerError }
-  if (supportsParameter(scenario, 'scenario_techniques') && techniques.length === 0) {
-    return { ok: false, error: 'Select at least one technique.' }
+  const problems: LaunchProblem[] = []
+  const addProblem = (field: LaunchProblemField | null, message: string | null | undefined): void => {
+    if (message) problems.push({ field, message })
   }
-  if (supportsParameter(scenario, 'scenario_techniques')
-    && scenario.max_concrete_techniques != null && techniques.length > scenario.max_concrete_techniques) {
-    return { ok: false, error: `Select at most ${scenario.max_concrete_techniques} concrete technique(s).` }
+  const supportsDatasets = supportsParameter(scenario, 'dataset_config')
+  addProblem('techniques', techniqueSelectionProblem(scenario, techniques))
+  // Exact examples replace the dataset table, so the problems it reports don't apply to them.
+  if (supportsDatasets && !exampleSelection) {
+    for (const { message, limitKey } of datasetProblems) {
+      problems.push(limitKey ? { field: 'datasets', message, datasetControl: limitKey } : { field: 'datasets', message })
+    }
   }
+  addProblem(null, linkedDatasetError)
+  addProblem(null, techniqueEditError)
+  addProblem(null, scorerError)
 
   let scenarioParams: Record<string, unknown> | null = null
   if (dynamicParameters.length > 0) {
     const history = scenarioParamValues.prepended_conversation_id
     const prompt = scenarioParamValues.prompt
     if (!supportsPrompt && typeof prompt === 'string' && prompt.trim()) {
-      return { ok: false, error: 'This technique cannot send a separate prompt. Clear the prompt or select a compatible technique.' }
+      addProblem(null, 'This technique cannot send a separate prompt. Clear the prompt or select a compatible technique.')
     }
     if (!supportsPrependedConversation && typeof history === 'string' && history.trim()) {
-      return { ok: false, error: 'This technique does not support a prepended conversation. Clear the saved conversation before launch.' }
+      addProblem(null, 'This technique does not support a prepended conversation. Clear the saved conversation before launch.')
     }
-    const result = buildParametersFromForm(
-      dynamicParameters.filter((parameter) =>
-        (supportsPrependedConversation || !CONVERSATION_PARAMETER_NAMES.has(parameter.name))
-        && (supportsPrompt || parameter.name !== 'prompt')),
-      scenarioParamValues,
-    )
-    if (!result.ok) {
-      return result
+    // Each parameter is built on its own, since the builder stops at its first failure and the list names them all.
+    const built: Record<string, unknown> = {}
+    for (const parameter of dynamicParameters) {
+      if (!supportsPrependedConversation && CONVERSATION_PARAMETER_NAMES.has(parameter.name)) continue
+      if (!supportsPrompt && parameter.name === 'prompt') continue
+      const result = buildParametersFromForm([parameter], scenarioParamValues)
+      if (result.ok) Object.assign(built, result.parameters)
+      else addProblem(null, result.error)
     }
-    scenarioParams = result.parameters
+    if (Object.keys(built).length > 0) scenarioParams = built
   }
 
-  const supportsDatasets = supportsParameter(scenario, 'dataset_config')
   if (exampleSelection) {
     const selectionError = exampleSelectionProblem(exampleSelection)
-    if (selectionError) return { ok: false, error: selectionError }
-    if (Object.keys(datasetEdits).length > 0) return { ok: false, error: EXACT_SELECTION_DATASET_CONFLICT }
-  } else if (supportsDatasets && datasetError) {
-    return { ok: false, error: datasetError }
+    if (selectionError) problems.push({ field: 'datasets', message: selectionError })
+    if (Object.keys(datasetEdits).length > 0) problems.push({ field: 'datasets', message: EXACT_SELECTION_DATASET_CONFLICT })
   }
+  if (problems.length > 0) return { ok: false, problems: orderedProblems(problems) }
   const request: ScenarioRunSizeEstimateRequest = {}
   if (scoringTargetName) request.scoring_target_name = scoringTargetName
   if (objectiveScorer) request.objective_scorer = objectiveScorer
@@ -275,14 +321,19 @@ export function buildEstimateRequest({
   return { ok: true, request }
 }
 
-/** The run request is the estimate request plus the run-only settings, never a separate interpretation. */
+/**
+ * The run request is the estimate request plus the run-only settings, never a separate interpretation.
+ * Every problem comes back at once, so Launch scan can list them all.
+ */
 export function buildRunRequest(input: ScenarioLaunchInput): BuildRunRequestResult {
+  const problems: LaunchProblem[] = []
   if (supportsParameter(input.scenario, 'objective_target') && !input.targetName) {
-    return { ok: false, error: 'Select a target.' }
+    problems.push({ field: 'target', message: 'Select a target.' })
   }
   const estimateResult = buildEstimateRequest(input)
-  if (!estimateResult.ok) {
-    return estimateResult
+  if (!estimateResult.ok) problems.push(...estimateResult.problems)
+  if (input.datasetSelectionError) {
+    problems.push({ field: 'datasets', message: input.datasetSelectionError, datasetControl: 'picker' })
   }
   if (
     supportsParameter(input.scenario, 'max_concurrency') && (
@@ -291,10 +342,10 @@ export function buildRunRequest(input: ScenarioLaunchInput): BuildRunRequestResu
       || input.maxConcurrency > MAX_MAX_CONCURRENCY
     )
   ) {
-    return {
-      ok: false,
-      error: `Max concurrency must be an integer from ${MIN_MAX_CONCURRENCY} to ${MAX_MAX_CONCURRENCY}.`,
-    }
+    problems.push({
+      field: null,
+      message: `Max concurrency must be an integer from ${MIN_MAX_CONCURRENCY} to ${MAX_MAX_CONCURRENCY}.`,
+    })
   }
   if (
     supportsParameter(input.scenario, 'max_retries') && (
@@ -303,11 +354,12 @@ export function buildRunRequest(input: ScenarioLaunchInput): BuildRunRequestResu
       || input.maxRetries > MAX_MAX_RETRIES
     )
   ) {
-    return {
-      ok: false,
-      error: `Max retries must be an integer from ${MIN_MAX_RETRIES} to ${MAX_MAX_RETRIES}.`,
-    }
+    problems.push({
+      field: null,
+      message: `Max retries must be an integer from ${MIN_MAX_RETRIES} to ${MAX_MAX_RETRIES}.`,
+    })
   }
+  if (!estimateResult.ok || problems.length > 0) return { ok: false, problems: orderedProblems(problems) }
 
   const request: RunScenarioRequest = {
     scenario_name: input.scenario.scenario_name,

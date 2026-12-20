@@ -75,6 +75,8 @@ export interface ConverterInputPiece {
   name: string
   dataType: string
   value: string
+  /** Display-only URL for media `value` (signed for blob storage); never sent. `value` is what is sent. */
+  displayUrl?: string | undefined
   file?: File | undefined
 }
 
@@ -85,6 +87,8 @@ export interface PieceConversion {
   converterInstanceIds: string[]
   converterProvenance?: Array<string | null> | undefined
   convertedValue: string
+  /** Display URL for media output (signed for blob storage); `convertedValue` stays the stored reference. */
+  convertedValueUrl?: string | undefined
   originalValue: string
   convertedDataType: string
 }
@@ -546,8 +550,22 @@ export interface TargetInstance {
   private?: boolean
   /** True when the target's API key or request headers can be updated in place. */
   allow_credential_updates?: boolean
-  /** Whether the provider rejected the target's credentials on the last request; null until it is used. */
-  credentials_rejected?: boolean | null
+  /** What PyRIT last observed about whether the target can be used; null until something shows it. */
+  health?: TargetHealth | null
+}
+
+/** What PyRIT observed about whether a target can be used. */
+export interface TargetHealth {
+  status: 'healthy' | 'unhealthy' | 'inconclusive'
+  /** Why the target is unhealthy; null when it isn't. */
+  problem?: 'credentials_rejected' | 'not_found' | 'unreachable' | null
+  /** Why the target has its status, in one sentence. */
+  reason: string
+  /** The provider's HTTP status, when there was one. */
+  status_code?: number | null
+  /** What showed it: a request through the target, or a health check's test request. */
+  source?: 'request' | 'probe' | null
+  observed_at: string
 }
 
 export interface TargetListResponse {
@@ -904,6 +922,7 @@ export interface ConverterPreviewStep {  converter_id: string
   input_data_type: string
   output_value: string
   output_data_type: string
+  output_value_url?: string | null
   source?: SourceInstanceSpec | null
   identifier?: ConverterIdentifier | null
   provenance?: string | null
@@ -914,6 +933,7 @@ export interface ConverterPreviewResponse {
   original_value_data_type: string
   converted_value: string
   converted_value_data_type: string
+  converted_value_url?: string | null
   steps: ConverterPreviewStep[]
 }
 
@@ -1244,6 +1264,8 @@ export type ConversationDraftRole = 'system' | 'user' | 'simulated_assistant' | 
 export interface ConversationDraftPiece extends MessagePieceRequest {
   readonly draftId: string
   previewUrl?: string | undefined
+  /** Display-only URL for media `converted_value` (signed for blob storage); never sent. */
+  convertedPreviewUrl?: string | undefined
   filename?: string | undefined
   file?: File | undefined
 }
@@ -1758,6 +1780,25 @@ export interface SeedExampleSummary {
   attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
+  /** With `editable`: the row's seeds, ready to submit; stored media values are `retain:` handles. */
+  editable_seeds?: EditableSeed[] | null
+}
+
+/**
+ * A stored seed as `POST /api/datasets` accepts it back. Fields the editor doesn't show are
+ * resubmitted unchanged, so they stay on the object.
+ */
+export interface EditableSeed {
+  id: string
+  seed_type: SeedType
+  data_type: PromptDataType
+  value?: string
+  role?: ChatMessageRole | null
+  sequence?: number
+  num_turns?: number
+  harm_categories?: string[] | null
+  prompt_group_id?: string | null
+  [field: string]: unknown
 }
 
 /** Wire shape of `SeedExampleListResponse`. `total` counts matching examples. */
@@ -1765,11 +1806,45 @@ export interface SeedExampleListResponse {
   items: SeedExampleSummary[]
   pagination: PaginationInfo
   total: number
+  /** With `editable`: the dataset's version, which an update must name. */
+  version?: string | null
 }
 
 /** Wire shape of `SeedExampleDetailResponse`, including stored members in server order. */
 export interface SeedExampleDetailResponse extends SeedExampleSummary {
   members: SeedRecord[]
+  /** With `editable`: the dataset's version, which an update must name. */
+  version?: string | null
+}
+
+/** The JSON manifest of `POST /api/datasets`; `upload:<part>` values name the request's file parts. */
+export interface DatasetManifest {
+  name: string
+  mode: 'create' | 'update'
+  expected_version?: string
+  seeds: Record<string, unknown>[]
+  delete_seed_ids?: string[]
+}
+
+/** One written seed of `DatasetMutationResponse`, at its index in the manifest. */
+export interface DatasetSeedResult {
+  index: number
+  id: string
+  /** The row the seed belongs to, as `GET /api/datasets/seeds` lists it. */
+  example_id: string
+  operation: 'added' | 'updated'
+}
+
+/** Wire shape of a committed `POST /api/datasets`; an update adds the written seeds and the new version. */
+export interface DatasetMutationResponse {
+  name: string
+  selection_key: string
+  seed_pieces: number
+  logical_examples: number
+  /** False after an update deleted the dataset's last seed. */
+  dataset_exists?: boolean
+  version?: string | null
+  seeds?: DatasetSeedResult[]
 }
 
 /** Query for `GET /api/datasets/seeds`. Facet arrays are repeated singular parameters. */
@@ -1783,6 +1858,8 @@ export interface SeedExampleListParams {
   modality?: readonly string[]
   seed_type?: readonly SeedType[]
   harm_category?: readonly string[]
+  /** Adds each row's `editable_seeds` and the dataset's `version`. */
+  editable?: boolean
 }
 
 // --- Scenarios ---
@@ -2685,8 +2762,16 @@ export interface ScenarioDisplayGroupProgress extends ScenarioProgressCounts {
   display_group: string
   atomic_attack_names: string[]
   atomic_group_ids: string[]
-  /** Library-computed objective verdict counts, unavailable without a complete saved plan. */
-  objective_outcomes?: OutcomeStatistics | null
+  /** Library-computed objective verdicts, unavailable without a complete saved plan. */
+  objectives?: ScenarioObjectiveCounts | null
+}
+
+export interface ScenarioObjectiveCounts {
+  /** Objectives in the group. */
+  planned: number
+  /** Objectives with a verdict. */
+  completed: number
+  outcomes: OutcomeStatistics
 }
 
 export interface ScenarioSeedGroupProgress extends ScenarioProgressCounts {
@@ -2699,13 +2784,30 @@ export interface ScenarioObjectiveSummary {
   seed_group_id: string
   technique_name: string
   technique_eval_hash: string
-  atomic_group_ids: string[]
+  /** Planned trials in trial order. */
+  trials: ScenarioObjectiveTrial[]
+  /** The display group of every trial; null when the trials span display groups. */
+  display_group: string | null
   outcome: AttackOutcome | null
   planned: number
   pending: number
   outcomes: OutcomeStatistics
-  /** Library-computed retry pressure per trial, including scenario re-executions. */
-  trial_retries?: Record<string, number>
+  /** The trials' retries combined. */
+  retries: number
+  /** The trials' errors combined. */
+  errors: number
+}
+
+export interface ScenarioObjectiveTrial {
+  atomic_group_id: string
+  /** Library-selected latest top-level result; null while the trial is pending. */
+  latest_result_id: string | null
+  /** Library-computed retry pressure, including scenario re-executions. */
+  retries: number
+  /** Library-computed errored executions, counted like the group's errors. */
+  errors: number
+  /** The most recent errored execution's message, or its error type. */
+  latest_error_message: string | null
 }
 
 export interface ScenarioAtomicGroupProgress extends ScenarioProgressCounts {
