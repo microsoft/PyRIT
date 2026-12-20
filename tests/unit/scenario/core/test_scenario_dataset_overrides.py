@@ -308,6 +308,19 @@ async def test_encoding_global_overrides_preserve_child_caps() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(("max_total", "child_totals"), [(20, [10, 10]), (21, ["all", "all"]), ("all", ["all", "all"])])
+async def test_encoding_total_above_child_caps_lifts_them(
+    *, max_total: int | str, child_totals: list[int | str]
+) -> None:
+    scenario = Encoding()
+    scenario.set_params_from_args(args={"dataset_overrides": {"max_total": max_total, "fetch": "never"}})
+    estimate = await scenario.get_run_size_estimate_async()
+    assert [child.max_total for child in scenario._dataset_config.configurations] == child_totals
+    assert estimate.dataset_defaults.max_total == 20
+    assert estimate.effective_datasets.max_total == max_total
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_catalog_dataset_controls_do_not_depend_on_estimates() -> None:
     with patch.object(ScenarioRegistry, "_discover"):
         registry = ScenarioRegistry()
