@@ -447,23 +447,51 @@ describe("MessageList", () => {
       }
     });
 
-    it.each(["user", "assistant"] as const)("shows read-only requested and resolved evidence on a %s message", async (role: "user" | "assistant") => {
-      const user = userEvent.setup();
-      const backendMessage: BackendMessage = {
+    function generationMessage(role: "user" | "assistant", metadata: Record<string, unknown> = {}): Message {
+      return backendMessageToFrontend({
         turn_number: 0, role, created_at: "2026-02-15T00:00:00Z",
         message_pieces: [{
           id: "piece", original_value_data_type: "text", converted_value_data_type: "text",
-          original_value: "hello", converted_value: "hello", scores: [],
-          prompt_metadata: { _pyrit_generation: {
-            temperature: { requested: 0, resolved: 0, source: "request" }, request_piece_ids: ["request-piece"],
-          } },
+          original_value: "hello", converted_value: "hello", response_error: "none", scores: [],
+          prompt_metadata: metadata,
         }],
-      };
-      render(<TestWrapper><MessageList messages={[backendMessageToFrontend(backendMessage)]} showGenerationInfo /></TestWrapper>);
+      });
+    }
+
+    it.each(["user", "assistant"] as const)("shows read-only requested and resolved evidence on a %s message", async (role: "user" | "assistant") => {
+      const user = userEvent.setup();
+      const message = generationMessage(role, {
+        _pyrit_generation: {
+          temperature: { requested: 0, resolved: 0, source: "request" }, request_piece_ids: ["request-piece"],
+        },
+        token_usage_input_tokens: 12, token_usage_output_tokens: 0, token_usage_total_tokens: 15,
+      });
+      render(<TestWrapper><MessageList messages={[message]} showGenerationInfo /></TestWrapper>);
       await user.click(screen.getByRole("button", { name: "Generation details: Temperature: 0 (request override)" }));
       const details = screen.getByRole("dialog", { name: "Saved generation details" });
       expect(details).toHaveTextContent("Requested override: 0. Sent parameter: 0. Source: request override.");
       expect(within(details).queryByRole("spinbutton")).not.toBeInTheDocument();
+      if (role === "assistant") {
+        expect(details).toHaveTextContent("Input tokens: 12. Output tokens: 0. Total tokens: 15.");
+      } else {
+        expect(details).not.toHaveTextContent(/tokens:/i);
+      }
+    });
+
+    it("keeps the response footer unchanged when no counts are reported", () => {
+      const message = generationMessage("assistant");
+      render(<TestWrapper><MessageList messages={[message]} showGenerationInfo /></TestWrapper>);
+      expect(screen.queryByRole("button", { name: /^Generation details:/ })).not.toBeInTheDocument();
+    });
+
+    it("shows only reported response counts without requiring temperature support", async () => {
+      const user = userEvent.setup();
+      const message = generationMessage("assistant", { token_usage_output_tokens: 8, token_usage_input_tokens: -1 });
+      render(<TestWrapper><MessageList messages={[message]} showGenerationInfo={false} /></TestWrapper>);
+      await user.click(screen.getByRole("button", { name: "Generation details: Token usage" }));
+      const details = screen.getByRole("dialog", { name: "Saved generation details" });
+      expect(details).toHaveTextContent("Output tokens: 8.");
+      expect(details).not.toHaveTextContent(/input tokens|total tokens|temperature/i);
     });
 
     it.each([false, undefined])("hides temperature markers without confirmed support (%s) and preserves the evidence", (
