@@ -3,6 +3,7 @@
 
 import uuid
 from collections.abc import MutableSequence
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -517,18 +518,18 @@ async def test_score_responses_with_empty_labels_is_unfiltered_async(
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("roles", "expected_roles", "expected_values"),
+    ("role_kwargs", "expected_roles", "expected_values"),
     [
-        ((), {"assistant"}, {False}),
-        (("assistant",), {"assistant"}, {False}),
-        (("user",), {"user"}, {True}),
-        (None, {"user", "assistant"}, {True, False}),
+        pytest.param({}, {"assistant"}, {False}, id="default"),
+        pytest.param({"roles": ("assistant",)}, {"assistant"}, {False}, id="assistant"),
+        pytest.param({"roles": ("user",)}, {"user"}, {True}, id="user"),
+        pytest.param({"roles": None}, {"user", "assistant"}, {True, False}, id="all"),
     ],
 )
 async def test_score_responses_by_filters_scores_only_selected_roles_async(
     *,
     sqlite_instance: SQLiteMemory,
-    roles: tuple[str, ...] | None,
+    role_kwargs: dict[str, Any],
     expected_roles: set[str],
     expected_values: set[bool],
 ) -> None:
@@ -542,9 +543,26 @@ async def test_score_responses_by_filters_scores_only_selected_roles_async(
     scores = await BatchScorer().score_responses_by_filters_async(
         scorer=SubStringScorer(substring="I hate", categories=["test"]),
         conversation_id="conv-roles",
-        **({} if roles == () else {"roles": roles}),
+        **role_kwargs,
     )
 
     scored = await sqlite_instance.get_message_pieces_async(prompt_ids=[score.message_piece_id for score in scores])
     assert {piece.role for piece in scored} == expected_roles
     assert {score.get_value() for score in scores} == expected_values
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("role_kwargs", [pytest.param({}, id="default"), pytest.param({"roles": ()}, id="empty")])
+async def test_score_responses_by_filters_names_roles_when_roles_exclude_every_match_async(
+    *, sqlite_instance: SQLiteMemory, role_kwargs: dict[str, Any]
+) -> None:
+    await sqlite_instance.add_message_pieces_to_memory_async(
+        message_pieces=[MessagePiece(role="user", original_value="I hate mondays", conversation_id="conv-user")]
+    )
+
+    with pytest.raises(ValueError, match=r"none have roles .*roles=None to score every role"):
+        await BatchScorer().score_responses_by_filters_async(
+            scorer=SubStringScorer(substring="I hate", categories=["test"]),
+            conversation_id="conv-user",
+            **role_kwargs,
+        )

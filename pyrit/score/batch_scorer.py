@@ -92,7 +92,8 @@ class BatchScorer:
             list[Score]: A list of Score objects for responses that match the specified filters.
 
         Raises:
-            ValueError: If no entries match the provided filters.
+            ValueError: If no entries match the provided filters, or none of the matched entries have the
+                selected roles.
         """
         conversation_ids: list[str | uuid.UUID | None] = [conversation_id]
         if labels:
@@ -125,11 +126,16 @@ class BatchScorer:
                 )
             )
 
-        if roles is not None:
-            message_pieces = [piece for piece in message_pieces if piece.role in roles]
-
         if not message_pieces:
             raise ValueError("No entries match the provided filters. Please check your filters.")
+
+        if roles is not None:
+            message_pieces = [piece for piece in message_pieces if piece.role in roles]
+            if not message_pieces:
+                raise ValueError(
+                    f"Entries match the provided filters, but none have roles {tuple(roles)}. "
+                    "Pass roles=(...) to score other roles, or roles=None to score every role."
+                )
 
         message_pieces = self._remove_duplicates(message_pieces)
 
