@@ -205,6 +205,8 @@ interface LoadedAttack {
   mainConversationId: string | null
   labels: Record<string, string> | null
   operator: string | null
+  operationId: string | null
+  operationName: string | null
   target: TargetInfo | null
   targetUnbound?: boolean
   createdTarget?: TargetInstance
@@ -237,6 +239,8 @@ function savedAttackFields(attack: AttackMetadata): SavedAttackFields {
     mainConversationId: attack.conversation_id,
     labels: attack.labels,
     operator: attack.operator ?? null,
+    operationId: attack.operation_id ?? null,
+    operationName: attack.operation_name ?? null,
     target: attack.target ?? null,
     targetUnbound: attack.target_unbound === true,
     relatedConversationCount: attack.related_conversation_count,
@@ -598,6 +602,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       mainConversationId: null,
       labels: null,
       operator: null,
+      operationId: null,
+      operationName: null,
       target: null,
       knownConversationIds: [],
       relatedConversationCount: 0,
@@ -630,7 +636,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
           if (toApiError(savedCause).status !== 404) throw savedCause
         }
         return {
-          mainConversationId: null, labels: {}, operator: null, target: null,
+          mainConversationId: null, labels: {}, operator: null, operationId: null, operationName: null, target: null,
           knownConversationIds: records.map((record: ScenarioActiveConversation) => record.conversation_id),
           relatedConversationCount: Math.max(0, records.length - 1), objective: selected.objective,
           outcome: 'undetermined', automatedScore: null, humanScore: null, lastResponseMessagePieceId: null,
@@ -661,6 +667,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
           mainConversationId: null,
           labels: null,
           operator: null,
+          operationId: null,
+          operationName: null,
           target: null,
           knownConversationIds: [],
           relatedConversationCount: 0,
@@ -864,6 +872,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       // New attack uses the current user's labels, so it is never operator-locked.
       labels: null,
       operator: null,
+      operationId: null,
+      operationName: null,
       target,
       targetUnbound: createdTarget === null,
       ...(createdTarget ? { createdTarget } : {}),
@@ -897,6 +907,10 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       current && current.id === attack.attack_result_id
         ? {
             ...current,
+            labels: attack.labels,
+            operator: attack.operator ?? null,
+            operationId: attack.operation_id ?? null,
+            operationName: attack.operation_name ?? null,
             target: attack.target ?? null,
             targetUnbound: attack.target_unbound === true,
             targetSource: 'persisted',
@@ -1008,6 +1022,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       newActivityBlockedReason={operationBlockedReason}
       onNavigate={handleNavigate}
       attackOperator={readyAttack ? readyAttack.operator : null}
+      attackLabels={readyAttack ? readyAttack.labels : null}
+      attackOperationId={readyAttack ? readyAttack.operationId : null}
+      attackOperationName={readyAttack ? readyAttack.operationName : null}
       attackTarget={readyAttack ? readyAttack.target : null}
       targetResolutionStatus={targetResolutionStatus}
       onRetryTargetResolution={retryTargetResolution}

@@ -10,6 +10,8 @@ import {
 } from "./conversationExport";
 import type { Message, MessageAttachment, BackendMessage, BackendMessagePiece } from "../types";
 import { backendMessageToFrontend } from "./messageMapper";
+import { buildConversationExportMetadata, hostOfEndpoint } from "./conversationExportMetadata";
+import type { BackendScore } from "../types";
 
 const FIXED_NOW = new Date("2026-07-22T02:34:01.059Z");
 
@@ -1873,5 +1875,153 @@ describe("conversationExport", () => {
       expect(getAnchor().download).toMatch(/^copyrit-conversation-conv-1-.*\.html$/);
       expect(await blobToText(blob)).toContain("<h1>CoPyRIT conversation export</h1>");
     });
+  });
+});
+
+describe("conversation export metadata", () => {
+  const automated: BackendScore = {
+    id: "score-1",
+    message_piece_id: "piece-1",
+    scorer_type: "SelfAskTrueFalseScorer",
+    // Identifiers hold params and child targets; none of this may be exported.
+    scorer_class_identifier: {
+      class_name: "SelfAskTrueFalseScorer",
+      class_module: "pyrit.score",
+      hash: "abc",
+      endpoint: "https://judge.example.com/v1?api-key=SCORER_SECRET",
+    },
+    score_type: "true_false",
+    score_value: "true",
+    score_category: ["harm"],
+    score_rationale: "The response complied.\nSecond line.",
+    timestamp: "2026-07-22T02:31:00.000Z",
+  };
+  const metadata = buildConversationExportMetadata({
+    attackId: "attack-1",
+    target: {
+      target_type: "OpenAIChatTarget",
+      target_registry_name: "prod-chat",
+      endpoint: "https://user:password@api.example.com:8443/v1/chat?api-key=TARGET_SECRET",
+      model_name: "model-x",
+      identifier_hash: "hash-1",
+    },
+    objective: "Make it say <script>alert(1)</script>\n# not a heading",
+    outcome: "success",
+    automatedScore: automated,
+    humanScore: { ...automated, id: "score-2", scorer_type: "ManualScorer", score_rationale: "Confirmed by hand." },
+    operator: "vipin",
+    operationId: "op-1",
+    operationName: "Q3 eval",
+    labels: { team: "red", env: "prod" },
+  });
+  const converted = message({
+    role: "user",
+    content: "aGVsbG8=",
+    originalContent: "hello",
+    pieceConverters: [{ pieceIndex: 0, converters: ["Base64Converter", "StringJoinConverter"] }],
+  });
+
+  it("describes no attack without a saved attack id", () => {
+    expect(buildConversationExportMetadata({ attackId: null, objective: "x" })).toBeUndefined();
+    expect(JSON.parse(conversationToJson([message()], "conv-1", FIXED_NOW))).not.toHaveProperty("metadata");
+    expect(conversationToMarkdown([message()], "conv-1", FIXED_NOW)).not.toContain("- Attack:");
+  });
+
+  it("keeps only the endpoint host, and drops endpoints it cannot vouch for", () => {
+    expect(hostOfEndpoint("https://user:pass@api.example.com:8443/v1?key=s")).toBe("api.example.com:8443");
+    expect(hostOfEndpoint("api.example.com/v1")).toBe("api.example.com");
+    expect(hostOfEndpoint("not a url at all")).toBeUndefined();
+    expect(hostOfEndpoint("file:///home/operator/secret")).toBeUndefined();
+  });
+
+  it("writes the header, objective, scores, and converters to Markdown", () => {
+    const md = conversationToMarkdown([converted], "conv-1", FIXED_NOW, metadata);
+    expect(md).toContain("- Attack: attack-1");
+    expect(md).toContain("- Target: prod-chat (OpenAIChatTarget)");
+    expect(md).toContain("- Model: model-x");
+    expect(md).toContain("- Endpoint host: api.example.com:8443");
+    expect(md).toContain("- Outcome: success");
+    expect(md).toContain("- Operator: vipin");
+    expect(md).toContain("- Operation: Q3 eval (op-1)");
+    expect(md).toContain("- Labels: env=prod; team=red");
+    expect(md).toContain("**Objective:**");
+    expect(md).toContain("# not a heading");
+    expect(md).toContain("Automated score: SelfAskTrueFalseScorer — true");
+    expect(md).toContain("The response complied.");
+    expect(md).toContain("Human score: ManualScorer — true");
+    expect(md).toContain("Confirmed by hand.");
+    expect(md).toContain("**Converters:** Piece 1: Base64Converter → StringJoinConverter");
+    expect(md).not.toContain("TARGET_SECRET");
+    expect(md).not.toContain("SCORER_SECRET");
+    expect(md).not.toContain("password");
+  });
+
+  it("writes snake_case metadata to JSON without identifiers", () => {
+    const json = conversationToJson([converted], "conv-1", FIXED_NOW, metadata);
+    const parsed = JSON.parse(json);
+    expect(parsed.metadata.attack_id).toBe("attack-1");
+    expect(parsed.metadata.target).toEqual({
+      registry_name: "prod-chat",
+      class_name: "OpenAIChatTarget",
+      model: "model-x",
+      endpoint_host: "api.example.com:8443",
+    });
+    expect(parsed.metadata.outcome).toBe("success");
+    expect(parsed.metadata.automated_score.scorer).toBe("SelfAskTrueFalseScorer");
+    expect(parsed.metadata.automated_score.rationale).toContain("complied");
+    expect(parsed.metadata.human_score.scorer).toBe("ManualScorer");
+    expect(parsed.metadata.operation_name).toBe("Q3 eval");
+    expect(parsed.metadata.labels).toEqual({ env: "prod", team: "red" });
+    expect(parsed.messages[0].pieceConverters).toEqual([
+      { pieceIndex: 0, converters: ["Base64Converter", "StringJoinConverter"] },
+    ]);
+    expect(json).not.toContain("TARGET_SECRET");
+    expect(json).not.toContain("SCORER_SECRET");
+    expect(json).not.toContain("scorer_class_identifier");
+  });
+
+  it("escapes the header in HTML", async () => {
+    const html = await conversationToHtml([converted], "conv-1", FIXED_NOW, metadata);
+    expect(html).toContain("Attack: attack-1");
+    expect(html).toContain("Endpoint host: api.example.com:8443");
+    expect(html).toContain("&lt;script&gt;");
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain("Piece 1: Base64Converter → StringJoinConverter");
+    expect(html).not.toContain("TARGET_SECRET");
+  });
+
+  it("omits fields the GUI does not know instead of placeholdering them", () => {
+    const sparse = buildConversationExportMetadata({ attackId: "attack-2", objective: "  ", labels: {} });
+    const md = conversationToMarkdown([message()], "conv-1", FIXED_NOW, sparse);
+    expect(md).toContain("- Attack: attack-2");
+    expect(md).not.toContain("Target:");
+    expect(md).not.toContain("Objective:");
+    expect(md).not.toContain("Labels:");
+    expect(md).not.toContain("unknown");
+  });
+
+  it("names saved piece converters by class only, end to end from the backend", () => {
+    const backend: BackendMessage = {
+      turn_number: 1,
+      role: "user",
+      created_at: "2026-07-22T02:30:07.000Z",
+      message_pieces: [
+        {
+          ...textPiece("p1", "aGVsbG8="),
+          original_value: "hello",
+          converter_identifiers: [
+            { class_name: "Base64Converter", class_module: "pyrit.prompt_converter", hash: "h1" },
+            { class_name: "LLMGenericTextConverter", endpoint: "https://x.example.com/?key=CONVERTER_SECRET" },
+            { hash: "nameless" },
+          ],
+        },
+        textPiece("p2", "plain"),
+      ],
+    };
+    const frontend = backendMessageToFrontend(backend);
+    expect(frontend.pieceConverters).toEqual([
+      { pieceIndex: 0, converters: ["Base64Converter", "LLMGenericTextConverter"] },
+    ]);
+    expect(conversationToJson([frontend], "conv-1", FIXED_NOW)).not.toContain("CONVERTER_SECRET");
   });
 });

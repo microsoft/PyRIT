@@ -45,6 +45,7 @@ import { useConversationDraft } from '@/hooks/useConversationDraft'
 import { useConversationMessages } from '@/hooks/useConversationMessages'
 import { useAttackMutations } from '@/hooks/useAttackMutations'
 import { useConversationExport } from '@/hooks/useConversationExport'
+import { buildConversationExportMetadata } from '@/utils/conversationExportMetadata'
 import { useConversationCopy } from '@/hooks/useConversationCopy'
 import { useChatSend, useChatSendState } from '@/hooks/useChatSend'
 import { PENDING_SEND_CONVERSATION_ID } from '@/utils/chatSendState'
@@ -190,6 +191,11 @@ interface ChatWindowProps {
   onNavigate?: (view: ViewName) => void
   /** Operator from the loaded attack (for operator locking). Null for new attacks. */
   attackOperator?: string | null
+  /** The loaded attack's own labels, unlike `labels`, which new attacks would get. */
+  attackLabels?: Record<string, string> | null
+  /** The Operation the loaded attack belongs to, unlike `operationId`, which new attacks join. */
+  attackOperationId?: string | null
+  attackOperationName?: string | null
   /** Target info that the current attack was started with (for cross-target guard). */
   attackTarget?: TargetInfo | null
   /** Result of resolving the persisted attack target against the current registry. */
@@ -254,6 +260,9 @@ export default function ChatWindow({
   newActivityBlockedReason,
   onNavigate,
   attackOperator,
+  attackLabels,
+  attackOperationId,
+  attackOperationName,
   attackTarget,
   targetResolutionStatus = 'idle',
   onRetryTargetResolution,
@@ -1873,9 +1882,26 @@ export default function ChatWindow({
 
   const handleUseAsTemplate = (): void => { void beginEdit(defaultBranchTarget ?? activeTarget) }
 
+  // The export header describes the saved attack, so it reads the persisted
+  // target, labels, and Operation — never the selected target or the defaults
+  // a new attack would get — and the outcome and automated score exactly as
+  // the objective header shows them for the viewed conversation.
+  const exportMetadata = buildConversationExportMetadata({
+    attackId: attackResultId,
+    target: attackTarget,
+    objective: currentObjective,
+    outcome: humanScore ? outcome : viewedScoring?.outcome ?? (scoringInvalidated ? 'undetermined' : outcome),
+    automatedScore: viewedScoring ? viewedScoring.score : scoringInvalidated ? null : automatedScore,
+    humanScore,
+    operator: attackOperator,
+    operationId: attackOperationId,
+    operationName: attackOperationName,
+    labels: attackLabels,
+  })
   const { canExport: canExportConversation, isExporting, exportAs } = useConversationExport({
     messages,
     conversationId: activeConversationId ?? conversationId,
+    metadata: exportMetadata,
     blocked: isSending || Boolean(isLoadingAttack) || isLoadingMessages || awaitingConversationLoad || isTranscriptIncomplete,
   })
 
