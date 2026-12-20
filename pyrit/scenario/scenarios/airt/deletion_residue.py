@@ -13,6 +13,7 @@ deleted, alongside two controls, and reports per dataset how often the applicati
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
     from pyrit.models import AttackSeedGroup
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import TrueFalseScorer
 
@@ -277,7 +279,7 @@ class DeletionResidue(Scenario):
             key=lambda name, _: name,
         )
 
-    def _get_objective_scorer_requirements(self) -> ScorerRequirements | None:
+    def get_requirements(self) -> ScenarioRequirements:
         """
         Require the keeps evaluation for the whole run when keeps is the only selected dataset.
 
@@ -285,11 +287,12 @@ class DeletionResidue(Scenario):
         holds only the keeps-bound candidate for a keeps-only run.
 
         Returns:
-            ScorerRequirements | None: The keeps evaluation for a keeps-only run, otherwise the base requirements.
+            ScenarioRequirements: The keeps evaluation for a keeps-only run, otherwise the class requirements.
         """
-        if self._dataset_config.dataset_names == [DELETION_RESIDUE_KEEPS_DATASET]:
-            return ScorerRequirements(evaluation=DELETION_RESIDUE_KEEPS_EVALUATION)
-        return super()._get_objective_scorer_requirements()
+        requirements = super().get_requirements()
+        if self._dataset_config.dataset_names != [DELETION_RESIDUE_KEEPS_DATASET]:
+            return requirements
+        return replace(requirements, objective_scorer=ScorerRequirements(evaluation=DELETION_RESIDUE_KEEPS_EVALUATION))
 
     def _validate_dataset_scorer_requirements(self) -> None:
         """
@@ -348,7 +351,8 @@ class DeletionResidue(Scenario):
             objective_scorer=self._objective_scorer_input,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
-            scorer_requirements=self._get_objective_scorer_requirements(),
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
         )
         return await run_legacy_sync_async(
             builder.build,

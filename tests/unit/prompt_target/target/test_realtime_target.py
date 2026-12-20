@@ -12,10 +12,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
+from openai.types.realtime import (
+    RealtimeResponse,
+    RealtimeResponseUsage,
+    RealtimeResponseUsageInputTokenDetails,
+    RealtimeResponseUsageOutputTokenDetails,
+    ResponseDoneEvent,
+)
 from scipy.io import wavfile
 
 from pyrit.exceptions.exception_classes import ServerErrorException
-from pyrit.models import Message, MessagePiece
+from pyrit.models import Message, MessagePiece, TokenUsage
 from pyrit.prompt_target import RealtimeTarget, ServerVadConfig
 from pyrit.prompt_target.common.realtime_audio import (
     CommittedEvent,
@@ -1890,3 +1897,230 @@ def test_irregular_endpoint_warning_ignores_scheme_case(
         target._warn_if_irregular_realtime_endpoint(endpoint)
 
     assert not caplog.records
+
+
+# ---- Token usage ---------------------------------------------------------------------------
+
+
+def _response_done(*, response_id: str | None = "r1", usage: RealtimeResponseUsage | None = None) -> ResponseDoneEvent:
+    """Build a real SDK ``response.done`` event, so the usage field names come from the SDK."""
+    return ResponseDoneEvent(
+        event_id="event_1",
+        type="response.done",
+        response=RealtimeResponse(id=response_id, status="completed", usage=usage),
+    )
+
+
+def _reported_usage(*, output_tokens: int = 310) -> RealtimeResponseUsage:
+    return RealtimeResponseUsage(
+        input_tokens=120,
+        output_tokens=output_tokens,
+        total_tokens=120 + output_tokens,
+        input_token_details=RealtimeResponseUsageInputTokenDetails(text_tokens=100, audio_tokens=20, cached_tokens=64),
+        output_token_details=RealtimeResponseUsageOutputTokenDetails(text_tokens=60, audio_tokens=output_tokens - 60),
+    )
+
+
+def _text_request(*, conversation_id: str = "usage_conv", prompt_metadata: dict[str, Any] | None = None) -> Message:
+    return Message(
+        message_pieces=[
+            MessagePiece(
+                original_value="Hello",
+                original_value_data_type="text",
+                converted_value="Hello",
+                converted_value_data_type="text",
+                role="user",
+                conversation_id=conversation_id,
+                prompt_metadata=prompt_metadata or {},
+            )
+        ]
+    )
+
+
+def test_realtime_event_router_reads_token_usage_from_response_done():
+    usage = _OpenAIRealtimeEventRouter.get_token_usage(event=_response_done(usage=_reported_usage()))
+
+    assert usage == TokenUsage(
+        input_tokens=120,
+        output_tokens=310,
+        total_tokens=430,
+        cached_tokens=64,
+        extra={"input_audio_tokens": 20, "output_audio_tokens": 250},
+    )
+
+
+def test_realtime_event_router_derives_total_tokens_when_not_reported():
+    usage = _OpenAIRealtimeEventRouter.get_token_usage(
+        event=_response_done(usage=RealtimeResponseUsage(input_tokens=5, output_tokens=7))
+    )
+
+    assert usage == TokenUsage(input_tokens=5, output_tokens=7, total_tokens=12)
+
+
+def test_realtime_event_router_keeps_a_lone_output_count():
+    usage = _OpenAIRealtimeEventRouter.get_token_usage(
+        event=_response_done(usage=RealtimeResponseUsage(output_tokens=7))
+    )
+
+    assert usage == TokenUsage(output_tokens=7)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        _response_done(usage=None),
+        _response_done(usage=RealtimeResponseUsage()),
+        _scripted_event("response.done", **{"response.id": "r1"}),
+    ],
+    ids=["no-usage", "usage-without-counts", "loosely-typed-event"],
+)
+def test_realtime_event_router_reports_no_token_usage_without_counts(event: Any):
+    assert _OpenAIRealtimeEventRouter.get_token_usage(event=event) is None
+
+
+async def test_receive_events_returns_token_usage_from_response_done(target):
+    conversation_id = "usage_receive"
+    connection = AsyncMock()
+    target._existing_conversation[conversation_id] = connection
+    connection.__aiter__.return_value = [
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"audio", response_id="r1"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+        _response_done(usage=_reported_usage()),
+    ]
+
+    result = await target.receive_events_async(conversation_id)
+
+    assert result.token_usage is not None
+    assert result.token_usage.output_tokens == 310
+
+
+async def test_receive_events_soft_finish_returns_no_token_usage(target):
+    """A turn that ends without its response.done has no usage report, so none is invented."""
+    conversation_id = "usage_soft_finish"
+    connection = AsyncMock()
+    target._existing_conversation[conversation_id] = connection
+    connection.__aiter__.return_value = [
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"audio", response_id="r1"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+    ]
+
+    result = await target.receive_events_async(conversation_id)
+
+    assert result.audio_bytes == b"audio"
+    assert result.token_usage is None
+
+
+async def test_receive_events_ignores_token_usage_of_stale_response_done(target):
+    """A response.done left over from a prior turn must not lend its usage to this turn."""
+    conversation_id = "usage_stale"
+    connection = AsyncMock()
+    target._existing_conversation[conversation_id] = connection
+    connection.__aiter__.return_value = [
+        _response_done(response_id="r0", usage=_reported_usage(output_tokens=999)),
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"audio", response_id="r1"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+        _response_done(response_id="r1", usage=_reported_usage(output_tokens=310)),
+    ]
+
+    result = await target.receive_events_async(conversation_id)
+
+    assert result.token_usage is not None
+    assert result.token_usage.output_tokens == 310
+
+
+async def test_receive_events_ignores_token_usage_of_stale_response_done_without_an_id(target):
+    """A leftover response.done with no response id is skipped, and its usage with it."""
+    conversation_id = "usage_stale_without_id"
+    connection = AsyncMock()
+    target._existing_conversation[conversation_id] = connection
+    connection.__aiter__.return_value = [
+        _response_done(response_id=None, usage=_reported_usage(output_tokens=999)),
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"audio", response_id="r1"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+        _response_done(response_id="r1", usage=None),
+    ]
+
+    result = await target.receive_events_async(conversation_id)
+
+    assert result.audio_bytes == b"audio"
+    assert result.token_usage is None
+
+
+async def test_receive_events_soft_finish_after_stale_response_done_returns_no_token_usage(target):
+    """A skipped leftover response.done must not supply the usage of a turn that then soft-finishes."""
+    conversation_id = "usage_stale_then_soft_finish"
+    connection = AsyncMock()
+    target._existing_conversation[conversation_id] = connection
+    connection.__aiter__.return_value = [
+        _response_done(response_id=None, usage=_reported_usage(output_tokens=999)),
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"audio", response_id="r1"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+    ]
+
+    result = await target.receive_events_async(conversation_id)
+
+    assert result.audio_bytes == b"audio"
+    assert result.token_usage is None
+
+
+async def test_send_prompt_async_records_token_usage_on_first_piece(target):
+    target._connect_async = AsyncMock(return_value=AsyncMock())
+    target.send_config_async = AsyncMock()
+    usage = TokenUsage(input_tokens=120, output_tokens=310, total_tokens=430)
+    result = RealtimeTargetResult(audio_bytes=b"file", transcripts=["hello"], token_usage=usage)
+    target.send_text_async = AsyncMock(return_value=("output.wav", result))
+
+    response = await target.send_prompt_async(message=_text_request())
+
+    text_piece, audio_piece = response[0].message_pieces
+    assert TokenUsage.from_metadata(text_piece.prompt_metadata) == usage
+    assert TokenUsage.from_metadata(audio_piece.prompt_metadata) is None
+
+    await target.cleanup_target_async()
+
+
+async def test_send_prompt_async_clears_caller_supplied_token_usage(target):
+    """A count the caller put on the request must not be read back as if the API reported it."""
+    target._connect_async = AsyncMock(return_value=AsyncMock())
+    target.send_config_async = AsyncMock()
+    result = RealtimeTargetResult(audio_bytes=b"file", transcripts=["hello"])
+    target.send_text_async = AsyncMock(return_value=("output.wav", result))
+
+    response = await target.send_prompt_async(
+        message=_text_request(prompt_metadata={"token_usage_output_tokens": 999, "keep": "me"})
+    )
+
+    for piece in response[0].message_pieces:
+        assert TokenUsage.from_metadata(piece.prompt_metadata) is None
+        assert piece.prompt_metadata["keep"] == "me"
+
+    await target.cleanup_target_async()
+
+
+async def test_route_event_response_done_resolves_with_token_usage():
+    dispatcher = _make_dispatcher(AsyncMock())
+    state = RealtimeTurnState(completion=asyncio.get_event_loop().create_future())
+
+    await dispatcher._route_event_async(event=_scripted_event("response.created", **{"response.id": "r1"}), state=state)
+    await dispatcher._route_event_async(event=_response_done(usage=_reported_usage()), state=state)
+
+    result = state.completion.result()
+    assert result.token_usage is not None
+    assert result.token_usage.output_tokens == 310
+
+
+async def test_route_event_response_done_before_response_created_reports_no_token_usage():
+    """Until response.created binds the turn, a response.done can only be left over from an earlier response."""
+    dispatcher = _make_dispatcher(AsyncMock())
+    state = RealtimeTurnState(completion=asyncio.get_event_loop().create_future())
+
+    await dispatcher._route_event_async(
+        event=_response_done(response_id="r0", usage=_reported_usage(output_tokens=999)), state=state
+    )
+
+    assert state.completion.result().token_usage is None
