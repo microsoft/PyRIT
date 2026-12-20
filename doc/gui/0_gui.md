@@ -79,6 +79,11 @@ Use **New attack** to start a blank draft. The **History** tab
 are read-only; **Continue manually** creates a separate manual attack. Export
 a conversation when you need a transcript.
 
+Chat preserves whitespace-only prompts exactly as typed and labels them
+**Whitespace only**. With files attached, Chat omits whitespace-only text and
+sends just the files. If the server rejects a send, Chat shows the reason above
+the prompt box and keeps the draft for editing.
+
 Long message text shows an eight-line preview with a **Show more** or **Show less**
 control. This only changes the display, not the saved conversation, copying, or exports.
 

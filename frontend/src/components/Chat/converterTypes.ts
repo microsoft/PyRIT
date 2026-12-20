@@ -4,7 +4,7 @@ import type {
 } from '@/types'
 import { generateClientId } from '@/utils/clientId'
 import { fileMimeType } from '@/utils/fileTypes'
-import { mimeTypeToDataType } from '@/utils/messageMapper'
+import { getPromptText, mimeTypeToDataType } from '@/utils/messageMapper'
 
 export const PIECE_TYPE_TO_DATA_TYPE: Record<string, string> = {
   text: 'text',
@@ -38,7 +38,7 @@ export function attachmentsFromFiles(files: File[]): MessageAttachment[] {
 
 export function buildConverterInputs(text: string, attachments: MessageAttachment[]): ConverterInputPiece[] {
   return [
-    { id: 'text', pieceType: 'text', name: 'Text', dataType: 'text', value: text },
+    { id: 'text', pieceType: 'text', name: 'Text', dataType: 'text', value: getPromptText(text, attachments) },
     ...attachments.map((attachment: MessageAttachment): ConverterInputPiece => {
       if (!attachment.draftId) throw new Error('Draft attachment is missing its identity.')
       return {
@@ -55,6 +55,10 @@ export function buildConverterInputs(text: string, attachments: MessageAttachmen
   ]
 }
 
+export function hasConverterValue(input: ConverterInputPiece, value: string): boolean {
+  return input.id === 'text' ? value.length > 0 : value.trim().length > 0
+}
+
 /** Match request piece ordering, retaining empty original text when it has an applied result. */
 export function buildDraftPieceIds(
   text: string,
@@ -62,7 +66,7 @@ export function buildDraftPieceIds(
   conversions: Record<string, PieceConversion> = {},
 ): string[] {
   return buildConverterInputs(text, attachments)
-    .filter((input: ConverterInputPiece) => input.id !== 'text' || text.trim().length > 0 || conversions.text !== undefined)
+    .filter((input: ConverterInputPiece) => input.id !== 'text' || input.value.length > 0 || conversions.text !== undefined)
     .map((input: ConverterInputPiece) => input.id)
 }
 

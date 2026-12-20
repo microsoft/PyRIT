@@ -567,6 +567,11 @@ export async function attachmentToMessagePieceRequest(att: MessageAttachment): P
   }
 }
 
+/** Keep whitespace as a standalone prompt and omit it alongside attachments. */
+export function getPromptText(text: string, attachments: MessageAttachment[]): string {
+  return attachments.length > 0 && !text.trim() ? '' : text
+}
+
 /**
  * Build the pieces array for an AddMessageRequest from text + attachments.
  */
@@ -583,11 +588,11 @@ export async function buildMessagePieces(
     .map(a => a.metadata?.video_id)
     .find(id => id != null)
 
-  // Add text piece if present
-  if (text.trim()) {
+  const promptText = getPromptText(text, attachments)
+  if (promptText) {
     pieces.push({
       data_type: 'text',
-      original_value: text,
+      original_value: promptText,
       prompt_metadata: videoId ? { ...textMetadata, video_id: videoId } : textMetadata,
     })
   }

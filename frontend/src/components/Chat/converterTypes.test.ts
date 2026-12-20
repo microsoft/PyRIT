@@ -145,6 +145,14 @@ describe('converter draft mapping', () => {
     expect(pieces[0].applied_converter_ids).toEqual([])
   })
 
+  it('targets a standalone whitespace prompt for per-branch conversion', () => {
+    const text = '   \n  '
+    const ids = buildDraftPieceIds(text, [])
+    const pipelines = { text: [{ id: 'stage', converterId: 'base64' }] }
+    expect(buildRequestConverterConfigurations(buildConverterInputs(text, []), ids, pipelines, {}))
+      .toEqual([{ converter_ids: ['base64'], indexes_to_apply: [0] }])
+  })
+
   it.each(['hello', '   '])('maps duplicate filenames in exactly the message order with text %j', async (text: string) => {
     const attachments: MessageAttachment[] = ['first', 'second'].map((draftId: string) => ({
       draftId,

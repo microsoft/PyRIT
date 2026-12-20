@@ -985,6 +985,25 @@ describe('ConverterPanel', () => {
       .toEqual(['second'])
   })
 
+  it('converts whitespace unchanged only while it is the entire prompt', async () => {
+    const user = userEvent.setup()
+    const previewText = '   \n  '
+    mockedConvertersApi.previewConversion.mockResolvedValue(makePreviewResponse(['base64-default'], ['ICAgCiAg'], previewText))
+    const panel = renderPanel({ previewText })
+    await screen.findByTestId('converter-panel-list')
+    await selectConverter('base64-default')
+    await user.click(screen.getByRole('button', { name: 'Convert' }))
+
+    expect(mockedConvertersApi.previewConversion).toHaveBeenCalledWith({
+      original_value: previewText, original_value_data_type: 'text', converter_ids: ['base64-default'],
+    })
+    expect(screen.getByTestId('applied-conversions')).toHaveTextContent('ICAgCiAg')
+
+    panel.rerender({ previewText, activeInputTypes: ['image'], attachmentData: { image: 'photo.png' } })
+    expect(screen.getByRole('button', { name: 'Convert' })).toBeDisabled()
+    expect(screen.getByTestId('applied-conversions')).toHaveTextContent('{}')
+  })
+
   it('converts incomplete inputs once, then only reruns the active tab', async () => {
     mockedConvertersApi.listConverters.mockResolvedValue({ items: [textConverter, imageConverter] })
     mockedConvertersApi.previewConversion.mockImplementation(async (request) => (

@@ -2243,7 +2243,7 @@ export default function ChatWindow({
         {sendIssue && (
           <MessageBar intent="error" aria-label="Message send status">
             <MessageBarBody>{sendIssue.description}</MessageBarBody>
-            <MessageBarActions>
+            {(sendIssue.blocking || sendIssue.draft) && <MessageBarActions>
               {sendIssue.draft && (
                 <Button
                   className={styles.ribbonAction} disabled={isSending || isMutationLocked || !runtime.ready}
@@ -2255,7 +2255,7 @@ export default function ChatWindow({
               <Button className={styles.ribbonAction} disabled={isSending} onClick={() => { void refreshSend() }}>
                 Refresh saved messages
               </Button>
-            </MessageBarActions>
+            </MessageBarActions>}
           </MessageBar>
         )}
         {inProgress ? <AttackInProgressBar scanPath={!scenarioResultId && liveScanId ? scenarioRunRoutePath(liveScanId) : null}

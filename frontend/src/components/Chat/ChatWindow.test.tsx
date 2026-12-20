@@ -352,6 +352,37 @@ describe("ChatWindow Integration", () => {
     labels: { operator: 'testuser', operation: 'test_op' },
   };
 
+  it("should send whitespace unchanged and label the saved prompt", async () => {
+    const user = userEvent.setup();
+    const text = "   \n  ";
+    const response = makeTextResponse("Received");
+    response.messages.messages.unshift({
+      turn_number: 0, role: "user", created_at: "2026-01-01T00:00:00Z",
+      message_pieces: [{
+        id: "prompt", original_value_data_type: "text", converted_value_data_type: "text",
+        original_value: text, converted_value: text, scores: [], response_error: "none",
+      }],
+    });
+    mockSendResult.mockResolvedValue({
+      ...response,
+      attack: {
+        attack_result_id: "default-created-attack", conversation_id: "default-created-conversation",
+        attack_type: "ManualAttack", objective: "", converters: [], message_count: 2,
+        related_conversation_ids: [], labels: {}, created_at: "", updated_at: "",
+      },
+    });
+    render(<TestWrapper><ChatWindow {...defaultProps} /></TestWrapper>);
+
+    await user.type(screen.getByRole("textbox"), "   {Shift>}{Enter}{/Shift}  ");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+
+    expect(await screen.findByText(/Received/)).toBeVisible();
+    expect(mockedAttacksApi.submitMessageSend).toHaveBeenCalledWith("default-created-attack", expect.objectContaining({
+      pieces: [{ data_type: "text", original_value: text }],
+    }));
+    expect(screen.getByText(/whitespace only/i)).toBeVisible();
+  });
+
   it("should keep the seed inspiration helper after sending the first draft", async () => {
     const user = userEvent.setup();
     mockSendResult.mockResolvedValue(makeTextResponse("First reply"));
@@ -5570,6 +5601,25 @@ describe("ChatWindow Integration", () => {
     await waitFor(() => {
       expect(screen.getByText(/Network error/)).toBeInTheDocument();
     });
+  });
+
+  it("should show validation details and keep a rejected prompt out of the transcript", async () => {
+    const user = userEvent.setup();
+    mockSendResult.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 422, data: {
+        detail: "Request validation failed",
+        errors: [{ field: "body.pieces", message: "List should have at least 1 item" }],
+      } },
+    });
+    render(<TestWrapper><ChatWindow {...defaultProps} /></TestWrapper>);
+
+    await user.type(screen.getByRole("textbox"), "   {Enter}");
+
+    expect(await screen.findByText(/pieces: List should have at least 1 item/)).toBeVisible();
+    expect(screen.queryByTestId(/message-bubble-/)).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toHaveValue("   ");
+    expect(screen.queryByRole("button", { name: "Refresh saved messages" })).not.toBeInTheDocument();
   });
 
   it("should preserve a first-send error when the created attack route commits later", async () => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { buildAppliedConversions } from '@/utils/conversionResults'
-import { buildConverterInputs } from '@/components/Chat/converterTypes'
+import { buildConverterInputs, hasConverterValue } from '@/components/Chat/converterTypes'
 import { useRuntime } from '@/hooks/useRuntime'
 import { convertersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
@@ -377,7 +377,7 @@ export function usePieceConverters(
       const prevBoundary = boundary >= 0 ? previous[boundary] : undefined
       const value = prevBoundary ? prevBoundary.value : (state.workingInputs[input.id] ?? input.value)
       const dataType = prevBoundary ? prevBoundary.generated.output_data_type : input.dataType
-      if (start >= pipeline.length || (boundary < 0 && !value.trim() && !input.file)) return []
+      if (start >= pipeline.length || (boundary < 0 && !hasConverterValue(input, value) && !input.file)) return []
       return [{ input, pipeline, prefix: previous.slice(0, start), start, value, dataType }]
     })
     if (selected.length === 0) return

@@ -35,6 +35,7 @@ import {
   basenameFromValue,
   buildMediaUrl,
   dataTypeToAttachmentKind,
+  hasConverterValue,
   isPathDataType,
 } from '../converterTypes'
 import { useConverterPanelStyles } from './ConverterPanel.styles'
@@ -336,7 +337,7 @@ export default function ConverterPanel({
 
   const activePipelineConfigured = selectedStages.length > 0
   const convertibleInputs = activeInputs.filter(
-    (input: ConverterInputPiece) => (workingInputs[input.id] ?? input.value).trim(),
+    (input: ConverterInputPiece) => hasConverterValue(input, workingInputs[input.id] ?? input.value),
   )
 
   const handleConverterSelect = useCallback((converterId: string): void => {

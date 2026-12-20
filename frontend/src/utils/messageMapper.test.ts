@@ -1339,9 +1339,23 @@ describe("messageMapper", () => {
       expect(pieces[0].data_type).toBe("audio_path");
     });
 
-    it("should skip text piece when only whitespace", async () => {
-      const pieces = await buildMessagePieces("   ", []);
-      expect(pieces).toHaveLength(0);
+    it.each(["   ", "\n", "   \n  ", "\t"])(
+      "should preserve whitespace-only text %j as a single piece",
+      async (text: string) => {
+        expect(await buildMessagePieces(text, [])).toEqual([{ data_type: "text", original_value: text }]);
+      },
+    );
+
+    it("should omit whitespace-only text when a video is attached", async () => {
+      const video: MessageAttachment = {
+        type: "video", name: "clip.mp4", url: "data:video/mp4;base64,AAAA", mimeType: "video/mp4",
+        metadata: { video_id: "video-1" },
+      };
+
+      expect(await buildMessagePieces(" \n\t", [video])).toEqual([{
+        data_type: "video_path", original_value: "AAAA", mime_type: "video/mp4",
+        prompt_metadata: { video_id: "video-1" },
+      }]);
     });
 
     it("should handle multiple attachments", async () => {
