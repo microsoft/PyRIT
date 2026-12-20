@@ -1082,7 +1082,7 @@ class TestCreateAttack:
         assert updated.get_attack_strategy_identifier() == identifier
 
     @pytest.mark.parametrize(("cutoff_index", "expect_response"), [(1, True), (0, False)])
-    async def test_create_attack_branch_records_source_response_id_async(
+    async def test_create_attack_branch_preserves_timestamps_and_source_response_id_async(
         self, *, sqlite_instance: SQLiteMemory, cutoff_index: int, expect_response: bool
     ) -> None:
         target = MockPromptTarget()
@@ -1101,12 +1101,14 @@ class TestCreateAttack:
         excluded_response = MessagePiece(
             role="assistant", original_value="later response", conversation_id=source_id, sequence=3
         )
+        sent_at = [datetime(2025, 1, 1, 12, minute, tzinfo=UTC) for minute in range(4)]
         for piece in (
             MessagePiece(role="user", original_value="first prompt", conversation_id=source_id, sequence=0),
             retained_response,
             MessagePiece(role="user", original_value="second prompt", conversation_id=source_id, sequence=2),
             excluded_response,
         ):
+            piece.timestamp = sent_at[piece.sequence]
             await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
         attack_identifier = AttackIdentifier(
             class_name="PromptSendingAttack",
@@ -1136,6 +1138,9 @@ class TestCreateAttack:
                     cutoff_index=cutoff_index,
                 )
             )
+
+        branch = await sqlite_instance.get_conversation_messages_async(conversation_id=created.conversation_id)
+        assert [message.message_pieces[0].timestamp for message in branch] == sent_at[: cutoff_index + 1]
 
         summary = await service.get_attack_async(attack_result_id=created.attack_result_id)
         assert summary is not None
@@ -3612,6 +3617,7 @@ class TestAttackServiceAdditionalCoverage:
         self, *, attack_service: AttackService, mock_memory: MagicMock, role: ChatMessageRole, expected: ChatMessageRole
     ) -> None:
         piece = MessagePiece(conversation_id="branch-1", role=role, sequence=0, original_value="copied")
+        mock_memory.get_conversation_messages_async.return_value = [_make_message(role=role, sequence=0)]
         mock_memory.duplicate_messages_async.return_value = ("branch-1", [piece])
 
         _, copies = await attack_service._prepare_conversation_up_to_async(
