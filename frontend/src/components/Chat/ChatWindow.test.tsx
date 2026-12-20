@@ -8980,7 +8980,10 @@ describe("ChatWindow Integration", () => {
     await user.click(screen.getByRole("button", { name: "Toggle converter panel" }));
     await user.click(await screen.findByRole("combobox", { name: "Add converter" }));
     await user.click(await screen.findByRole("option", { name: /Base64Converter/ }));
+    const warning = /will be sent without conversion/;
+    expect(screen.getByText(warning)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Convert", exact: true }));
+    await waitFor(() => expect(screen.queryByText(warning)).not.toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Add converted value" })).not.toBeInTheDocument();
     await chooseCount(user, count, mode === "default" ? undefined : mode);
     await user.click(screen.getByRole("button", { name: "Send message" }));
@@ -8988,13 +8991,24 @@ describe("ChatWindow Integration", () => {
     expect(screen.getByTestId("converter-item-base64")).toBeInTheDocument();
     expect(screen.queryByTestId("converted-indicator")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add converted value" })).not.toBeInTheDocument();
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
     await user.type(screen.getByTestId("chat-input"), "next");
     await user.click(screen.getByRole("combobox", { name: "Add converter" }));
     await user.click(await screen.findByRole("option", { name: /SuffixAppendConverter/ }));
     await user.click(screen.getByRole("combobox", { name: "Add converter" }));
     await user.click(await screen.findByRole("option", { name: /Base64Converter/ }));
     await chooseCount(user, count, mode === "default" ? undefined : mode);
-    await user.click(screen.getByRole("button", { name: "Send message" }));
+    if (mode === "per_branch") {
+      expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    } else {
+      expect(screen.getByText(warning)).toBeVisible();
+    }
+    if (count === 1) {
+      await user.click(screen.getByTestId("chat-input"));
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(screen.getByRole("button", { name: "Send message" }));
+    }
     await waitFor(() => expect(mockSendResult).toHaveBeenCalledTimes(2));
     const firstRequest = mockedAttacksApi.submitMessageSend.mock.calls[0][1];
     const secondRequest = mockedAttacksApi.submitMessageSend.mock.calls[1][1];
