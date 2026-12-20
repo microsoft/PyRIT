@@ -25,13 +25,12 @@ class LoadDatasets(PyRITInitializer):
     """
     Load PyRIT's built-in datasets into memory.
 
-    With no parameters, this loads the datasets the registered scenarios use by default. ``all`` selects
-    every registered dataset instead, ``dataset_names`` the named datasets, and ``tags`` the datasets
-    whose metadata matches the tags; set at most one of them. Only selected datasets that memory doesn't
-    store yet are loaded, unless ``reload`` fetches them again and replaces their stored copies. A
-    dataset that fails to load, for example because its credentials are missing, raises its error and
-    stops the load. The datasets stored before it stay stored, so the next missing-only load fetches
-    only what is still missing.
+    With no parameters, this loads the datasets the registered scenarios use by default. ``dataset_names``
+    selects the named datasets instead, and ``tags`` the datasets whose metadata matches the tags; set at
+    most one of them. Only selected datasets that memory doesn't store yet are loaded, unless ``reload``
+    fetches them again and replaces their stored copies. A dataset that fails to load, for example because
+    its credentials are missing, raises its error and stops the load. The datasets stored before it stay
+    stored, so the next missing-only load fetches only what is still missing.
 
     Datasets load one at a time, and none is kept after it's stored, so peak memory is one dataset:
     some built-in datasets, including multimedia ones, are very large.
@@ -44,7 +43,7 @@ class LoadDatasets(PyRITInitializer):
     per process at a time.
     """
 
-    _SELECTORS: tuple[str, ...] = ("all", "dataset_names", "tags")
+    _SELECTORS: tuple[str, ...] = ("dataset_names", "tags")
     # Keeps the running background load referenced, so it isn't garbage collected, and limits it to one per process.
     _background_load: ClassVar[asyncio.Task[None] | None] = None
 
@@ -57,12 +56,6 @@ class LoadDatasets(PyRITInitializer):
             list[Parameter]: Supported inputs and defaults.
         """
         return [
-            Parameter(
-                name="all",
-                description="Load every registered dataset instead of the ones the registered scenarios use.",
-                default=False,
-                param_type=bool,
-            ),
             Parameter(
                 name="dataset_names",
                 description="Load only these datasets instead of the ones the registered scenarios use.",
@@ -100,8 +93,8 @@ class LoadDatasets(PyRITInitializer):
         returns without waiting for it.
 
         Raises:
-            ValueError: If more than one of ``all``, ``dataset_names``, and ``tags`` is set, or a selected
-                dataset has no registered provider. Nothing is fetched then.
+            ValueError: If both ``dataset_names`` and ``tags`` are set, or a selected dataset has no
+                registered provider. Nothing is fetched then.
             DatasetFetchError: If a selected dataset's provider fails to fetch it; the error names the dataset.
                 The datasets loaded before it stay stored.
         """
@@ -180,9 +173,7 @@ class LoadDatasets(PyRITInitializer):
 
         registered = await SeedDatasetProvider.get_all_dataset_names_async()
         tags = cast("list[str]", self.params["tags"])
-        if self.params["all"]:
-            names = registered
-        elif self.params["dataset_names"]:
+        if self.params["dataset_names"]:
             names = cast("list[str]", self.params["dataset_names"])
         elif tags:
             names = await SeedDatasetProvider.get_all_dataset_names_async(filters=SeedDatasetFilter(tags=set(tags)))

@@ -152,7 +152,7 @@ initializers:
   - name: load_datasets
 ```
 
-With no arguments, `load_datasets` loads the datasets the registered scenarios use by default. To choose others, set one of `all` (every registered dataset), `dataset_names` (the named datasets), or `tags` (datasets whose metadata matches the tags); setting more than one is an error. Only selected datasets that memory doesn't store yet are loaded; `reload: true` fetches them again and replaces their stored copies:
+With no arguments, `load_datasets` loads the datasets the registered scenarios use by default. To choose others, set either `dataset_names` (list the datasets you want by name) or `tags` (datasets whose metadata matches the tags, such as `jailbreak` or `multilingual`); setting both is an error. Only selected datasets that memory doesn't store yet are loaded; `reload: true` fetches them again and replaces their stored copies:
 
 ```yaml
 initializers:

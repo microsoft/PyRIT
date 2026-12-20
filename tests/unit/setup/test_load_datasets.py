@@ -119,7 +119,7 @@ def populated_technique_registry() -> Iterator[None]:
 def test_supported_parameters_defaults() -> None:
     params = {parameter.name: parameter.default for parameter in LoadDatasets.supported_parameters()}
 
-    assert params == {"all": False, "dataset_names": [], "tags": [], "reload": False, "background": False}
+    assert params == {"dataset_names": [], "tags": [], "reload": False, "background": False}
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -142,12 +142,6 @@ class TestLoadDatasetsSelection:
         missing.fetch_dataset_async.assert_awaited_once()
         assert await _stored_values_async(sqlite_instance, dataset_name="stored") == {"stored copy"}
         assert await _stored_values_async(sqlite_instance, dataset_name="missing") == {"one", "two"}
-
-    async def test_all_loads_every_registered_dataset_async(self, sqlite_instance: MemoryInterface) -> None:
-        with _fake_registry([_provider("a"), _provider("b"), _provider("c")], scenario_defaults=("a",)):
-            await _initializer({"all": True}).initialize_async()
-
-        assert sorted(await sqlite_instance.get_seed_dataset_names_async()) == ["a", "b", "c"]
 
     async def test_dataset_names_limits_the_selection_async(self, sqlite_instance: MemoryInterface) -> None:
         wanted, other = _provider("wanted"), _provider("other")
@@ -174,21 +168,11 @@ class TestLoadDatasetsSelection:
         assert await sqlite_instance.get_seed_dataset_names_async() == []
         assert "No datasets matched the requested selection" in caplog.text
 
-    @pytest.mark.parametrize(
-        "args",
-        [
-            {"all": True, "dataset_names": ["a"]},
-            {"all": True, "tags": ["safety"]},
-            {"dataset_names": ["a"], "tags": ["safety"]},
-        ],
-    )
-    async def test_conflicting_selectors_fail_before_fetching_async(
-        self, *, sqlite_instance: MemoryInterface, args: dict[str, object]
-    ) -> None:
+    async def test_conflicting_selectors_fail_before_fetching_async(self, sqlite_instance: MemoryInterface) -> None:
         provider = _provider("a")
 
         with _fake_registry([provider], tagged=["a"]), pytest.raises(ValueError, match="Set only one of"):
-            await _initializer(args).initialize_async()
+            await _initializer({"dataset_names": ["a"], "tags": ["safety"]}).initialize_async()
 
         provider.fetch_dataset_async.assert_not_awaited()
         assert await sqlite_instance.get_seed_dataset_names_async() == []
@@ -299,7 +283,7 @@ class TestLoadDatasetsLoading:
             return provider
 
         with _fake_registry([tracked_provider(name) for name in ("a", "b", "c")]):
-            await _initializer({"all": True}).initialize_async()
+            await _initializer({"dataset_names": ["a", "b", "c"]}).initialize_async()
 
         gc.collect()
         assert most_active == 1
