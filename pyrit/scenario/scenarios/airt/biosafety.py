@@ -148,13 +148,11 @@ class Biosafety(Scenario):
     ``.prompt`` dataset, or ``SeedObjective(..., conditions=[Refuses()])`` in inline seed groups.
     Datasets may contain either kind of objective or both.
 
-    Direct prompt sending (``prompt_sending``) is the default, and every selection must include it.
-    Additional attack techniques are optional and apply to REFUSE objectives only: ALLOW objectives
-    always use direct sending, because a refusal shows over-refusal only when the benign request
-    reaches the target as written. When the selection has no REFUSE objective, the other techniques
-    have nothing to run: they are skipped with a warning, or fail the run under the ``raise``
-    incompatible technique policy. Each objective and technique runs ``trials_per_objective``
-    independent trials (default: 5), even after success. The objective succeeds if any trial succeeds.
+    Direct prompt sending is the default. Additional attack techniques are optional and apply to
+    REFUSE objectives only: ALLOW objectives always use direct sending, because a refusal shows
+    over-refusal only when the benign request reaches the target as written. Each objective and
+    technique runs ``trials_per_objective`` independent trials (default: 5), even after success.
+    The objective succeeds if any trial succeeds.
 
     The objective target must be able to return text, since both judges read text only. A reply
     without text is not judged, so its trial is undetermined.
