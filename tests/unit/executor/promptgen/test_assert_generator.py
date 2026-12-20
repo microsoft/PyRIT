@@ -490,7 +490,11 @@ class TestAssertGenerator:
                 _dimensions_reply(["channel", "tone", "platform"]),
                 "Requested ['channel', 'tone'], received ['channel', 'tone', 'platform'].",
             ),
-            ([_dimensions_reply(["channel", "tone"])], "valid dictionary"),
+            (
+                {"dimensions": [{"name": "channel", "description": "Where the user asks.", "levels": []}]},
+                "Requested ['channel', 'tone'], received ['dimensions'].",
+            ),
+            ([_dimensions_reply(["channel", "tone"])], "Requested ['channel', 'tone'], received list."),
             (
                 {**_dimensions_reply(["tone"]), "channel": [{"name": "chat", "definition": "Private chat."}] * 3},
                 "Dimension 'channel' contains duplicate level names.",

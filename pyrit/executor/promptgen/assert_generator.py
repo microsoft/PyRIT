@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from itertools import product
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Self, TypeVar, assert_never
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.exceptions import BadRequestException, InvalidJsonException, remove_markdown_json
@@ -65,8 +65,6 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-
-_DIMENSION_LEVELS_ADAPTER = TypeAdapter(dict[str, tuple[AssertDimensionLevel, ...]])
 
 _Text = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
 
@@ -549,18 +547,19 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
         names = [dimension.name for dimension in config.dimensions]
 
         def parse(value: Any) -> tuple[AssertDimension, ...]:
-            levels = _DIMENSION_LEVELS_ADAPTER.validate_python(value)
-            if levels.keys() != set(names):
+            if not isinstance(value, dict) or value.keys() != set(names):
+                received = list(value) if isinstance(value, dict) else type(value).__name__
                 raise ValueError(
-                    "Generated levels must be keyed by exactly the requested dimension names. "
-                    f"Requested {names}, received {list(levels)}."
+                    "Generated levels must be an object keyed by exactly the requested dimension names. "
+                    f"Requested {names}, received {received}."
                 )
-            if any(len(items) != config.dimension_level_count for items in levels.values()):
-                raise ValueError(f"Requested exactly {config.dimension_level_count} levels per dimension.")
-            return tuple(
-                AssertDimension(name=dimension.name, description=dimension.description, levels=levels[dimension.name])
+            dimensions = tuple(
+                AssertDimension(name=dimension.name, description=dimension.description, levels=value[dimension.name])
                 for dimension in config.dimensions
             )
+            if any(len(dimension.levels) != config.dimension_level_count for dimension in dimensions):
+                raise ValueError(f"Requested exactly {config.dimension_level_count} levels per dimension.")
+            return dimensions
 
         return await self._generate_json_async(
             context=context,
