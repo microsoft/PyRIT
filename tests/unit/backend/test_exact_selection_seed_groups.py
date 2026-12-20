@@ -17,7 +17,7 @@ from httpx import ASGITransport, AsyncClient
 from pyrit.backend.main import app
 from pyrit.backend.services import ScenarioRunService, get_scenario_service
 from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
-from pyrit.backend.services.scenario_run_service import _LAUNCH_REQUEST_METADATA_KEY
+from pyrit.backend.services.scenario_run_service import _LAUNCH_REQUEST_METADATA_KEY, reset_scenario_run_service_async
 from pyrit.backend.services.staged_media import staged_media_store
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import AzureBlobStorageIO, MemoryInterface, SeedEntry
@@ -116,6 +116,7 @@ async def client(
             async with AsyncClient(transport=transport, base_url="http://test", headers=compatibility_headers) as http:
                 yield http
     finally:
+        await reset_scenario_run_service_async()
         registry._classes.pop(SCENARIO_NAME, None)
         registry._classes.pop(OWN_DATA_SCENARIO_NAME, None)
         registry._metadata_cache = None

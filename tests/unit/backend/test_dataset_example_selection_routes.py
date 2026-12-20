@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 from pyrit.backend.main import app
 from pyrit.backend.services import get_scenario_service
 from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
+from pyrit.backend.services.scenario_run_service import reset_scenario_run_service_async
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface, SeedEntry
@@ -103,8 +104,13 @@ async def client(
     patch_central_database, compatibility_headers: dict[str, str], registered_route_scenario: None
 ) -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test", headers=compatibility_headers) as http_client:
-        yield http_client
+    try:
+        async with AsyncClient(
+            transport=transport, base_url="http://test", headers=compatibility_headers
+        ) as http_client:
+            yield http_client
+    finally:
+        await reset_scenario_run_service_async()
 
 
 async def _store(memory: MemoryInterface, *seeds: Seed) -> None:
