@@ -121,7 +121,7 @@ export default function ConversationPanel({
 
   useLayoutEffect(() => {
     const page = savedReferencePageRef.current
-    if (page?.attackResultId !== attackResultId || page?.pageSize !== referencePageSize || page?.refreshKey !== refreshKey) {
+    if (!page || page.attackResultId !== attackResultId || page.pageSize !== referencePageSize || page.refreshKey !== refreshKey) {
       savedReferencePageRef.current = null
     }
     return () => { activeReadRef.current = null }

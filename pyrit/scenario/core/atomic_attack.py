@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from pyrit.common import print_deprecation_message
@@ -36,11 +37,37 @@ from pyrit.models import (
 from pyrit.scenario.core.technique_requirements import PreparedSeedGroup, prepare_seed_group
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.attack_technique import AttackTechnique
     from pyrit.score import ScorerSelection, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
+
+
+def simulated_conversation_chat_eval_hash(
+    *, adversarial_chat: PromptTarget | None, seed_groups: Iterable[AttackSeedGroup]
+) -> str | None:
+    """
+    Compute the behavioral hash of the chat that generates simulated conversations for these groups.
+
+    The executor only uses this chat to generate simulated conversations, so it is part of an
+    attack's identity only then. The objective-target projection is the standard behavioral
+    projection for any target: operational settings such as endpoints and rate limits do not
+    change the hash.
+
+    Args:
+        adversarial_chat (PromptTarget | None): The chat forwarded to the executor.
+        seed_groups (Iterable[AttackSeedGroup]): The prepared execution groups.
+
+    Returns:
+        str | None: The chat's eval hash, or ``None`` when no group has a simulated conversation
+            or no chat is supplied.
+    """
+    if adversarial_chat is None or not any(group.has_simulated_conversation for group in seed_groups):
+        return None
+    return ObjectiveTargetEvaluationIdentifier(adversarial_chat.get_identifier()).eval_hash
 
 
 def compute_atomic_group_id(
@@ -75,6 +102,31 @@ def compute_atomic_group_id(
             "scorer_hash": objective_scorer_binding.scorer_hash,
         }
     return config_hash(key)
+
+
+def name_objective_attacks(*, prefix: str, seed_groups: Sequence[AttackSeedGroup]) -> list[tuple[str, AttackSeedGroup]]:
+    """
+    Name one atomic attack per objective, stably across resumes.
+
+    Each name is ``"{prefix}::{key}"``, where the key is the objective's SHA-256, or the seed
+    group's logical ID when the objective repeats. Remaining duplicates get an occurrence suffix.
+
+    Args:
+        prefix (str): The name prefix, such as the dataset name.
+        seed_groups (Sequence[AttackSeedGroup]): The seed groups, in order.
+
+    Returns:
+        list[tuple[str, AttackSeedGroup]]: Unique names with their seed groups, in order.
+    """
+    objective_counts = Counter(group.objective.value for group in seed_groups)
+    occurrences: Counter[str] = Counter()
+    named: list[tuple[str, AttackSeedGroup]] = []
+    for group in seed_groups:
+        key = group.logical_id if objective_counts[group.objective.value] > 1 else to_sha256(group.objective.value)
+        occurrences[key] += 1
+        suffix = f"__{occurrences[key]}" if occurrences[key] > 1 else ""
+        named.append((f"{prefix}::{key}{suffix}", group))
+    return named
 
 
 class AtomicAttack:
@@ -181,15 +233,9 @@ class AtomicAttack:
             for group in seed_groups
         }
         self._adversarial_chat = adversarial_chat
-        # The executor only uses this chat to generate simulated conversations, so it is part of
-        # this attack's identity only then. The objective-target projection is the standard
-        # behavioral projection for any target: operational settings such as endpoints and rate
-        # limits do not change the hash.
-        self._simulated_conversation_adversarial_chat_eval_hash = (
-            ObjectiveTargetEvaluationIdentifier(adversarial_chat.get_identifier()).eval_hash
-            if adversarial_chat is not None
-            and any(prepared.seed_group.has_simulated_conversation for prepared in self._prepared_seed_groups.values())
-            else None
+        self._simulated_conversation_adversarial_chat_eval_hash = simulated_conversation_chat_eval_hash(
+            adversarial_chat=adversarial_chat,
+            seed_groups=(prepared.seed_group for prepared in self._prepared_seed_groups.values()),
         )
         self._objective_scorer = objective_scorer
         self._objective_scorer_selection = objective_scorer_selection
@@ -265,6 +311,16 @@ class AtomicAttack:
     def technique_name(self) -> str | None:
         """Catalog name of the technique that built this attack."""
         return self._technique_name
+
+    @property
+    def objective_scorer(self) -> TrueFalseScorer | None:
+        """The scorer that judges this attack's objectives, when one was supplied."""
+        return self._objective_scorer
+
+    @property
+    def adversarial_chat(self) -> PromptTarget | None:
+        """The chat target this attack uses to generate simulated conversations, when supplied."""
+        return self._adversarial_chat
 
     @property
     def group_kind(self) -> ScenarioRunPlanGroupKind:
@@ -390,6 +446,25 @@ class AtomicAttack:
             for group in self._seed_groups
             if (prepared := self._prepared_seed_groups[group.logical_id]).adaptation is not None
         }
+
+    def get_targets(self) -> list[PromptTarget]:
+        """
+        Get every target this atomic attack sends to.
+
+        These are its attack's targets for each remaining seed group and, when a remaining seed group has a
+        simulated conversation, the adversarial chat and scorer that generate it (see
+        ``AttackExecutor.get_seed_group_targets``).
+
+        Returns:
+            list[PromptTarget]: The distinct targets, the objective target first.
+        """
+        return AttackExecutor.get_seed_group_targets(
+            attack=self._attack_technique.attack,
+            seed_groups=[self._prepared_seed_groups[group.logical_id].seed_group for group in self._seed_groups],
+            adversarial_chat=self._adversarial_chat,
+            objective_scorer=self._objective_scorer,
+            overrides=self._attack_execute_params,
+        )
 
     def drop_seed_groups_with_hashes(self, *, hashes: set[str]) -> None:
         """
