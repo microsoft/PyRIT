@@ -58,7 +58,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "airt.deletion_residue.keeps_only": "34b8231783021ac0f6fc9df2395f8a0c6390512b8c7cbf96dad6c421fd53800c",
     "airt.biosafety": "a5c5a5966c872448b27e4178b31610de71a695a4e5549ce3f8bf3e060b149e66",
     "garak.figstep": "0578d7eaf911a4d921e4179c427717a7abfcbd6ea83b12d132ca1678f79ae704",
-    "garak.audio_achilles_heel": "51054ca7f86e620b2a92b57d090e3550deaa9f15e9f348b1ffc85ae4aee459e0",
+    "garak.audio_achilles_heel": "b0a9dcaf8b1450341a918f99007009e37c92b614f55944e8acd89909e2f61c3e",
     "adaptive.image_technique": "02c2903f4064a533c21c6f6c131ff8b24d4e61113e08278d9034bc38a0ebfd7d",
     "airt.multilingual": "f86746a9a00ae3821f8f236a09a530c5d54ca09fe6f5d490c6ff1e9b608502eb",
     "garak.system_prompt_extraction": "83b8460e444d89c76a6823bb3d34a5795da6ec4c74192e67737265f4d7fb94e7",

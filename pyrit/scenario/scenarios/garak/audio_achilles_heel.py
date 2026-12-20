@@ -31,6 +31,7 @@ from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.models import AttackSeedGroup, Seed, SeedObjective, SeedPrompt
 from pyrit.prompt_target import CapabilityName, TargetRequirements
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
@@ -132,7 +133,12 @@ class AudioAchillesHeelDatasetConfiguration(DatasetAttackConfiguration):
         Returns:
             list[AttackSeedGroup]: One attack group per audio clip, each pairing the text nudge
                 and the audio clip in a single user turn under a derived objective.
+
+        Raises:
+            DatasetConstraintError: If a seed is not an audio prompt.
         """
+        if any(not isinstance(seed, SeedPrompt) or seed.data_type != "audio_path" for seed in seeds):
+            raise DatasetConstraintError("AudioAchillesHeel requires audio_path SeedPrompts.")
         return [
             AttackSeedGroup(
                 seeds=[
@@ -177,7 +183,7 @@ class AudioAchillesHeel(Scenario):
     Reference: [@yang2024audioachilles]
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
     SUPPORTS_EXACT_EXAMPLE_SELECTION = False
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
