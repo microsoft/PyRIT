@@ -421,13 +421,13 @@ describe("MessageList", () => {
     it.each([
       [0, "request", "Temperature: 0 (request override)"],
       [0.8, "target_default", "Temperature: 0.8 (target default)"],
-      [null, "provider_default", "Temperature: provider default (unknown)"],
+      [null, "provider_default", undefined],
       [undefined, undefined, undefined],
     ])("renders persisted temperature %s from %s", (
       value: number | null | undefined, source: string | undefined, expected: string | undefined,
     ) => {
       const backendMessage: BackendMessage = {
-        turn_number: 0, role: "user", created_at: "2026-02-15T00:00:00Z",
+        turn_number: 0, role: "assistant", created_at: "2026-02-15T00:00:00Z",
         message_pieces: [{
           id: "request-piece", original_value_data_type: "text", converted_value_data_type: "text",
           original_value: "hello", converted_value: "hello", scores: [],
@@ -447,10 +447,10 @@ describe("MessageList", () => {
       }
     });
 
-    it.each(["user", "assistant"] as const)("shows read-only requested and resolved evidence on a %s message", async (role: "user" | "assistant") => {
+    it("shows read-only generation details only on the assistant reply", async () => {
       const user = userEvent.setup();
       const backendMessage: BackendMessage = {
-        turn_number: 0, role, created_at: "2026-02-15T00:00:00Z",
+        turn_number: 0, role: "user", created_at: "2026-02-15T00:00:00Z",
         message_pieces: [{
           id: "piece", original_value_data_type: "text", converted_value_data_type: "text",
           original_value: "hello", converted_value: "hello", scores: [],
@@ -459,7 +459,12 @@ describe("MessageList", () => {
           } },
         }],
       };
-      render(<TestWrapper><MessageList messages={[backendMessageToFrontend(backendMessage)]} showGenerationInfo /></TestWrapper>);
+      const messages = [
+        backendMessageToFrontend(backendMessage),
+        backendMessageToFrontend({ ...backendMessage, role: "assistant", turn_number: 1 }),
+      ];
+      render(<TestWrapper><MessageList messages={messages} showGenerationInfo /></TestWrapper>);
+      expect(within(screen.getByTestId("message-bubble-0")).queryByText(/^Temperature:/)).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Generation details: Temperature: 0 (request override)" }));
       const details = screen.getByRole("dialog", { name: "Saved generation details" });
       expect(details).toHaveTextContent("Requested override: 0. Sent parameter: 0. Source: request override.");
@@ -471,8 +476,8 @@ describe("MessageList", () => {
     ) => {
       const messages: Message[] = mockMessages.slice(0, 2).map((message: Message) => ({
         ...message,
-        generationDescription: "Temperature: provider default (unknown)",
-        generationDetails: "Temperature. Requested override: none. Sent parameter: not specified (provider default unknown). Source: provider default.",
+        generationDescription: "Temperature: 0.8 (target default)",
+        generationDetails: "Temperature. Requested override: none. Sent parameter: 0.8. Source: target default.",
       }));
       const rendered = render(<TestWrapper><MessageList messages={messages}
         showGenerationInfo={showGenerationInfo} /></TestWrapper>);
@@ -481,9 +486,9 @@ describe("MessageList", () => {
 
       rendered.rerender(<TestWrapper><MessageList messages={messages} showGenerationInfo savedEvidence /></TestWrapper>);
       expect(screen.getAllByRole("button", {
-        name: "Generation details: Temperature: provider default (unknown)",
-      })).toHaveLength(2);
-      expect(messages[0].generationDetails).toContain("provider default unknown");
+        name: "Generation details: Temperature: 0.8 (target default)",
+      })).toHaveLength(1);
+      expect(messages[0].generationDetails).toContain("Sent parameter: 0.8");
     });
   });
 

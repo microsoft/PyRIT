@@ -83,7 +83,6 @@ describe('request temperature', () => {
   it.each([
     [0, 'request', 'Temperature: 0 (request override)'],
     [0.2, 'target_default', 'Temperature: 0.2 (target default)'],
-    [null, 'provider_default', 'Temperature: provider default (unknown)'],
   ])('describes saved %s from %s', (value, source, expected) => {
     const requested = source === 'request' ? value : null
     const current = {
@@ -94,7 +93,13 @@ describe('request temperature', () => {
     }
     expect(generationDisplay(current).generationDescription).toBe(expected)
     expect(generationDisplay(current).generationDetails).toContain(`Requested override: ${requested ?? 'none'}`)
-    expect(generationDisplay(current).generationDetails).toContain(`Sent parameter: ${value ?? 'not specified (provider default unknown)'}`)
+    expect(generationDisplay(current).generationDetails).toContain(`Sent parameter: ${value}`)
+  })
+
+  it('omits an unknown provider default from the footer', () => {
+    expect(generationDisplay({
+      _pyrit_generation: { temperature: { requested: null, resolved: null, source: 'provider_default' } },
+    })).toEqual({})
   })
 
   it('does not guess the temperature of historical records', () => {
