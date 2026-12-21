@@ -82,9 +82,9 @@ dataset_config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=2
 #
 # Before it samples, initialization checks every seed group in the selection against the selected
 # techniques (see **Incompatible techniques** below). It leaves out groups that no selected technique
-# or the baseline can use, and a random sample keeps at least one group that a selected technique can
-# use. A scenario that chooses or builds its seed groups its own way, such as `AdversarialBenchmark`
-# or `Execute`, can differ.
+# or the baseline can use, with a warning that says why, and the sample keeps at least one group that a
+# selected technique can use. A scenario that samples its own way, such as `AdversarialBenchmark`, does
+# the same. One that builds its own seed groups, such as `Execute`, can differ.
 #
 # The scenario below runs three seed groups you pass in. It has two atomic attacks, Base64 and the
 # automatic baseline (see **Baseline Execution** below), and each runs all three objectives:

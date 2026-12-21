@@ -243,13 +243,15 @@ Options:
 - `seed_groups` and `seeds` are inline alternatives. They never use memory or providers.
 - Validators run on full filtered populations before any sampling.
 - For every scenario, launch then checks the full population against the selected techniques and the
-  baseline under the incompatible technique policy, and samples only groups one of them can use, keeping
-  one a selected technique can use. The run-size estimate runs the same check on a selection already
-  stored, so it fails where launch would. A scenario that samples its own way resolves with
-  `apply_sampling=False` first, which runs the same check, then samples the result (see
-  `AdversarialBenchmark`). One that builds groups without the base resolver skips the check; if its
-  datasets are ingredients, declare them as required data or set `USES_DATASET_SIZE_LIMIT = False`, so
-  the estimate skips it too.
+  baseline under the incompatible technique policy, leaves out groups none of them can use with a warning
+  that says why, and samples the rest, keeping one a selected technique can use. The run-size estimate
+  runs the same check on a selection already stored, so it fails where launch would. A scenario that
+  samples its own way resolves with `apply_sampling=False` first, which runs the same check and returns
+  only the groups it keeps, then samples them (see `AdversarialBenchmark`). Without a baseline, each of
+  those is one a selected technique can use. With one, read the selection through
+  `_read_checked_selection_async` and keep a group in `usable_ids` (see `Psychosocial`). One that builds
+  groups without the base resolver skips the check; if its datasets are ingredients, declare them as
+  required data or set `USES_DATASET_SIZE_LIMIT = False`, so the estimate skips it too.
 - Ingredients must remain complete. Prefer declaring them as required data: override
   `get_required_data()` to return a `ScenarioRequiredData`, assemble groups from
   `required_data.load_async()`, and limit them with `dataset_config.select_assembled_groups()`
