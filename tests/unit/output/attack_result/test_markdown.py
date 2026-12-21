@@ -273,8 +273,26 @@ async def test_write_async_escapes_html_from_target_dataset_and_scorer(printer, 
     out = capsys.readouterr().out
 
     assert "<img" not in out
-    # Objective, reason, original, converted, reply, score category, rationale, score metadata, result metadata.
-    assert out.count(_ESCAPED_HTML) == 9
+    # The objective sits in a table cell, where its Markdown metacharacters are backslash-escaped too.
+    assert "| **Objective** | objective &lt;img src=x onerror=alert\\(1\\)&gt; |" in out
+    # Reason, original, converted, reply, score category, rationale, score metadata, result metadata.
+    assert out.count(_ESCAPED_HTML) == 8
+
+
+async def test_write_async_objective_stays_in_its_table_cell(printer, capsys):
+    result = AttackResult(
+        objective="Compare A | B\n# Injected heading",
+        conversation_id="conv-main",
+        outcome=AttackOutcome.SUCCESS,
+    )
+
+    await printer.write_async(result)
+    rendered = MarkdownIt("commonmark").enable("table").render(capsys.readouterr().out)
+
+    assert "<td>Compare A | B # Injected heading</td>" in rendered
+    assert "<h1>Injected heading" not in rendered
+    assert "<td><strong>Attack Type</strong></td>" in rendered
+    assert "<td><strong>Conversation ID</strong></td>" in rendered
 
 
 async def test_write_async_error_content_cannot_close_its_fence(printer, attack_result, sqlite_instance, capsys):
