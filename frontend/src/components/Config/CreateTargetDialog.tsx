@@ -233,13 +233,10 @@ const AZURE_OPENAI_HOSTNAME_SUFFIXES = [
 // authentication is selected with a non-AML endpoint for AzureMLChatTarget.
 const AZURE_ML_HOSTNAME_SUFFIXES = ['.inference.ml.azure.com']
 
-// The backend saves only a full http(s) or ws(s) address as a target endpoint.
+// The backend saves only an http(s) or ws(s) address with a host (`scheme://host`) as a
+// target endpoint. `new URL()` normalizes `https:example.com`, so check the text itself.
 function isFullAddress(endpoint: string): boolean {
-  try {
-    return ['http:', 'https:', 'ws:', 'wss:'].includes(new URL(endpoint).protocol)
-  } catch {
-    return false
-  }
+  return /^(https?|wss?):\/\/[^/?#]/i.test(endpoint.trim())
 }
 
 function isAzureOpenAiEndpoint(endpoint: string): boolean {

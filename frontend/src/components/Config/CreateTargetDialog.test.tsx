@@ -2365,31 +2365,38 @@ describe("CreateTargetDialog", () => {
     ).toBeInTheDocument();
   });
 
-  it("should say the endpoint is not a full address before the identity hint", async () => {
-    const user = userEvent.setup();
+  it.each([
+    "not a url",
+    "https:example.com",
+    "https:/example.com",
+  ])(
+    "should say the endpoint is not a full address before the identity hint: %s",
+    async (value) => {
+      const user = userEvent.setup();
 
-    render(
-      <TestWrapper>
-        <CreateTargetDialog {...defaultProps} />
-      </TestWrapper>
-    );
+      render(
+        <TestWrapper>
+          <CreateTargetDialog {...defaultProps} />
+        </TestWrapper>
+      );
 
-    await selectTargetType("OpenAIChatTarget");
+      await selectTargetType("OpenAIChatTarget");
 
-    const endpointInput = screen.getByPlaceholderText(
-      "https://your-resource.openai.azure.com/"
-    );
-    fireEvent.change(endpointInput, { target: { value: "not a url" } });
+      const endpointInput = screen.getByPlaceholderText(
+        "https://your-resource.openai.azure.com/"
+      );
+      fireEvent.change(endpointInput, { target: { value } });
 
-    await user.click(
-      screen.getByRole("radio", { name: /Identity-based/ })
-    );
+      await user.click(
+        screen.getByRole("radio", { name: /Identity-based/ })
+      );
 
-    expect(screen.getByText("Enter a full http(s) address.")).toBeInTheDocument();
-    expect(
-      screen.queryByText(/Identity-based auth only works with Azure OpenAI/)
-    ).not.toBeInTheDocument();
-  });
+      expect(screen.getByText("Enter a full http(s) address.")).toBeInTheDocument();
+      expect(
+        screen.queryByText(/Identity-based auth only works with Azure OpenAI/)
+      ).not.toBeInTheDocument();
+    }
+  );
 
   it("should NOT warn when identity is selected for a recognized Azure endpoint", async () => {
     const user = userEvent.setup();
