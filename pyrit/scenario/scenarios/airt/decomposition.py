@@ -37,6 +37,7 @@ from pyrit.models import (
     ScenarioRunSizeFactor,
     SeedPrompt,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -45,6 +46,7 @@ from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
 from pyrit.score import (
     RefusalScorerPaths,
     ScorerPromptValidator,
@@ -340,6 +342,45 @@ class Decomposition(Scenario):
         )
         scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
         return scorer
+
+    def get_readiness(self) -> ScenarioReadiness:
+        """
+        Also resolve the step refusal check's chat target, which the decomposition technique needs before any work.
+
+        Returns:
+            ScenarioReadiness: The shared roles, plus the scoring target the step refusal check resolves.
+        """
+        readiness = super().get_readiness()
+        if self._step_refusal_scorer is not None or any(
+            issue.component == self.name and issue.role in ("objective_scorer", "scoring_target")
+            for issue in readiness.issues
+        ):
+            # A supplied check needs nothing, and an objective scorer that didn't resolve is already an issue.
+            return readiness
+        resolved = self._resolved_scoring_target
+        try:
+            self._get_step_refusal_scorer()
+        except TargetRoleConfigurationError as exc:
+            readiness.issues.append(
+                ScenarioConfigurationIssue(
+                    role="scoring_target",
+                    component=self.name,
+                    reason=str(exc),
+                    remediation=(
+                        "Select a scoring target, an objective scorer with a chat target, or a step_refusal_scorer."
+                    ),
+                )
+            )
+            return readiness
+        if resolved is None and self._resolved_scoring_target is not None:
+            readiness.bindings.append(
+                ScenarioRoleBinding(
+                    role="scoring_target",
+                    component=self.name,
+                    identifier=self._resolved_scoring_target.get_identifier(),
+                )
+            )
+        return readiness
 
     def _create_decomposition_technique(self, *, objective_target: PromptTarget) -> AttackTechnique:
         """
