@@ -492,6 +492,11 @@ AtomicAttack(
 ```
 
 - `seed_groups` must be non-empty — validate before constructing
+- Build each technique's attack with `factory.create()` from the factories `_get_readiness_factories()`
+  returns (see `Scam`), so readiness, the run-size estimate and the dataset checks assess what the build
+  runs. A scenario's own factory wins over a registered one with the same name. Apply
+  `check_target_compatibility`, `check_scorer_compatibility` and `filter_seed_groups` with
+  `validate_group=factory.validate_group_adversarial_prompts` under `context.incompatible_technique_policy`.
 - Read runtime inputs from `context`, not `self._*` — `self._objective_target` and
   `self._scenario_techniques` are only populated after `initialize_async()`
 - Pass `memory_labels` to every AtomicAttack
