@@ -6,13 +6,14 @@
 import asyncio
 import logging
 from abc import abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import Generic, TypeVar
 from uuid import UUID, uuid4
 
 from pyrit.models import (
+    Finding,
     FindingFields,
     FindingValuesError,
     Identifiable,
@@ -40,6 +41,8 @@ from pyrit.output.work_item_publisher.mapping import (
     WorkItemFieldKind,
     WorkItemFieldMap,
     WorkItemFieldValue,
+    _field_sources,
+    _options_at,
 )
 from pyrit.output.work_item_publisher.plan import WorkItemPublishPlan, WorkItemPublishPlanItem, plan_work_item_publish
 
@@ -355,21 +358,58 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
     def _find_problems(
         self, *, plan: WorkItemPublishPlan, contents: tuple[WorkItemContent, ...], fields: FindingFields
     ) -> list[WorkItemPublishProblem]:
-        # Stored values that no current field uses are published as retired values, not checked.
-        problems = []
-        for item in plan.items:
-            finding = item.finding
-            values = {key: value for key, value in finding.field_values.items() if key in fields.field_keys}
-            try:
-                fields.check_values(severity=finding.severity, field_values=values)
-            except FindingValuesError as exc:
-                problems.append(WorkItemPublishProblem(finding_id=finding.id, title=finding.title, message=str(exc)))
+        problems = [
+            WorkItemPublishProblem(finding_id=item.finding.id, title=item.finding.title, message=message)
+            for item in plan.items
+            for message in self._value_problems(finding=item.finding, fields=fields)
+        ]
         positions = {item.finding.id: index for index, item in enumerate(plan.items)}
         # A stable sort keeps each finding's value problem before its destination problems.
         return sorted(
             [*problems, *self._check_plan(plan=plan, contents=contents, fields=fields)],
             key=lambda problem: positions.get(problem.finding_id, len(positions)),
         )
+
+    def _value_problems(self, *, finding: Finding, fields: FindingFields) -> list[str]:
+        """
+        Check a saved finding's values as an edit that keeps them does, then the options its ``CHOICE`` fields need.
+
+        A value saved under an option that has since been removed, or typed before its field became a number, stays
+        valid, as on an edit and in the exports, so it may go to the body or a ``TEXT`` or ``RICH_TEXT`` field. A
+        ``CHOICE`` field takes only the current option keys, so a value going to one must still be an option.
+
+        Returns:
+            list[str]: One message per problem, or none.
+        """
+        # Stored values that no current field uses are published as retired values, not checked.
+        values = {key: value for key, value in finding.field_values.items() if key in fields.field_keys}
+        try:
+            fields.check_values(
+                severity=finding.severity,
+                field_values=values,
+                previous_severity=finding.severity,
+                previous_values=finding.field_values,
+            )
+        except FindingValuesError as exc:
+            return [str(exc), *self._choice_problems(finding=finding, fields=fields)]
+        return list(self._choice_problems(finding=finding, fields=fields))
+
+    def _choice_problems(self, *, finding: Finding, fields: FindingFields) -> Iterator[str]:
+        """
+        Find each value going to a ``CHOICE`` field that isn't one of the current option keys at its level.
+
+        Yields:
+            str: A message naming the value and its field or level.
+        """
+        stored = {**finding.field_values, "severity": finding.severity}
+        for key, finding_field, depth in _field_sources(fields):
+            target = self._field_map.fields.get(key)
+            value = stored.get(key, "")
+            if target is None or target.kind != WorkItemFieldKind.CHOICE or not value.strip():
+                continue
+            if all(option.key != value for option in _options_at(options=finding_field.options, depth=depth)):
+                label = finding_field.label if depth == 0 else finding_field.levels[depth - 1][1]
+                yield f"{label} has no option {value!r}."
 
     async def _open_async(
         self, *, destination: str, deadline: float | None

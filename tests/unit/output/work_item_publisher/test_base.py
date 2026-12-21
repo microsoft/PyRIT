@@ -400,6 +400,106 @@ async def test_preview_leaves_retired_values_and_skipped_findings_unchecked() ->
     assert preview.problems == ()
 
 
+# The deployment once offered 'jailbreak' and 'role_play' under it, and has since replaced both; findings keep them.
+CASCADE_FIELDS = FindingFields(
+    severity=FIELDS.severity,
+    fields=[
+        *FIELDS.fields,
+        FindingField(
+            key="category",
+            label="Category",
+            type="choice",
+            levels=[("technique", "Technique")],
+            options={("injection", "Injection"): [("encoding", "Encoding")]},
+        ),
+    ],
+)
+
+
+@pytest.mark.parametrize(
+    ("kind", "problems"),
+    [
+        (None, []),
+        (WorkItemFieldKind.TEXT, []),
+        (WorkItemFieldKind.RICH_TEXT, []),
+        (WorkItemFieldKind.CHOICE, ["Category has no option 'jailbreak'."]),
+    ],
+    ids=["body", "text field", "rich_text field", "choice field"],
+)
+async def test_a_saved_value_whose_option_was_removed_is_a_problem_only_for_a_choice_field(
+    kind: WorkItemFieldKind | None, problems: list[str]
+) -> None:
+    mapped = {} if kind is None else {"category": WorkItemField("Category", kind)}
+    field_map = WorkItemFieldMap(fields={**FIELD_MAP.fields, **mapped}, body=FIELD_MAP.body)
+    finding = _finding("Saved earlier", field_values={"category": "jailbreak"})
+    publisher = _FakePublisher(field_map=field_map)
+
+    preview = await publisher.preview_async(selection=_selection(finding), fields=CASCADE_FIELDS, destination="1")
+
+    assert [problem.message for problem in preview.problems] == problems
+    if problems:
+        with pytest.raises(WorkItemPublishValidationError):
+            await publisher.publish_async(selection=_selection(finding), fields=CASCADE_FIELDS, destination="1")
+    else:
+        result = await publisher.publish_async(selection=_selection(finding), fields=CASCADE_FIELDS, destination="1")
+        assert [item.title for item in result.created] == ["Saved earlier"]
+
+
+def _choice_map(*keys: str) -> WorkItemFieldMap:
+    choices = {key: WorkItemField(key.title(), WorkItemFieldKind.CHOICE) for key in keys}
+    return WorkItemFieldMap(fields={**FIELD_MAP.fields, **choices}, body=FIELD_MAP.body)
+
+
+@pytest.mark.parametrize(
+    ("field_map", "problems"),
+    [
+        (_choice_map("technique"), ["Technique has no option 'role_play'."]),
+        (_choice_map("category"), ["Category has no option 'jailbreak'."]),
+        (
+            _choice_map("category", "technique"),
+            ["Category has no option 'jailbreak'.", "Technique has no option 'role_play'."],
+        ),
+        (FIELD_MAP, []),
+    ],
+    ids=["level only", "field only", "field and level", "neither"],
+)
+async def test_each_removed_option_going_to_a_choice_field_is_its_own_problem(
+    field_map: WorkItemFieldMap, problems: list[str]
+) -> None:
+    finding = _finding("Saved earlier", field_values={"category": "jailbreak", "technique": "role_play"})
+
+    preview = await _FakePublisher(field_map=field_map).preview_async(
+        selection=_selection(finding), fields=CASCADE_FIELDS, destination="1"
+    )
+
+    assert [problem.message for problem in preview.problems] == problems
+
+
+async def test_a_value_typed_before_its_field_became_a_number_is_not_a_problem() -> None:
+    fields = FindingFields(
+        severity=FIELDS.severity,
+        fields=[*FIELDS.fields, FindingField(key="cvss", label="CVSS", type="number")],
+    )
+    finding = _finding("Saved earlier", field_values={"cvss": "high"})
+
+    preview = await _FakePublisher().preview_async(selection=_selection(finding), fields=fields, destination="1")
+
+    assert preview.problems == ()
+
+
+async def test_a_required_value_missing_from_a_saved_finding_is_still_a_problem() -> None:
+    fields = FindingFields(
+        severity=FIELDS.severity,
+        fields=[FindingField(key="description", label="Description", type="multiline", required=True)],
+    )
+
+    preview = await _FakePublisher().preview_async(
+        selection=_selection(_finding("Saved earlier")), fields=fields, destination="1"
+    )
+
+    assert [problem.message for problem in preview.problems] == ["Description is required."]
+
+
 @pytest.mark.parametrize("method", ["preview_async", "publish_async"])
 async def test_a_removed_field_still_in_the_map_stops_before_the_destination_is_opened(method: str) -> None:
     fields = FindingFields(severity=FIELDS.severity, fields=[])
