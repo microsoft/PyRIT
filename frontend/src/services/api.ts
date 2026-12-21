@@ -161,6 +161,25 @@ export const mediaApi = {
   upload: async (request: MediaUploadRequest): Promise<MediaUploadResponse> => {
     return (await apiClient.post<MediaUploadResponse>('/media/uploads', request)).data
   },
+  /**
+   * Fetch a media URL to download or export it. A same-origin media endpoint URL also
+   * carries the user's token, so it still works after its signature expires. Data URIs
+   * and signed storage URLs are fetched as-is, so the token never leaves this server.
+   */
+  fetchFile: async (url: string): Promise<Response> => {
+    const token = isMediaEndpointUrl(url) ? await getAccessToken() : null
+    return token ? fetch(url, { headers: { Authorization: `Bearer ${token}` } }) : fetch(url)
+  },
+}
+
+function isMediaEndpointUrl(url: string): boolean {
+  const origin = window.location.origin
+  try {
+    const parsed = new URL(url, origin)
+    return parsed.origin === origin && parsed.pathname === `${new URL(API_BASE_URL, origin).pathname.replace(/\/$/, '')}/media`
+  } catch {
+    return false
+  }
 }
 
 const operationPath = (operationId: string): string => `/operations/${encodeURIComponent(operationId)}`

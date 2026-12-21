@@ -32,6 +32,7 @@ import {
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import MediaPreview from '@/components/Media/MediaPreview'
 import { useOverflow } from '@/hooks/useOverflow'
+import { mediaApi } from '@/services/api'
 
 import type { DisplayScore, Message, MessageAttachment } from '@/types'
 import { scoreSummaryFromBackendScore, scoreSummaryValue } from '@/utils/scoreSummary'
@@ -505,7 +506,7 @@ export default function MessageList({
     try {
       // Convert the URL (data URI or same-origin) to a Blob, then create
       // an object URL so the browser reliably triggers a file download.
-      const resp = await fetch(att.url)
+      const resp = await mediaApi.fetchFile(att.url)
       if (!resp.ok) {
         throw new Error(`Media download failed with HTTP ${resp.status}`)
       }

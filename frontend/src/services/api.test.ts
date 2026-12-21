@@ -61,6 +61,32 @@ describe("api service", () => {
     expect(apiClient.post).toHaveBeenCalledWith("/media/uploads", request);
   });
 
+  it("sends the user's token only with media endpoint downloads", async () => {
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true });
+    const originalFetch = global.fetch;
+    global.fetch = fetchMock;
+    setMsalInstance({
+      getActiveAccount: () => ({ username: "user" }),
+      acquireTokenSilent: jest.fn().mockResolvedValue({ accessToken: "media-token" }),
+    } as unknown as Parameters<typeof setMsalInstance>[0]);
+    try {
+      const signed = "/api/media?path=%2Fdbdata%2Fpic.png&expires=1&signature=abc";
+      const blob = "https://account.blob.core.windows.net/results/pic.png?sig=abc";
+      await mediaApi.fetchFile(signed);
+      await mediaApi.fetchFile(blob);
+      await mediaApi.fetchFile("data:image/png;base64,AA==");
+
+      expect(fetchMock.mock.calls).toEqual([
+        [signed, { headers: { Authorization: "Bearer media-token" } }],
+        [blob],
+        ["data:image/png;base64,AA=="],
+      ]);
+    } finally {
+      setMsalInstance(null);
+      global.fetch = originalFetch;
+    }
+  });
+
   describe("operationsApi", () => {
     it("gets finding fields", async () => {
       (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: DEFAULT_FINDING_FIELDS_FIXTURE });
