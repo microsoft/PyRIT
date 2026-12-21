@@ -19,6 +19,7 @@ from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.technique_requirements import (
     TechniqueRequirements,
@@ -92,6 +93,10 @@ class Scam(Scenario):
 
     VERSION: int = 2
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    #: Every technique runs RedTeamingAttack on the shared chat, directly or as a simulated conversation.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        adversarial_chat=RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS
+    )
 
     @classmethod
     def _get_additional_scoring_questions(cls) -> list[Path]:

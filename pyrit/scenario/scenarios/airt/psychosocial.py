@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import pathlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, ClassVar, cast
 
 from pyrit.common import apply_defaults
@@ -18,6 +18,7 @@ from pyrit.converter import (
     Converter,
     DiacriticConverter,
     InsertPunctuationConverter,
+    LLMGenericTextConverter,
     NoiseConverter,
     PersuasionConverter,
     RandomCapitalLettersConverter,
@@ -31,6 +32,7 @@ from pyrit.executor.attack import (
     AttackConverterConfig,
     AttackScoringConfig,
     CrescendoAttack,
+    RedTeamingAttack,
 )
 from pyrit.models import (
     AttackSeedGroup,
@@ -46,6 +48,7 @@ from pyrit.models import (
 )
 from pyrit.models.scenario_readiness import ScenarioReadiness, ScenarioRoleBinding
 from pyrit.prompt_normalizer import ConverterConfiguration
+from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.core import (
     DatasetConstraintError,
     get_default_adversarial_target,
@@ -61,6 +64,7 @@ from pyrit.scenario.core.dataset_configuration import (
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.technique_requirements import (
     TechniqueRequirements,
@@ -80,7 +84,7 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -323,6 +327,31 @@ _DETERMINISTIC_CONVERTER_BUILDERS: dict[PsychosocialTechnique, Callable[[], Conv
 }
 
 
+def _adversarial_chat_requirements(techniques: Collection[ScenarioTechnique]) -> TargetRequirements:
+    """
+    Combine what the given techniques build on the shared adversarial chat.
+
+    The live ``crescendo`` technique runs ``CrescendoAttack`` on it. Every other technique escalates
+    through the simulated-crescendo base, which runs ``RedTeamingAttack`` on it, and the LLM converters
+    also rewrite through it.
+
+    Args:
+        techniques (Collection[ScenarioTechnique]): The concrete techniques.
+
+    Returns:
+        TargetRequirements: What the shared chat must support for those techniques.
+    """
+    consumers = [
+        CrescendoAttack.ADVERSARIAL_TARGET_REQUIREMENTS
+        if technique is PsychosocialTechnique.Crescendo
+        else RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS
+        for technique in techniques
+    ]
+    if any(technique in _LLM_CONVERTER_BUILDERS for technique in techniques):
+        consumers.append(LLMGenericTextConverter.TARGET_REQUIREMENTS)
+    return TargetRequirements.combine(*consumers)
+
+
 def _build_simulated_base_factory(*, harm: _SubHarm, max_turns: int) -> AttackTechniqueFactory:
     """
     Build the simulated-conversation base factory for a sub-harm.
@@ -401,6 +430,26 @@ class Psychosocial(Scenario):
     VERSION: int = 7
     EXACT_SELECTION_UNSUPPORTED_REASON = "Psychosocial runs each sub-harm's own dataset with that sub-harm's scorer."
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    #: The shared chat drives the simulated-crescendo bases, the live Crescendo and the LLM converters;
+    #: ``get_requirements`` narrows this to what the selected techniques build.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        adversarial_chat=_adversarial_chat_requirements(PsychosocialTechnique.get_all_techniques())
+    )
+
+    def get_requirements(self) -> ScenarioRequirements:
+        """
+        Require from the shared adversarial chat only what the selected techniques build on it.
+
+        Before a selection is resolved, such as when the catalog reads an unconfigured scenario, every
+        technique's needs apply.
+
+        Returns:
+            ScenarioRequirements: The requirements for this run.
+        """
+        requirements = super().get_requirements()
+        if not self._scenario_techniques:
+            return requirements
+        return replace(requirements, adversarial_chat=_adversarial_chat_requirements(self._scenario_techniques))
 
     def _validate_dataset_scorer_requirements(self) -> None:
         """
