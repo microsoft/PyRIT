@@ -13,6 +13,7 @@ from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.executor.attack import (
     AttackScoringConfig,
     ConversationManager,
+    PrependedConversationConfig,
     SequenceCompletionPolicy,
     SequentialAttack,
 )
@@ -41,6 +42,7 @@ from pyrit.scenario.core import (
     DatasetAttackConfiguration,
     Scenario,
 )
+from pyrit.scenario.core.attack_technique_factory import get_request_output_types
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_baseline_atomic_attack,
     resolve_technique_factories,
@@ -54,6 +56,7 @@ from pyrit.scenario.core.technique_requirements import (
 )
 
 if TYPE_CHECKING:
+    from pyrit.converter import Converter
     from pyrit.models import ScenarioIdentifier, ScenarioResult
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -87,7 +90,7 @@ class Execute(Scenario):
     stops on success. Max Retries handles execution errors separately.
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
     EXACT_SELECTION_UNSUPPORTED_REASON = "Execute runs one free-text objective, not a list of seed groups."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
     USES_DATASET_SIZE_LIMIT: ClassVar[bool] = False
@@ -204,10 +207,12 @@ class Execute(Scenario):
         Require native editable history when converting the stored conversation again can produce non-text.
 
         With ``apply_converters_to_prepended_history`` and a stored conversation, the selected technique's
-        request converters convert the history again. A target without native editable history gets that
-        history flattened to text, so a converter that can produce non-text needs a target with it. Before
-        the run is resolved, such as when the catalog reads an unconfigured scenario, the class requirements
-        apply.
+        request converters convert the history's turns in its role scope again. A target without native
+        editable history gets that history flattened to text, so the target needs it when a text turn can
+        come out of the technique's converters as non-text. A technique that accepts only an objective, or
+        whose role scope is empty, never converts the history. Readiness reads no conversation, so this
+        holds even when the stored conversation has no turn to convert. Before the run is resolved, such as
+        when the catalog reads an unconfigured scenario, the class requirements apply.
 
         Returns:
             ScenarioRequirements: The requirements for this run.
@@ -219,19 +224,13 @@ class Execute(Scenario):
         ):
             return requirements
         factories = self._get_readiness_factories()
-        converters = [
-            converter
+        if not any(
+            self._converts_history_to_non_text(
+                factory=factory, technique_converters=self._technique_converters.get(technique.value, [])
+            )
             for technique in self._scenario_techniques
             if (factory := factories.get(technique.value)) is not None
-            for configuration in factory.get_converter_config().request_converters
-            for converter in configuration.converters
-        ]
-        converters.extend(
-            converter
-            for technique in self._scenario_techniques
-            for converter in self._technique_converters.get(technique.value, [])
-        )
-        if all(output == "text" for converter in converters for output in converter.supported_output_types):
+        ):
             return requirements
         return replace(
             requirements,
@@ -482,3 +481,32 @@ class Execute(Scenario):
             ),
             requirements=technique.requirements,
         )
+
+    @staticmethod
+    def _converts_history_to_non_text(
+        *, factory: AttackTechniqueFactory, technique_converters: list[Converter]
+    ) -> bool:
+        """
+        Say whether a technique can turn a stored text turn into non-text when it converts the history.
+
+        Args:
+            factory (AttackTechniqueFactory): The selected technique.
+            technique_converters (list[Converter]): The run's converters, which follow the technique's own.
+
+        Returns:
+            bool: True when the technique keeps the history, its role scope isn't empty, and its request
+                converters, in order and within their data-type and index limits, can turn text into non-text
+                or can't take a data type that reaches them.
+        """
+        if factory.requirements.seed_group.objective_only:
+            return False
+        history_config = factory.get_effective_attack_kwargs().get("prepended_conversation_config")
+        if not (history_config or PrependedConversationConfig()).apply_converters_to_roles:
+            return False
+        output_types = get_request_output_types(
+            configurations=[
+                *factory.get_converter_config().request_converters,
+                *ConverterConfiguration.from_converters(converters=technique_converters),
+            ]
+        )
+        return output_types is None or not output_types <= {"text"}

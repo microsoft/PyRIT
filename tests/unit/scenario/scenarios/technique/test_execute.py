@@ -123,6 +123,22 @@ class _ImageOutputConverter(Converter):
         return ConverterResult(output_text="converted.png", output_type="image_path")
 
 
+class _ImageDescriptionConverter(Converter):
+    """A deterministic image-to-text converter, which turns an image back into text."""
+
+    SUPPORTED_INPUT_TYPES: tuple[PromptDataType, ...] = ("image_path",)
+    SUPPORTED_OUTPUT_TYPES: tuple[PromptDataType, ...] = ("text",)
+
+    async def convert_async(self, *, prompt: str, input_type: PromptDataType = "image_path") -> ConverterResult:
+        return ConverterResult(output_text="An image.", output_type="text")
+
+
+def _baked_image_converter(**limits: Any) -> dict[str, Any]:
+    """Return factory arguments that bake in the image converter, with any piece limits."""
+    configuration = ConverterConfiguration(converters=[_ImageOutputConverter()], **limits)
+    return {"attack_kwargs": {"attack_converter_config": AttackConverterConfig(request_converters=[configuration])}}
+
+
 @pytest.fixture
 def scorer() -> MagicMock:
     result = MagicMock(spec=TrueFalseScorer)
@@ -980,21 +996,59 @@ class TestExecute:
         assert scenario.get_readiness().issues == []
 
     @pytest.mark.parametrize(
-        ("converter", "baked", "convert_history", "editable_history", "rejected"),
+        ("factory_kwargs", "converters", "convert_history", "editable_history", "rejected"),
         [
-            pytest.param(_ImageOutputConverter, False, True, False, True, id="image_converter"),
-            pytest.param(_ImageOutputConverter, True, True, False, True, id="baked_image_converter"),
-            pytest.param(_ImageOutputConverter, False, True, True, False, id="editable_history"),
-            pytest.param(_ImageOutputConverter, False, False, False, False, id="history_not_converted"),
-            pytest.param(Base64Converter, False, True, False, False, id="text_converter"),
+            pytest.param({}, [_ImageOutputConverter], True, False, True, id="image_converter"),
+            pytest.param(_baked_image_converter(), [], True, False, True, id="baked_image_converter"),
+            pytest.param(
+                _baked_image_converter(indexes_to_apply=[0]), [], True, False, True, id="image_converter_on_some_pieces"
+            ),
+            pytest.param({}, [_ImageOutputConverter], True, True, False, id="editable_history"),
+            pytest.param({}, [_ImageOutputConverter], False, False, False, id="history_not_converted"),
+            pytest.param({}, [Base64Converter], True, False, False, id="text_converter"),
+            pytest.param(
+                {}, [_ImageOutputConverter, _ImageDescriptionConverter], True, False, False, id="chain_ending_in_text"
+            ),
+            pytest.param(
+                _baked_image_converter(prompt_data_types_to_apply=["image_path"]),
+                [],
+                True,
+                False,
+                False,
+                id="image_converter_on_images_only",
+            ),
+            pytest.param(
+                {
+                    "attack_kwargs": {
+                        "prepended_conversation_config": PrependedConversationConfig(apply_converters_to_roles=[])
+                    }
+                },
+                [_ImageOutputConverter],
+                True,
+                False,
+                False,
+                id="empty_role_scope",
+            ),
+            pytest.param(
+                {
+                    "requirements": TechniqueRequirements(
+                        seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)
+                    )
+                },
+                [_ImageOutputConverter],
+                True,
+                False,
+                False,
+                id="technique_adapts_to_objective_only",
+            ),
         ],
     )
-    async def test_converted_history_needs_editable_history_when_a_converter_can_produce_non_text_async(
+    async def test_converted_history_needs_editable_history_when_it_can_hold_non_text_async(
         self,
         *,
         scorer: MagicMock,
-        converter: type[Converter],
-        baked: bool,
+        factory_kwargs: dict[str, Any],
+        converters: list[type[Converter]],
         convert_history: bool,
         editable_history: bool,
         rejected: bool,
@@ -1004,14 +1058,8 @@ class TestExecute:
                 AttackTechniqueFactory(
                     name="history_test",
                     attack_class=PromptSendingAttack,
-                    attack_kwargs={
-                        "attack_converter_config": AttackConverterConfig(
-                            request_converters=ConverterConfiguration.from_converters(converters=[converter()])
-                        )
-                    }
-                    if baked
-                    else {},
                     supports_additional_request_converters=True,
+                    **factory_kwargs,
                 )
             ]
         )
@@ -1032,7 +1080,7 @@ class TestExecute:
             scenario_techniques=["history_test"],
             prepended_conversation_id=history_id,
             apply_converters_to_prepended_history=convert_history,
-            technique_converters={} if baked else {"history_test": [converter()]},
+            technique_converters={"history_test": [converter() for converter in converters]} if converters else {},
         )
         issues = scenario.get_readiness().issues
         assert [issue.role for issue in issues] == (["objective_target"] if rejected else [])

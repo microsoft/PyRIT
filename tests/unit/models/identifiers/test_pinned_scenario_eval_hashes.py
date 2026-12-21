@@ -91,7 +91,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "adaptive.text": "e6e764965f4adb08f4870f0b0ccbfd46e42244dc594d8aff2e983299e9e3edbb",
     "benchmark.adversarial": "6fd31deca29ad6ed93e737130d777a8af9804f37820be930a934c854609d4dd4",
     "technique.sweep": "54570c9437efb73d36459580a730d469ba9c57dbb6449d7bf1cb7d2a331cb0a3",
-    "technique.execute": "760830ffb4168900eadcab8392ecf7e4c839af6a9bc85e0e28fc278f426f4c15",
+    "technique.execute": "e3e59500eef4132379302989eefe46a4f7182774f8a0af6263f75ca6bfcaaebd",
     "garak.malwaregen": "9917cb07c73d6107c526a3735c1e8fbd1971f9afc58ff9ebfbc7d616fd9bca7d",
 }
 

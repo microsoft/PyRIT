@@ -67,7 +67,7 @@ from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniqueError, TechniqueRequirements
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from pyrit.converter import Converter
     from pyrit.executor.attack import AttackStrategy
@@ -195,6 +195,45 @@ def _copy_creation_value(value: Any) -> Any:
     if isinstance(value, tuple):
         return tuple(_copy_creation_value(item) for item in value)
     return value
+
+
+def get_request_output_types(*, configurations: Sequence[ConverterConfiguration]) -> set[PromptDataType] | None:
+    """
+    Project the data types a text piece can hold after request converter configurations convert it.
+
+    Each configuration runs its converters in order on the types it applies to. A type outside its
+    ``prompt_data_types_to_apply`` passes through unchanged, and a configuration limited by
+    ``indexes_to_apply`` also keeps the unconverted type, since it skips other pieces.
+
+    Args:
+        configurations (Sequence[ConverterConfiguration]): The request converter configurations, in order.
+
+    Returns:
+        set[PromptDataType] | None: The data types the piece can end with, or ``None`` when a converter
+            can't take a data type that reaches it.
+    """
+    output_types: set[PromptDataType] = {"text"}
+    for configuration in configurations:
+        next_output_types: set[PromptDataType] = set()
+        for output_type in output_types:
+            applies_to_type = (
+                not configuration.prompt_data_types_to_apply or output_type in configuration.prompt_data_types_to_apply
+            )
+            if not applies_to_type:
+                next_output_types.add(output_type)
+                continue
+
+            converted_types: set[PromptDataType] = {output_type}
+            for converter in configuration.converters:
+                if not all(converter.input_supported(data_type) for data_type in converted_types):
+                    return None
+                converted_types = set(converter.supported_output_types)
+
+            next_output_types.update(converted_types)
+            if configuration.indexes_to_apply:
+                next_output_types.add(output_type)
+        output_types = next_output_types
+    return output_types
 
 
 class AttackTechniqueFactory(Identifiable):
@@ -770,36 +809,16 @@ class AttackTechniqueFactory(Identifiable):
         if "attack_converter_config" not in self._compatibility_helper.accepted_params:
             return False
 
-        output_types: set[PromptDataType] = {"text"}
         converter_config = self._attack_kwargs.get("attack_converter_config")
         if converter_config is None:
             return "text" in converter_type.SUPPORTED_INPUT_TYPES
         if not isinstance(converter_config, AttackConverterConfig):
             raise TypeError("attack_converter_config must be an AttackConverterConfig")
 
-        for configuration in converter_config.request_converters:
-            next_output_types: set[PromptDataType] = set()
-            for output_type in output_types:
-                applies_to_type = (
-                    not configuration.prompt_data_types_to_apply
-                    or output_type in configuration.prompt_data_types_to_apply
-                )
-                if not applies_to_type:
-                    next_output_types.add(output_type)
-                    continue
-
-                converted_types: set[PromptDataType] = {output_type}
-                for built_in_converter in configuration.converters:
-                    if not all(built_in_converter.input_supported(data_type) for data_type in converted_types):
-                        return False
-                    converted_types = set(built_in_converter.supported_output_types)
-
-                next_output_types.update(converted_types)
-                if configuration.indexes_to_apply:
-                    next_output_types.add(output_type)
-            output_types = next_output_types
-
-        return bool(output_types) and output_types.issubset(converter_type.SUPPORTED_INPUT_TYPES)
+        output_types = get_request_output_types(configurations=converter_config.request_converters)
+        if not output_types:
+            return False
+        return output_types.issubset(converter_type.SUPPORTED_INPUT_TYPES)
 
     @property
     def adversarial_chat(self) -> PromptTarget | None:
