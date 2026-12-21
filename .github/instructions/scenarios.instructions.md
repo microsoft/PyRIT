@@ -106,6 +106,8 @@ that option instead (see `AdversarialBenchmark` with `use_cached`).
 `INCOMPATIBLE_TECHNIQUE_POLICY`. Forward `context.incompatible_technique_policy` to matrix
 builders and apply shared requirement helpers in manual builders. Skip only known incompatibility,
 with one summary per technique/dataset. Raise if no selected technique can run, even with a baseline.
+Launch, and the run-size estimate of a stored selection, apply the policy to the whole selection before
+sampling (see Dataset Loading).
 
 ### Declaring custom parameters — add via `additional_parameters`
 
@@ -148,7 +150,7 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 - Unmet requirements block the run under either incompatible technique policy, except
   `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
   docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker offer
-  only compatible datasets.
+  only compatible datasets, and makes preparation check the stored datasets it loads.
 - Override `get_requirements()` only when a need depends on the run, such as the selected datasets
   (see `DeletionResidue`); it may read the resolved run configuration. Builders get the scorer and baseline
   requirements from the context: pass `context.objective_scorer_requirements` and
@@ -240,6 +242,14 @@ Options:
   Use one writer per name; concurrent runs can generate and store different batches.
 - `seed_groups` and `seeds` are inline alternatives. They never use memory or providers.
 - Validators run on full filtered populations before any sampling.
+- For every scenario, launch then checks the full population against the selected techniques and the
+  baseline under the incompatible technique policy, and samples only groups one of them can use, keeping
+  one a selected technique can use. The run-size estimate runs the same check on a selection already
+  stored, so it fails where launch would. A scenario that samples its own way resolves with
+  `apply_sampling=False` first, which runs the same check, then samples the result (see
+  `AdversarialBenchmark`). One that builds groups without the base resolver skips the check; if its
+  datasets are ingredients, declare them as required data or set `USES_DATASET_SIZE_LIMIT = False`, so
+  the estimate skips it too.
 - Ingredients must remain complete. Prefer declaring them as required data: override
   `get_required_data()` to return a `ScenarioRequiredData`, assemble groups from
   `required_data.load_async()`, and limit them with `dataset_config.select_assembled_groups()`
