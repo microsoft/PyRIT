@@ -2351,7 +2351,7 @@ class TestConverterRoutes:
             mock_service = MagicMock()
             mock_service.preview_conversion_async = AsyncMock(
                 return_value=ConverterPreviewResponse(
-                    original_value="http://127.0.0.1/image.png",
+                    original_value="https://example.com/image.png",
                     original_value_data_type="url",
                     converted_value="converted.png",
                     converted_value_data_type="image_path",
@@ -2363,7 +2363,7 @@ class TestConverterRoutes:
             response = client.post(
                 "/api/converters/preview",
                 json={
-                    "original_value": "http://127.0.0.1/image.png",
+                    "original_value": "https://example.com/image.png",
                     "original_value_data_type": "url",
                     "converter_ids": ["conv-1"],
                 },
