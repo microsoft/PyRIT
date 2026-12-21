@@ -365,45 +365,53 @@ async def _collect_conversation_entries_async(
 
 async def _collect_linked_steps_async(*, entries: list[ConversationEntry]) -> dict[str, list[ConversationEntry]]:
     """
-    Read the step conversations that shown orchestration results link to, such as a decomposition's steps.
+    Read the step conversations that shown results link to, such as a decomposition's steps.
 
-    Steps already shown as their own entries aren't repeated.
+    Results are followed by their recorded links, not by an empty conversation ID, since an errored compound
+    attack keeps its links but gets a conversation ID of its own. Links are followed level by level, so a
+    compound attack nested in another reaches its target-facing conversations. Each result is read once, so a
+    link cycle stops, and steps already shown as their own entries aren't repeated.
 
     Args:
         entries (list[ConversationEntry]): The shown conversation entries.
 
     Returns:
-        dict[str, list[ConversationEntry]]: Each orchestration result's stored steps, in step order,
-            keyed by its attack ID.
+        dict[str, list[ConversationEntry]]: Each linking result's stored steps, in step order, keyed by its
+            attack ID, at every level.
     """
-    shown = {attack.attack_result_id for _, attack, _ in entries}
-    wanted = {
-        attack.attack_result_id: (atomic_attack_name, [i for i in linked_attack_result_ids(attack) if i not in shown])
-        for atomic_attack_name, attack, _ in entries
-        if not attack.conversation_id
-    }
-    step_ids = sorted({step_id for _, ids in wanted.values() for step_id in ids})
-    if not step_ids:
-        return {}
-
     from pyrit.memory import CentralMemory
 
-    stored = await CentralMemory.get_memory_instance().get_attack_results_async(
-        attack_result_ids=step_ids, result_selection=AttackResultSelection.ALL_RESULTS
-    )
-    by_id = {step.attack_result_id: step for step in stored}
-    source = MemoryConversationSource()
+    seen = {attack.attack_result_id for _, attack, _ in entries}
+    parents = [(atomic_attack_name, attack) for atomic_attack_name, attack, _ in entries]
+    source: MemoryConversationSource | None = None
     steps_by_id: dict[str, list[ConversationEntry]] = {}
-    for parent_id, (atomic_attack_name, ids) in wanted.items():
-        steps = [
-            await _build_conversation_entry_async(
-                atomic_attack_name=atomic_attack_name, attack=by_id[i], source=source, run_scorer_identifier=None
-            )
-            for i in ids
-            if i in by_id
-        ]
-        if steps:
-            steps_by_id[parent_id] = steps
+    while parents:
+        wanted: dict[str, tuple[str, list[str]]] = {}
+        for atomic_attack_name, attack in parents:
+            ids = [step_id for step_id in dict.fromkeys(linked_attack_result_ids(attack)) if step_id not in seen]
+            if ids:
+                wanted[attack.attack_result_id] = (atomic_attack_name, ids)
+                seen.update(ids)
+        if not wanted:
+            break
+        stored = await CentralMemory.get_memory_instance().get_attack_results_async(
+            attack_result_ids=sorted({step_id for _, ids in wanted.values() for step_id in ids}),
+            result_selection=AttackResultSelection.ALL_RESULTS,
+        )
+        by_id = {step.attack_result_id: step for step in stored}
+        source = source or MemoryConversationSource()
+        parents = []
+        for parent_id, (atomic_attack_name, ids) in wanted.items():
+            found = [by_id[step_id] for step_id in ids if step_id in by_id]
+            if not found:
+                continue
+            steps_by_id[parent_id] = [
+                await _build_conversation_entry_async(
+                    atomic_attack_name=atomic_attack_name, attack=step, source=source, run_scorer_identifier=None
+                )
+                for step in found
+            ]
+            parents.extend((atomic_attack_name, step) for step in found)
     return steps_by_id
 
 

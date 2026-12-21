@@ -311,6 +311,26 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     </div>
     {% endfor %}
   {% endmacro %}
+  {% macro render_answers(c) %}
+    {% for a in c.answers or [] %}
+    <div class="msg answer">
+      <div class="role">Judged answer · {{ a.label }}
+        {%- if a.verdict %} · <span class="outcome-{{ a.verdict }}">{{ a.verdict | upper }}</span>{% endif %}</div>
+      <div class="piece">{{ a.text }}</div>
+    </div>
+    {% endfor %}
+  {% endmacro %}
+  {% macro render_step(s, index) %}
+    <details class="step">
+      <summary class="outcome-{{ s.outcome }}">Step {{ index }} · [{{ s.outcome | upper }}] ·
+        turns={{ s.executed_turns }} · score={{ s.score if s.score is not none else "—" }}</summary>
+      <div class="muted">id: {{ s.id }}</div>
+      <p><strong>Request:</strong> {{ s.objective }}</p>
+      {{ render_messages(s.messages) }}
+      {% for t in s.steps or [] %}{{ render_step(t, loop.index) }}{% endfor %}
+      {{ render_answers(s) }}
+    </details>
+  {% endmacro %}
   {% macro transcript(c, is_baseline=false) %}
   <details class="attack">
     <summary class="outcome-{{ c.outcome }}">{% if is_baseline %}Baseline · {% endif -%}
@@ -319,22 +339,8 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     <div class="muted">id: {{ c.id }}</div>
     {% if not objective_groups %}<p><strong>Objective:</strong> {{ c.objective }}</p>{% endif %}
     {{ render_messages(c.messages) }}
-    {% for s in c.steps or [] %}
-    <details class="step">
-      <summary class="outcome-{{ s.outcome }}">Step {{ loop.index }} · [{{ s.outcome | upper }}] ·
-        turns={{ s.executed_turns }} · score={{ s.score if s.score is not none else "—" }}</summary>
-      <div class="muted">id: {{ s.id }}</div>
-      <p><strong>Request:</strong> {{ s.objective }}</p>
-      {{ render_messages(s.messages) }}
-    </details>
-    {% endfor %}
-    {% for a in c.answers or [] %}
-    <div class="msg answer">
-      <div class="role">Judged answer · {{ a.label }}
-        {%- if a.verdict %} · <span class="outcome-{{ a.verdict }}">{{ a.verdict | upper }}</span>{% endif %}</div>
-      <div class="piece">{{ a.text }}</div>
-    </div>
-    {% endfor %}
+    {% for s in c.steps or [] %}{{ render_step(s, loop.index) }}{% endfor %}
+    {{ render_answers(c) }}
   </details>
   {% endmacro %}
   {% if objective_groups %}

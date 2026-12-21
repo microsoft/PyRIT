@@ -474,7 +474,7 @@ def _build_conversations_list(
             entry["answers"] = answers
         steps = (steps_by_id or {}).get(attack.attack_result_id)
         if steps:
-            entry["steps"] = _build_conversations_list(steps)
+            entry["steps"] = _build_conversations_list(steps, steps_by_id=steps_by_id)
         conversations.append(entry)
     return conversations
 

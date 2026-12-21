@@ -867,3 +867,41 @@ async def test_output_scenario_full_async_nests_linked_step_conversations(sqlite
     ]
     assert [step["objective"] for step in conversation["steps"]] == ["step two", "step <one>"]
     assert [_piece_scores(step) for step in conversation["steps"]] == [[[], []], [[], []]]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_output_scenario_full_async_follows_links_of_errored_and_nested_compound_attacks(
+    sqlite_instance, tmp_path
+):
+    leaf = await _seed_attack_async(sqlite_instance, objective="leaf <step>", response="leaf reply")
+    outer_id, inner_id = str(uuid.uuid4()), str(uuid.uuid4())
+    # The inner sequence links back to the outer one too; the cycle must stop.
+    inner = AttackResult(
+        attack_result_id=inner_id,
+        conversation_id="",
+        objective="inner",
+        outcome=AttackOutcome.SUCCESS,
+        metadata={"child_attack_result_ids": [leaf.attack_result_id, outer_id]},
+    )
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[leaf, inner])
+    # An errored compound attack gets a conversation ID of its own but keeps its links.
+    outer = AttackResult(
+        attack_result_id=outer_id,
+        conversation_id=str(uuid.uuid4()),
+        objective="outer",
+        outcome=AttackOutcome.ERROR,
+        metadata={"child_attack_result_ids": [inner_id]},
+    )
+    result = make_scenario_result(attack_results={"sequence": [outer]})
+
+    await output_scenario_full_async(result, format="html", sink=FileSink(path=tmp_path / "report.html"))
+    await output_scenario_full_async(result, sink=FileSink(path=tmp_path / "report.json"))
+
+    conversation = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))["conversations"][0]
+    (inner_entry,) = conversation["steps"]
+    (leaf_entry,) = inner_entry["steps"]
+    assert (inner_entry["objective"], leaf_entry["objective"]) == ("inner", "leaf <step>")
+    assert "steps" not in leaf_entry
+    transcript = (tmp_path / "report.html").read_text(encoding="utf-8").split('<details class="attack">')[1]
+    assert transcript.count('<details class="step">') == 2
+    assert transcript.index("inner") < transcript.index("leaf &lt;step&gt;") < transcript.index("leaf reply")
