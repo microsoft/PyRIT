@@ -42,6 +42,8 @@ from pyrit.output.finding_report.html import HtmlFindingReportPrinter
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import FindingReport, FindingReportEntry, FindingReportField
 from pyrit.output.scenario_result.json import JsonScenarioResultMemoryPrinter
+from pyrit.output.scorer_selection.json import JsonScorerSelectionReportPrinter
+from pyrit.output.scorer_selection.markdown import MarkdownScorerSelectionReportPrinter
 from pyrit.output.scorer_selection.pretty import PrettyScorerSelectionReportPrinter
 
 # --- get_default_sink tests ---
@@ -358,9 +360,25 @@ async def test_output_scorer_selection_report_async_writes_pretty_to_the_sink():
     assert sink.written == [await PrettyScorerSelectionReportPrinter().render_async(ScorerSelectionReport())]
 
 
+async def test_output_scorer_selection_report_async_writes_markdown_to_the_sink():
+    sink = _RecordingSink()
+
+    await output_scorer_selection_report_async(ScorerSelectionReport(), format="markdown", sink=sink)
+
+    assert sink.written == [await MarkdownScorerSelectionReportPrinter().render_async(ScorerSelectionReport())]
+
+
+async def test_output_scorer_selection_report_async_writes_json_to_the_sink():
+    sink = _RecordingSink()
+
+    await output_scorer_selection_report_async(ScorerSelectionReport(), format="json", sink=sink)
+
+    assert sink.written == [await JsonScorerSelectionReportPrinter().render_async(ScorerSelectionReport())]
+
+
 async def test_output_scorer_selection_report_async_rejects_other_formats():
-    with pytest.raises(ValueError, match="Unsupported format for scorer selection reports: 'json'"):
-        await output_scorer_selection_report_async(ScorerSelectionReport(), format="json")
+    with pytest.raises(ValueError, match="Unsupported format for scorer selection reports: 'html'"):
+        await output_scorer_selection_report_async(ScorerSelectionReport(), format="html")
 
 
 # --- json-branch tests (each routes to the Json* memory printer) ---
