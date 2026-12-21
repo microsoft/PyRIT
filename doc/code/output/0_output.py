@@ -422,30 +422,36 @@ print(publisher.items["1"]["body"])
 # names its parent finding in a "Part of" note. Pass `nest_sub_findings=True` to link a sub-finding
 # under its parent finding's new item instead, but only for a type that isn't on a team's backlog:
 # backlogs can't reorder parent and child work items of the same type. Each work item is assigned to
-# the requester's email, and its History records the run and finding IDs. Map finding fields to the type's fields by reference name, and name an HTML field, such as
+# the requester's email, and its History records the run and finding IDs.
+#
+# Map finding fields to the type's fields by reference name, and name an HTML field, such as
 # `System.Description`, as the body. A `TEXT` value is written as is, so map a custom HTML field as
-# `RICH_TEXT`. Building the publisher and calling `check_fields` contact nothing; requests sign in
-# with `DefaultAzureCredential` unless you pass a `token_provider`. This example needs an Azure
-# DevOps project, so it isn't run here:
+# `RICH_TEXT`. Building the publisher and calling `check_fields` contact nothing:
+
+# %%
+from pyrit.output import AzureDevOpsWorkItemPublisher
+
+ado = AzureDevOpsWorkItemPublisher(
+    organization="contoso",
+    project="Red Team",
+    work_item_type="Issue",
+    destination_work_item_types={"Epic"},
+    field_map=WorkItemFieldMap(
+        fields={
+            "severity": WorkItemField("Custom.FindingSeverity", WorkItemFieldKind.TEXT),
+            "harm_type": WorkItemField("Custom.HarmType", WorkItemFieldKind.TEXT),
+        },
+        body=WorkItemField("System.Description", WorkItemFieldKind.RICH_TEXT),
+    ),
+)
+ado.check_fields(fields=DEFAULT_FINDING_FIELDS)
+
+# %% [markdown]
+# Previewing and publishing sign in with `DefaultAzureCredential` unless you pass a `token_provider`,
+# and need an Azure DevOps project, so they aren't run here:
 #
 # ```python
 # from pyrit.models import WorkItemPublishRequester
-# from pyrit.output import AzureDevOpsWorkItemPublisher
-#
-# ado = AzureDevOpsWorkItemPublisher(
-#     organization="contoso",
-#     project="Red Team",
-#     work_item_type="Issue",
-#     destination_work_item_types={"Epic"},
-#     field_map=WorkItemFieldMap(
-#         fields={
-#             "severity": WorkItemField("Custom.FindingSeverity", WorkItemFieldKind.TEXT),
-#             "harm_type": WorkItemField("Custom.HarmType", WorkItemFieldKind.TEXT),
-#         },
-#         body=WorkItemField("System.Description", WorkItemFieldKind.RICH_TEXT),
-#     ),
-# )
-# ado.check_fields(fields=DEFAULT_FINDING_FIELDS)
 #
 # preview = await ado.preview_async(selection=publish_selection, fields=DEFAULT_FINDING_FIELDS, destination="12345")
 # result = await ado.publish_async(
