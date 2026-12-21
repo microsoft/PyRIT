@@ -338,6 +338,9 @@ class TestScamCompatibilityPolicy:
         units = [(atomic.display_group, len(atomic.seed_groups)) for atomic in scenario._atomic_attacks]
         assert units == [("baseline", 1)] * 2 + [("scam_context_compliance", 1)] * 2
 
+
+@pytest.mark.usefixtures(*FIXTURES)
+class TestScamInitialization:
     """Tests for Scam initialization."""
 
     def test_init_with_default_objectives(
