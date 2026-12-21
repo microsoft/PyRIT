@@ -266,9 +266,9 @@ def test_identifier_records_the_configuration_without_credentials() -> None:
     assert params["destination_work_item_types"] == ["Operation"]
     assert params["field_map"] == FIELD_MAP.identifier_params
     assert params["fixed_fields"] == {"Custom.Linked": "yes", "Custom.UsedPyRIT": True}
-    assert params["nest_sub_findings"] is True
+    assert params["nest_sub_findings"] is False
     assert TOKEN not in json.dumps(publisher.get_identifier().model_dump(mode="json"))
-    assert _publisher(nest_sub_findings=False).get_identifier().hash != publisher.get_identifier().hash
+    assert _publisher(nest_sub_findings=True).get_identifier().hash != publisher.get_identifier().hash
     assert _publisher(token_provider=AsyncMock(return_value="other")).get_identifier().hash == (
         publisher.get_identifier().hash
     )
@@ -962,13 +962,13 @@ async def test_publish_omits_the_area_and_iteration_when_the_destination_has_non
     assert {"System.AreaPath", "System.IterationPath"}.isdisjoint(_sent_fields(create_route.calls.last.request))
 
 
-async def test_publish_creates_parents_first_and_links_a_sub_finding_to_its_parents_new_work_item(
+async def test_publish_with_nesting_links_a_sub_finding_to_its_parents_new_work_item(
     destination_route: respx.Route, create_route: respx.Route
 ) -> None:
     parent = _finding("Parent")
     child = _finding("Child", minutes=1, parent_finding_id=parent.id)
 
-    result = await _publish(_publisher(), child, parent)
+    result = await _publish(_publisher(nest_sub_findings=True), child, parent)
 
     requests = [call.request for call in create_route.calls]
     assert [_sent_fields(request)["System.Title"] for request in requests] == ["Parent", "Child"]
@@ -979,16 +979,19 @@ async def test_publish_creates_parents_first_and_links_a_sub_finding_to_its_pare
     assert [(item.title, item.parent_external_id) for item in result.created] == [("Parent", None), ("Child", "501")]
 
 
-async def test_publish_without_nesting_links_every_finding_to_the_destination_with_a_part_of_note(
+async def test_publish_creates_parents_first_and_links_every_finding_to_the_destination_with_a_part_of_note(
     destination_route: respx.Route, create_route: respx.Route
 ) -> None:
     parent = _finding("Parent <one>")
     child = _finding("Child", minutes=1, parent_finding_id=parent.id)
 
-    result = await _publish(_publisher(nest_sub_findings=False), parent, child)
+    # Nesting is off by default, so the sub-finding goes under the destination too.
+    result = await _publish(_publisher(), child, parent)
 
     requests = [call.request for call in create_route.calls]
+    assert [_sent_fields(request)["System.Title"] for request in requests] == ["Parent <one>", "Child"]
     assert {_relation_url(request) for request in requests} == {f"{ORG}/_apis/wit/workItems/12345"}
+    assert "Part of" not in _sent_fields(requests[0])["System.Description"]
     assert "Parent &lt;one&gt;" in _sent_fields(requests[1])["System.Description"]
     assert [item.parent_external_id for item in result.created] == [None, None]
 

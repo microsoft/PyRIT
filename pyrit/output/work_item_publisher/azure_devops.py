@@ -168,8 +168,9 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
     Publishes findings as Azure DevOps work items under an existing work item, through REST API 7.1.
 
     The destination is an existing work item of one of ``destination_work_item_types``, given by its ID or its link.
-    Each finding becomes a work item of ``work_item_type``, linked as a child of the destination or, when nesting, of
-    its parent finding's new work item. Its Area and Iteration are copied from the destination, it is assigned to the
+    Each finding becomes a work item of ``work_item_type``, linked as a child of the destination, and a sub-finding's
+    body names its parent finding in a "Part of" note. With ``nest_sub_findings``, a sub-finding instead goes under its
+    parent finding's new work item. Its Area and Iteration are copied from the destination, it is assigned to the
     requester, and its History notes the requester, the run ID and the finding ID. ``bypassRules`` is never set, so
     the project's rules apply. Titles and ``TEXT`` values are never shortened; a value Azure DevOps can't hold is a
     problem to fix before publishing.
@@ -204,7 +205,7 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         destination_work_item_types: Collection[str],
         field_map: WorkItemFieldMap,
         fixed_fields: Mapping[str, str | bool] | None = None,
-        nest_sub_findings: bool = True,
+        nest_sub_findings: bool = False,
         token_provider: Callable[[], Awaitable[str]] | Callable[[], str] | None = None,
     ) -> None:
         """
@@ -220,7 +221,10 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
             fixed_fields (Mapping[str, str | bool] | None): Values written to every new work item, by field reference
                 name. Defaults to None.
             nest_sub_findings (bool): Whether a sub-finding goes under its parent finding's new work item when both
-                are published in one run. Otherwise every finding goes under the destination. Defaults to True.
+                are published in one run. Otherwise every finding goes under the destination with a "Part of" note.
+                Every new work item has the one ``work_item_type``, so nesting links items of the same type: Azure
+                DevOps backlogs can't reorder them, and sprint backlogs and taskboards show only the child. Turn it on
+                only for a type that isn't on a team's backlog. Defaults to False.
             token_provider (Callable[[], Awaitable[str]] | Callable[[], str] | None): Returns an Azure DevOps access
                 token, asynchronously or not. It is called in a worker thread, so a synchronous provider that blocks
                 doesn't stall the event loop or outlast the request timeout. Defaults to None, which creates

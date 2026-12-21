@@ -418,9 +418,11 @@ print(publisher.items["1"]["body"])
 #
 # `AzureDevOpsWorkItemPublisher` creates Azure DevOps work items under an existing work item, which
 # the destination names by its ID or link. Each finding becomes a work item of `work_item_type`,
-# linked under the destination or its parent finding's new item, with the destination's Area and
-# Iteration. It is assigned to the requester's email, and its History records the run and finding
-# IDs. Map finding fields to the type's fields by reference name, and name an HTML field, such as
+# linked under the destination, with the destination's Area and Iteration; a sub-finding's body
+# names its parent finding in a "Part of" note. Pass `nest_sub_findings=True` to link a sub-finding
+# under its parent finding's new item instead, but only for a type that isn't on a team's backlog:
+# backlogs can't reorder parent and child work items of the same type. Each work item is assigned to
+# the requester's email, and its History records the run and finding IDs. Map finding fields to the type's fields by reference name, and name an HTML field, such as
 # `System.Description`, as the body. A `TEXT` value is written as is, so map a custom HTML field as
 # `RICH_TEXT`. Building the publisher and calling `check_fields` contact nothing; requests sign in
 # with `DefaultAzureCredential` unless you pass a `token_provider`. This example needs an Azure
