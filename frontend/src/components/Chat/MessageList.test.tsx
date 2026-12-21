@@ -20,6 +20,10 @@ function mockScoreTabBarWidth(width: number): void {
   });
 }
 
+function mockMessageScrollHeight(this: HTMLElement): number {
+  return this.dataset.testid === "message-preview" && this.textContent?.startsWith("Long") ? 400 : 80;
+}
+
 describe("MessageList", () => {
   afterEach(() => {
     if (originalClientWidthDescriptor) {
@@ -46,6 +50,246 @@ describe("MessageList", () => {
       timestamp: new Date().toISOString(),
     },
   ];
+
+  describe("long message previews", () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+      jest.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(mockMessageScrollHeight);
+      jest.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(160);
+    });
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it("should expand a single overflowing message with the keyboard without truncating its data or changing actions", async () => {
+      const user = userEvent.setup();
+      const onCopyToInput = jest.fn();
+      const message: Message = { ...mockMessages[0], content: "Long message\n".repeat(40) };
+      render(<TestWrapper><MessageList messages={[message]} onCopyToInput={onCopyToInput} /></TestWrapper>);
+      const preview = screen.getByTestId("message-preview");
+      const content = screen.getByText(/Long message/);
+      const toggle = screen.getByRole("button", { name: "Show more of user message 1, text piece 1", expanded: false });
+      expect(toggle).toBe(screen.getByTestId("toggle-message-0-piece-0-btn"));
+      expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")).toBe(preview);
+      expect(content.textContent).toBe(message.content);
+
+      await user.tab();
+      expect(toggle).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(screen.getByRole("button", { name: "Show less of user message 1, text piece 1", expanded: true })).toHaveFocus();
+      expect(screen.getByText(/Long message/)).toBe(content);
+      await user.keyboard(" ");
+      expect(screen.getByRole("button", { name: "Show more of user message 1, text piece 1", expanded: false })).toHaveFocus();
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Copy or Branch" }));
+      await user.click(screen.getByRole("menuitem", { name: "Copy to next message", exact: true }));
+      expect(onCopyToInput).toHaveBeenCalledWith(0);
+    });
+
+    it("should expand long messages independently and reset when switching conversations", async () => {
+      const user = userEvent.setup();
+      const messages = [
+        { ...mockMessages[0], content: "Long first message" },
+        { ...mockMessages[1], content: "Long second message" },
+        mockMessages[2],
+      ];
+      const rendered = render(<TestWrapper><MessageList conversationId="first" messages={messages} savedEvidence /></TestWrapper>);
+      expect(screen.getAllByRole("button", { name: /^Show more of/, expanded: false })).toHaveLength(2);
+      await user.click(screen.getByRole("button", { name: "Show more of user message 1, text piece 1" }));
+      expect(screen.getByRole("button", { name: "Show more of assistant message 2, text piece 1", expanded: false })).toBeVisible();
+      expect(within(screen.getByTestId("message-bubble-2")).queryByRole("button", { name: /Show more|Show less/ })).not.toBeInTheDocument();
+      rendered.rerender(<TestWrapper><MessageList conversationId="second" messages={messages} savedEvidence /></TestWrapper>);
+      expect(screen.queryByRole("button", { name: /^Show less of/ })).not.toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: /^Show more of/ })).toHaveLength(2);
+    });
+
+    it("should keep keyboard-focused content in view after expansion without scrolling on later manual toggles", async () => {
+      const user = userEvent.setup();
+      render(<TestWrapper><MessageList messages={[{
+        ...mockMessages[0], content: "Long message\n\n[Details](https://example.com)\n\n[Next](https://example.com/next)",
+      }]} globalMarkdown /></TestWrapper>);
+      expect(screen.getByRole("button", { name: /^Show more of/ })).toBeVisible();
+      await user.tab();
+      const link = screen.getByRole("link", { name: "Details" });
+      expect(link).toHaveFocus();
+      expect(screen.getByRole("button", { name: /^Show less of/, expanded: true })).toBeVisible();
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+      expect(jest.mocked(Element.prototype.scrollIntoView).mock.contexts[0]).toBe(link);
+
+      await user.tab();
+      expect(screen.getByRole("link", { name: "Next" })).toHaveFocus();
+      await user.click(screen.getByRole("button", { name: /^Show less of/ }));
+      await user.click(screen.getByRole("button", { name: /^Show more of/ }));
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
+    });
+
+    it("should not create a toggle when a short Markdown link receives keyboard focus", async () => {
+      const user = userEvent.setup();
+      render(<TestWrapper><MessageList messages={[{
+        ...mockMessages[0], content: "Short [Details](https://example.com)",
+      }]} globalMarkdown /></TestWrapper>);
+
+      await user.tab();
+      expect(screen.getByRole("link", { name: "Details" })).toHaveFocus();
+      expect(screen.queryByRole("button", { name: /^Show (more|less) of/ })).not.toBeInTheDocument();
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it("should keep long text collapsed when a link or score chip receives pointer focus", async () => {
+      const user = userEvent.setup();
+      const originalMatches = Element.prototype.matches;
+      function matchesWithPointerFocus(this: Element, selector: string): boolean {
+        return selector === ":focus-visible" ? false : originalMatches.call(this, selector);
+      }
+      jest.spyOn(Element.prototype, "matches").mockImplementation(matchesWithPointerFocus);
+      const message: Message = {
+        ...mockMessages[1],
+        content: "Long message\n".repeat(12) + "\n[Details](https://example.com)",
+        scores: [{
+          id: "pointer-score",
+          message_piece_id: "pointer-piece",
+          scorer_type: "ManualScorer",
+          score_type: "true_false",
+          score_value: "True",
+          score_rationale: "Pointer score details.",
+          timestamp: "2026-02-15T00:01:00Z",
+          pieceIndex: 0,
+          pieceType: "text",
+          sourceLabel: "Piece 1 text",
+        }],
+      };
+      render(<TestWrapper><MessageList messages={[message]} globalMarkdown /></TestWrapper>);
+      const toggle = screen.getByRole("button", { name: /^Show more of/, expanded: false });
+      const link = screen.getByRole("link", { name: "Details" });
+      link.addEventListener("click", (event: MouseEvent): void => { event.preventDefault(); });
+
+      await user.click(link);
+      expect(link).toHaveFocus();
+      expect(toggle).toHaveTextContent("Show more");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+      await user.click(screen.getByRole("button", { name: /score true from manualscorer/i }));
+      expect(screen.getByText("Pointer score details.")).toBeVisible();
+      expect(toggle).toHaveTextContent("Show more");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it("should leave any number of short messages unchanged", () => {
+      render(<TestWrapper><MessageList messages={[...mockMessages, ...mockMessages]} /></TestWrapper>);
+      expect(screen.queryByRole("button", { name: /Show more|Show less|Collapse conversation/ })).not.toBeInTheDocument();
+      expect(screen.getAllByTestId(/message-bubble-/)).toHaveLength(6);
+    });
+
+    it("should keep a long saved piece's score outside text previews and open its details without expanding", async () => {
+      const user = userEvent.setup();
+      const content = "Long scored response\n".repeat(40);
+      const message: BackendMessage = {
+        turn_number: 1,
+        role: "assistant",
+        created_at: "2026-02-15T00:00:00Z",
+        message_pieces: [{
+          id: "long-piece",
+          original_value_data_type: "text",
+          converted_value_data_type: "text",
+          original_value: content,
+          converted_value: content,
+          scores: [{
+            id: "long-score",
+            message_piece_id: "long-piece",
+            scorer_type: "ManualScorer",
+            score_type: "true_false",
+            score_value: "True",
+            score_rationale: "Saved score rationale.",
+            timestamp: "2026-02-15T00:01:00Z",
+          }],
+        }],
+      };
+      render(<TestWrapper><MessageList messages={[backendMessageToFrontend(message)]} savedEvidence /></TestWrapper>);
+
+      const preview = screen.getByTestId("message-preview");
+      const score = screen.getByRole("button", { name: /score true from manualscorer/i });
+      expect(preview).not.toContainElement(score);
+      expect(preview).toHaveTextContent(/Long scored response/);
+      await user.click(score);
+      expect(screen.getByText("Saved score rationale.")).toBeVisible();
+      expect(screen.getByRole("button", { name: /^Show more of/, expanded: false })).toBeVisible();
+    });
+
+    it("should collapse original and converted text independently without clipping labels, errors, or media", async () => {
+      const user = userEvent.setup();
+      const message: Message = {
+        ...mockMessages[0],
+        originalContent: "Long original\n".repeat(40),
+        content: "Long converted\n".repeat(40),
+        error: { type: "Visible error", description: "Diagnostic stays visible." },
+        displayPieces: [
+          { type: "text", pieceId: "converted", pieceIndex: 0, content: "Long converted\n".repeat(40) },
+          { type: "text", pieceId: "short", pieceIndex: 1, content: "Short second piece" },
+          {
+            type: "media", pieceId: "image", pieceIndex: 2,
+            attachment: { type: "image", name: "image.png", url: "data:image/png;base64,iVBORw0KGgo=", mimeType: "image/png" },
+          },
+          {
+            type: "media", pieceId: "video", pieceIndex: 3,
+            attachment: { type: "video", name: "video.mp4", url: "data:video/mp4;base64,AAAA", mimeType: "video/mp4" },
+          },
+        ],
+      };
+      render(<TestWrapper><MessageList messages={[message]} /></TestWrapper>);
+
+      const previews = screen.getAllByTestId("message-preview");
+      expect(previews).toHaveLength(3);
+      for (const element of [
+        screen.getByText("Original", { exact: true }),
+        screen.getByTestId("converted-label"),
+        screen.getByText("Visible error"),
+        screen.getByText(": Diagnostic stays visible."),
+        screen.getByTestId("message-piece-0-2"),
+        screen.getByTestId("message-piece-0-3"),
+      ]) {
+        for (const preview of previews) expect(preview).not.toContainElement(element);
+      }
+      const original = within(screen.getByTestId("original-section"));
+      const converted = within(screen.getByTestId("message-piece-0-0"));
+      expect(converted.getByText(/Long converted/)).toBeInTheDocument();
+      expect(within(screen.getByTestId("message-piece-0-1")).queryByRole("button", { name: /^Show more of/ })).not.toBeInTheDocument();
+      await user.click(original.getByRole("button", { name: "Show more of user message 1, original text" }));
+      expect(original.getByRole("button", { name: "Show less of user message 1, original text", expanded: true })).toBeVisible();
+      expect(converted.getByRole("button", { name: "Show more of user message 1, text piece 1", expanded: false })).toBeVisible();
+    });
+
+    it("should identify each text-value toggle and retain its test ID when expanded", async () => {
+      const user = userEvent.setup();
+      const message: Message = {
+        ...mockMessages[1],
+        content: "Long first piece",
+        originalContent: "Long original",
+        reasoningSummaries: ["Long reasoning"],
+        displayPieces: [
+          { type: "text", pieceId: "first", pieceIndex: 0, content: "Long first piece" },
+          { type: "text", pieceId: "second", pieceIndex: 1, content: "Long second piece" },
+        ],
+      };
+      render(<TestWrapper><MessageList messages={[message]} /></TestWrapper>);
+      const expectations: Array<[string, string, string]> = [
+        ["toggle-message-0-original-btn", "original text", "Long original"],
+        ["toggle-message-0-reasoning-0-btn", "reasoning summary 1", "Long reasoning"],
+        ["toggle-message-0-piece-0-btn", "text piece 1", "Long first piece"],
+        ["toggle-message-0-piece-1-btn", "text piece 2", "Long second piece"],
+      ];
+      for (const [testId, label, content] of expectations) {
+        const toggle = screen.getByRole("button", { name: `Show more of assistant message 1, ${label}`, expanded: false });
+        expect(toggle).toBe(screen.getByTestId(testId));
+        expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")).toHaveTextContent(content);
+      }
+      const toggle = screen.getByTestId("toggle-message-0-piece-1-btn");
+      await user.click(toggle);
+      expect(toggle).toHaveAccessibleName("Show less of assistant message 1, text piece 2");
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByTestId("toggle-message-0-piece-1-btn")).toBe(toggle);
+    });
+  });
 
   it("should label a split turn and preserve its bubble when ordered evidence is extended", () => {
     const first = { ...mockMessages[0], sequence: 0, isPartial: true };

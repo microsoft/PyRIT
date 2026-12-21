@@ -113,7 +113,8 @@ How to work:
     )
     # The hash stays: requests that pin a registered component, such as objective_scorer, need it.
     _IDENTIFIER_BOOKKEEPING: ClassVar[frozenset[str]] = frozenset({"class_module", "eval_hash", "pyrit_version"})
-    _BASE_URL: ClassVar[str] = "http://pyrit"
+    # A loopback host, so local mode's Host check admits these in-process requests.
+    _BASE_URL: ClassVar[str] = "http://localhost"
 
     def __init__(self, *, app: FastAPI) -> None:
         """

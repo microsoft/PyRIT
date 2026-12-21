@@ -45,6 +45,7 @@ from pyrit.prompt_target import (
     tool,
 )
 from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
+from pyrit.registry import TargetRegistry
 
 
 def fake_construct_response_from_request(request, response_text_pieces):
@@ -1371,6 +1372,82 @@ def test_get_identifier_distinguishes_extra_body_parameters() -> None:
     assert low.get_identifier().hash != high.get_identifier().hash
     assert alloy.get_identifier().hash != echo.get_identifier().hash
     assert build().get_identifier().params.get("extra_body_parameters") is None
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_get_identifier_excludes_passthrough_credentials() -> None:
+    extra_body_parameters = {
+        "reasoning_effort": "low",
+        "extra_headers": {
+            "Authorization": "Bearer FAKE-HEADER",
+            "X-Amz-Security-Token": "FAKE-AWS",
+            "X-Goog-Api-Key": "FAKE-GOOG",
+            "X-Auth-Token": "FAKE-AUTH",
+            "X-Functions-Key": "FAKE-FUNC",
+            "X-Route": "eu",
+        },
+        "extra_query": {"token": "FAKE-QUERY", "subscription-key": "FAKE-SUB", "api-version": "2025-01-01"},
+        "extra_body": {
+            "api_key": "FAKE-BODY",
+            "vertex_credentials": {"type": "service_account", "private_key": "FAKE-VERTEX"},
+            "metadata": [{"x-api-key": "FAKE-LIST", "tag": "t"}],
+        },
+    }
+    target = OpenAIChatTarget(
+        model_name="o4-mini",
+        endpoint="https://mock.azure.com/",
+        api_key="k",
+        extra_body_parameters=extra_body_parameters,
+    )
+
+    identifier = target.get_identifier()
+
+    assert "FAKE-" not in json.dumps(identifier.model_dump())
+    assert identifier.params["extra_body_parameters"] == {
+        "reasoning_effort": "low",
+        "extra_headers": {"X-Route": "eu"},
+        "extra_query": {"api-version": "2025-01-01"},
+        "extra_body": {"metadata": [{"tag": "t"}]},
+    }
+    assert target._extra_body_parameters["extra_headers"]["Authorization"] == "Bearer FAKE-HEADER"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, OpenAIResponseTarget])
+def test_copy_keeps_passthrough_credentials(target_class: type[OpenAIChatTarget]) -> None:
+    extra_body_parameters = {"extra_headers": {"Authorization": "Bearer FAKE-HEADER"}, "seed": 1}
+    source = target_class(
+        model_name="o4-mini",
+        endpoint="https://mock.azure.com/",
+        api_key="k",
+        extra_body_parameters=extra_body_parameters,
+    )
+
+    copy = TargetRegistry().recreate_instance(source=source, params={})
+
+    assert copy._extra_body_parameters == extra_body_parameters
+    assert copy.get_identifier().hash == source.get_identifier().hash
+    assert "FAKE-HEADER" not in json.dumps(copy.get_identifier().model_dump())
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_get_identifier_keeps_credential_named_schema_properties() -> None:
+    def build(property_type: str) -> OpenAIChatTarget:
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "login",
+                "parameters": {"type": "object", "properties": {"authorization": {"type": property_type}}},
+            },
+        }
+        return OpenAIChatTarget(
+            model_name="o4-mini",
+            endpoint="https://mock.azure.com/",
+            api_key="k",
+            extra_body_parameters={"tools": [tool]},
+        )
+
+    assert build("string").get_identifier().hash != build("integer").get_identifier().hash
 
 
 def test_get_identifier_uses_model_name_when_no_underlying_model(patch_central_database):

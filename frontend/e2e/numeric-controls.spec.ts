@@ -263,13 +263,34 @@ test('dataset sources load automatically and are separate from Parameters', asyn
   // Reset clears only source and per-dataset edits, so a total-only edit doesn't offer it.
   await expect(section.getByRole('button', { name: 'Reset datasets' })).toHaveCount(0)
   await expect(section.getByRole('alert')).toContainText('Maximum objectives must be a positive integer')
-  await expect(page.getByRole('button', { name: 'Launch scan', exact: true })).toBeDisabled()
+  // Launch scan stays enabled and lists the invalid limit with a way back to it.
+  await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
+  await expect(page.getByTestId('launch-problems'))
+    .toContainText('Maximum objectives must be a positive integer.Go to datasets')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await section.screenshot({ path: testInfo.outputPath('datasets-invalid.png') })
   await section.getByRole('button', { name: 'Edit Maximum objectives' }).click()
   await expect(total).toHaveValue('0')
   await page.getByRole('button', { name: 'Reset to 5', exact: true }).click()
   await page.getByRole('button', { name: 'Done', exact: true }).click()
   await expect(section.getByRole('alert')).not.toBeVisible()
+
+  // The box stays editable while all is available; clearing it means all available.
+  await section.getByRole('button', { name: 'Edit Maximum objectives' }).click()
+  await total.fill('')
+  const all = page.getByRole('checkbox', { name: 'All available for Maximum objectives', exact: true })
+  await expect(all).toBeChecked()
+  await expect(total).toBeEditable()
+  await expect(total).toHaveAttribute('placeholder', 'All available')
+  // Any typed text, even an invalid limit, unchecks Use all available; clearing the box checks it again.
+  await total.fill('0')
+  await expect(all).not.toBeChecked()
+  await total.fill('')
+  await expect(all).toBeChecked()
+  await total.fill('7')
+  await expect(all).not.toBeChecked()
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await expect(section.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveText('Up to 7')
 })
 
 test('native Azure ML advanced controls retain steps and reset to default guidance', async ({ page }) => {

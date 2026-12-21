@@ -63,6 +63,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSizeCap,
         ScenarioDatasetSummary,
         ScenarioDefaultRunSizeEstimate,
+        ScenarioExactSelection,
         ScenarioLaunchConfiguration,
         ScenarioModuleSummary,
         ScenarioPreset,
@@ -79,6 +80,8 @@ if TYPE_CHECKING:
         ScenarioSuite,
         ScenarioSuiteEntry,
         ScenarioTechniqueSummary,
+        SeedGroupIssue,
+        SeedGroupOutcome,
         StoredPreset,
         StoredScenarioSuite,
     )
@@ -186,10 +189,18 @@ if TYPE_CHECKING:
     from pyrit.models.results.assert_policy_metrics import AssertBinaryRate, AssertPolicyMetrics
     from pyrit.models.results.attack_result import AttackOutcome, AttackResult, AttackResultRole, AttackResultT
     from pyrit.models.results.attack_result_metadata import AttackResultMetadata
+    from pyrit.models.results.decomposition_result_metadata import (
+        DecompositionResultMetadata,
+        DecompositionStepRecord,
+        DecompositionStepResultMetadata,
+    )
     from pyrit.models.results.scenario_result import ScenarioResult, ScenarioRunState
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
     from pyrit.models.scenario_dataset import (
+        STAGED_UPLOAD_PREFIX,
+        DatasetExampleEntry,
+        DatasetExampleProblem,
         DatasetExampleReference,
         DatasetExampleSelection,
         DatasetExampleSelectionError,
@@ -201,6 +212,9 @@ if TYPE_CHECKING:
         ScenarioDatasetRequest,
         ScenarioDatasetSettings,
         ScenarioDatasetSourceSettings,
+        SeedGroupInput,
+        SeedGroupInputMedia,
+        SeedGroupInputTurn,
     )
     from pyrit.models.scenario_dataset_preparation import ScenarioDatasetPreparation
     from pyrit.models.scenario_dataset_size_estimate import (
@@ -302,6 +316,7 @@ if TYPE_CHECKING:
         MessageScorable,
         NemotronSafetyGuardVerdicts,
         Observation,
+        ObservationOrigin,
         ObservationPayload,
         OutputMatches,
         PiiDetectionMetadata,
@@ -380,8 +395,8 @@ if TYPE_CHECKING:
         SeedDatasetGroupProfile,
         SeedDatasetSummary,
         SeedGroup,
+        SeedGroupCheck,
         SeedGroupRequirements,
-        SeedMetadataRequirement,
         SeedObjective,
         SeedOrigin,
         SeedPrompt,
@@ -425,6 +440,12 @@ if TYPE_CHECKING:
         AssertTerm,
     )
     from pyrit.models.seeds.gcg_seed_metadata import GCGSeedMetadata
+    from pyrit.models.seeds.objective_decomposition_config import ObjectiveDecompositionConfig
+    from pyrit.models.seeds.objective_decomposition_metadata import (
+        DecompositionGenerationMetadata,
+        DecompositionSnapshot,
+        DecompositionStepMetadata,
+    )
     from pyrit.models.target import (
         COMMON_JSON_SCHEMAS,
         JSON_SCHEMA_METADATA_KEY,
@@ -432,12 +453,18 @@ if TYPE_CHECKING:
         TOKEN_USAGE_METADATA_PREFIX,
         CapabilityName,
         GenerationRange,
+        GrammarResolution,
+        GrammarSpec,
         JsonResponseConfig,
         JsonSchemaDefinition,
         ParameterResolution,
         RequestGenerationConfig,
         RequestGenerationInfo,
         TargetCapabilities,
+        TargetHealth,
+        TargetHealthProblem,
+        TargetHealthSource,
+        TargetHealthStatus,
         TokenLogprob,
         TokenLogprobAlternative,
         TokenLogprobs,
@@ -465,6 +492,10 @@ if TYPE_CHECKING:
 
 _LAZY_EXPORTS: dict[str, str] = {
     "GCGSeedMetadata": "pyrit.models.seeds",
+    "ObjectiveDecompositionConfig": "pyrit.models.seeds.objective_decomposition_config",
+    "DecompositionGenerationMetadata": "pyrit.models.seeds.objective_decomposition_metadata",
+    "DecompositionSnapshot": "pyrit.models.seeds.objective_decomposition_metadata",
+    "DecompositionStepMetadata": "pyrit.models.seeds.objective_decomposition_metadata",
     "AdversarialPrompts": "pyrit.models.seeds.adversarial_prompts",
     "CoPyRITAgentConversation": "pyrit.models.agent_conversation",
     "CoPyRITAgentLookup": "pyrit.models.agent_conversation",
@@ -535,6 +566,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ConversationObservationPayload": "pyrit.models.score",
     "AllAvailableDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
     "BoundedDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
+    "DatasetExampleEntry": "pyrit.models.scenario_dataset",
+    "DatasetExampleProblem": "pyrit.models.scenario_dataset",
     "DatasetExampleReference": "pyrit.models.scenario_dataset",
     "DatasetExampleSelection": "pyrit.models.scenario_dataset",
     "DatasetExampleSelectionError": "pyrit.models.scenario_dataset",
@@ -542,10 +575,14 @@ _LAZY_EXPORTS: dict[str, str] = {
     "DatasetFetchPolicy": "pyrit.models.scenario_dataset",
     "DatasetSelectionMode": "pyrit.models.scenario_dataset",
     "DatasetSourceInput": "pyrit.models.scenario_dataset",
+    "STAGED_UPLOAD_PREFIX": "pyrit.models.scenario_dataset",
     "ScenarioDatasetOptions": "pyrit.models.scenario_dataset",
     "ScenarioDatasetRequest": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSettings": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSourceSettings": "pyrit.models.scenario_dataset",
+    "SeedGroupInput": "pyrit.models.scenario_dataset",
+    "SeedGroupInputMedia": "pyrit.models.scenario_dataset",
+    "SeedGroupInputTurn": "pyrit.models.scenario_dataset",
     "ScenarioDatasetPreparation": "pyrit.models.scenario_dataset_preparation",
     "DatasetLimitInput": "pyrit.models.scenario_dataset_size_estimate",
     "DatasetLimitState": "pyrit.models.scenario_dataset_size_estimate",
@@ -597,6 +634,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "AssertPolicyMetrics": "pyrit.models.results.assert_policy_metrics",
     "AssertBinaryRate": "pyrit.models.results.assert_policy_metrics",
     "AttackResultMetadata": "pyrit.models.results.attack_result_metadata",
+    "DecompositionResultMetadata": "pyrit.models.results.decomposition_result_metadata",
+    "DecompositionStepRecord": "pyrit.models.results.decomposition_result_metadata",
+    "DecompositionStepResultMetadata": "pyrit.models.results.decomposition_result_metadata",
     "ScenarioObjectiveSummary": "pyrit.models.scenario_progress",
     "ScenarioObjectiveTrial": "pyrit.models.scenario_progress",
     "AttackResultRole": "pyrit.models.results.attack_result",
@@ -665,6 +705,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "compute_seed_group_hash": "pyrit.models.identifiers",
     "COMMON_JSON_SCHEMAS": "pyrit.models.target",
     "GenerationRange": "pyrit.models.target",
+    "GrammarResolution": "pyrit.models.target",
+    "GrammarSpec": "pyrit.models.target",
     "JsonResponseConfig": "pyrit.models.target",
     "RequestGenerationConfig": "pyrit.models.target",
     "RequestGenerationInfo": "pyrit.models.target",
@@ -689,6 +731,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Modality": "pyrit.models.literals",
     "NextMessageSystemPromptPaths": "pyrit.models.seeds",
     "Observation": "pyrit.models.score",
+    "ObservationOrigin": "pyrit.models.score",
     "ObservationPayload": "pyrit.models.score",
     "PiiDetectionMetadata": "pyrit.models.score",
     "CanaryLeakageMetadata": "pyrit.models.score",
@@ -769,6 +812,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioRunSizeEstimateStatus": "pyrit.models.catalog",
     "ScenarioRunSizeFactor": "pyrit.models.catalog",
     "ScenarioTechniqueSummary": "pyrit.models.catalog",
+    "ScenarioExactSelection": "pyrit.models.catalog",
+    "SeedGroupIssue": "pyrit.models.catalog",
+    "SeedGroupOutcome": "pyrit.models.catalog",
     "ScenarioResult": "pyrit.models.results.scenario_result",
     "ScenarioRunState": "pyrit.models.results.scenario_result",
     "ScenarioRunExecutionToken": "pyrit.models.scenario_run_execution_token",
@@ -843,8 +889,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "DatasetProviderInfo": "pyrit.models.dataset_provider",
     "SeedDatasetGroupProfile": "pyrit.models.seeds",
     "SeedGroup": "pyrit.models.seeds",
+    "SeedGroupCheck": "pyrit.models.seeds",
     "SeedGroupRequirements": "pyrit.models.seeds",
-    "SeedMetadataRequirement": "pyrit.models.seeds",
     "SeedIdentifier": "pyrit.models.identifiers",
     "SeedSimulatedConversation": "pyrit.models.seeds",
     "SeedType": "pyrit.models.literals",
@@ -865,6 +911,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "TARGET_EVAL_PARAM_FALLBACKS": "pyrit.models.identifiers",
     "TARGET_EVAL_PARAMS": "pyrit.models.identifiers",
     "TargetCapabilities": "pyrit.models.target",
+    "TargetHealth": "pyrit.models.target",
+    "TargetHealthProblem": "pyrit.models.target",
+    "TargetHealthSource": "pyrit.models.target",
+    "TargetHealthStatus": "pyrit.models.target",
     "TargetIdentifier": "pyrit.models.identifiers",
     "TOKEN_USAGE_METADATA_PREFIX": "pyrit.models.target",
     "TokenUsage": "pyrit.models.target",

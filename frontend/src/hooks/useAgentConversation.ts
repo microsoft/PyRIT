@@ -123,7 +123,8 @@ export function useAgentConversation(operator: string | null): AgentConversation
     let messages = known
     let messageDetails = knownDetails
     let firstRead = true
-    while (!signal.aborted) {
+    const isAborted = (): boolean => signal.aborted
+    while (!isAborted()) {
       let response: AgentConversationResponse
       try {
         const after = messages[messages.length - 1]?.turn_number ?? null
@@ -131,7 +132,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
         messages = mergeBackendMessages(messages, response.messages)
         messageDetails = mergeDetails(messageDetails, response.message_details)
       } catch (cause: unknown) {
-        if (signal.aborted) return
+        if (isAborted()) return
         const failure = toApiError(cause)
         // It no longer exists, as after a database reset, so retrying can't help; a new conversation takes its place.
         if (failure.status === 404) {
@@ -149,7 +150,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
         await waitAsync(READ_RETRY_DELAY_MS, signal)
         continue
       }
-      if (signal.aborted) return
+      if (isAborted()) return
       firstRead = false
       setReadError(null)
       setView({

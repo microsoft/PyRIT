@@ -56,8 +56,9 @@ export default function TargetBadge({
     underlyingModelName &&
     modelName &&
     underlyingModelName !== modelName
-  const supportedCaps = target?.capabilities
-    ? CAPABILITY_LABELS.filter(c => target?.capabilities?.[c.key]).map(c => c.label)
+  const caps = target?.capabilities
+  const supportedCaps = caps
+    ? CAPABILITY_LABELS.filter(c => caps[c.key]).map(c => c.label)
     : []
   const inputModalities = target?.capabilities?.supported_input_modalities ?? []
   const fileTypes = target?.capabilities?.input_file_types

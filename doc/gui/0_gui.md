@@ -105,6 +105,9 @@ Use **New attack** to start a blank draft. The **History** tab
 are read-only; **Continue manually** creates a separate manual attack. Export
 a conversation when you need a transcript.
 
+Long message text shows an eight-line preview with a **Show more** or **Show less**
+control. This only changes the display, not the saved conversation, copying, or exports.
+
 Drop files onto the chat or an editable conversation prompt to attach them.
 Converter file fields also accept drops, including **New converter** in the
 chat pane. File drops use the existing attachment or **Upload** handling;
@@ -168,7 +171,10 @@ it can't use and says so in the Datasets section.
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
 
-Review the run estimate, then launch the scan. Its run page shows progress,
+Review the run estimate, then launch the scan. **Launch scan** lists anything
+that blocks the launch above the button, each with a link to its field when it
+has one.
+The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,
 dataset/seed provenance, and scenario settings use inline identity JSON.
@@ -243,10 +249,20 @@ default. Existing chats and runs keep their settings.
 Expand a target, scorer, technique, or converter name to inspect its identity
 JSON. Target identity inspection is independent of expanding composite target
 members; defaults, visibility, and the target's configuration columns remain
-available. Converter inputs and outputs stay visible in the table. Use the small
-red X to remove a converter from the live registry; confirmation is required. A
-saved converter can't be removed there yet: delete its file
-(`converters/<name>.json`) in `registry_recipes_source`, then restart the backend.
+available. Converter inputs and outputs stay visible in the table.
+
+The delete icon at the end of each row of the Targets, Converters, Scorers, and
+Techniques tables opens one dialog for every origin, which says what deleting it
+does. A saved entry's file is deleted too, so it doesn't come back after a
+restart. An entry from configuration comes back when PyRIT is reinitialized or
+the backend restarts, and until then no saved entry can use its name. A
+temporary one doesn't come back. An entry that a
+saved entry uses isn't deleted until that one is deleted or changed. Runs and
+chats that already use a deleted entry keep using it until they finish. If the
+entry changed since the dialog read it, **Look again** shows the current one. A
+saved entry that couldn't be restored keeps PyRIT from becoming ready; an
+administrator can delete its file from the list on the **Configuration** page,
+then select **Reinitialize PyRIT** or restart the backend.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
@@ -284,8 +300,7 @@ is reinitialized. Give it a registry name of lowercase letters, digits, and
 underscores that starts with a letter; the dialog suggests one from the target
 type and model. Saved targets are kept in `registry_recipes_source`
 (`~/.pyrit/registry_recipes` unless set in your `.pyrit_conf`). To remove a saved
-target, delete its file (`targets/<name>.json`) there, and the file of any saved
-round robin that uses it, then restart the backend. If a startup initializer later
+target, select the delete icon at the end of its row in the Targets table. If a startup initializer later
 registers a target under a saved target's name, the saved one isn't restored and
 the backend isn't ready until that file is renamed or removed and the backend
 restarted. Before that restart, update or remove the file of each saved round
@@ -303,6 +318,13 @@ another credential value, a type that can't be saved, a round robin that uses a
 Temporary target, or a target that only you can use or that allows credential
 updates is created as **Temporary** instead, and the dialog says why.
 A Temporary target is gone after the backend restarts or is reinitialized.
+
+Before a target is created, the backend checks it. If the provider rejects its
+credentials, has no such model or deployment, or can't be reached, the target
+isn't created and the dialog says why. When a target stops working later, the
+Targets table shows it: a lock when its credentials are rejected, or an error
+icon with the reason when it can't be used for another reason. See
+[target health checks](../code/targets/0_prompt_targets.md#target-health-checks).
 
 Expand a target's name in the Targets table to see where it comes from: the
 first line of its identity is `saved_target`, `from_configuration` (registered
@@ -327,9 +349,8 @@ lowercase letters, digits, and underscores that starts with a letter. A techniqu
 the backend can't save, such as one that uses a Temporary converter or adversarial
 target, is created as **Temporary** instead, and the dialog says why. Settings changed for a single run
 in Scanner stay with that run. The Techniques table shows where each technique
-comes from the same way, such as `saved_technique`. To
-remove a saved technique, delete its file (`techniques/<name>.json`) in
-`registry_recipes_source`, then restart the backend.
+comes from the same way, such as `saved_technique`. To remove a saved technique,
+select the delete icon at the end of its row.
 
 Temporary converters and techniques added only to the live registry must be
 recreated after a backend restart or reinitialization. Use

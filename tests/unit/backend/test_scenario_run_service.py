@@ -37,7 +37,7 @@ from pyrit.memory import (
     ScenarioRunStateRecord,
     SQLiteMemory,
 )
-from pyrit.memory.memory_models import ScenarioResultEntry
+from pyrit.memory.memory_models import ScenarioIdentifierEntry, ScenarioResultEntry
 from pyrit.models import (
     DEFAULT_FINDING_FIELDS,
     SCENARIO_RUN_PLAN_METADATA_KEY,
@@ -239,12 +239,13 @@ async def test_invalid_persisted_header_blocks_execution_async(
 ) -> None:
     stored = make_scenario_result(objective_target_identifier=get_mock_target_identifier(), attack_results={})
     entry = ScenarioResultEntry(entry=stored)
+    identifier = ScenarioIdentifierEntry.from_domain_model(stored.scenario_identifier)
     if invalid_field == "scenario_identifier":
-        entry.scenario_identifier = {"class_name": 123}
+        identifier.identifier_json = {"class_name": 123}
     else:
         entry.scenario_run_state = "invalid-state"
     with sqlite_instance._get_session() as session:
-        session.add(entry)
+        session.add_all([identifier, entry])
         session.commit()
     scenario = MagicMock(spec=Scenario)
     scenario._scenario_result_id = str(stored.id)
@@ -294,6 +295,13 @@ async def test_list_runs_filters_by_id_and_shows_current_operation_name_async(sq
         scenario_name="Legacy", objective_target_identifier=target, attack_results={}, labels={"operation": "Old"}
     )
     with sqlite_instance._get_session() as session:
+        # Write the rows directly so the legacy label stays as stored, with the identifier rows they link.
+        for identifier in (
+            linked.objective_target_identifier,
+            linked.scenario_identifier,
+            legacy.scenario_identifier,
+        ):
+            sqlite_instance._persist_identifier(session=session, identifier=identifier)
         session.add_all([ScenarioResultEntry(entry=result) for result in (linked, legacy)])
         session.commit()
     service = ScenarioRunService()

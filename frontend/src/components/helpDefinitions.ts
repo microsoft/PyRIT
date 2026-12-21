@@ -6,9 +6,9 @@ export const HELP_DEFINITIONS = {
   requestConverters: 'Transform prompts before they are sent to the target. Converters run in the order shown.',
   responseConverters: 'Transform target responses before scoring. Converters run in the order shown.',
   maxConcurrency: 'Limits how much work one scenario runs at the same time. Lower values reduce load on its targets.',
-  maxRetries: 'Maximum retries for retryable failures during a scenario run. Retries can increase target calls and run time.',
+  maxRetries: 'How many objectives may end incomplete from unexpected errors (each trial counts separately) before the run stops and fails. Retries rerun only unfinished work and can increase target calls and run time.',
   promptRepetitions: 'How many conversations receive the next prompt. Additional conversations copy the current history before sending.',
   privateTarget: 'Everyone can see and use a shared target. Only me keeps the target, and anything you build with it, visible and usable only by you.',
-  targetAccount: "Shared targets are available to everyone. Yours are available only to you. The icon shows whether the provider accepted the target's credentials on the last request; there is none until the target is used.",
+  targetAccount: "Shared targets are available to everyone; yours only to you. The icon shows the last check: a key if it worked, a lock if the credentials were rejected, an error if the target can't be used. Point to it for the reason.",
   credentialUpdates: "Whether the target's API key or request headers can be replaced later, through the API or pyrit_scan set-target-credential, without recreating it. Only you can update a private target; anyone signed in can update a shared one.",
 } as const

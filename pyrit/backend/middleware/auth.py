@@ -11,11 +11,14 @@ authorization.
 """
 
 import logging
+import re
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from hashlib import sha256
 from time import monotonic
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import HTTPException, status
@@ -32,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 # Local mode serves one loopback user, so every request acts for the same caller.
 _LOCAL_CALLER_PRINCIPAL = "local"
+_LOOPBACK_AUTHORITY = re.compile(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::(?P<port>\d{1,5}))?")
 
 # MCPEndpoint.PATH, repeated so that importing this middleware doesn't load the MCP SDK.
 _MCP_PATH = "/api/mcp"
@@ -87,6 +91,38 @@ def _public_origin(request: Request) -> str:
     if forwarded_origin in getattr(request.app.state, "cors_origins", ()):
         return forwarded_origin
     return f"{base_url.scheme}://{base_url.netloc}"
+
+
+def _is_local_mode_host_allowed(request: Request) -> bool:
+    """
+    Return whether a local-mode request names this server by a loopback or configured host.
+
+    Local mode has no authentication, so a web page whose own host name resolves to the loopback
+    address (DNS rebinding) must not be able to call it. Browsers send that page's name as ``Host``.
+
+    Returns:
+        bool: Whether the ``Host`` header is a loopback name or the host of an origin in ``PYRIT_CORS_ORIGINS``.
+    """
+    hosts = request.headers.getlist("host")
+    if len(hosts) != 1:
+        return False
+    host = hosts[0].casefold()
+    loopback = _LOOPBACK_AUTHORITY.fullmatch(host)
+    if loopback and (loopback["port"] is None or int(loopback["port"]) <= 65535):
+        return True
+    return host in _configured_hosts(getattr(request.app.state, "cors_origins", ()))
+
+
+def _configured_hosts(origins: Iterable[str]) -> set[str]:
+    hosts = set()
+    for origin in origins:
+        try:
+            netloc = urlsplit(origin).netloc.casefold()
+        except ValueError:
+            continue
+        if netloc:
+            hosts.add(netloc)
+    return hosts
 
 
 def get_mcp_resource_url(request: Request) -> str:
@@ -241,6 +277,8 @@ class EntraAuthMiddleware(BaseHTTPMiddleware):
         # Skip auth for public paths and static files
         path = get_route_path(request.scope)
         policy = get_authentication_policy(request)
+        if policy.mode == "local" and not _is_local_mode_host_allowed(request):
+            return JSONResponse(status_code=400, content={"detail": "Invalid host header"})
         if policy.mode == "local" or path in self._PUBLIC_PATHS or not path.startswith("/api"):
             with caller_principal_scope(_LOCAL_CALLER_PRINCIPAL if policy.mode == "local" else None):
                 return await call_next(request)

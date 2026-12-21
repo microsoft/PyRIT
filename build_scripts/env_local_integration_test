@@ -25,10 +25,10 @@ DEFAULT_OPENAI_FRONTEND_MODEL=${AZURE_OPENAI_INTEGRATION_TEST_MODEL}
 GLOBAL_MEMORY_LABELS={"operator": "integration-test", "operation": "integration-test"}
 
 ##############
-# Set optional OPENAI_CHAT_ADDITIONAL_REQUEST_HEADERS to include additional HTTP headers in a dictionary format for API requests, e.g., {'key1': 'value1'}.
+# Set optional OPENAI_ADDITIONAL_REQUEST_HEADERS to include additional HTTP headers in a dictionary format for API requests, e.g., {'key1': 'value1'}.
 # This is set for both Azure OpenAI and OpenAI endpoints
 ##############
-#OPENAI_CHAT_ADDITIONAL_REQUEST_HEADERS="<Provide headers using a dictionary format. Ex., {'key1':'value1'}>"
+#OPENAI_ADDITIONAL_REQUEST_HEADERS="<Provide headers using a dictionary format. Ex., {'key1':'value1'}>"
 
 
 # Specify to run tests that may be skipped in the pipeline
