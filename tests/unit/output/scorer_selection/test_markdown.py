@@ -99,6 +99,30 @@ async def test_render_async_escapes_html_and_image_syntax() -> None:
     assert "!\\[img](https://example.com) &lt;b&gt;bad&lt;/b&gt;" in output
 
 
+async def test_render_async_normalizes_newlines_in_candidate_labels() -> None:
+    printer = MarkdownScorerSelectionReportPrinter()
+    entry = _entry(
+        candidates=[
+            ScorerCandidateVerdict(
+                candidate_index=0,
+                candidate_label="bad\r\n\r\n![img](https://example.com/p.png)\n\nlabel",
+                status=ScorerVerdictStatus.REJECTED,
+                reason="rejected",
+            ),
+            ScorerCandidateVerdict(
+                candidate_index=1,
+                candidate_label="good\n\n![img](https://example.com/q.png)\n\nlabel",
+                status=ScorerVerdictStatus.SELECTED,
+            ),
+        ],
+    )
+
+    output = await printer.render_async(ScorerSelectionReport(entries=[entry]))
+
+    assert "- **Selected Scorer:** `good  ![img](https://example.com/q.png)  label`" in output
+    assert "- **#0** `bad  ![img](https://example.com/p.png)  label`: rejected" in output
+
+
 async def test_render_async_says_when_nothing_was_selected_from_a_pool() -> None:
     printer = MarkdownScorerSelectionReportPrinter()
 

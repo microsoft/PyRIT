@@ -9,6 +9,20 @@ from pyrit.output.base import PrinterBase
 from pyrit.output.sink import Sink
 
 
+def _format_candidate_label(label: str) -> str:
+    """
+    Collapse CR/LF to spaces before wrapping a candidate label in a Markdown code span.
+
+    Args:
+        label (str): Candidate scorer label.
+
+    Returns:
+        str: Single-line Markdown code span.
+    """
+    single_line = label.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    return markdown_code_span(single_line)
+
+
 class MarkdownScorerSelectionReportPrinter(PrinterBase):
     """
     Markdown printer for a scenario's scorer selection report.
@@ -40,7 +54,7 @@ class MarkdownScorerSelectionReportPrinter(PrinterBase):
         lines = [
             f"## {escape_markdown_text(entry.atomic_attack_name)}{kind}",
             "",
-            f"- **Selected Scorer:** {markdown_code_span(entry.selected.candidate_label)}",
+            f"- **Selected Scorer:** {_format_candidate_label(entry.selected.candidate_label)}",
             f"- **Group:** {escape_markdown_text(entry.display_group)}",
         ]
         if entry.technique is not None:
@@ -57,7 +71,7 @@ class MarkdownScorerSelectionReportPrinter(PrinterBase):
             for verdict in entry.rejected:
                 reason_kind = "" if verdict.reason_kind is None else f" ({verdict.reason_kind.value})"
                 reason = escape_markdown_text(verdict.reason or "")
-                label = markdown_code_span(verdict.candidate_label)
+                label = _format_candidate_label(verdict.candidate_label)
                 lines.append(f"- **#{verdict.candidate_index}** {label}{reason_kind}: {reason}")
 
         return lines
