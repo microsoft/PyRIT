@@ -12,6 +12,7 @@ from pyrit.models import (
     AttackSeedGroup,
     AttackTechniqueSeedGroup,
     MatchesObjective,
+    SeedGroupOutcome,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
@@ -33,6 +34,8 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core.technique_requirements import (
+    SeedGroupClassification,
+    classify_seed_group,
     filter_seed_groups,
     prepare_seed_group,
 )
@@ -165,8 +168,10 @@ class TestSeedPreparation:
         }
 
         if policy is IncompatibleTechniquePolicy.RAISE:
-            with pytest.raises(IncompatibleTechniqueError, match=rejected.logical_id):
+            with pytest.raises(IncompatibleTechniqueError, match=rejected.logical_id) as raised:
                 filter_seed_groups(**arguments)
+            # The failing check's own error stays attached for the traceback.
+            assert isinstance(raised.value.__cause__, IncompatibleTechniqueError)
         else:
             retained = filter_seed_groups(**arguments)
             assert retained == [accepted]
@@ -190,6 +195,46 @@ class TestSeedPreparation:
         assert retained[0] is source
         assert len(source.seeds) == 2
         assert "1 require objective-only adaptation" in caplog.text
+
+
+_OBJECTIVE_ONLY_REASON = (
+    "Technique accepts only an objective; dataset prompts and simulated conversations are not accepted."
+)
+
+
+@pytest.mark.parametrize(
+    ("requirements", "expected"),
+    [
+        (SeedGroupRequirements(), None),
+        (
+            SeedGroupRequirements(objective_only=True, try_adapt=True),
+            SeedGroupClassification(outcome=SeedGroupOutcome.ADAPTED, reason=_OBJECTIVE_ONLY_REASON),
+        ),
+        (
+            SeedGroupRequirements(objective_only=True),
+            SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=_OBJECTIVE_ONLY_REASON),
+        ),
+    ],
+    ids=["runs", "adapted", "skipped"],
+)
+def test_classify_seed_group_says_how_a_technique_treats_the_group(
+    requirements: SeedGroupRequirements, expected: SeedGroupClassification | None
+) -> None:
+    group = AttackSeedGroup(seeds=[SeedObjective(value="objective"), SeedPrompt(value="context")])
+
+    assert classify_seed_group(seed_group=group, requirements=requirements) == expected
+    assert len(group.seeds) == 2
+
+
+def test_classify_seed_group_skips_a_group_the_prompt_check_rejects() -> None:
+    def reject(group: AttackSeedGroup) -> None:
+        raise IncompatibleTechniqueError("The technique needs a stored tester prompt.")
+
+    group = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
+
+    assert classify_seed_group(
+        seed_group=group, requirements=SeedGroupRequirements(), validate_group=reject
+    ) == SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason="The technique needs a stored tester prompt.")
 
 
 @pytest.mark.usefixtures("patch_central_database")
