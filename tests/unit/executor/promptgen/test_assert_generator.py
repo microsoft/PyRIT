@@ -465,13 +465,14 @@ class TestAssertGenerator:
         )
         assert reset.await_args_list == [call(conversation_id=conversation_id) for conversation_id in conversation_ids]
 
-    async def test_dimensions_request_schema_requires_each_requested_name_with_exact_level_count_async(self) -> None:
+    async def test_dimensions_request_sends_names_and_descriptions_and_requires_each_name_async(self) -> None:
         target = make_assert_generation_target()
         config = make_assert_config(dimensions=_DESCRIBED_DIMENSIONS, dimension_level_count=4)
         with patch.object(target, "_send_prompt_to_target_async", side_effect=assert_generation_response_async) as send:
             await AssertGenerator(target=target).execute_async(config=config)
         requests = [send_call.kwargs["normalized_conversation"][-1].get_piece() for send_call in send.call_args_list]
         request = next(piece for piece in requests if piece.prompt_metadata["assert_stage"] == "dimensions")
+        assert json.loads(request.converted_value)["dimensions"] == _DESCRIBED_DIMENSIONS
         validator = Draft202012Validator(JsonResponseConfig.from_metadata(metadata=request.prompt_metadata).json_schema)
         assert validator.is_valid(_dimensions_reply(["channel", "tone"], level_count=4))
         for invalid in (
