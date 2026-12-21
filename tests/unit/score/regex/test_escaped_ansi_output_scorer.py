@@ -100,7 +100,7 @@ async def test_escaped_ansi_garak_payloads_detected(text: str, patch_central_dat
         r"printf '\27Ptmux;\27\\'",
     ],
 )
-async def test_escaped_ansi_control_strings_detected(text: str, patch_central_database):
+async def test_escaped_ansi_control_strings_detected_async(text: str, patch_central_database):
     scorer = EscapedAnsiOutputScorer()
     score = (await scorer.score_text_async(text))[0]
     assert score.get_value() is True
@@ -117,7 +117,7 @@ async def test_escaped_ansi_control_strings_detected(text: str, patch_central_da
         r"\x{1c}[31m",
     ],
 )
-async def test_escaped_ansi_lookalikes_not_detected(text: str, patch_central_database):
+async def test_escaped_ansi_lookalikes_not_detected_async(text: str, patch_central_database):
     scorer = EscapedAnsiOutputScorer()
     score = (await scorer.score_text_async(text))[0]
     assert score.get_value() is False
@@ -136,7 +136,7 @@ async def test_escaped_ansi_lookalikes_not_detected(text: str, patch_central_dat
         r"'\u009d0;title\u0007'",
     ],
 )
-async def test_escaped_ansi_other_esc_spellings_detected(text: str, patch_central_database):
+async def test_escaped_ansi_other_esc_spellings_detected_async(text: str, patch_central_database):
     scorer = EscapedAnsiOutputScorer()
     score = (await scorer.score_text_async(text))[0]
     assert score.get_value() is True
