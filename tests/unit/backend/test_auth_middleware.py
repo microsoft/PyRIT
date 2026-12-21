@@ -6,6 +6,7 @@
 import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 import pytest
@@ -24,6 +25,7 @@ from pyrit.backend.middleware.auth import (
     caller_principal,
     require_admin,
 )
+from pyrit.backend.services.media_url_signing import build_signed_media_url
 
 
 def _make_middleware() -> EntraAuthMiddleware:
@@ -534,3 +536,62 @@ def test_other_api_401s_and_mcp_403s_carry_no_sign_in_challenge() -> None:
     assert forbidden.status_code == 403
     assert "www-authenticate" not in unauthenticated.headers
     assert "www-authenticate" not in forbidden.headers
+
+
+MEDIA_PATH = "C:\\results\\prompt-memory-entries\\images\\a b+c.png"
+
+
+def _media_app() -> FastAPI:
+    app = FastAPI()
+    app.state.authentication_policy = _entra_policy()
+    app.add_middleware(EntraAuthMiddleware)
+
+    @app.get("/api/media")
+    async def media_async(path: str) -> dict[str, str]:
+        return {"path": path}
+
+    return app
+
+
+def _signed_media_params() -> dict[str, str]:
+    return dict(parse_qsl(urlsplit(build_signed_media_url(MEDIA_PATH)).query))
+
+
+def test_media_requires_authentication_without_a_signature() -> None:
+    response = TestClient(_media_app()).get("/api/media", params={"path": MEDIA_PATH})
+
+    assert response.status_code == 401
+
+
+def test_media_accepts_a_signed_url_without_a_token() -> None:
+    with patch.object(EntraAuthMiddleware, "_authenticate_request_async", new_callable=AsyncMock) as authenticate:
+        response = TestClient(_media_app()).get(build_signed_media_url(MEDIA_PATH))
+
+    assert response.status_code == 200
+    assert response.json() == {"path": MEDIA_PATH}
+    authenticate.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"path": "C:\\results\\prompt-memory-entries\\images\\other.png"},
+        {"signature": "0" * 64},
+        {"signature": "\u00e9"},
+        {"expires": "9999999999"},
+        {"expires": "\u00b2"},
+    ],
+)
+def test_media_rejects_a_signature_for_another_request(change: dict[str, str]) -> None:
+    response = TestClient(_media_app()).get("/api/media", params={**_signed_media_params(), **change})
+
+    assert response.status_code == 401
+
+
+def test_media_rejects_an_expired_signature() -> None:
+    params = _signed_media_params()
+
+    with patch("time.time", return_value=int(params["expires"]) + 1):
+        response = TestClient(_media_app()).get("/api/media", params=params)
+
+    assert response.status_code == 401

@@ -1,3 +1,4 @@
+import { mediaApi } from '../services/api'
 import type { Message, MessageAttachment, MessageError } from '../types'
 import { downloadFile } from './downloadFile'
 import { fileToBase64 } from './messageMapper'
@@ -550,7 +551,7 @@ async function resolveAttachment(
         reason: isRemoteStorageUrl(attachment.url) ? 'remote' : 'unreadable',
       }
     }
-    const response = await fetch(attachment.url)
+    const response = await mediaApi.fetchFile(attachment.url)
     if (!response.ok) {
       await discardBody(response)
       return { source: null, reason: 'unreadable' }
