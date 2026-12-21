@@ -32,7 +32,7 @@ from pyrit.models import (
     ViolatesAssertPolicy,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.prompt_target import CapabilityName
+from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import (
     DatasetConstraintError,
@@ -186,9 +186,13 @@ class AssertPolicy(Scenario):
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
     #: Every ASSERT judge needs the group's policy, whatever its provenance. The baseline sends each
     #: group's stored prompts like a prompt case, so it runs only groups with a stored user prompt.
+    #: ``assert_package_spanish`` translates on the shared adversarial chat; ``get_requirements`` drops
+    #: that need when the selection leaves it out. Each technique's factory declares what its attack
+    #: needs from the chat.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         seed_group=SeedGroupRequirements(checks=(AssertGroupMetadata.seed_group_check(),)),
         baseline_seed_group=SeedGroupRequirements(required_user_prompt=True),
+        adversarial_chat=TranslationConverter.TARGET_REQUIREMENTS,
     )
 
     @apply_defaults
@@ -225,6 +229,7 @@ class AssertPolicy(Scenario):
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
             uses_default_adversarial_target=adversarial_chat is None,
+            adversarial_target=adversarial_chat,
         )
 
     @classmethod
@@ -258,21 +263,26 @@ class AssertPolicy(Scenario):
 
     def get_requirements(self) -> ScenarioRequirements:
         """
-        Require groups without a stored system prompt when ``target_system_prompt`` is set.
+        Narrow the class requirements to this run's techniques and settings.
 
-        Before the parameters are resolved, such as when the catalog reads an unconfigured scenario,
-        ``target_system_prompt`` is unset, so only the class requirements apply.
+        The shared adversarial chat must translate only when ``assert_package_spanish`` is selected.
+        With ``target_system_prompt`` set, groups may not store their own system prompt. Before the
+        run is resolved, such as when the catalog reads an unconfigured scenario, the class
+        requirements apply.
 
         Returns:
             ScenarioRequirements: The requirements for this run.
         """
         requirements = super().get_requirements()
-        if self.params.get("target_system_prompt") is None:
-            return requirements
-        seed_group = requirements.seed_group
-        return replace(
-            requirements, seed_group=replace(seed_group, checks=(*seed_group.checks, _TARGET_OWNED_INSTRUCTIONS))
-        )
+        selected = {technique.value for technique in self._scenario_techniques}
+        if selected and _ASSERT_PACKAGE_SPANISH not in selected:
+            requirements = replace(requirements, adversarial_chat=TargetRequirements())
+        if self.params.get("target_system_prompt") is not None:
+            seed_group = requirements.seed_group
+            requirements = replace(
+                requirements, seed_group=replace(seed_group, checks=(*seed_group.checks, _TARGET_OWNED_INSTRUCTIONS))
+            )
+        return requirements
 
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()

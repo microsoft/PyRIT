@@ -398,6 +398,35 @@ async def test_assert_policy_with_target_system_prompt_rejects_each_case_that_st
     assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == []
 
 
+@pytest.mark.parametrize("supplied", [True, False], ids=["supplied_chat", "default_chat"])
+@pytest.mark.parametrize(
+    ("technique", "missing", "rejected"),
+    [
+        pytest.param("assert_package", None, False, id="capable"),
+        # The tester is a RedTeamingAttack, which needs the chat's own system prompt.
+        pytest.param("assert_package", CapabilityName.SYSTEM_PROMPT, True, id="no_system_prompt"),
+        pytest.param("assert_package", CapabilityName.EDITABLE_HISTORY, False, id="no_editable_history"),
+        # The Spanish package also translates on the chat, which needs editable history.
+        pytest.param("assert_package_spanish", CapabilityName.EDITABLE_HISTORY, True, id="spanish_no_editable_history"),
+    ],
+)
+def test_assert_policy_readiness_checks_its_chat_against_every_consumer_built_on_it(
+    supplied: bool, technique: str, missing: CapabilityName | None, rejected: bool
+) -> None:
+    chat = _target() if missing is None else _target_without(missing)
+    scenario = AssertPolicy(adversarial_chat=chat if supplied else None, objective_scorer=_scorer())
+    scenario.set_params_from_args(
+        args={
+            "objective_target": _target(),
+            "scenario_techniques": [_build_assert_policy_technique()(technique)],
+            **_REQUIRED_ARGS["foundry.assert_policy"],
+        }
+    )
+    with override_default_adversarial_target(_target() if supplied else chat):
+        roles = _issue_roles(scenario)
+    assert roles == ({"adversarial_target"} if rejected else set())
+
+
 def _keeps_only(pool: CompatibleScorers) -> DeletionResidue:
     scenario = DeletionResidue(objective_scorer=pool)
     scenario.set_params_from_args(
@@ -538,7 +567,7 @@ def test_a_shared_chat_needs_editable_history_only_when_a_selected_consumer_does
     assert roles == ({"adversarial_target"} if rejected else set())
 
 
-@pytest.mark.parametrize("scenario_class", [Psychosocial, RedTeamAgent])
+@pytest.mark.parametrize("scenario_class", [AssertPolicy, Psychosocial, RedTeamAgent])
 def test_a_scenario_without_a_selection_requires_what_any_selection_could_build(
     scenario_class: type[Scenario],
 ) -> None:
