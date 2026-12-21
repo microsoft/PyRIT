@@ -341,12 +341,12 @@ class InMemoryTrackerPublisher(WorkItemPublisher[str]):
     def _build_identifier(self) -> ComponentIdentifier:
         return ComponentIdentifier.of(self, params={"field_map": self.field_map.identifier_params})
 
-    async def _open_destination_async(self, *, destination, deadline):
+    async def _open_destination_async(self, *, destination):
         board = WorkItemPublishDestination(id=destination, title=destination, url="", location="memory")
         # The board's name is the context that each create receives.
         return board, destination
 
-    async def _create_item_async(self, *, item, content, parent_external_id, context, run_id, requested_by, deadline):
+    async def _create_item_async(self, *, item, content, parent_external_id, context, run_id, requested_by):
         external_id = str(len(self.items) + 1)
         self.items[external_id] = {
             "board": context,

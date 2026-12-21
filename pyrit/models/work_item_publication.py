@@ -105,8 +105,8 @@ class WorkItemPublishResult(_WorkItemPublicationModel):
     Every outcome of one publish run.
 
     Read in order, ``created``, ``failure`` and ``not_attempted`` list each planned finding exactly once, in plan
-    order. At most one of ``failure`` and ``stopped_reason`` is set; every planned finding after that point is in
-    ``not_attempted``. ``run_id`` is recorded in each created item.
+    order. When ``failure`` is set, every planned finding after it is in ``not_attempted``. ``run_id`` is recorded
+    in each created item.
     """
 
     run_id: str
@@ -114,5 +114,4 @@ class WorkItemPublishResult(_WorkItemPublicationModel):
     created: tuple[WorkItemPublishedItem, ...]
     skipped: tuple[WorkItemPublishSkip, ...]
     failure: WorkItemPublishFailure | None = None
-    stopped_reason: str | None = None
     not_attempted: tuple[WorkItemPublishReference, ...] = ()

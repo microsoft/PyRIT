@@ -49,7 +49,6 @@ if TYPE_CHECKING:
     from pyrit.output.work_item_publisher.base import WorkItemPublisher
     from pyrit.output.work_item_publisher.errors import (
         WorkItemPublishCreateError,
-        WorkItemPublishDeadlineError,
         WorkItemPublishDestinationError,
         WorkItemPublisherConfigurationError,
         WorkItemPublishError,
@@ -97,7 +96,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "WorkItemFieldMap": "pyrit.output.work_item_publisher.mapping",
     "WorkItemFieldValue": "pyrit.output.work_item_publisher.mapping",
     "WorkItemPublishCreateError": "pyrit.output.work_item_publisher.errors",
-    "WorkItemPublishDeadlineError": "pyrit.output.work_item_publisher.errors",
     "WorkItemPublishDestinationError": "pyrit.output.work_item_publisher.errors",
     "WorkItemPublishError": "pyrit.output.work_item_publisher.errors",
     "WorkItemPublisher": "pyrit.output.work_item_publisher.base",
