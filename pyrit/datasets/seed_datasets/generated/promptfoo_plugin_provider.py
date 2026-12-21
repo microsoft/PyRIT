@@ -157,7 +157,8 @@ class PromptfooPluginProvider(SeedDatasetProvider):
             timeout_seconds (float): Generation deadline, including retry waits. Defaults to 120.
 
         Raises:
-            ValueError: If the dataset name or purpose is empty, or the count is not positive.
+            ValueError: If the dataset name or purpose is empty, the count is not positive, or the target
+                doesn't meet ``TargetObjectiveGenerator.TARGET_REQUIREMENTS``.
         """
         if not dataset_name.strip():
             raise ValueError("dataset_name must be a non-empty string.")
