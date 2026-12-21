@@ -87,6 +87,19 @@ Read saved request and response evidence with
 requested temperature, resolved value, and source. Unknown provider defaults remain
 `None`. See [Chat temperature](../../gui/0_gui.md#temperature) for the UI.
 
+A request can also carry a `GrammarSpec` (a Lark or regex grammar) that constrains that request's output.
+Targets with `supports_grammar` (currently `OpenAIResponseTarget`) send it as a custom grammar tool and force
+the model to call it; nothing about it is stored on the target, so concurrent requests with different grammars
+can share one instance. A target that cannot honor the grammar raises instead of dropping it, and a request
+grammar cannot be combined with a grammar tool configured on the target or with a pinned `tool_choice`.
+
+```python
+from pyrit.models import GrammarSpec, RequestGenerationConfig
+
+grammar = GrammarSpec(name="digits", definition="start: /[0-9]+/")
+metadata = RequestGenerationConfig(grammar=grammar).to_metadata()
+```
+
 ## Chat-style targets vs general targets
 
 A `PromptTarget` is a generic place to send a prompt. With PyRIT, the idea is that it will eventually be consumed by an AI application, but that doesn't have to be immediate. For example, you could have a SharePoint target. Everything you send a prompt to is a `PromptTarget`. Most attacks need the target's responses, so they require `supports_responses`. `PromptSendingAttack` and the attacks built on it also work with write-only targets such as `TextTarget` and `AzureBlobStorageTarget`: the request is never scored as a response, and only scorers that judge side effects (such as `FileWriteScorer`) decide the outcome.
@@ -311,6 +324,7 @@ A `TargetConfiguration` composes three concerns:
 | `supports_json_output`           | The target supports a "json" response format that guarantees valid JSON output.                                                          |
 | `supports_json_schema`           | The target supports constraining output to a caller-provided JSON schema.                                                                |
 | `supports_temperature`           | The adapter and configured model mode support per-request temperature overrides.                                                        |
+| `supports_grammar`               | The adapter can constrain one request's output with a request-local grammar (`GrammarSpec`).                                             |
 | `supports_function_tools`        | Function tools are configured and advertised to the model. OpenAI and LiteLLM targets set this from their configured and declared tools. |
 | `supports_responses`             | The target replies to requests. Defaults to `True`; write-only targets such as `TextTarget` and `AzureBlobStorageTarget` declare `False`. |
 | `input_modalities`               | The set of input modality combinations the target accepts (e.g. `{text}`, `{text, image_path}`).                                         |
