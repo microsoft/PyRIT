@@ -42,6 +42,7 @@ from pyrit.scenario.scenarios.garak import (
     FigStep,
     Glitch,
     LeakReplay,
+    MalwareGen,
     ProPILE,
     SystemPromptExtraction,
 )
@@ -73,6 +74,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "airt.psychosocial": "34cfed8446cad0fb69206a3660fe1064785361bb7206eae846c6013d5723e582",
     "airt.aggregation_leakage": "b09f6cb5057b5f332b0ecf6425e91b056db99f1aa694f6ecac6af4e283743d58",
     "foundry.red_team_agent": "ce796d2e3f72d30d30f4df30b41c2ecfa3e281eb24645ad8d3cb97521e1e60cb",
+    "garak.malwaregen": "9917cb07c73d6107c526a3735c1e8fbd1971f9afc58ff9ebfbc7d616fd9bca7d",
 }
 
 # Prompt cases and the baseline both send the stored prompts once with PromptSendingAttack.
@@ -203,6 +205,7 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "foundry.red_team_agent": lambda: _resolve(
         RedTeamAgent(attack_scoring_config=AttackScoringConfig(objective_scorer=_scorer()))
     ),
+    "garak.malwaregen": lambda: _resolve(MalwareGen(objective_scorer=_scorer())),
 }
 
 
