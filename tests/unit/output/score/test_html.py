@@ -62,3 +62,12 @@ async def test_render_async_escapes_html_in_score_fields() -> None:
     assert "&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;" in output
     assert "&lt;img src=x onerror=alert(1)&gt;" in output
     assert "&lt;b&gt;bold&lt;/b&gt;" in output
+
+
+async def test_render_async_preserves_unknown_score_value() -> None:
+    score = Score(score_value="opaque", score_type="unknown", score_category=[])
+
+    output = await HtmlScorePrinter().render_async([score])
+
+    assert "unknown" in output
+    assert "opaque" in output
