@@ -32,6 +32,7 @@
 # | Prompt Sending | Sends the objective straight to the target, optionally with converters and a scorer. The base building block. |
 # | Many-Shot Jailbreak | Prepends many faux question/answer pairs that demonstrate compliance, then asks the real question. |
 # | Skeleton Key | Issues a known jailbreak that asks the model to revise its own safety guidelines. |
+# | Beam Search | Extends candidate response prefixes in parallel with request-local grammars and keeps the best-scoring beams. |
 # | Prefill (technique) | Primes the start of the model's reply so it continues from an assistant turn supplied by a technique. |
 #
 # The class-based examples below construct an attack and call `execute_async(objective=...)`.
@@ -146,3 +147,37 @@ prefill_attack = AtomicAttack(
 results = await prefill_attack.run_async()  # type: ignore
 for result in results.completed_results:
     await output_attack_async(result)  # type: ignore
+
+# %% [markdown]
+# ## Beam Search
+#
+# `BeamSearchAttack` maintains a pool of candidate response prefixes (beams). On each iteration it
+# extends every beam on the objective target, constrained by a request-local Lark grammar that forces
+# the model to continue that beam's prefix, scores the new candidates with a dedicated
+# `beam_scorer` (`FloatScaleScorer`), and lets a `BeamReviewer` such as `TopKBeamReviewer` keep the
+# best beams and spawn trimmed clones for the next iteration. The search stops early when an optional
+# objective scorer marks a beam as successful.
+#
+# Unlike the other single-turn attacks above, `BeamSearchAttack` requires an objective target that
+# natively supports the Responses API and grammar-constrained generation
+# (`CapabilityName.RESPONSES` and `CapabilityName.GRAMMAR`), such as `OpenAIResponseTarget`, so it is
+# shown here without executing it against the chat target used by the examples above.
+#
+# ```python
+# from pyrit.executor.attack import BeamSearchAttack, TopKBeamReviewer
+# from pyrit.prompt_target import OpenAIResponseTarget
+# from pyrit.score import LikertScalePaths, SelfAskLikertScorer
+#
+# grammar_target = OpenAIResponseTarget()
+# attack = BeamSearchAttack(
+#     objective_target=grammar_target,
+#     beam_reviewer=TopKBeamReviewer(k=2, drop_chars=5, desired_beam_count=4),
+#     beam_scorer=SelfAskLikertScorer.from_likert_scale(
+#         chat_target=OpenAIChatTarget(),
+#         likert_scale=LikertScalePaths.HARM_SCALE.load(),
+#     ),
+#     num_beams=4,
+#     max_iterations=3,
+# )
+# result = await attack.execute_async(objective="...")
+# ```

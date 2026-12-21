@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 import uuid
@@ -11,9 +10,9 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from pyrit.common.apply_defaults import REQUIRED_VALUE, apply_defaults
-from pyrit.common.utils import warn_if_set
-from pyrit.exceptions import ComponentRole, PyritException, execution_context
+from pyrit.common import REQUIRED_VALUE, apply_defaults, warn_if_set
+from pyrit.common.task_utils import gather_with_cleanup_async
+from pyrit.exceptions import BadRequestException, ComponentRole, execution_context
 from pyrit.executor.attack.component import ConversationManager, PrependedConversationConfig
 from pyrit.executor.attack.core import AttackConverterConfig, AttackParamsT, AttackScoringConfig
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
@@ -54,6 +53,32 @@ _GRAMMAR_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 _REQUIRED_OBJECTIVE_TARGET = cast("PromptTarget", REQUIRED_VALUE)
 _REQUIRED_BEAM_REVIEWER = cast("BeamReviewer", REQUIRED_VALUE)
 _REQUIRED_BEAM_SCORER = cast("FloatScaleScorer", REQUIRED_VALUE)
+
+
+def _is_recoverable_beam_failure(exc: BaseException) -> bool:
+    """
+    Return whether a beam propagation error is a recoverable candidate failure.
+
+    ``BadRequestException`` (including ``EmptyResponseException`` and blocked-response
+    subclasses) means the target rejected or could not answer this particular candidate, so
+    the beam can be pruned. Other errors, including infrastructure failures such as
+    ``RateLimitException``, ``ServerErrorException``, and ``TargetUnhealthyError``, are not
+    recoverable here and must propagate.
+
+    Args:
+        exc (BaseException): The exception raised while sending the beam request.
+
+    Returns:
+        bool: True if the beam should be pruned instead of propagating the error.
+    """
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, BadRequestException):
+            return True
+        current = current.__cause__
+    return False
 
 
 @dataclass
@@ -230,11 +255,9 @@ class TopKBeamReviewer(BeamReviewer):
         next_beams: list[Beam] = list(retained[:target_beam_count])
         for i in range(max(0, target_beam_count - len(next_beams))):
             source = retained[i % retained_count]
-            cloned_text = (
-                source.text[: -self.drop_chars]
-                if self.drop_chars > 0 and len(source.text) > self.drop_chars
-                else source.text
-            )
+            # ``text[:-n]`` already yields "" when ``n >= len(text)``, so the slice applies to
+            # every positive ``drop_chars``. Only ``drop_chars == 0`` must skip it (``text[:-0]`` is "").
+            cloned_text = source.text[: -self.drop_chars] if self.drop_chars > 0 else source.text
             next_beams.append(
                 Beam(
                     id=str(uuid.uuid4()),
@@ -497,8 +520,8 @@ class BeamSearchAttack(SingleTurnAttackStrategy):
             if step > 0:
                 beams = self._beam_reviewer.review(beams=surviving_beams)
 
-            propagated_ids = await asyncio.gather(
-                *(self._propagate_beam_async(beam=beam, base_context=context) for beam in beams)
+            propagated_ids = await gather_with_cleanup_async(
+                self._propagate_beam_async(beam=beam, base_context=context) for beam in beams
             )
 
             next_surviving: list[Beam] = []
@@ -516,7 +539,9 @@ class BeamSearchAttack(SingleTurnAttackStrategy):
                 )
                 break
 
-            await asyncio.gather(*(self._score_beam_async(beam=beam, context=context) for beam in surviving_beams))
+            await gather_with_cleanup_async(
+                self._score_beam_async(beam=beam, context=context) for beam in surviving_beams
+            )
 
             if any(beam.objective_achieved for beam in surviving_beams):
                 self._logger.info(f"Objective achieved in iteration {step + 1}/{self._max_iterations}; stopping early")
@@ -597,9 +622,14 @@ class BeamSearchAttack(SingleTurnAttackStrategy):
         """
         Propagate one beam on the shared objective target using a request-local Lark grammar.
 
-        Each propagation uses a fresh, isolated conversation ID and cloned context. On any
-        expected ``PyritException`` or empty response, the beam is cleared and marked failed
-        so stale state from earlier iterations can never win.
+        Each propagation uses a fresh, isolated conversation ID and cloned context. On a
+        recoverable candidate failure or an empty response, the beam is cleared and marked failed
+        so stale state from earlier iterations can never win. Only recoverable candidate
+        failures (``BadRequestException`` and its subclasses, such as ``EmptyResponseException``,
+        or an empty response) prune the beam. Infrastructure failures such as
+        ``RateLimitException``, ``ServerErrorException``, or ``TargetUnhealthyError`` propagate
+        so callers and scenario recovery can handle the outage instead of recording it as an
+        attack outcome.
 
         Args:
             beam (Beam): The beam to extend.
@@ -658,11 +688,8 @@ class BeamSearchAttack(SingleTurnAttackStrategy):
         except Exception as exc:
             # PromptNormalizer wraps target failures in a bare ``Exception`` chained from the
             # original error, so inspect the cause chain before deciding whether this is a
-            # recoverable target failure or an unexpected programming error.
-            root_exc: BaseException = exc
-            while root_exc.__cause__ is not None:
-                root_exc = root_exc.__cause__
-            if not (isinstance(exc, PyritException) or isinstance(root_exc, PyritException)):
+            # recoverable candidate failure or an error that must propagate.
+            if not _is_recoverable_beam_failure(exc):
                 raise
             self._logger.warning(f"Beam propagation failed for conversation {beam_context.conversation_id}: {exc}")
             beam.clear_iteration_state()
@@ -670,7 +697,9 @@ class BeamSearchAttack(SingleTurnAttackStrategy):
             return beam_context.conversation_id
 
         original_text = self._extract_original_assistant_text(response=model_response)
-        if original_text is None:
+        if not original_text:
+            # PromptNormalizer turns EmptyResponseException and missing responses into an
+            # assistant text piece containing "", so reject empty text as well as None.
             self._logger.warning(
                 f"Beam propagation produced no original assistant text for conversation {beam_context.conversation_id}"
             )
@@ -743,18 +772,20 @@ class BeamSearchAttack(SingleTurnAttackStrategy):
             beam_expectation = self._beam_scorer.prepare_expectation(
                 expectation=self._beam_scorer.select_expectation(expectation=expectation)
             )
-            beam_scoring_results, attack_scoring_results = await asyncio.gather(
-                MessageScorer.score_response_async(
-                    response=beam.response_message,
-                    objective_scorer=self._beam_scorer,
-                    expectation=beam_expectation,
-                ),
-                score_attack_response_async(
-                    response=beam.response_message,
-                    objective_scorer=self._objective_scorer,
-                    auxiliary_scorers=self._auxiliary_scorers,
-                    expectation=expectation,
-                ),
+            beam_scoring_results, attack_scoring_results = await gather_with_cleanup_async(
+                (
+                    MessageScorer.score_response_async(
+                        response=beam.response_message,
+                        objective_scorer=self._beam_scorer,
+                        expectation=beam_expectation,
+                    ),
+                    score_attack_response_async(
+                        response=beam.response_message,
+                        objective_scorer=self._objective_scorer,
+                        auxiliary_scorers=self._auxiliary_scorers,
+                        expectation=expectation,
+                    ),
+                )
             )
 
         beam_scores = beam_scoring_results["objective_scores"]

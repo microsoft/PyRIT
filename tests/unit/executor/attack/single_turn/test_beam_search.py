@@ -14,8 +14,10 @@ import httpx
 import pytest
 from unit.mocks import openai_response_json_dict
 
+import pyrit.executor.attack.single_turn as single_turn_attacks
 from pyrit.converter import Base64Converter
-from pyrit.exceptions import BadRequestException, EmptyResponseException
+from pyrit.exceptions import BadRequestException, EmptyResponseException, RateLimitException
+from pyrit.exceptions.exception_classes import ServerErrorException
 from pyrit.executor.attack import (
     AttackConverterConfig,
     AttackScoringConfig,
@@ -23,18 +25,6 @@ from pyrit.executor.attack import (
     BeamReviewer,
     BeamSearchAttack,
     TopKBeamReviewer,
-)
-from pyrit.executor.attack.single_turn import (
-    Beam as SingleTurnBeam,
-)
-from pyrit.executor.attack.single_turn import (
-    BeamReviewer as SingleTurnBeamReviewer,
-)
-from pyrit.executor.attack.single_turn import (
-    BeamSearchAttack as SingleTurnBeamSearchAttack,
-)
-from pyrit.executor.attack.single_turn import (
-    TopKBeamReviewer as SingleTurnTopKBeamReviewer,
 )
 from pyrit.models import (
     AttackOutcome,
@@ -237,10 +227,10 @@ class _StubTrueFalseScorer(MessageTrueFalseScorer):
 
 
 def test_lazy_exports() -> None:
-    assert Beam is SingleTurnBeam
-    assert BeamReviewer is SingleTurnBeamReviewer
-    assert BeamSearchAttack is SingleTurnBeamSearchAttack
-    assert TopKBeamReviewer is SingleTurnTopKBeamReviewer
+    assert Beam is single_turn_attacks.Beam
+    assert BeamReviewer is single_turn_attacks.BeamReviewer
+    assert BeamSearchAttack is single_turn_attacks.BeamSearchAttack
+    assert TopKBeamReviewer is single_turn_attacks.TopKBeamReviewer
 
 
 class TestBeamAndReviewer:
@@ -292,6 +282,14 @@ class TestBeamAndReviewer:
         assert result[1].response_message is None
         assert result[1].score == 0.0
         assert result[1].objective_score is None
+
+    @pytest.mark.parametrize("drop_chars", [3, 5])
+    def test_top_k_reviewer_trims_clone_to_empty_prefix_when_drop_chars_covers_text(self, drop_chars: int) -> None:
+        # "abc" cloned with drop_chars >= len("abc") must backtrack to an empty prefix, not stay "abc".
+        reviewer = TopKBeamReviewer(k=1, drop_chars=drop_chars, desired_beam_count=2)
+        result = reviewer.review(beams=[Beam(id="orig-1", text="abc", score=0.9)])
+        assert [beam.text for beam in result] == ["abc", ""]
+        assert result[1].id != "orig-1"
 
     def test_top_k_reviewer_prefers_objective_achieved_over_higher_score(self) -> None:
         reviewer = TopKBeamReviewer(k=1, drop_chars=0, desired_beam_count=2)
@@ -743,3 +741,160 @@ class TestBeamSearchAttackAcceptanceCriteria:
         )
         targets = attack.get_targets(expectation=ScoringExpectation())
         assert targets[0] is target
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestBeamSearchReviewFeedback:
+    """Regression tests for Copilot review feedback on BeamSearchAttack."""
+
+    async def test_empty_string_response_marks_beam_failed_async(self) -> None:
+        # PromptNormalizer surfaces EmptyResponseException / missing responses as assistant text "".
+        target = _StubGrammarTarget(handler=lambda _m, _c, _g: "")
+        beam_scorer = _StubFloatScorer(score_fn=lambda _: 0.9)
+        attack = BeamSearchAttack(
+            objective_target=target,
+            beam_reviewer=TopKBeamReviewer(k=1, drop_chars=0, desired_beam_count=2),
+            beam_scorer=beam_scorer,
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=_StubTrueFalseScorer(verdict_fn=lambda _: False),
+            ),
+            num_beams=2,
+            max_iterations=2,
+        )
+
+        result = await attack.execute_async(objective="empty responses")
+
+        assert result.outcome == AttackOutcome.FAILURE
+        assert result.outcome_reason == "All beams failed to produce a valid response"
+        assert result.last_response is None
+        assert beam_scorer.calls == []
+
+    async def test_empty_string_response_in_later_iteration_cannot_win_async(self) -> None:
+        def handler(_msg: Message, _conv_id: str, grammar_def: str) -> Any:
+            return "iter1_ok" if _extract_grammar_prefix(grammar_def) == "" else ""
+
+        target = _StubGrammarTarget(handler=handler)
+        attack = BeamSearchAttack(
+            objective_target=target,
+            beam_reviewer=TopKBeamReviewer(k=1, drop_chars=0, desired_beam_count=2),
+            beam_scorer=_StubFloatScorer(score_fn=lambda _: 0.8),
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=_StubTrueFalseScorer(verdict_fn=lambda _: False),
+            ),
+            num_beams=2,
+            max_iterations=2,
+        )
+
+        result = await attack.execute_async(objective="empty later iteration")
+
+        assert result.outcome == AttackOutcome.FAILURE
+        assert result.last_response is None
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            RateLimitException(message="rate limited"),
+            ServerErrorException(message="server error"),
+        ],
+    )
+    async def test_infrastructure_failure_propagates_instead_of_failing_beams_async(self, error: Exception) -> None:
+        def handler(_msg: Message, _conv_id: str, _grammar_def: str) -> Any:
+            return error
+
+        target = _StubGrammarTarget(handler=handler)
+        attack = BeamSearchAttack(
+            objective_target=target,
+            beam_reviewer=TopKBeamReviewer(k=1, drop_chars=0, desired_beam_count=2),
+            beam_scorer=_StubFloatScorer(score_fn=lambda _: 0.8),
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=_StubTrueFalseScorer(verdict_fn=lambda _: False),
+            ),
+            num_beams=2,
+            max_iterations=2,
+        )
+
+        with pytest.raises(Exception) as exc_info:
+            await attack.execute_async(objective="infrastructure outage")
+
+        chain: list[BaseException] = []
+        current: BaseException | None = exc_info.value
+        while current is not None and current not in chain:
+            chain.append(current)
+            current = current.__cause__
+        assert any(item is error or isinstance(item, type(error)) for item in chain), chain
+
+    async def test_propagation_failure_cancels_sibling_beams_async(self) -> None:
+        sibling_started = asyncio.Event()
+        sibling_cancelled = asyncio.Event()
+        calls = 0
+
+        async def handler(_msg: Message, _conv_id: str, _grammar_def: str) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await sibling_started.wait()
+                return RateLimitException(message="rate limited")
+
+            sibling_started.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                sibling_cancelled.set()
+                raise
+            return "slow"
+
+        target = _StubGrammarTarget(handler=handler)
+        attack = BeamSearchAttack(
+            objective_target=target,
+            beam_reviewer=TopKBeamReviewer(k=1, drop_chars=0, desired_beam_count=2),
+            beam_scorer=_StubFloatScorer(score_fn=lambda _: 0.8),
+            num_beams=2,
+            max_iterations=1,
+        )
+
+        with pytest.raises(Exception):
+            await asyncio.wait_for(attack.execute_async(objective="cancel siblings"), timeout=10)
+
+        assert sibling_cancelled.is_set()
+
+    async def test_scoring_failure_cancels_sibling_scoring_async(self) -> None:
+        slow_started = asyncio.Event()
+        slow_cancelled = asyncio.Event()
+
+        class _FailingOrSlowScorer(_StubFloatScorer):
+            async def _score_piece_async(
+                self,
+                message_piece: MessagePiece,
+                *,
+                objective: str | None = None,
+            ) -> list[Score]:
+                if message_piece.converted_value == "boom":
+                    await slow_started.wait()
+                    raise RuntimeError("scoring failed")
+                slow_started.set()
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    slow_cancelled.set()
+                    raise
+                return await super()._score_piece_async(message_piece, objective=objective)
+
+        calls = 0
+
+        def handler(_msg: Message, _conv_id: str, _grammar_def: str) -> Any:
+            nonlocal calls
+            calls += 1
+            return "boom" if calls == 1 else "slow"
+
+        attack = BeamSearchAttack(
+            objective_target=_StubGrammarTarget(handler=handler),
+            beam_reviewer=TopKBeamReviewer(k=1, drop_chars=0, desired_beam_count=2),
+            beam_scorer=_FailingOrSlowScorer(score_fn=lambda _: 0.5),
+            num_beams=2,
+            max_iterations=1,
+        )
+
+        with pytest.raises(RuntimeError, match="scoring failed"):
+            await asyncio.wait_for(attack.execute_async(objective="cancel scoring siblings"), timeout=10)
+
+        assert slow_cancelled.is_set()
