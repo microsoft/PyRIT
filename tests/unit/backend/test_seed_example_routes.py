@@ -653,15 +653,15 @@ async def test_list_seed_groups_returns_empty_page(client: AsyncClient, sqlite_i
     assert (body["pagination"]["has_more"], body["pagination"]["next_cursor"]) == (False, None)
 
 
-async def test_list_seed_groups_rows_name_their_dataset_and_selection_key_async(
+async def test_list_seed_groups_rows_name_their_dataset_async(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     named = _prompt("named")
     unnamed = SeedPrompt(value="unnamed", added_by="test")
     await _store(sqlite_instance, named, unnamed)
 
-    def keys(page: dict[str, Any]) -> list[tuple[str | None, str, str]]:
-        return [(item["dataset_name"], item["selection_key"], item["example_id"]) for item in page["items"]]
+    def keys(page: dict[str, Any]) -> list[tuple[str | None, str]]:
+        return [(item["dataset_name"], item["example_id"]) for item in page["items"]]
 
     listed = (await client.get(URL, params={"selection_key": NAMED})).json()
     editable = (await client.get(URL, params={"selection_key": NAMED, "editable": True})).json()
@@ -669,10 +669,9 @@ async def test_list_seed_groups_rows_name_their_dataset_and_selection_key_async(
     detail = (await client.get(f"{URL}/{named.id}", params={"selection_key": NAMED})).json()
     unnamed_detail = (await client.get(f"{URL}/{unnamed.id}", params={"selection_key": "dataset:unnamed"})).json()
 
-    assert keys(listed) == keys(editable) == [(DATASET, NAMED, str(named.id))]
-    assert keys(unnamed_page) == [(None, "dataset:unnamed", str(unnamed.id))]
-    assert (detail["dataset_name"], detail["selection_key"]) == (DATASET, NAMED)
-    assert (unnamed_detail["dataset_name"], unnamed_detail["selection_key"]) == (None, "dataset:unnamed")
+    assert keys(listed) == keys(editable) == [(DATASET, str(named.id))]
+    assert keys(unnamed_page) == [(None, str(unnamed.id))]
+    assert (detail["dataset_name"], unnamed_detail["dataset_name"]) == (DATASET, None)
 
 
 async def test_get_seed_example_returns_all_stored_members(client: AsyncClient, sqlite_instance):

@@ -715,6 +715,15 @@ def _found(payload: dict[str, Any]) -> list[tuple[str, str]]:
     return [(item["dataset_name"], item["preview"]) for item in payload["items"]]
 
 
+def _row_reference(item: dict[str, Any]) -> dict[str, str]:
+    # An exact-list entry takes the dataset's selection_key, as GET /api/datasets lists it, with the row's fields.
+    return {
+        "selection_key": f"dataset:named:{item['dataset_name']}",
+        "example_id": item["example_id"],
+        "fingerprint": item["fingerprint"],
+    }
+
+
 async def test_search_pages_across_the_scenarios_loaded_datasets(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
@@ -743,7 +752,6 @@ async def test_search_pages_across_the_scenarios_loaded_datasets(
     assert [len(page["items"]) for page in pages] == [3, 1]
     assert [row for page in pages for row in _found(page)] == _found(whole)
     assert all(page["total"] == 4 for page in pages)
-    assert {item["selection_key"] for item in whole["items"]} == {f"dataset:named:{FIRST}", f"dataset:named:{SECOND}"}
     # Each page's marks point into that page; the conversation rows are adapted, not hidden.
     marked = [
         (page["items"][issue["index"]]["preview"], issue["outcome"])
@@ -757,10 +765,9 @@ async def test_search_rows_are_the_rows_the_dataset_listing_returns(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     await _store_two_datasets(sqlite_instance)
-    selection_key = f"dataset:named:{SECOND}"
 
     found = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "dataset_names": [SECOND], "limit": 10})
-    listed = await client.get("/api/datasets/seeds", params={"selection_key": selection_key, "limit": 10})
+    listed = await client.get("/api/datasets/seeds", params={"selection_key": f"dataset:named:{SECOND}", "limit": 10})
 
     assert found.status_code == listed.status_code == 200
     searched, browsed = found.json(), listed.json()
@@ -768,7 +775,7 @@ async def test_search_rows_are_the_rows_the_dataset_listing_returns(
     assert searched["items"] == browsed["items"]
     assert searched["total"] == browsed["total"] == 2
     assert set(searched) == set(browsed) | {"dataset_names", "seed_group_issues", "note"}
-    assert {(item["dataset_name"], item["selection_key"]) for item in searched["items"]} == {(SECOND, selection_key)}
+    assert {item["dataset_name"] for item in searched["items"]} == {SECOND}
 
 
 @pytest.mark.parametrize(
@@ -835,9 +842,7 @@ async def test_search_marks_rows_exactly_as_the_estimate_of_those_rows(
     ):
         with patch.object(sqlite_instance, "get_seed_examples_by_ids_async", new=AsyncMock()) as reread:
             found = (await client.post(f"{catalog}/seed-groups/search", json={**settings, "limit": 10})).json()
-        references = [
-            {key: item[key] for key in ("selection_key", "example_id", "fingerprint")} for item in found["items"]
-        ]
+        references = [_row_reference(item) for item in found["items"]]
         estimate = await client.post(
             f"{catalog}/estimate", json={**settings, "example_selection": {"examples": references}}
         )
@@ -864,7 +869,7 @@ async def test_search_note_names_only_the_techniques_the_marks_leave_out(
     settings = {"target_name": TARGET_NAME, "include_baseline": False, "techniques": ["direct", "plain"]}
 
     found = (await client.post(f"{catalog}/seed-groups/search", json=settings)).json()
-    references = [{key: item[key] for key in ("selection_key", "example_id", "fingerprint")} for item in found["items"]]
+    references = [_row_reference(item) for item in found["items"]]
     estimate = (
         await client.post(f"{catalog}/estimate", json={**settings, "example_selection": {"examples": references}})
     ).json()
@@ -941,7 +946,7 @@ async def test_search_marks_rows_that_cannot_be_seed_groups_and_the_estimate_lis
     )
 
     found = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 10})).json()
-    references = [{key: item[key] for key in ("selection_key", "example_id", "fingerprint")} for item in found["items"]]
+    references = [_row_reference(item) for item in found["items"]]
     estimate = await client.post(
         ESTIMATE_URL, json={"target_name": TARGET_NAME, "example_selection": {"examples": references}}
     )

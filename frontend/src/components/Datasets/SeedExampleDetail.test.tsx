@@ -51,7 +51,6 @@ const CONFIG_VALUE = '{\n  "num_turns": 3\n}'
 
 const DETAIL: SeedExampleDetailResponse = {
   dataset_name: 'harmbench',
-  selection_key: 'dataset:named:harmbench',
   example_id: 'example-1',
   name: 'multimodal',
   preview: 'short',

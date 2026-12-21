@@ -233,14 +233,7 @@ class SeedGroupSummary(BaseModel):
     """One stored seed group: the seeds in one dataset that share a group ID, or one seed without a group."""
 
     dataset_name: str | None = Field(
-        ..., description="The dataset the seed group is stored in; null for the seeds without a dataset name"
-    )
-    selection_key: str = Field(
-        ...,
-        description=(
-            "The dataset's selection_key, dataset:unnamed for the seeds without a dataset name; with example_id "
-            "and fingerprint it selects this seed group"
-        ),
+        ..., description="The dataset the seed group is stored in; null for the seeds stored without a dataset name"
     )
     example_id: UUID = Field(..., description="The prompt_group_id, or the seed ID of a seed without a group")
     name: str | None = Field(None, description="The previewed seed's name, else the first member name, if any")

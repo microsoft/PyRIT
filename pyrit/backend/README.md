@@ -286,7 +286,7 @@ Rows come newest first.
 
 The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
 `dataset_names`, `seed_group_issues`, and `note`. Each row is one stored seed group with its
-`dataset_name`, `selection_key`, and `fingerprint`. `total` counts every match, and
+`dataset_name`, `example_id`, and `fingerprint`. `total` counts every match, and
 `dataset_names` lists the datasets searched, in catalog order. Rows are marked, not hidden:
 `seed_group_issues` gives the issues the estimate of an exact list of the page's rows reports
 under the same settings, by position in `items`, and a row that can't be a seed group at all,
@@ -304,7 +304,8 @@ seeds without a dataset name (`dataset:unnamed`) has a null `dataset_name`.
 
 Send the list as `example_selection` to `POST /api/scenarios/catalog/{scenario_name}/estimate`
 or `POST /api/scenarios/runs`. Each entry is a stored row or a seed group typed in place,
-told apart by its fields:
+told apart by its fields. A stored row's entry takes its dataset's `selection_key` from
+`GET /api/datasets` with the row's `example_id` and `fingerprint`:
 
 ```json
 {"example_selection":{"examples":[

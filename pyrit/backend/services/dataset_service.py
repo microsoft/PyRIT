@@ -223,7 +223,7 @@ class DatasetService:
     async def list_seed_groups_async(
         self,
         *,
-        selection_keys: Sequence[str],
+        dataset_names: Sequence[str | None],
         limit: int = 20,
         cursor: str | None = None,
         cursor_scope: str | None = None,
@@ -238,16 +238,16 @@ class DatasetService:
         List one page of the stored seed groups of one or more datasets, newest first.
 
         One dataset is a list of one. A seed group stored in two datasets is two rows, and every filter
-        must be matched within one row's dataset. Each row names its dataset and that dataset's selection
-        key; the seeds without a dataset name (``dataset:unnamed``) have a null dataset name.
+        must be matched within one row's dataset. Each row names its dataset; the seeds without a dataset
+        name have a null dataset name.
 
         The cursor is bound to the datasets, the cursor scope, and the filters. A cursor that is not valid
         for the request causes an error. It does not restart at the first page. A cursor over one dataset
         doesn't carry the dataset name, so its length doesn't grow with the name.
 
         Args:
-            selection_keys (Sequence[str]): The ``selection_key`` of each dataset to list, from
-                ``list_datasets_async``. An empty list lists nothing.
+            dataset_names (Sequence[str | None]): The datasets to list. None or an empty name lists the seeds
+                without a dataset name. An empty list lists nothing.
             limit (int): The maximum number of seed groups to return.
             cursor (str | None): The ``next_cursor`` of the previous page.
             cursor_scope (str | None): What else a cursor is valid only for, such as the scenario searched for.
@@ -267,15 +267,14 @@ class DatasetService:
                 caller that builds the rows reads them once.
 
         Raises:
-            ValueError: If a selection key or the cursor is not valid, or ``editable`` lists other than one
-                dataset.
+            ValueError: If the cursor is not valid, or ``editable`` lists other than one dataset.
         """
-        dataset_names = list(dict.fromkeys(parse_dataset_selection_key(key) for key in selection_keys))
+        dataset_names = list(dict.fromkeys(name or None for name in dataset_names))
         validate_text_search(value=search, pattern=value_pattern)
         fingerprint = fingerprint_filters(
             filters={
                 "scope": cursor_scope,
-                "selection_keys": sorted(set(selection_keys)),
+                "dataset_names": sorted(name or "" for name in dataset_names),
                 "data_types": data_types or None,
                 "harm_categories": [category.lower() for category in harm_categories] if harm_categories else None,
                 "seed_types": seed_types or None,
@@ -578,7 +577,6 @@ class DatasetService:
         ]
         return SeedGroupSummary(
             dataset_name=dataset_name,
-            selection_key=selection_key,
             example_id=group_id,
             # Members in one turn tie on sequence, so the first named member can change between reads.
             name=(main.name if main else None) or next((seed.name for seed in seeds if seed.name), None),

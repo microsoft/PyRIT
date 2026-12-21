@@ -34,6 +34,7 @@ from pyrit.backend.models.datasets import (
     SeedGroupListResponse,
 )
 from pyrit.backend.services import get_dataset_service
+from pyrit.backend.services.dataset_example_fingerprint import parse_dataset_selection_key
 from pyrit.backend.services.dataset_upload_service import upload_dataset_async
 from pyrit.models import PromptDataType, SeedType
 
@@ -247,13 +248,13 @@ async def list_seed_groups(  # pyrit-async-suffix-exempt
     List one page of the stored seed groups of a dataset.
 
     Seed groups are ordered newest first. Different filters are AND-matched, and different members
-    of a seed group can match different filters. Each row names its dataset and selection key.
+    of a seed group can match different filters. Each row names its dataset.
 
     Returns:
         SeedGroupListResponse: The page, its pagination data, and the number of matching seed groups.
     """
     page, _ = await get_dataset_service().list_seed_groups_async(
-        selection_keys=[selection_key],
+        dataset_names=[parse_dataset_selection_key(selection_key)],
         limit=limit,
         cursor=cursor,
         search=search,

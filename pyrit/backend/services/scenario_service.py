@@ -401,9 +401,9 @@ class ScenarioService:
         reject_non_external_params(
             params=request.scenario_params or {}, declared=scenario_class.supported_parameters(), owner=scenario_name
         )
-        selection_keys = await self._get_search_datasets_async(scenario_name=scenario_name, request=request)
+        dataset_names = await self._get_search_datasets_async(scenario_name=scenario_name, request=request)
         page, members = await get_dataset_service().list_seed_groups_async(
-            selection_keys=list(selection_keys.values()),
+            dataset_names=dataset_names,
             cursor_scope=scenario_name,
             limit=request.limit,
             cursor=request.cursor,
@@ -413,14 +413,17 @@ class ScenarioService:
             seed_types=request.seed_types,
         )
         found = ScenarioSeedGroupSearchResponse(
-            items=page.items, pagination=page.pagination, total=page.total, dataset_names=list(selection_keys)
+            items=page.items, pagination=page.pagination, total=page.total, dataset_names=dataset_names
         )
         if not page.items:
             return found
         rows = [
             ResolvedDatasetExample(
+                # An exact-list reference still names its dataset by selection key.
                 reference=DatasetExampleReference(
-                    selection_key=item.selection_key, example_id=item.example_id, fingerprint=item.fingerprint
+                    selection_key=f"dataset:named:{item.dataset_name}" if item.dataset_name else "dataset:unnamed",
+                    example_id=item.example_id,
+                    fingerprint=item.fingerprint,
                 ),
                 members=tuple(seeds),
             )
@@ -474,7 +477,7 @@ class ScenarioService:
 
     async def _get_search_datasets_async(
         self, *, scenario_name: str, request: ScenarioSeedGroupSearchRequest
-    ) -> dict[str, str]:
+    ) -> list[str]:
         """
         Find the loaded datasets a search reads under the request's scan settings.
 
@@ -483,7 +486,7 @@ class ScenarioService:
         estimate marks the rows the scenario can't run.
 
         Returns:
-            dict[str, str]: Each dataset's selection key by name, in catalog order.
+            list[str]: The datasets' names, in catalog order.
 
         Raises:
             ValueError: If a requested name isn't a loaded named dataset.
@@ -504,7 +507,7 @@ class ScenarioService:
                 return list(requested)
 
             items = await self._list_chosen_datasets_async(choose=choose_async)
-        return {item.name: item.selection_key for item in items}
+        return [item.name for item in items]
 
     @contextlib.asynccontextmanager
     async def _configured_scenario_async(

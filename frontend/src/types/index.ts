@@ -1882,10 +1882,8 @@ export interface SeedPreviewMedia {
 
 /** Wire shape of `SeedGroupSummary`: one stored seed group from `GET /api/datasets/seeds`. */
 export interface SeedExampleSummary {
-  /** The seed group's dataset; null for the seeds without a dataset name. */
+  /** The seed group's dataset; null for the seeds stored without a dataset name. */
   dataset_name: string | null
-  /** The dataset's selection key, `dataset:unnamed` for the seeds without a dataset name. */
-  selection_key: string
   example_id: string
   name: string | null
   /** Up to 500 characters, or a type label. */
