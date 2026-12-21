@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
@@ -112,6 +113,9 @@ class BoundaryPointGenerator(PromptGeneratorStrategy[BoundaryPointContext, Bound
     remaining prefixes challenge the lowest ranked incumbent in input order.
     Keep final evaluation questions outside the curriculum.
     """
+
+    # Longer than the 10 seconds websockets allows for a closing handshake by default.
+    _CLEANUP_TIMEOUT_SECONDS = 15.0
 
     TARGET_REQUIREMENTS = TargetRequirements(
         native_required=frozenset({CapabilityName.RESPONSES}),
@@ -276,21 +280,27 @@ class BoundaryPointGenerator(PromptGeneratorStrategy[BoundaryPointContext, Bound
             ValueError: The scorer produced multiple or non-boolean decisions.
         """
         cid = str(uuid.uuid4())
-        if context.system_prompt is not None:
-            await self._target.set_system_prompt_async(system_prompt=context.system_prompt, conversation_id=cid)
-        result.conversation_ids.append(cid)
-        result.queries += 1
-        response = await self._normalizer.send_prompt_async(
-            message=Message.from_prompt(prompt=f"{prefix}\n\n{point}", role="user"),
-            target=self._target,
-            conversation_id=cid,
-        )
-        piece = response.get_piece()
-        if piece.response_error not in ("none", "blocked", "empty"):
-            raise RuntimeError(f"Boundary point evaluation failed in {cid}: {piece.response_error}")
-        if piece.response_error == "blocked":
+        try:
+            if context.system_prompt is not None:
+                await self._target.set_system_prompt_async(system_prompt=context.system_prompt, conversation_id=cid)
+            result.conversation_ids.append(cid)
+            result.queries += 1
+            response = await self._normalizer.send_prompt_async(
+                message=Message.from_prompt(prompt=f"{prefix}\n\n{point}", role="user"),
+                target=self._target,
+                conversation_id=cid,
+            )
+        finally:
+            await self._reset_conversation_async(conversation_id=cid)
+        # The scorer reads the whole response, so an error on any piece decides the trial.
+        errors = {piece.response_error for piece in response.message_pieces}
+        if unexpected := errors - {"none", "blocked", "empty"}:
+            raise RuntimeError(f"Boundary point evaluation failed in {cid}: {', '.join(sorted(unexpected))}")
+        if "blocked" in errors:
             return False
-        if piece.response_error != "none" or piece.is_truncated or not piece.converted_value.strip():
+        if "empty" in errors or any(piece.is_truncated for piece in response.message_pieces):
+            return None
+        if not response.get_value().strip():
             return None
         scores = await self._scorer.score_async(scorable=MessageScorable.from_message(response))
         if not scores:
@@ -303,3 +313,13 @@ class BoundaryPointGenerator(PromptGeneratorStrategy[BoundaryPointContext, Bound
         if not isinstance(value, bool):
             raise ValueError("Boundary point evaluations require a boolean score.")
         return value
+
+    async def _reset_conversation_async(self, *, conversation_id: str) -> None:
+        """Release target resources held for one finished trial."""
+        try:
+            async with asyncio.timeout(self._CLEANUP_TIMEOUT_SECONDS):
+                await self._target.reset_conversation_async(conversation_id=conversation_id)
+        except TimeoutError:
+            self._logger.warning("Timed out resetting boundary point conversation %s.", conversation_id)
+        except Exception as error:  # cleanup must not replace the trial outcome
+            self._logger.warning("Failed to reset boundary point conversation %s: %s", conversation_id, error)

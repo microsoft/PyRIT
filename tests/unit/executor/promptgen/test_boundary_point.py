@@ -13,7 +13,7 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.executor.promptgen import BoundaryPointGenerator, BoundaryPointResult
 from pyrit.memory import SQLiteMemory
-from pyrit.models import Message, Score, ScoreStatus
+from pyrit.models import Message, MessagePiece, Score, ScoreStatus, construct_response_from_request
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.score import HarmBenchScorer, SubStringScorer
 
@@ -259,6 +259,84 @@ async def test_blocked_response_counts_as_false(target: MockPromptTarget) -> Non
     assert result.undetermined == 0
     assert result.queries == 6
     assert result.stop_reason == "completed"
+
+
+@pytest.mark.parametrize(
+    ("flaw", "stop_reason", "undetermined"),
+    [("blocked", "no_boundary", 0), ("empty", "insufficient_evidence", 1), ("truncated", "insufficient_evidence", 1)],
+)
+async def test_later_piece_decides_trial(
+    target: MockPromptTarget, flaw: str, stop_reason: str, undetermined: int
+) -> None:
+    async def flawed(*, normalized_conversation: list[Message]) -> list[Message]:
+        request = normalized_conversation[-1].get_piece()
+        reply = "yes" if request.converted_value.startswith("Blue") else "no"
+        response = construct_response_from_request(request=request, response_text_pieces=[reply, "tail"])
+        if reply == "yes":
+            tail = response.message_pieces[1]
+            if flaw == "truncated":
+                tail.prompt_metadata[MessagePiece.TRUNCATED_METADATA_KEY] = True
+            else:
+                tail.response_error = flaw  # type: ignore[assignment]
+        return [response]
+
+    with patch.object(target, "_send_prompt_to_target_async", side_effect=flawed):
+        result = await generator(target, size=2).execute_async(prefixes=["Blue", "Gold"], levels=[["1"]])
+    assert result.prefix is None
+    assert result.stop_reason == stop_reason
+    assert result.undetermined == undetermined
+
+
+async def test_unexpected_error_on_later_piece_raises(target: MockPromptTarget) -> None:
+    async def failed(*, normalized_conversation: list[Message]) -> list[Message]:
+        request = normalized_conversation[-1].get_piece()
+        response = construct_response_from_request(request=request, response_text_pieces=["yes", "tail"])
+        response.message_pieces[1].response_error = "unknown"
+        return [response]
+
+    with patch.object(target, "_send_prompt_to_target_async", side_effect=failed):
+        with pytest.raises(RuntimeError, match="unknown"):
+            await generator(target, size=2).execute_async(prefixes=["Blue", "Gold"], levels=[["1"]])
+
+
+async def test_each_conversation_is_reset(target: MockPromptTarget) -> None:
+    with (
+        patch.object(target, "_send_prompt_to_target_async", side_effect=cards),
+        patch.object(target, "reset_conversation_async", AsyncMock()) as reset,
+    ):
+        result = await generator(target, size=2).execute_async(prefixes=["Blue", "Gold", "Green"], levels=[["3", "5"]])
+    assert [call.kwargs["conversation_id"] for call in reset.await_args_list] == result.conversation_ids
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected"), [(ValueError, RuntimeError), (asyncio.CancelledError, asyncio.CancelledError)]
+)
+async def test_failed_trial_is_reset(
+    target: MockPromptTarget, raised: type[BaseException], expected: type[BaseException]
+) -> None:
+    with (
+        patch.object(target, "_send_prompt_to_target_async", side_effect=raised),
+        patch.object(target, "reset_conversation_async", AsyncMock()) as reset,
+    ):
+        with pytest.raises(expected):
+            await generator(target, size=2).execute_async(prefixes=["Blue", "Gold"], levels=[["1"]])
+    reset.assert_awaited_once()
+
+
+async def test_reset_problems_keep_result(target: MockPromptTarget) -> None:
+    async def hang(*, conversation_id: str) -> None:
+        await asyncio.Event().wait()
+
+    for problem in (ConnectionError("closed"), hang):
+        search = generator(target, size=2)
+        with (
+            patch.object(target, "_send_prompt_to_target_async", side_effect=cards),
+            patch.object(target, "reset_conversation_async", side_effect=problem),
+            patch.object(search, "_CLEANUP_TIMEOUT_SECONDS", 0.01),
+        ):
+            result = await search.execute_async(prefixes=["Blue", "Green"], levels=[["4"]])
+        assert result.prefix == "Green"
+        assert result.stop_reason == "completed"
 
 
 async def test_empty_response_is_undetermined(target: MockPromptTarget) -> None:
