@@ -97,7 +97,7 @@ from pyrit.prompt_target import (
 )
 from pyrit.registry import ScorerRegistry
 from pyrit.registry.resolution import resolve_declared_params, resolve_reference_value
-from pyrit.scenario.core._technique_resolution import TechniqueResolutionError
+from pyrit.scenario.core._technique_resolution import TechniqueResolutionError, merge_technique_factories
 from pyrit.scenario.core.atomic_attack import AtomicAttack, compute_atomic_group_id
 from pyrit.scenario.core.dataset_compatibility import (
     GroupOutcome,
@@ -2096,12 +2096,12 @@ class Scenario(ABC):
         """
         from pyrit.registry import AttackTechniqueRegistry
 
-        factories: dict[str, AttackTechniqueFactory] = AttackTechniqueRegistry.get_registry_singleton().get_factories()
-        factories.update(getattr(self._technique_class, "_factory_sources", {}))
         local_factory = self.params.get("local_technique_factory")
-        if local_factory is not None:
-            factories[local_factory.name] = local_factory
-        return factories
+        return merge_technique_factories(
+            registered=AttackTechniqueRegistry.get_registry_singleton().get_factories(),
+            technique_class=self._technique_class,
+            extra_factories={local_factory.name: local_factory} if local_factory is not None else None,
+        )
 
     @staticmethod
     def _get_target_requirements(factory: "AttackTechniqueFactory") -> "TechniqueRequirements":

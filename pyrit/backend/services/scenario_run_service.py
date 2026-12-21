@@ -549,6 +549,7 @@ class ScenarioRunService:
             list[Any | None]: The factory corresponding to each selected technique.
         """
         from pyrit.registry import AttackTechniqueRegistry
+        from pyrit.scenario.core._technique_resolution import merge_technique_factories
 
         technique_class = metadata.technique_class
         if not isinstance(technique_class, type):
@@ -563,10 +564,11 @@ class ScenarioRunService:
         else:
             configured_techniques = technique_class.resolve(configured_techniques, default=technique_class.default())
 
-        factories = AttackTechniqueRegistry.get_registry_singleton().get_factories()
-        factories.update(getattr(technique_class, "_factory_sources", {}))
-        if local_factory is not None:
-            factories[local_factory.name] = local_factory
+        factories = merge_technique_factories(
+            registered=AttackTechniqueRegistry.get_registry_singleton().get_factories(),
+            technique_class=technique_class,
+            extra_factories={local_factory.name: local_factory} if local_factory is not None else None,
+        )
         return [factories.get(technique.value) for technique in configured_techniques]
 
     def _launch_uses_default_adversarial_target(

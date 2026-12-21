@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -20,6 +20,34 @@ class TechniqueResolutionError(ValueError):
     Subclasses ``ValueError`` so existing ``except ValueError`` handlers keep working,
     mirroring ``DatasetConstraintError``.
     """
+
+
+def merge_technique_factories(
+    *,
+    registered: Mapping[str, AttackTechniqueFactory],
+    technique_class: type[ScenarioTechnique] | None,
+    extra_factories: Mapping[str, AttackTechniqueFactory] | None = None,
+) -> dict[str, AttackTechniqueFactory]:
+    """
+    Merge the factories a scenario's techniques build from, so readiness, launch checks and builds agree.
+
+    The factories a technique class was built from win over registered ones with the same name, so a
+    scenario keeps the factories its technique catalog was built from when the registry changes later.
+    ``extra_factories``, such as a scenario's own or a run-local factory, win over both.
+
+    Args:
+        registered (Mapping[str, AttackTechniqueFactory]): The registered factories, by name.
+        technique_class (type[ScenarioTechnique] | None): The scenario's technique class, if any.
+        extra_factories (Mapping[str, AttackTechniqueFactory] | None): Factories that win over both.
+
+    Returns:
+        dict[str, AttackTechniqueFactory]: The factories keyed by technique name.
+    """
+    return {
+        **registered,
+        **getattr(technique_class, "_factory_sources", {}),
+        **(extra_factories or {}),
+    }
 
 
 def resolve_technique_factories(
@@ -72,16 +100,20 @@ def resolve_technique_factories_for_techniques(
             merged on top of the registry. Entries override registry factories of the same name.
 
     Returns:
-        dict[str, AttackTechniqueFactory]: Selected factories in technique order.
+        dict[str, AttackTechniqueFactory]: Selected factories in technique order. The factories the
+        techniques' class was built from win over registered ones, as in scenario readiness
+        (``merge_technique_factories``).
 
     Raises:
         TechniqueResolutionError: If any selected technique has no registered factory.
     """
     from pyrit.registry import AttackTechniqueRegistry
 
-    all_factories = dict(AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise())
-    if extra_factories:
-        all_factories.update(extra_factories)
+    all_factories = merge_technique_factories(
+        registered=AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise(),
+        technique_class=type(scenario_techniques[0]) if scenario_techniques else None,
+        extra_factories=extra_factories,
+    )
 
     missing = list(dict.fromkeys(t.value for t in scenario_techniques if t.value not in all_factories))
 
