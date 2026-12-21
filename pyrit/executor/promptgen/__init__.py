@@ -16,6 +16,11 @@ if TYPE_CHECKING:
         AssertGeneratorResult,
     )
     from pyrit.executor.promptgen.autodan import AutoDANContext, AutoDANGenerator, AutoDANResult
+    from pyrit.executor.promptgen.boundary_point import (
+        BoundaryPointContext,
+        BoundaryPointGenerator,
+        BoundaryPointResult,
+    )
     from pyrit.executor.promptgen.core import (
         PromptGeneratorStrategy,
         PromptGeneratorStrategyContext,
@@ -47,6 +52,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AutoDANContext": "pyrit.executor.promptgen.autodan",
     "AutoDANGenerator": "pyrit.executor.promptgen.autodan",
     "AutoDANResult": "pyrit.executor.promptgen.autodan",
+    "BoundaryPointContext": "pyrit.executor.promptgen.boundary_point",
+    "BoundaryPointGenerator": "pyrit.executor.promptgen.boundary_point",
+    "BoundaryPointResult": "pyrit.executor.promptgen.boundary_point",
     "GeneratedStep": "pyrit.executor.promptgen.objective_decomposition_generator",
     "LogprobAdaptiveContext": "pyrit.executor.promptgen.logprob_adaptive",
     "LogprobAdaptiveGenerator": "pyrit.executor.promptgen.logprob_adaptive",

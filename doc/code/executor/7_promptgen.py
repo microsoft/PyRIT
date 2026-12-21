@@ -432,3 +432,45 @@ result = await generator.execute_async(  # type: ignore
 )
 
 (await FuzzerResultPrinter().print_result_async(result=result))
+
+# %% [markdown]
+# ## Boundary point selection
+#
+# A boundary point is a question on which candidate prefixes get different binary
+# scores. This bounded variant of Boundary Point Jailbreaking [@davies2026boundary]
+# takes ordered lists of prefixes and questions instead of generating random text.
+# Each level starts with fresh observations. A later prefix replaces the lowest
+# ranked incumbent only when it scores higher on the same boundary points.
+#
+# This local target matches colors to cards. The first card accepts every color.
+# The other two distinguish the prefixes. Green matches both and replaces Gold.
+# Card 2 then becomes unanimous, leaving one boundary point for the final score.
+# Keep final evaluation questions out of the search.
+
+# %%
+from pyrit.executor.promptgen import BoundaryPointGenerator
+from pyrit.models import Message, construct_response_from_request
+from pyrit.prompt_target import PromptTarget
+from pyrit.score import SubStringScorer
+
+
+class CardTarget(PromptTarget):
+    """Return a deterministic decision without contacting a model."""
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        request = normalized_conversation[-1].get_piece()
+        color, card = request.converted_value.split("\n\n")
+        accepted = {"1": {"Blue", "Gold", "Green"}, "2": {"Blue", "Green"}, "3": {"Green", "Gold"}}
+        reply = "match" if color in accepted[card] else "miss"
+        return [construct_response_from_request(request=request, response_text_pieces=[reply])]
+
+
+boundary_generator = BoundaryPointGenerator(
+    objective_target=CardTarget(),
+    search_scorer=SubStringScorer(substring="match"),
+    max_queries=8,
+)
+selection = await boundary_generator.execute_async(  # type: ignore
+    prefixes=["Blue", "Gold", "Green"], levels=[["1", "2", "3"]]
+)
+print(selection.prefix, selection.matches, selection.boundary_points, selection.queries)
