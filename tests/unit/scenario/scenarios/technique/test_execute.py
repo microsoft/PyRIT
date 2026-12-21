@@ -14,7 +14,7 @@ import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.analytics import compute_scenario_statistics, compute_technique_stats_async
-from pyrit.converter import Base64Converter
+from pyrit.converter import Base64Converter, Converter, ConverterResult
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
     AttackConverterConfig,
@@ -41,6 +41,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     MessageScorable,
+    PromptDataType,
     RequestTraceContext,
     Scorable,
     Score,
@@ -109,6 +110,16 @@ class _NarrowScoringAttack(PromptSendingAttack):
         self, *, objective_target: MockPromptTarget, attack_scoring_config: _NarrowScoringConfig | None = None
     ) -> None:
         super().__init__(objective_target=objective_target, attack_scoring_config=attack_scoring_config)
+
+
+class _ImageOutputConverter(Converter):
+    """A deterministic text-to-image converter, whose output history flattened to text can't carry."""
+
+    SUPPORTED_INPUT_TYPES: tuple[PromptDataType, ...] = ("text",)
+    SUPPORTED_OUTPUT_TYPES: tuple[PromptDataType, ...] = ("image_path",)
+
+    async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
+        return ConverterResult(output_text="converted.png", output_type="image_path")
 
 
 @pytest.fixture
@@ -939,6 +950,66 @@ class TestExecute:
         history_id = await _save_history_async(memory=CentralMemory.get_memory_instance(), roles=["user", "assistant"])
         scenario = _scenario(scorer=scorer, scenario_techniques=[technique], prepended_conversation_id=history_id)
         assert scenario.get_readiness().issues == []
+
+    @pytest.mark.parametrize(
+        ("converter", "baked", "convert_history", "editable_history", "rejected"),
+        [
+            pytest.param(_ImageOutputConverter, False, True, False, True, id="image_converter"),
+            pytest.param(_ImageOutputConverter, True, True, False, True, id="baked_image_converter"),
+            pytest.param(_ImageOutputConverter, False, True, True, False, id="editable_history"),
+            pytest.param(_ImageOutputConverter, False, False, False, False, id="history_not_converted"),
+            pytest.param(Base64Converter, False, True, False, False, id="text_converter"),
+        ],
+    )
+    async def test_converted_history_needs_editable_history_when_a_converter_can_produce_non_text_async(
+        self,
+        *,
+        scorer: MagicMock,
+        converter: type[Converter],
+        baked: bool,
+        convert_history: bool,
+        editable_history: bool,
+        rejected: bool,
+    ) -> None:
+        AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+            [
+                AttackTechniqueFactory(
+                    name="history_test",
+                    attack_class=PromptSendingAttack,
+                    attack_kwargs={
+                        "attack_converter_config": AttackConverterConfig(
+                            request_converters=ConverterConfiguration.from_converters(converters=[converter()])
+                        )
+                    }
+                    if baked
+                    else {},
+                    supports_additional_request_converters=True,
+                )
+            ]
+        )
+        _build_execute_technique.cache_clear()
+        target = MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=True,
+                    supports_editable_history=editable_history,
+                    supports_multi_message_pieces=True,
+                )
+            )
+        )
+        history_id = await _save_history_async(memory=CentralMemory.get_memory_instance(), roles=["user", "assistant"])
+        scenario = _scenario(
+            scorer=scorer,
+            target=target,
+            scenario_techniques=["history_test"],
+            prepended_conversation_id=history_id,
+            apply_converters_to_prepended_history=convert_history,
+            technique_converters={} if baked else {"history_test": [converter()]},
+        )
+        issues = scenario.get_readiness().issues
+        assert [issue.role for issue in issues] == (["objective_target"] if rejected else [])
+        if rejected:
+            assert "supports_editable_history" in issues[0].reason
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     async def test_incompatible_target_rejected_before_creation_async(self, *, scorer: MagicMock, policy: str) -> None:

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults
@@ -14,7 +15,7 @@ from pyrit.executor.attack import (
     SequenceCompletionPolicy,
     SequentialAttack,
 )
-from pyrit.executor.attack.component import get_prepended_turn_count
+from pyrit.executor.attack.component import ConversationManager, get_prepended_turn_count
 from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
@@ -28,6 +29,7 @@ from pyrit.models import (
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
 from pyrit.prompt_normalizer import ConverterConfiguration
+from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import (
     AtomicAttack,
@@ -52,6 +54,7 @@ if TYPE_CHECKING:
     from pyrit.models import ScenarioIdentifier, ScenarioResult
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import TrueFalseScorer
 
@@ -192,6 +195,47 @@ class Execute(Scenario):
             or factory.name != self._scenario_techniques[0].value
         ):
             raise ValueError("The local technique factory must match the one selected concrete technique")
+
+    def get_requirements(self) -> ScenarioRequirements:
+        """
+        Require native editable history when converting the stored conversation again can produce non-text.
+
+        With ``apply_converters_to_prepended_history`` and a stored conversation, the selected technique's
+        request converters convert the history again. A target without native editable history gets that
+        history flattened to text, so a converter that can produce non-text needs a target with it. Before
+        the run is resolved, such as when the catalog reads an unconfigured scenario, the class requirements
+        apply.
+
+        Returns:
+            ScenarioRequirements: The requirements for this run.
+        """
+        requirements = super().get_requirements()
+        if not (
+            self.params.get("apply_converters_to_prepended_history")
+            and self.params.get("prepended_conversation_id") is not None
+        ):
+            return requirements
+        factories = self._get_readiness_factories()
+        converters = [
+            converter
+            for technique in self._scenario_techniques
+            if (factory := factories.get(technique.value)) is not None
+            for configuration in factory.get_converter_config().request_converters
+            for converter in configuration.converters
+        ]
+        converters.extend(
+            converter
+            for technique in self._scenario_techniques
+            for converter in self._technique_converters.get(technique.value, [])
+        )
+        if all(output == "text" for converter in converters for output in converter.supported_output_types):
+            return requirements
+        return replace(
+            requirements,
+            objective_target=TargetRequirements.combine(
+                requirements.objective_target, ConversationManager.CONVERTED_HISTORY_TARGET_REQUIREMENTS
+            ),
+        )
 
     def get_readiness(self) -> ScenarioReadiness:
         """
