@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -43,11 +43,8 @@ def merge_technique_factories(
     Returns:
         dict[str, AttackTechniqueFactory]: The factories keyed by technique name.
     """
-    return {
-        **registered,
-        **getattr(technique_class, "_factory_sources", {}),
-        **(extra_factories or {}),
-    }
+    class_factories = cast("Mapping[str, AttackTechniqueFactory]", getattr(technique_class, "_factory_sources", {}))
+    return {**registered, **class_factories, **(extra_factories or {})}
 
 
 def resolve_technique_factories(
