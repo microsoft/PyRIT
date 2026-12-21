@@ -471,7 +471,8 @@ await output_scenario_async(api_key_result)
 # ```
 #
 # **Available techniques:** `TopLevel`, `SubFunctions`, `Evasion`, and `Payload`. `DEFAULT` and `ALL`
-# both select the four techniques. `max_total` samples across all selected technique populations.
+# both select the four techniques. `max_total` samples across all selected technique populations,
+# with at least one request per technique, so it must be at least the number of selected techniques.
 # The base scenario persists the sample for resume. The language, template, and payload-task
 # datasets are the scenario's required data and are always read in full;
 # `MalwareGenDatasetConfiguration` only limits the assembled requests. Use `max_total="all"` to run
