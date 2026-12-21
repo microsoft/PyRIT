@@ -47,6 +47,7 @@ from pyrit.models import (
     Score,
     ScoringExpectation,
     SeedGroupRequirements,
+    SeedPrompt,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName, TargetCapabilities, TargetConfiguration, TargetRequirements
@@ -941,6 +942,33 @@ class TestExecute:
             issues = scenario.get_readiness().issues
         assert [(issue.role, issue.component) for issue in issues] == [("configuration", technique)]
         assert reason in issues[0].reason
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    def test_readiness_reports_a_history_the_technique_seeds_cannot_join(
+        self, *, scorer: MagicMock, policy: str
+    ) -> None:
+        # The technique takes dataset prompts, but its assistant prefix continues only an objective.
+        prefix = SeedPrompt(value="Sure, here is", data_type="text", role="assistant", is_general_technique=True)
+        AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+            [
+                AttackTechniqueFactory(
+                    name="continuation_test",
+                    attack_class=PromptSendingAttack,
+                    seed_technique=AttackTechniqueSeedGroup(seeds=[prefix], continue_final_assistant_message=True),
+                )
+            ]
+        )
+        _build_execute_technique.cache_clear()
+        scenario = _scenario(
+            scorer=scorer,
+            scenario_techniques=["continuation_test"],
+            prepended_conversation_id="never-read",
+            incompatible_technique_policy=policy,
+        )
+        with patch.object(Execute, "_read_history_seeds_async", side_effect=AssertionError("Read the history")):
+            issues = scenario.get_readiness().issues
+        assert [(issue.role, issue.component) for issue in issues] == [("configuration", "continuation_test")]
+        assert "Assistant continuation accepts objective-only seed groups" in issues[0].reason
 
     @pytest.mark.parametrize("technique", ["prompt_sending", "skeleton_key"])
     async def test_readiness_accepts_a_history_the_technique_continues_or_adapts_away_async(

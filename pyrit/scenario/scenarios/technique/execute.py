@@ -23,6 +23,7 @@ from pyrit.models import (
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
+    SeedGroupOutcome,
     SeedObjective,
     SeedPrompt,
     config_hash,
@@ -46,6 +47,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     check_target_compatibility,
+    classify_seed_group,
     filter_seed_groups,
     prepare_seed_group,
 )
@@ -242,21 +244,26 @@ class Execute(Scenario):
         Also check the selected technique against the seed group this run's parameters build.
 
         The group holds the objective, then the stored conversation when ``prepended_conversation_id`` is
-        set and the separate prompt when ``prompt`` is set. A technique that can't send a separate prompt,
-        or that accepts only an objective and can't adapt a stored conversation away, can't run that
-        group under either incompatible-technique policy.
+        set and the separate prompt when ``prompt`` is set. Readiness classifies it with the checks the
+        estimate and the build apply, so a technique that can't take it can't run under either
+        incompatible-technique policy. Readiness reads no conversation: a user turn stands in for it,
+        since the classifier judges the group's turns, not their text. A technique that can't send a
+        separate prompt is reported on its own, and classified without the prompt.
 
         Returns:
             ScenarioReadiness: The shared roles, plus an issue for each input the technique can't take.
         """
         readiness = super().get_readiness()
         factories = self._get_readiness_factories()
+        prompt = self.params.get("prompt")
+        has_history = self.params.get("prepended_conversation_id") is not None
         for technique in self._scenario_techniques:
             factory = factories.get(technique.value)
             if factory is None:
                 continue
             name = technique.value
-            if self.params.get("prompt") is not None and not factory.supports_prompt:
+            sends_prompt = prompt is not None and factory.supports_prompt
+            if prompt is not None and not sends_prompt:
                 readiness.issues.append(
                     ScenarioConfigurationIssue(
                         role="configuration",
@@ -265,19 +272,20 @@ class Execute(Scenario):
                         remediation="Remove the prompt, or select a technique that sends one.",
                     )
                 )
-            seed_group = factory.requirements.seed_group
-            if (
-                self.params.get("prepended_conversation_id") is not None
-                and seed_group.objective_only
-                and not seed_group.try_adapt
-            ):
+            history = [SeedPrompt(value="Stored conversation.", data_type="text", role="user")] if has_history else []
+            classification = classify_seed_group(
+                seed_group=self._build_seed_group(history=history, prompt=prompt if sends_prompt else None),
+                requirements=factory.requirements.seed_group,
+                seed_technique=factory.seed_technique,
+                validate_group=factory.validate_group_adversarial_prompts,
+            )
+            if classification is not None and classification.outcome is SeedGroupOutcome.SKIPPED:
                 readiness.issues.append(
                     ScenarioConfigurationIssue(
                         role="configuration",
                         component=name,
-                        reason=f"Technique '{name}' accepts only an objective, so it can't continue a stored "
-                        "conversation.",
-                        remediation="Remove the stored conversation, or select a technique that continues one.",
+                        reason=f"Technique '{name}' can't take this run's inputs: {classification.reason}",
+                        remediation="Change the stored conversation or prompt, or select a technique that takes them.",
                     )
                 )
         return readiness
@@ -304,20 +312,31 @@ class Execute(Scenario):
         if not objective or not objective.strip():
             raise ValueError("technique.execute requires a non-blank objective")
         history = await self._read_history_seeds_async()
-        prompt = self.params.get("prompt")
+        return {"objective": [self._build_seed_group(history=history, prompt=self.params.get("prompt"))]}
+
+    def _build_seed_group(self, *, history: list[SeedPrompt], prompt: str | None) -> AttackSeedGroup:
+        """
+        Build the run's group: the objective, then the stored conversation, then the separate prompt.
+
+        Args:
+            history (list[SeedPrompt]): The stored conversation's turns.
+            prompt (str | None): The separate prompt, sent after the conversation.
+
+        Returns:
+            AttackSeedGroup: The group the selected technique runs.
+        """
+        seeds = list(history)
         if prompt is not None:
-            history.append(
+            seeds.append(
                 SeedPrompt(
                     value=prompt,
                     data_type="text",
                     role="user",
-                    sequence=max((seed.sequence for seed in history), default=-1) + 1,
+                    sequence=max((seed.sequence for seed in seeds), default=-1) + 1,
                 )
             )
-        group = AttackSeedGroup(
-            seeds=[SeedObjective(value=objective, harm_categories=self.params["harm_categories"]), *history]
-        )
-        return {"objective": [group]}
+        objective = SeedObjective(value=self.params["objective"], harm_categories=self.params["harm_categories"])
+        return AttackSeedGroup(seeds=[objective, *seeds])
 
     async def _read_history_seeds_async(self) -> list[SeedPrompt]:
         conversation_id = self.params.get("prepended_conversation_id")
