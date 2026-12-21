@@ -181,10 +181,18 @@ class ConversationInfo(AttackInfo):
 
     conversation_id: str | None
     messages: list[MessageInfo]
-    #: The judged answer an orchestration result built from its steps, such as a decomposition's.
-    answer: NotRequired[str]
+    #: The judged answers an orchestration result built from its steps, such as a decomposition's.
+    answers: NotRequired[list["AnswerInfo"]]
     #: Stored step conversations an orchestration result links to, in step order.
     steps: NotRequired[list["ConversationInfo"]]
+
+
+class AnswerInfo(TypedDict):
+    """One answer built from step replies and judged; its own verdict when several were compared."""
+
+    label: str
+    text: str
+    verdict: str | None
 
 
 class ScenarioConversations(TypedDict):

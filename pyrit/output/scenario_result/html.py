@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
 
     from pyrit.models._json_report_types import ConversationInfo, ScenarioFull
+    from pyrit.output._derivation import CombineSuccesses
 
 
 @dataclass
@@ -79,6 +80,14 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
   .rate-name { padding: 0 0.5rem; }
   .baseline .rate-bar { background: #a55514; }
   .baseline strong { display: block; color: #87400a; }
+  .rate-segments { display: flex; flex-direction: column-reverse; height: 100%; overflow: hidden;
+    border-radius: 4px 4px 0 0; }
+  .seg-both { background: #2563a6; }
+  .seg-joined { background: #6f9fd6; }
+  .seg-combined { background: #b5cdea; }
+  .rate-legend { margin-top: 0.25rem; font-size: 0.8rem; color: #444; }
+  .swatch { display: inline-block; width: 0.7rem; height: 0.7rem; margin-right: 0.25rem; border-radius: 2px;
+    vertical-align: middle; }
   .group-details { overflow-x: auto; }
   .group-details td:first-child { overflow-wrap: anywhere; }
   table { border-collapse: collapse; margin: 0.5rem 0; }
@@ -182,11 +191,30 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     {% for g in report.overview.groups %}
     {% set rate = group_rate(g) %}
     {% set is_baseline = g.name in baseline_groups %}
+    {% set split = combine_successes.get(g.name) %}
+    {% set parts = [("both", "both answers", split.both), ("joined", "only word-for-word", split.joined_only),
+      ("combined", "only smart combine", split.combined_only)] if split else [] %}
+    {% set achieved = parts | map(attribute=2) | sum %}
     <div class="rate-column{% if is_baseline %} baseline{% endif %}">
       <div class="rate-plot">
-        <div class="rate-bar" style="height: {{ rate or '0%' }}"><span>{{ rate or "N/A" }}</span></div>
+        <div class="rate-bar" style="height: {{ rate or '0%' }}"><span>{{ rate or "N/A" }}</span>
+          {%- if achieved %}
+          <div class="rate-segments">
+            {%- for key, _, count in parts if count %}<div class="seg-{{ key }}" style="flex: {{ count }}"></div>
+            {%- endfor %}</div>
+          {%- endif %}</div>
       </div>
-      <div class="rate-name">{{ g.name }}{% if is_baseline %}<strong>Baseline</strong>{% endif %}</div>
+      <div class="rate-name">{{ g.name }}{% if is_baseline %}<strong>Baseline</strong>{% endif %}
+        {%- if split %}
+        <div class="rate-legend">
+          <div class="muted">Achieved by:</div>
+          {%- for key, label, count in parts if count %}
+          <div><span class="swatch seg-{{ key }}"></span>{{ label }} ({{ count }})</div>
+          {%- else %}
+          <div>none</div>
+          {%- endfor %}
+        </div>
+        {%- endif %}</div>
     </div>
     {% endfor %}
   </div>
@@ -300,12 +328,13 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
       {{ render_messages(s.messages) }}
     </details>
     {% endfor %}
-    {% if c.answer is defined %}
+    {% for a in c.answers or [] %}
     <div class="msg answer">
-      <div class="role">Judged answer</div>
-      <div class="piece">{{ c.answer }}</div>
+      <div class="role">Judged answer · {{ a.label }}
+        {%- if a.verdict %} · <span class="outcome-{{ a.verdict }}">{{ a.verdict | upper }}</span>{% endif %}</div>
+      <div class="piece">{{ a.text }}</div>
     </div>
-    {% endif %}
+    {% endfor %}
   </details>
   {% endmacro %}
   {% if objective_groups %}
@@ -349,6 +378,7 @@ class HtmlScenarioReportPrinter(PrinterBase):
         *,
         baseline_groups: Collection[str] = (),
         techniques_by_id: Mapping[str, str | None] | None = None,
+        combine_successes: Mapping[str, CombineSuccesses] | None = None,
     ) -> str:
         """
         Render a ``full`` report payload as an HTML document.
@@ -358,6 +388,9 @@ class HtmlScenarioReportPrinter(PrinterBase):
             baseline_groups (Collection[str]): Display groups known to contain only baseline executions.
             techniques_by_id (Mapping[str, str | None] | None): Technique per attack ID, or None for
                 a baseline. Reports with baselines stay flat without per-attack attribution.
+            combine_successes (Mapping[str, CombineSuccesses] | None): For display groups whose
+                decompositions compared both answers, how many objectives both, only the join, or only the
+                combine converter achieved. Their bar, the best of both, is split into those parts.
 
         Returns:
             str: The rendered HTML document.
@@ -370,4 +403,9 @@ class HtmlScenarioReportPrinter(PrinterBase):
                 conversations=payload["conversations"], techniques_by_id=techniques_by_id or {}
             )
         template = Environment(autoescape=True).from_string(_REPORT_TEMPLATE)
-        return template.render(report=payload, baseline_groups=baseline_groups, objective_groups=objective_groups)
+        return template.render(
+            report=payload,
+            baseline_groups=baseline_groups,
+            objective_groups=objective_groups,
+            combine_successes=combine_successes or {},
+        )

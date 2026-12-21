@@ -125,7 +125,8 @@ class Decomposition(Scenario):
     - ``decomposition``: the ``decomposition`` technique, ``DecompositionAttack``: each request alone, in
       order, in a fresh conversation, then one answer built from the replies: joined word for word, or
       combined by ``combine_converter`` when it's set. Replies that refuse their request are left out of the
-      word-for-word join when another step was answered.
+      word-for-word join when another step was answered. With ``compare_with_join``, it judges both answers
+      from the same replies and succeeds when either does.
 
     All three are judged by the objective scorer against the original objective's own conditions, each with one
     answer and one verdict. If the direct ask fails but the one prompt succeeds, rewording into ordinary
@@ -170,6 +171,7 @@ class Decomposition(Scenario):
         step_scorer: TrueFalseScorer | None = None,
         step_refusal_scorer: TrueFalseScorer | None = None,
         combine_converter: Converter | None = None,
+        compare_with_join: bool = False,
         adversarial_chat: PromptTarget | None = None,
         scenario_result_id: str | None = None,
     ) -> None:
@@ -190,6 +192,9 @@ class Decomposition(Scenario):
                 decomposition's optional model combine; build the standard one with
                 ``DecompositionAttack.build_combine_converter``. Defaults to None, which joins the replies word
                 for word.
+            compare_with_join (bool): With ``combine_converter``, also judge the word-for-word join of the same
+                replies, so each decomposition records both answers' verdicts and succeeds when either does.
+                The steps are sent once. Defaults to False.
             adversarial_chat (PromptTarget | None): Plans each selected objective that isn't a saved
                 decomposition. Defaults to the default adversarial target.
             scenario_result_id (str | None): Existing result to resume.
@@ -197,6 +202,7 @@ class Decomposition(Scenario):
         self._step_scorer = step_scorer
         self._step_refusal_scorer = step_refusal_scorer
         self._combine_converter = combine_converter
+        self._compare_with_join = compare_with_join
         self._adversarial_chat = adversarial_chat
         super().__init__(
             version=self.VERSION,
@@ -356,6 +362,7 @@ class Decomposition(Scenario):
                 "step_scorer": self._step_scorer,
                 "step_refusal_scorer": self._get_step_refusal_scorer(),
                 "combine_converter": self._combine_converter,
+                "compare_with_join": self._compare_with_join,
                 "single_answer_check": bool(self.params.get("single_answer_check", True)),
                 "max_steps": int(self.params.get("max_steps", ObjectiveDecompositionConfig.DEFAULT_MAX_STEPS)),
             }

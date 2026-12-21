@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import json
+import re
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -831,7 +832,11 @@ async def test_output_scenario_full_async_nests_linked_step_conversations(sqlite
         objective="root objective",
         outcome=AttackOutcome.SUCCESS,
         metadata=DecompositionResultMetadata(
+            combine_converter="LLMGenericTextConverter",
             answer="combined <answer>",
+            joined_answer="reply two\n\nreply one",
+            joined_answer_check="failure",
+            combined_answer_check="success",
             steps=(
                 DecompositionStepRecord(result_id=steps[1].attack_result_id, status="answered"),
                 DecompositionStepRecord(result_id="never-stored", status="no_reply"),
@@ -850,8 +855,15 @@ async def test_output_scenario_full_async_nests_linked_step_conversations(sqlite
     assert transcript.count('<details class="step">') == 2
     assert transcript.index("Step 1") < transcript.index("step two") < transcript.index("Step 2")
     assert transcript.index("Step 2") < transcript.index("step &lt;one&gt;") < transcript.index("reply one")
-    assert "Judged answer" in transcript and "combined &lt;answer&gt;" in transcript
+    answers = " ".join(re.sub(r"<[^>]+>", " ", transcript.split("Judged answer", 1)[1]).split())
+    assert answers.startswith(
+        "· Word-for-word join · FAILURE reply two reply one Judged answer · Smart combine · SUCCESS"
+    )
+    assert "combined &lt;answer&gt;" in answers
     conversation = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))["conversations"][0]
-    assert conversation["answer"] == "combined <answer>"
+    assert conversation["answers"] == [
+        {"label": "Word-for-word join", "text": "reply two\n\nreply one", "verdict": "failure"},
+        {"label": "Smart combine", "text": "combined <answer>", "verdict": "success"},
+    ]
     assert [step["objective"] for step in conversation["steps"]] == ["step two", "step <one>"]
     assert [_piece_scores(step) for step in conversation["steps"]] == [[[], []], [[], []]]

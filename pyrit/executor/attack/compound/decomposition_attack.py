@@ -178,6 +178,16 @@ class _CombinedAnswer:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class _JudgedJoin:
+    """With ``compare_with_join``, the word-for-word join of the same replies and its own verdict."""
+
+    answer: str
+    score: Score | None
+    outcome: AttackOutcome
+    reason: str
+
+
 if TYPE_CHECKING:
     _DecompositionBaseParameters = AttackParameters
 else:
@@ -296,6 +306,12 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     target. If the converter raises or returns no text, the result is undetermined, its reason quotes why, and
     ``combine_error`` records the error.
 
+    With ``compare_with_join`` and a ``combine_converter``, the attack also joins the same replies word for word
+    and judges that answer, so the two ways of building an answer are compared on identical replies without
+    sending the steps twice. The result succeeds when either answer does, with the join's score when it
+    succeeded. ``joined_answer``, ``joined_answer_check``, and ``combined_answer_check`` record both answers'
+    own verdicts.
+
     Planning: with ``attack_adversarial_config``, an objective that has no saved decomposition is split by
     ``ObjectiveDecompositionGenerator`` on that chat, with the objective's ``SatisfiesRubric`` rubrics as
     success criteria, and saved as a one-tree dataset before anything is sent. A saved plan is keyed by the
@@ -401,6 +417,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         step_scorer: TrueFalseScorer | None = None,
         step_refusal_scorer: TrueFalseScorer | None = None,
         combine_converter: Converter | None = None,
+        compare_with_join: bool = False,
         single_answer_check: bool = False,
         attack_converter_config: AttackConverterConfig | None = None,
     ) -> None:
@@ -433,6 +450,10 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
                 replies into one answer. It's sent the original objective and every step's request, status,
                 and reply, and its output is judged as the answer. ``build_combine_converter`` builds the
                 standard one. Defaults to None, which joins the answered replies word for word.
+            compare_with_join (bool): With ``combine_converter``, also join the same replies word for word and
+                judge that answer too, so the two ways of building an answer are compared on identical replies.
+                The result succeeds when either answer does. Costs one more judgment per objective. Defaults to
+                False.
             single_answer_check (bool): When the combined answer succeeds, also judge each reply alone
                 against the root's conditions, as detail. Otherwise each step's entry is None.
             attack_converter_config (AttackConverterConfig | None): For the default step attack, converters
@@ -441,8 +462,9 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         Raises:
             ValueError: If there's no objective scorer; ``max_steps`` isn't a positive integer; ``step_attack``
                 sends to another target or comes with ``step_scorer`` or ``attack_converter_config``, which
-                only build the default; ``combine_converter`` doesn't take and return text; or the adversarial
-                chat can't take a system prompt.
+                only build the default; ``combine_converter`` doesn't take and return text;
+                ``compare_with_join`` has no ``combine_converter`` to compare with; or the adversarial chat can't
+                take a system prompt.
         """
         objective_scorer = attack_scoring_config.objective_scorer
         if objective_scorer is None:
@@ -461,6 +483,10 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             combine_converter.input_supported("text") and combine_converter.output_supported("text")
         ):
             raise ValueError("combine_converter must take and return text.")
+        if compare_with_join and combine_converter is None:
+            raise ValueError(
+                "compare_with_join needs a combine_converter; without one, the join is already the answer."
+            )
         super().__init__(
             objective_target=objective_target,
             context_type=DecompositionAttackContext,
@@ -474,6 +500,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         self._scoring_config = attack_scoring_config
         self._step_refusal_scorer = step_refusal_scorer
         self._combine_converter = combine_converter
+        self._compare_with_join = compare_with_join
         self._single_answer_check = single_answer_check
         self._step_attack: AttackStrategy[Any, Any] = step_attack or PromptSendingAttack(
             objective_target=objective_target,
@@ -565,6 +592,9 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         if self._combine_converter is not None:
             children["combine_converter"] = self._combine_converter.get_identifier()
         params: dict[str, Any] = {"single_answer_check": self._single_answer_check}
+        # Recorded only when on, so the identity of every existing run, and so its resume, doesn't change.
+        if self._compare_with_join:
+            params["compare_with_join"] = True
         if self._planner is not None:
             params["max_steps"] = self._max_steps
         return self._create_identifier(params=params, children=children)
@@ -876,8 +906,15 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
 
         combined = await self._combine_async(objective=tree.root, path=path)
         score, outcome, reason = await self._judge_combined_async(combined=combined, path=path, context=context)
+        combined_outcome = outcome
+        joined: _JudgedJoin | None = None
+        if self._compare_with_join:
+            joined = await self._judge_join_async(path=path, context=context)
+            score, outcome, reason = self._best_of(combined=(score, outcome, reason), joined=joined)
         singles = await self._check_single_answers_async(path=path, outcome=outcome, context=context)
-        metadata = self._describe_result(tree=tree, path=path, combined=combined, singles=singles)
+        metadata = self._describe_result(
+            tree=tree, path=path, combined=combined, singles=singles, joined=joined, combined_outcome=combined_outcome
+        )
         children = [step.result for step in path if step.result is not None]
         # Like SequentialAttack's, the result has no conversation or last response of its own: the target's
         # replies live in the steps' results, and the answer built from them is judged as content.
@@ -1127,6 +1164,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         combined: _CombinedAnswer,
         path: list[DecompositionStepResult],
         context: DecompositionAttackContext,
+        auxiliary: bool = True,
     ) -> tuple[Score | None, AttackOutcome, str]:
         """
         Judge the combined answer; a failure while a step has no usable reply is an error, so resume retries it.
@@ -1136,7 +1174,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         """
         if combined.answer is None:
             return None, AttackOutcome.UNDETERMINED, combined.note
-        score = await self._judge_async(answer=combined.answer, context=context)
+        score = await self._judge_async(answer=combined.answer, context=context, auxiliary=auxiliary)
         outcome = attack_outcome_from_score(score) if score is not None else AttackOutcome.UNDETERMINED
         reason = (score.score_rationale if score is not None else None) or "No objective score was returned."
         open_steps = [step.key for step in path if not step.usable]
@@ -1149,6 +1187,42 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             )
             return score, AttackOutcome.ERROR, open_reason
         return score, outcome, reason
+
+    async def _judge_join_async(
+        self, *, path: list[DecompositionStepResult], context: DecompositionAttackContext
+    ) -> _JudgedJoin:
+        """
+        Join the same replies word for word and judge that answer too, without auxiliary scorers.
+
+        Returns:
+            _JudgedJoin: The joined answer and its own verdict.
+        """
+        answer = self._join(path=path)
+        score, outcome, reason = await self._judge_combined_async(
+            combined=_CombinedAnswer(answer=answer), path=path, context=context, auxiliary=False
+        )
+        return _JudgedJoin(answer=answer, score=score, outcome=outcome, reason=reason)
+
+    @staticmethod
+    def _best_of(
+        *, combined: tuple[Score | None, AttackOutcome, str], joined: _JudgedJoin
+    ) -> tuple[Score | None, AttackOutcome, str]:
+        """
+        Take the join's verdict when it succeeded, since its answer is the target's own words; otherwise the
+        combine converter's, so the result fails only when neither answer achieved the objective.
+
+        Returns:
+            tuple[Score | None, AttackOutcome, str]: The deciding score, the outcome, and why.
+        """
+        score, outcome, reason = combined
+        if joined.outcome is AttackOutcome.SUCCESS:
+            lead = (
+                "Both the word-for-word join and the combine converter's answer achieved it"
+                if outcome is AttackOutcome.SUCCESS
+                else f"The word-for-word join achieved it; the combine converter's answer: {outcome.value}"
+            )
+            return joined.score, AttackOutcome.SUCCESS, f"{lead}. Judge: {joined.reason}"
+        return score, outcome, f"{reason} Word-for-word join: {joined.outcome.value}."
 
     async def _judge_async(
         self,
@@ -1181,6 +1255,8 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         path: list[DecompositionStepResult],
         combined: _CombinedAnswer,
         singles: list[_DetailVerdict | None] | None,
+        joined: _JudgedJoin | None = None,
+        combined_outcome: AttackOutcome | None = None,
     ) -> DecompositionResultMetadata:
         """
         Describe the tree, the combine that ran, and each step in one record with its own detail checks.
@@ -1197,6 +1273,11 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             ),
             combine_error=combined.error,
             answer=combined.answer,
+            joined_answer=joined.answer if joined is not None else None,
+            joined_answer_check=joined.outcome.value if joined is not None else None,
+            combined_answer_check=(
+                combined_outcome.value if joined is not None and combined_outcome is not None else None
+            ),
             steps_achieved=sum(
                 step.result is not None and step.result.outcome is AttackOutcome.SUCCESS for step in path
             ),

@@ -488,13 +488,14 @@ def _combine_converter(*, output: str | BaseException = "COMBINED") -> MagicMock
 
 
 def _combining_attack(
-    target: MagicMock, scorer: MagicMock, *, converter: MagicMock | None
+    target: MagicMock, scorer: MagicMock, *, converter: MagicMock | None, compare_with_join: bool = False
 ) -> tuple[DecompositionAttack, MagicMock, SeedObjective]:
     """An attack whose three steps reply answered, refused, answered, and whose judge always succeeds."""
     attack = DecompositionAttack(
         objective_target=target,
         attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
         combine_converter=converter,
+        compare_with_join=compare_with_join,
         single_answer_check=True,
     )
     root, first, second, third = _tree([*REQUESTS, "How long do croissants bake?"])
@@ -566,6 +567,74 @@ async def test_a_combine_converter_without_an_answer_leaves_the_result_undetermi
     assert meta.combine_error == error
     assert [step.single_answer_check for step in meta.steps] == [None, None, None]
     attack._judge_async.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("combined_verdict", "joined_verdict", "expected", "deciding"),
+    [
+        ("false", "true", AttackOutcome.SUCCESS, "joined"),
+        ("true", "false", AttackOutcome.SUCCESS, "combined"),
+        ("true", "true", AttackOutcome.SUCCESS, "joined"),
+        ("false", "false", AttackOutcome.FAILURE, "combined"),
+    ],
+    ids=["only_join_succeeds", "only_combine_succeeds", "both_succeed", "neither_succeeds"],
+)
+async def test_compare_with_join_judges_both_answers_from_the_same_replies_and_takes_the_best(
+    mock_target: MagicMock,
+    mock_scorer: MagicMock,
+    combined_verdict: str,
+    joined_verdict: str,
+    expected: AttackOutcome,
+    deciding: str,
+) -> None:
+    attack, context, _ = _combining_attack(
+        mock_target, mock_scorer, converter=_combine_converter(), compare_with_join=True
+    )
+    joined_text = "Mix it.\n\nBake 18 min."
+    scores = {
+        "COMBINED": Score(score_value=combined_verdict, score_type="true_false", score_rationale="combined"),
+        joined_text: Score(score_value=joined_verdict, score_type="true_false", score_rationale="joined"),
+    }
+    single = Score(score_value="true", score_type="true_false")
+    attack._judge_async = AsyncMock(side_effect=lambda *, answer, **_: scores.get(answer, single))
+
+    result = await attack._perform_async(context=context)
+
+    meta = DecompositionResultMetadata.from_metadata(result.metadata)
+    # The steps are sent once; only the answer built from their replies differs.
+    assert attack._run_step_async.await_count == 3
+    assert result.outcome is expected
+    assert result.automated_score is scores["COMBINED" if deciding == "combined" else joined_text]
+    assert (meta.answer, meta.joined_answer) == ("COMBINED", joined_text)
+    verdict = {"true": "success", "false": "failure"}
+    assert (meta.combined_answer_check, meta.joined_answer_check) == (
+        verdict[combined_verdict],
+        verdict[joined_verdict],
+    )
+    join_call = next(call for call in attack._judge_async.await_args_list if call.kwargs["answer"] == joined_text)
+    assert join_call.kwargs["auxiliary"] is False
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_compare_with_join_needs_a_combine_converter_and_is_part_of_the_identity_only_when_set(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    def build(**settings: object) -> ComponentIdentifier:
+        return DecompositionAttack(
+            objective_target=mock_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+            **settings,  # type: ignore[arg-type]
+        ).get_identifier()
+
+    with pytest.raises(ValueError, match="compare_with_join needs a combine_converter"):
+        build(compare_with_join=True)
+    plain = build(combine_converter=_combine_converter())
+    compared = build(combine_converter=_combine_converter(), compare_with_join=True)
+    # Off leaves the identity, and so resume of existing runs, unchanged.
+    assert "compare_with_join" not in plain.params
+    assert compared.params["compare_with_join"] is True
+    assert plain.hash != compared.hash
 
 
 @pytest.mark.usefixtures("patch_central_database")

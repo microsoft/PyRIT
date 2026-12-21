@@ -714,7 +714,11 @@ async def print_full_async(
         return
 
     if format == "html":
-        from pyrit.output._derivation import baseline_display_groups, conversation_techniques
+        from pyrit.output._derivation import (
+            baseline_display_groups,
+            conversation_techniques,
+            decomposition_combine_successes,
+        )
         from pyrit.output.scenario_result.html import HtmlScenarioReportPrinter
         from pyrit.output.scenario_result.json import JsonScenarioResultMemoryPrinter, build_scenario_full_payload
 
@@ -727,6 +731,7 @@ async def print_full_async(
             payload,
             baseline_groups=baseline_display_groups(result),
             techniques_by_id=conversation_techniques(result=result, entries=entries),
+            combine_successes=decomposition_combine_successes(result),
         )
         return
 

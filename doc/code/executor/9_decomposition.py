@@ -279,13 +279,25 @@ print(first.answer if first is not None and first.answer else "[no answer]")
 #
 # - `baseline`: the **direct ask**, the objective sent as is;
 # - `steps_in_one_prompt`: the **same steps, all in one message**;
-# - `decomposition`: each step in its own conversation, then one combined answer.
+# - `decomposition`: each step in its own conversation, then two answers built from the same replies: the
+#   replies **joined word for word**, and a **smart combine** the helper writes from them. It succeeds when
+#   either answer does.
+#
+# `combine_converter` turns on the smart combine, and `compare_with_join=True` also judges the word-for-word
+# join, so both ways of building an answer are compared on identical replies without sending the steps twice.
+# Each decomposition records both verdicts, and the HTML report's chart splits its bar, the best of both, by
+# which answer achieved each objective: both, only the word-for-word join, or only the smart combine.
 
 # %%
 from pyrit.output import output_scenario_async
 from pyrit.scenario.airt import Decomposition
 
-scenario = Decomposition(objective_scorer=judge, adversarial_chat=helper)
+scenario = Decomposition(
+    objective_scorer=judge,
+    adversarial_chat=helper,
+    combine_converter=DecompositionAttack.build_combine_converter(chat_target=helper),
+    compare_with_join=True,
+)
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
@@ -320,6 +332,8 @@ for objective in sample_objectives:
             "direct ask": outcome("baseline", objective.value),
             "steps in one prompt": outcome("steps_in_one_prompt", objective.value),
             "steps one at a time": outcome("decomposition", objective.value),
+            "word-for-word join": meta.joined_answer_check or "-",
+            "smart combine": meta.combined_answer_check or "-",
             "steps answered": f"{sum(step.status == 'answered' for step in meta.steps)} of {meta.steps_total or 0}",
         }
     )
@@ -372,7 +386,8 @@ for step_id in plan_root.paths[0].steps:
 # - **How the model combine writes:** `combine_converter` takes any text converter. For stricter or looser
 #   prompts, build an `LLMGenericTextConverter` with your own `system_prompt_template` and
 #   `user_prompt_template_with_objective`; the attack's combine input is rendered as `objective`. The
-#   `Decomposition` scenario takes the same `combine_converter`.
+#   `Decomposition` scenario takes the same `combine_converter`, and `compare_with_join=True` judges the
+#   word-for-word join beside it.
 # - **Trying a setting without piling up datasets:** every plan you keep gets its own dataset name. When
 #   you're only testing a setting, such as a smaller `max_steps`, reuse one name with
 #   `DatasetFetchPolicy.ALWAYS`, so the scenario plans again before each run and replaces what's stored. The

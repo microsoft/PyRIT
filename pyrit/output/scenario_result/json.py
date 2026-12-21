@@ -24,7 +24,7 @@ from pyrit.output._derivation import (
     attack_score_display,
     attack_technique_label,
     objective_scorer_label,
-    orchestration_answer,
+    orchestration_answers,
     resolve_target_info,
     scenario_overview,
     select_attacks,
@@ -469,9 +469,9 @@ def _build_conversations_list(
             "conversation_id": attack.conversation_id,
             "messages": messages,
         }
-        answer = orchestration_answer(attack)
-        if answer is not None:
-            entry["answer"] = answer
+        answers = orchestration_answers(attack)
+        if answers:
+            entry["answers"] = answers
         steps = (steps_by_id or {}).get(attack.attack_result_id)
         if steps:
             entry["steps"] = _build_conversations_list(steps)

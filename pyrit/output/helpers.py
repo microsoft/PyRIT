@@ -27,6 +27,7 @@ from pyrit.output._derivation import (
     attack_objective_scorer_identifier,
     baseline_display_groups,
     conversation_techniques,
+    decomposition_combine_successes,
     linked_attack_result_ids,
     select_attacks,
 )
@@ -311,6 +312,7 @@ async def output_scenario_full_async(
             payload,
             baseline_groups=baseline_display_groups(result),
             techniques_by_id=conversation_techniques(result=result, entries=entries),
+            combine_successes=decomposition_combine_successes(result),
         )
         return
     document = build_scenario_full_document(result=result, overview=overview, entries=entries, steps_by_id=steps_by_id)

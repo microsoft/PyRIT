@@ -119,7 +119,19 @@ class DecompositionResultMetadata(_NamespacedMetadata):
     undetermined."""
 
     answer: str | None = None
-    """The answer the objective scorer judged, built from the replies. None when there was none to judge."""
+    """The answer the objective scorer judged, built from the replies: the combine converter's output, or the
+    replies joined word for word without one. None when there was none to judge."""
+
+    joined_answer: str | None = None
+    """With ``compare_with_join``, the replies joined word for word, judged beside the combine converter's
+    answer."""
+
+    joined_answer_check: str | None = None
+    """With ``compare_with_join``, the joined answer's own verdict, such as ``success`` or ``failure``."""
+
+    combined_answer_check: str | None = None
+    """With ``compare_with_join``, the combine converter's answer's own verdict. The result succeeds when either
+    answer does."""
 
     steps_achieved: int | None = None
     steps_total: int | None = None

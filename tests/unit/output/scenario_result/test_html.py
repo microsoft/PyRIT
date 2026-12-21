@@ -4,6 +4,7 @@
 import json
 import re
 import uuid
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -14,12 +15,13 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
+    DecompositionResultMetadata,
     Message,
     MessagePiece,
     Score,
 )
 from pyrit.output import StdoutSink, output_scenario_full_async
-from pyrit.output._derivation import baseline_display_groups
+from pyrit.output._derivation import CombineSuccesses, baseline_display_groups, decomposition_combine_successes
 from pyrit.output.conversation.json import JsonConversationPrinter
 from pyrit.output.scenario_result.html import HtmlScenarioReportPrinter
 from pyrit.output.scenario_result.json import (
@@ -144,6 +146,59 @@ async def test_html_report_groups_exact_objectives_in_first_seen_order() -> None
     assert shared.index("[SUCCESS] tech_a") < shared.index("[FAILURE] tech_b")
     assert shared.count("turns=2 · score=true") == shared.count("hello world") == 2
     assert "id: a2" in single and "id: a2" not in shared
+
+
+async def test_html_report_splits_the_decomposition_bar_by_which_answer_achieved_each_objective() -> None:
+    success, failure = AttackOutcome.SUCCESS, AttackOutcome.FAILURE
+    result = make_judged_scenario_result(
+        groups=[
+            ("decomposition", None, None, [success, success, failure, success]),
+            ("control", None, None, [failure] * 4),
+        ],
+        display_group_map={"decomposition": "Decomposition"},
+    )
+
+    def compared(*, joined: str) -> dict[str, Any]:
+        return DecompositionResultMetadata(
+            combine_converter="LLMGenericTextConverter",
+            answer="combined",
+            joined_answer="joined",
+            joined_answer_check=joined,
+            combined_answer_check="success",
+        ).to_metadata()
+
+    attacks = result.attack_results["decomposition"]
+    for attack, joined in zip(attacks, ["success", "failure", "failure", "success"], strict=True):
+        attack.metadata = compared(joined=joined)
+    # An earlier attempt at the same objective doesn't count; the latest decides it, as for the success rate.
+    retried = attacks[1]
+    attacks.insert(
+        0,
+        AttackResult(
+            conversation_id=str(uuid.uuid4()),
+            objective=retried.objective,
+            outcome=success,
+            timestamp=retried.timestamp - timedelta(minutes=5),
+            attribution_data=dict(retried.attribution_data or {}),
+            metadata=compared(joined="success"),
+        ),
+    )
+
+    split = decomposition_combine_successes(result)
+    overview = JsonScenarioResultPrinter().build(result, view="overview")
+    html = await HtmlScenarioReportPrinter().render_async(
+        build_scenario_full_payload(result=result, overview=overview, entries=[]), combine_successes=split
+    )
+
+    assert split == {"Decomposition": CombineSuccesses(both=2, joined_only=0, combined_only=1)}
+    chart = _flatten(html.split("Success Rate by Technique")[1].split("Per-group breakdown")[0])
+    assert (
+        '<span>75%</span><div class="rate-segments"><div class="seg-both" style="flex: 2"></div>'
+        '<div class="seg-combined" style="flex: 1"></div></div>'
+    ) in chart
+    text = " ".join(re.sub(r"<[^>]+>", " ", chart).split())
+    assert "Decomposition Achieved by: both answers (2) only smart combine (1)" in text
+    assert text.count("Achieved by") == 1
 
 
 async def test_html_report_card_and_chart_use_completed_counts() -> None:

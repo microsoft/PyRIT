@@ -24,13 +24,18 @@ from pyrit.analytics.scenario_statistics import (
     load_scenario_run_plan,
     objective_scorer_scope,
     recorded_objective_scorer_identifier,
+    select_effective_attack_results,
     select_execution_attack_result_ids,
 )
-from pyrit.models import DecompositionResultMetadata, ScenarioObjectiveScorerAttribution, ScenarioRunPlanGroupKind
+from pyrit.models import (
+    AttackOutcome,
+    DecompositionResultMetadata,
+    ScenarioObjectiveScorerAttribution,
+    ScenarioRunPlanGroupKind,
+)
 
 if TYPE_CHECKING:
     from pyrit.models import (
-        AttackOutcome,
         AttackResult,
         ComponentIdentifier,
         MessagePiece,
@@ -42,6 +47,7 @@ if TYPE_CHECKING:
         ScenarioResult,
         Score,
     )
+    from pyrit.models._json_report_types import AnswerInfo
     from pyrit.output.scenario_result.json import ConversationEntry
 
 
@@ -355,20 +361,77 @@ def linked_attack_result_ids(attack: AttackResult) -> list[str]:
     return [step.result_id for step in steps if step.result_id]
 
 
-def orchestration_answer(attack: AttackResult) -> str | None:
+def orchestration_answers(attack: AttackResult) -> list[AnswerInfo]:
     """
-    Read the answer an orchestration result built from its steps and judged, such as a decomposition's.
+    Read the answers an orchestration result built from its steps and judged, such as a decomposition's.
+
+    A decomposition that compared the word-for-word join with its combine converter's answer has both, each
+    with its own verdict; otherwise there's one, whose verdict is the result's outcome.
 
     Args:
-        attack (AttackResult): The attack whose judged answer to read.
+        attack (AttackResult): The attack whose judged answers to read.
 
     Returns:
-        str | None: The judged answer, or None when the result records none.
+        list[AnswerInfo]: The judged answers, empty when the result records none.
     """
     try:
-        return DecompositionResultMetadata.from_metadata(attack.metadata).answer
+        meta = DecompositionResultMetadata.from_metadata(attack.metadata)
     except ValueError:
-        return None
+        return []
+    answers: list[AnswerInfo] = []
+    if meta.joined_answer is not None:
+        answers.append({"label": "Word-for-word join", "text": meta.joined_answer, "verdict": meta.joined_answer_check})
+    if meta.answer is not None:
+        label = "Smart combine" if meta.combine_converter else "Word-for-word join"
+        answers.append({"label": label, "text": meta.answer, "verdict": meta.combined_answer_check})
+    return answers
+
+
+class CombineSuccesses(NamedTuple):
+    """A display group's achieved objectives, split by which decomposition answer achieved each one."""
+
+    #: Objectives both the word-for-word join and the combine converter's answer achieved.
+    both: int
+    #: Objectives only the word-for-word join achieved.
+    joined_only: int
+    #: Objectives only the combine converter's answer achieved.
+    combined_only: int
+
+
+def decomposition_combine_successes(result: ScenarioResult) -> dict[str, CombineSuccesses]:
+    """
+    Split each display group's achieved objectives by which answer achieved them, for decompositions that
+    compared both.
+
+    Counts the same result per objective that the group's success rate counts, the latest top-level attempt,
+    so the three parts add up to the group's successes, the best of both answers.
+
+    Args:
+        result (ScenarioResult): The scenario result to split.
+
+    Returns:
+        dict[str, CombineSuccesses]: The split for each display group with decompositions that compared both
+            answers; other groups are left out.
+    """
+    plan = load_scenario_run_plan(result)
+    display_groups = {group.atomic_attack_name: group.display_group for group in plan.atomic_groups} if plan else {}
+    counts: dict[str, list[int]] = {}
+    for attempt, attack in select_effective_attack_results(result, plan=plan).values():
+        try:
+            meta = DecompositionResultMetadata.from_metadata(attack.metadata)
+        except ValueError:
+            continue
+        if meta.joined_answer_check is None:
+            continue
+        name = attempt.atomic_attack_name
+        split = counts.setdefault(display_groups.get(name) or result.display_group_map.get(name, name), [0, 0, 0])
+        if attack.outcome is not AttackOutcome.SUCCESS:
+            continue
+        joined = meta.joined_answer_check == AttackOutcome.SUCCESS.value
+        combined = meta.combined_answer_check == AttackOutcome.SUCCESS.value
+        if joined or combined:
+            split[0 if joined and combined else 1 if joined else 2] += 1
+    return {group: CombineSuccesses(*split) for group, split in counts.items()}
 
 
 def attack_objective_scorer_identifier(
