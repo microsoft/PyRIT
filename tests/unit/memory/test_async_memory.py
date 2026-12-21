@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from pyrit.auth.azure_auth import AsyncAzureAuth
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.memory import AzureSQLMemory, MemoryInterface, SQLiteMemory
-from pyrit.models import Conversation, Message, MessagePiece, SeedPrompt
+from pyrit.models import Conversation, EmbeddingData, EmbeddingSupport, Message, MessagePiece, SeedPrompt
 from unit.async_utils import (
     TEST_WATCHDOG_SECONDS,
     drain_tasks_async,
@@ -689,8 +689,9 @@ async def test_inherited_read_dispatches_nested_legacy_override(sqlite_instance:
 
 
 @pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("with_embedding", [False, True])
 async def test_inherited_write_dispatches_nested_legacy_override_with_super(
-    sqlite_instance: SQLiteMemory, use_async: bool
+    sqlite_instance: SQLiteMemory, use_async: bool, with_embedding: bool
 ) -> None:
     threads = []
 
@@ -701,6 +702,12 @@ async def test_inherited_write_dispatches_nested_legacy_override_with_super(
 
     memory = LegacyMemory.__new__(LegacyMemory)
     memory.__dict__.update(sqlite_instance.__dict__)
+    if with_embedding:
+        provider = MagicMock(spec=EmbeddingSupport)
+        provider.generate_text_embedding.return_value.data = [
+            EmbeddingData(embedding=[0.5], index=0, object="embedding")
+        ]
+        memory.enable_embedding(embedding_model=provider)
     piece = MessagePiece(role="user", original_value="persisted through override", conversation_id="legacy-write")
     with pytest.warns(DeprecationWarning):
         if use_async:
@@ -710,6 +717,9 @@ async def test_inherited_write_dispatches_nested_legacy_override_with_super(
     assert len(threads) == 1
     assert (threads[0] != threading.get_ident()) == use_async
     assert [row.id for row in await sqlite_instance.get_message_pieces_async()] == [piece.id]
+    assert [row.id for row in await sqlite_instance.get_all_embeddings_async()] == (
+        [piece.id] if with_embedding else []
+    )
 
 
 async def test_legacy_session_override_is_not_bypassed(sqlite_instance: SQLiteMemory) -> None:

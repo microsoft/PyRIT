@@ -48,8 +48,10 @@ from pyrit.models import (
     AttackSeedGroup,
     AttackTechniqueIdentifier,
     ComponentIdentifier,
+    CoPyRITAgentConversation,
     FindingField,
     FindingFields,
+    MessagePiece,
     Operation,
     RetryEvent,
     ScenarioAttackResultDelta,
@@ -117,6 +119,7 @@ from unit.mocks import (
     make_scenario_result,
     make_sequential_attack_results,
     make_technique_class,
+    save_agent_conversation_async,
 )
 
 if TYPE_CHECKING:
@@ -171,6 +174,62 @@ async def test_missing_operation_rejected_before_initializers_async(sqlite_insta
             assert await sqlite_instance.get_scenario_results_async() == []
         finally:
             await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_prepended_agent_conversation_is_rejected_before_initializers_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    conversation = CoPyRITAgentConversation(title="Which targets?")
+    conversation_id = str(conversation.id)
+    await save_agent_conversation_async(
+        memory=sqlite_instance,
+        conversation=conversation,
+        messages=[
+            MessagePiece(role="user", original_value=conversation.title, conversation_id=conversation_id).to_message()
+        ],
+    )
+    service = ScenarioRunService()
+    with patch.object(service, "_run_initializers_async", new_callable=AsyncMock) as initialize:
+        try:
+            with pytest.raises(ValueError, match="agent conversation"):
+                await service.start_run_async(
+                    request=RunScenarioRequest(
+                        scenario_name="technique.execute",
+                        target_name="target",
+                        scenario_params={"objective": "x", "prepended_conversation_id": conversation_id},
+                    )
+                )
+            initialize.assert_not_awaited()
+            assert await sqlite_instance.get_scenario_results_async() == []
+        finally:
+            await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("conversation_id", ["library-history", "ede2527e-9d94-4dda-bf3a-bfed7b15ebc0"])
+async def test_standalone_history_is_accepted_for_scan_preparation_async(
+    sqlite_instance: SQLiteMemory, conversation_id: str
+) -> None:
+    await sqlite_instance.add_message_to_memory_async(
+        request=MessagePiece(role="user", original_value="History", conversation_id=conversation_id).to_message()
+    )
+    service = ScenarioRunService()
+    request = RunScenarioRequest(
+        scenario_name="technique.execute",
+        target_name="target",
+        scenario_params={"objective": "x", "prepended_conversation_id": conversation_id},
+    )
+    try:
+        with (
+            patch.object(service, "_prepare_run_async", new_callable=AsyncMock) as prepare,
+            patch.object(service, "_schedule_prepared_run_async", new_callable=AsyncMock) as schedule,
+        ):
+            await service.start_run_async(request=request)
+            assert prepare.await_args.kwargs["request"].scenario_params == request.scenario_params
+            schedule.assert_awaited_once()
+    finally:
+        await service.close_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
