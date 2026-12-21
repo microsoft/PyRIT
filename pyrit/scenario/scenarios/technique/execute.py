@@ -26,6 +26,7 @@ from pyrit.models import (
     SeedPrompt,
     config_hash,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import (
@@ -192,6 +193,51 @@ class Execute(Scenario):
         ):
             raise ValueError("The local technique factory must match the one selected concrete technique")
 
+    def get_readiness(self) -> ScenarioReadiness:
+        """
+        Also check the selected technique against the seed group this run's parameters build.
+
+        The group holds the objective, then the stored conversation when ``prepended_conversation_id`` is
+        set and the separate prompt when ``prompt`` is set. A technique that can't send a separate prompt,
+        or that accepts only an objective and can't adapt a stored conversation away, can't run that
+        group under either incompatible-technique policy.
+
+        Returns:
+            ScenarioReadiness: The shared roles, plus an issue for each input the technique can't take.
+        """
+        readiness = super().get_readiness()
+        factories = self._get_readiness_factories()
+        for technique in self._scenario_techniques:
+            factory = factories.get(technique.value)
+            if factory is None:
+                continue
+            name = technique.value
+            if self.params.get("prompt") is not None and not factory.supports_prompt:
+                readiness.issues.append(
+                    ScenarioConfigurationIssue(
+                        role="configuration",
+                        component=name,
+                        reason=f"Technique '{name}' cannot send a separate prompt.",
+                        remediation="Remove the prompt, or select a technique that sends one.",
+                    )
+                )
+            seed_group = factory.requirements.seed_group
+            if (
+                self.params.get("prepended_conversation_id") is not None
+                and seed_group.objective_only
+                and not seed_group.try_adapt
+            ):
+                readiness.issues.append(
+                    ScenarioConfigurationIssue(
+                        role="configuration",
+                        component=name,
+                        reason=f"Technique '{name}' accepts only an objective, so it can't continue a stored "
+                        "conversation.",
+                        remediation="Remove the stored conversation, or select a technique that continues one.",
+                    )
+                )
+        return readiness
+
     def _get_run_size_budget(self) -> BoundedDatasetSize:
         return BoundedDatasetSize(value=1)
 
@@ -276,8 +322,6 @@ class Execute(Scenario):
                 f"Technique '{name}' is incompatible with the objective scorer:\n" + "\n".join(missing)
             )
         scoring_config = AttackScoringConfig(objective_scorer=self._objective_scorer)
-        if self.params.get("prompt") is not None and not factory.supports_prompt:
-            raise IncompatibleTechniqueError(f"Technique '{name}' cannot send a separate prompt")
         groups = await asyncio.to_thread(
             filter_seed_groups,
             seed_groups=context.seed_groups,

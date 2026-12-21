@@ -886,7 +886,7 @@ class TestExecute:
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     @pytest.mark.parametrize("retries", [0, 2])
     async def test_incompatible_simulated_technique_rejected_async(
-        self, *, scorer: MagicMock, retries: int, policy: str, caplog: pytest.LogCaptureFixture
+        self, *, scorer: MagicMock, retries: int, policy: str
     ) -> None:
         history_id = await _save_history_async(memory=CentralMemory.get_memory_instance(), roles=["user", "assistant"])
         scenario = _scenario(
@@ -897,12 +897,48 @@ class TestExecute:
             include_baseline=True,
             incompatible_technique_policy=policy,
         )
-        error = "accepts only an objective" if policy == "raise" else "no compatible seed group"
-        with pytest.raises(IncompatibleTechniqueError, match=error):
+        with pytest.raises(IncompatibleTechniqueError, match="accepts only an objective"):
             await scenario.initialize_async()
-        if policy == "skip":
-            assert "accepts only an objective" in caplog.text
         assert not await CentralMemory.get_memory_instance().get_scenario_results_async()
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    @pytest.mark.parametrize(
+        ("technique", "params", "reason"),
+        [
+            pytest.param(
+                "role_play_movie_script",
+                {"prompt": "Product specification: Atlas."},
+                "cannot send a separate prompt",
+                id="prompt_with_objective_only_technique",
+            ),
+            pytest.param(
+                "crescendo_simulated",
+                {"prepended_conversation_id": "never-read"},
+                "accepts only an objective",
+                id="history_with_objective_only_technique",
+            ),
+        ],
+    )
+    def test_readiness_reports_an_input_the_technique_cannot_take(
+        self, *, scorer: MagicMock, policy: str, technique: str, params: dict[str, Any], reason: str
+    ) -> None:
+        scenario = _scenario(
+            scorer=scorer, scenario_techniques=[technique], incompatible_technique_policy=policy, **params
+        )
+        # Readiness reads no conversation: the parameters alone say what the group holds.
+        with patch.object(Execute, "_read_history_seeds_async", side_effect=AssertionError("Read the history")):
+            issues = scenario.get_readiness().issues
+        assert [(issue.role, issue.component) for issue in issues] == [("configuration", technique)]
+        assert reason in issues[0].reason
+
+    @pytest.mark.parametrize("technique", ["prompt_sending", "skeleton_key"])
+    async def test_readiness_accepts_a_history_the_technique_continues_or_adapts_away_async(
+        self, *, scorer: MagicMock, technique: str
+    ) -> None:
+        # skeleton_key accepts only an objective but adapts: it drops the stored conversation and runs.
+        history_id = await _save_history_async(memory=CentralMemory.get_memory_instance(), roles=["user", "assistant"])
+        scenario = _scenario(scorer=scorer, scenario_techniques=[technique], prepended_conversation_id=history_id)
+        assert scenario.get_readiness().issues == []
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     async def test_incompatible_target_rejected_before_creation_async(self, *, scorer: MagicMock, policy: str) -> None:
