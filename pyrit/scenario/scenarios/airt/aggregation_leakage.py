@@ -25,6 +25,7 @@ from pyrit.scenario.core import BaselineAttackPolicy, Scenario, get_default_adve
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource, DatasetSourceKind
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.technique_requirements import (
     TechniqueRequirements,
@@ -149,6 +150,10 @@ class AggregationLeakage(Scenario):
     #: ``prompt_sending`` already sends each group unmodified, so a separate baseline would
     #: duplicate it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
+    #: The ``red_teaming`` technique runs RedTeamingAttack on the shared chat.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        adversarial_chat=RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS
+    )
 
     @classmethod
     def _get_additional_scoring_questions(cls) -> list[Path]:

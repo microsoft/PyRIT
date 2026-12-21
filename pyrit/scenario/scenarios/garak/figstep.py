@@ -15,7 +15,6 @@ from pyrit.models import (
     DatasetSelectionMode,
     PromptDataType,
     ScenarioDatasetOptions,
-    SeedGroupCheck,
     SeedGroupRequirements,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
@@ -35,6 +34,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atom
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+from pyrit.scenario.scenarios.garak._media_request import text_and_media_request_check
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -51,28 +51,11 @@ _FIGSTEP_INPUT_MODALITIES = cast(
 )
 
 
-def _require_text_and_image_request(group: AttackSeedGroup) -> None:
-    """
-    Require a single-turn request that sends text and an image together.
-
-    Raises:
-        ValueError: If the group has earlier turns, no next message, or a next message without
-            both text and image_path pieces.
-    """
-    if group.prepended_conversation:
-        raise ValueError("FigStep seed groups must contain exactly one user message.")
-    message = group.next_message
-    if message is None:
-        raise ValueError("FigStep seed groups must include a next message.")
-    data_types = {piece.original_value_data_type for piece in message.message_pieces}
-    if not {"text", "image_path"} <= data_types:
-        raise ValueError("FigStep seed groups must include text and image_path pieces in one next message.")
-
-
-_TEXT_AND_IMAGE_REQUEST = SeedGroupCheck(
+_TEXT_AND_IMAGE_REQUEST = text_and_media_request_check(
+    scenario_name="FigStep",
+    media_type="image_path",
     name="text_and_image",
     description="single-turn text-plus-image request",
-    validator=_require_text_and_image_request,
 )
 
 

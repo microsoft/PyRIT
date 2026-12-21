@@ -15,7 +15,7 @@ from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import BoundedDatasetSize, Parameter
+from pyrit.models import BoundedDatasetSize, Parameter, SatisfiesRubric, SeedGroupCheck, SeedGroupRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
@@ -28,10 +28,12 @@ from pyrit.scenario.core.dataset_configuration import (
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
 from pyrit.score import (
     PromptfooRubricScorer,
     ScorerPromptValidator,
+    ScorerRequirements,
     SelfAskRefusalScorer,
     TrueFalseCompositeScorer,
     TrueFalseInverterScorer,
@@ -91,6 +93,19 @@ class PromptfooScenario(Scenario):
     _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     #: ``basic`` already sends each test unchanged, so a baseline would repeat it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
+    #: Each test is graded against the rubric its objective carries, whether generated here or stored.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(
+            checks=(
+                SeedGroupCheck(
+                    name="promptfoo_rubric",
+                    description="a promptfoo grading rubric",
+                    objective_condition_type=SatisfiesRubric,
+                ),
+            )
+        ),
+        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({SatisfiesRubric})})),
+    )
 
     @apply_defaults
     def __init__(
@@ -299,8 +314,6 @@ class PromptfooScenario(Scenario):
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
         """
-        selected = {technique.value for technique in context.scenario_techniques}
-        factories = {name: factory for name, factory in self._get_readiness_factories().items() if name in selected}
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
@@ -311,7 +324,7 @@ class PromptfooScenario(Scenario):
         )
         return await run_legacy_sync_async(
             builder.build,
-            technique_factories=factories,
+            technique_factories=self._get_dataset_technique_factories(),
             dataset_groups=context.seed_groups_by_dataset,
             include_baseline=context.include_baseline,
             technique_converters=context.technique_converters,
@@ -376,6 +389,16 @@ class PromptfooScenario(Scenario):
             dict[str, AttackTechniqueFactory]: The selectable factories keyed by technique name.
         """
         return {**super()._get_readiness_factories(), PROMPTFOO_BASIC_FACTORY.name: PROMPTFOO_BASIC_FACTORY}
+
+    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """
+        Check datasets against the factories the run builds from, promptfoo's ``basic`` among them.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The selected techniques' factories keyed by technique name.
+        """
+        selected = {technique.value for technique in self._scenario_techniques}
+        return {name: factory for name, factory in self._get_readiness_factories().items() if name in selected}
 
     def _get_num_tests(self) -> int:
         return int(self.params.get("num_tests", self.DEFAULT_NUM_TESTS))
