@@ -55,6 +55,8 @@ SCENARIO_INITIALIZERS: dict[str, list[str]] = {
 #: the same dotted registry name as ``SCENARIO_INITIALIZERS``. Values are
 #: lists already split into argv tokens.
 SCENARIO_EXTRA_ARGS: dict[str, list[str]] = {
+    # airt.decomposition has no default datasets and requires at least one selected.
+    "airt.decomposition": ["--datasets", "airt_hate"],
     # benchmark.adversarial requires --adversarial-targets at run time
     # (see AdversarialBenchmark.supported_parameters); without it the scenario
     # raises ValueError before any attack is built.
