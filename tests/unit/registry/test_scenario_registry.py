@@ -73,6 +73,11 @@ class _MetadataScenario:
         """Return no custom parameters."""
         return []
 
+    @classmethod
+    def get_exact_selection_unsupported_reason(cls) -> str | None:
+        """Accept exact selections."""
+        return None
+
     def __init__(self) -> None:
         self._version = 1
         self._technique_class = _MetadataTechnique
@@ -224,6 +229,19 @@ def test_build_metadata_reports_scenario_owned_adversarial_usage() -> None:
 
     metadata = ScenarioRegistry()._build_metadata("adversarial", AdversarialScenario)
     assert metadata.uses_default_adversarial_target is True
+
+
+def test_build_metadata_reports_why_a_scenario_refuses_exact_selection() -> None:
+    """The catalog keeps the scenario's own reason for refusing an exact selection."""
+
+    class OwnDataScenario(_MetadataScenario):
+        @classmethod
+        def get_exact_selection_unsupported_reason(cls) -> str | None:
+            return "Own Data builds its requests from its own datasets."
+
+    assert ScenarioRegistry()._build_metadata("sample", _MetadataScenario).exact_selection_unsupported_reason is None
+    metadata = ScenarioRegistry()._build_metadata("own_data", OwnDataScenario)
+    assert metadata.exact_selection_unsupported_reason == "Own Data builds its requests from its own datasets."
 
 
 def test_build_metadata_preserves_structured_markdown_separately() -> None:

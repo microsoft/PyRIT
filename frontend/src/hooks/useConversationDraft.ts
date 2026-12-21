@@ -115,6 +115,7 @@ export function useConversationDraft(
           return updated
         }),
       }))
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the map callback sets changed; TS narrowing cannot see assignments inside callbacks
       return changed ? next : messages
     })
   }, [changeMessages])
@@ -171,6 +172,7 @@ export function useConversationDraft(
           }
         }),
       }))
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the map callback sets changed; TS narrowing cannot see assignments inside callbacks
       return changed ? next : messages
     })
   }
@@ -192,15 +194,18 @@ export function useConversationDraft(
       const response = await workflow.save(
         { ...draft, messages }, destination, reuseUnsentConversation, newAttackContext,
       )
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
       if (!mounted.current || activeId.current !== id) return false
       saved.current = true
       onSaved(response)
       return true
     } catch (cause) {
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
       if (mounted.current && activeId.current === id) setError(toApiError(cause).detail)
       return false
     } finally {
       savePending.current = false
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
       if (mounted.current) setPreparing(false)
     }
   }

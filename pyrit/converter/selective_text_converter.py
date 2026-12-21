@@ -80,10 +80,14 @@ class SelectiveTextConverter(Converter):
                 that has a non-default word_selection_strategy. When SelectiveTextConverter uses
                 a WordSelectionStrategy, it passes individual words to the wrapped converter,
                 making the wrapped converter's word selection strategy meaningless.
+            ValueError: If word_separator is empty when using a word-level selection strategy.
         """
         super().__init__()
 
         self._validate_converter(sub_converter=sub_converter, selection_strategy=selection_strategy)
+
+        if isinstance(selection_strategy, WordSelectionStrategy) and word_separator == "":
+            raise ValueError("word_separator must be a non-empty string for word-level selection strategies.")
 
         self._sub_converter = sub_converter
         self._selection_strategy = selection_strategy

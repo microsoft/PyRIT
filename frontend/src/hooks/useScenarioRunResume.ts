@@ -40,6 +40,7 @@ export function useScenarioRunResume({
     let succeeded = false
     try {
       const resumedRun = await scenariosApi.resumeRun(scenarioResultId)
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
       if (!mountedRef.current) return
       onResumed(resumedRun)
       if (resumedRun.status === 'FAILED') {
@@ -47,9 +48,11 @@ export function useScenarioRunResume({
       }
       succeeded = true
     } catch (requestError: unknown) {
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
       if (mountedRef.current) setError(toApiError(requestError).detail)
     } finally {
       pendingRef.current = false
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- unmount flips this ref during the await; TS keeps the stale narrowing
       if (mountedRef.current) {
         onRefresh(succeeded)
         setPendingRunId(null)

@@ -2038,8 +2038,13 @@ class TestSaveTarget:
         service = TargetService()
         owner = SavedEntryOwner(oid="00000000-0000-0000-0000-000000000001", name="Ada")
 
-        target = await service.create_target_async(request=_save_request(), owner=owner, recipes_source=str(tmp_path))
+        with patch("pyrit.backend.services.target_service.release_component_async", new_callable=AsyncMock) as release:
+            target = await service.create_target_async(
+                request=_save_request(), owner=owner, recipes_source=str(tmp_path)
+            )
 
+        # The registry holds the saved target now, so saving it mustn't release it.
+        release.assert_not_awaited()
         assert target.origin is RegistryEntryOrigin.SAVED
         assert _saved_document(tmp_path, "contoso_gpt4o") == {
             "schema_version": 1,
@@ -2128,7 +2133,11 @@ class TestSaveTarget:
     async def test_a_saved_file_with_the_name_is_a_conflict_that_leaves_the_file(self, tmp_path: Path) -> None:
         service = TargetService()
         storage = RegistryRecipeStorage(kind=RegistryRecipeKind.TARGETS, source=str(tmp_path))
-        storage.create_recipe(name="contoso_gpt4o", recipe=ComponentRecipe(class_module="m", class_name="TextTarget"))
+        storage.save_recipe(
+            name="contoso_gpt4o",
+            recipe=ComponentRecipe(class_module="m", class_name="TextTarget"),
+            expected_version=None,
+        )
         before = (tmp_path / "targets" / "contoso_gpt4o.json").read_bytes()
 
         with (
