@@ -23,6 +23,7 @@ from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse
 from pyrit.backend.services.dataset_service import get_dataset_service
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.models import (
+    ScenarioExactSelection,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
 )
@@ -106,6 +107,7 @@ def _metadata_to_registered_scenario(
         default_datasets=list(metadata.default_datasets),
         dataset_options=metadata.dataset_options,
         dataset_defaults=metadata.dataset_defaults,
+        exact_selection=ScenarioExactSelection(unsupported_reason=metadata.exact_selection_unsupported_reason),
         supported_parameters=[
             parameter.for_external_catalog()
             for parameter in metadata.supported_parameters
