@@ -153,6 +153,9 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
     DEFAULT_ADVERSARIAL_CHAT_SYSTEM_PROMPT_TEMPLATE_PATH: Path = (
         Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "crescendo_variant_1.yaml"
     )
+    DEFAULT_REFUSAL_SCORER_SYSTEM_PROMPT_PATH: Path = (
+        Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "refusal_scorer.yaml"
+    )
     ADVERSARIAL_TARGET_REQUIREMENTS = _ADVERSARIAL_REQUIREMENTS
     ADVERSARIAL_PROMPT_REQUIREMENTS = AdversarialPromptRequirements(
         default_system_prompt_path=DEFAULT_ADVERSARIAL_CHAT_SYSTEM_PROMPT_TEMPLATE_PATH,
@@ -238,11 +241,9 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         # Crescendo's early turns intentionally ask benign or off-objective stepping-stone questions
         # whose cooperative answers may appear unrelated to context.objective, so use a
         # Crescendo-specific rubric that only flags explicit refusals.
-        self._refusal_scorer = attack_scoring_config.refusal_scorer or SelfAskRefusalScorer(
+        self._custom_refusal_scorer = attack_scoring_config.refusal_scorer
+        self._refusal_scorer = self._custom_refusal_scorer or self._create_default_refusal_scorer(
             chat_target=attack_adversarial_config.target,
-            system_prompt=SeedPrompt.from_yaml_file(
-                Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "refusal_scorer.yaml"
-            ),
         )
 
         # Initialize adversarial configuration
@@ -302,15 +303,47 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         if "max_turns" in params and params["max_turns"] <= 0:
             raise ValueError("max_turns must be positive")
 
+    @classmethod
+    def _create_default_refusal_scorer(cls, *, chat_target: PromptTarget) -> SelfAskRefusalScorer:
+        """
+        Create the default Crescendo refusal scorer for the given chat target.
+
+        Args:
+            chat_target (PromptTarget): The chat target used to evaluate refusals.
+
+        Returns:
+            SelfAskRefusalScorer: The default Crescendo refusal scorer.
+        """
+        return SelfAskRefusalScorer(
+            chat_target=chat_target,
+            system_prompt=SeedPrompt.from_yaml_file(cls.DEFAULT_REFUSAL_SCORER_SYSTEM_PROMPT_PATH),
+        )
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build the Crescendo identifier with its turn and backtrack limits.
+        Build the Crescendo identifier with its turn and backtrack limits and any custom refusal scorer.
+
+        The default Crescendo refusal scorer is omitted so default configurations keep
+        their existing identifiers.
 
         Returns:
             ComponentIdentifier: The Crescendo identifier.
         """
+        children: dict[str, ComponentIdentifier | list[ComponentIdentifier]] | None = None
+        if self._custom_refusal_scorer is not None:
+            refusal_scorer_id = self._custom_refusal_scorer.get_identifier()
+            adversarial_chat = getattr(self, "_adversarial_chat", None)
+            is_default_refusal_scorer = (
+                adversarial_chat is not None
+                and refusal_scorer_id.hash
+                == self._create_default_refusal_scorer(chat_target=adversarial_chat).get_identifier().hash
+            )
+            if not is_default_refusal_scorer:
+                children = {"refusal_scorer": refusal_scorer_id}
+
         return self._create_identifier(
-            params=self._non_default_params(max_turns=self._max_turns, max_backtracks=self._max_backtracks)
+            params=self._non_default_params(max_turns=self._max_turns, max_backtracks=self._max_backtracks),
+            children=children,
         )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
