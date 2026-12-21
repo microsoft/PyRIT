@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Azure SQL execution of the seed example read queries."""
+"""Azure SQL execution of the seed-group read queries."""
 
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -14,7 +14,7 @@ from pyrit.models import SeedObjective, SeedPrompt
 
 
 @pytest.mark.run_only_if_all_tests
-async def test_seed_examples_on_azure_sql(azuresql_instance: AzureSQLMemory):
+async def test_seed_group_page_on_azure_sql(azuresql_instance: AzureSQLMemory):
     test_id = str(uuid4())
     dataset = f"2748-azure-{test_id}"
     group = UUID("ffffffff-ffff-ffff-ffff-000000000000")
@@ -41,8 +41,8 @@ async def test_seed_examples_on_azure_sql(azuresql_instance: AzureSQLMemory):
     await azuresql_instance.add_seeds_to_memory_async(seeds=seeds, added_by=test_id)
 
     async def ids(**filters) -> list:
-        examples, _, _ = await azuresql_instance.get_seed_examples_async(dataset_name=dataset, limit=100, **filters)
-        return list(examples)
+        groups, _, _ = await azuresql_instance.get_seed_group_page_async(dataset_names=[dataset], limit=100, **filters)
+        return [group_id for _, group_id in groups]
 
     try:
         assert await ids() == [newer, group, older]
@@ -52,14 +52,16 @@ async def test_seed_examples_on_azure_sql(azuresql_instance: AzureSQLMemory):
             assert await ids(value_search=search) == [newer]
         assert await ids(value_search="0_") == []
 
-        first, _, after = await azuresql_instance.get_seed_examples_async(dataset_name=dataset, limit=2)
-        rest, _, last = await azuresql_instance.get_seed_examples_async(dataset_name=dataset, limit=100, after=after)
+        first, _, after = await azuresql_instance.get_seed_group_page_async(dataset_names=[dataset], limit=2)
+        rest, _, last = await azuresql_instance.get_seed_group_page_async(
+            dataset_names=[dataset], limit=100, after=after
+        )
         assert after is not None
-        assert after.identifier == str(group)
-        assert list(first) == [newer, group]
-        assert list(rest) == [older]
+        assert (after.identifier, after.name) == (str(group), dataset)
+        assert list(first) == [(dataset, newer), (dataset, group)]
+        assert list(rest) == [(dataset, older)]
         assert last is None
-        assert [*first, *rest] == await ids()
+        assert [group_id for _, group_id in [*first, *rest]] == await ids()
 
         detail = await azuresql_instance.get_seed_example_async(dataset_name=dataset, example_id=group)
         assert [seed.id for seed in detail] == [seeds[1].id, seeds[0].id]
@@ -76,14 +78,14 @@ async def test_seed_examples_on_azure_sql(azuresql_instance: AzureSQLMemory):
 
 
 @pytest.mark.run_only_if_all_tests
-async def test_dataset_seed_examples_on_azure_sql(azuresql_instance: AzureSQLMemory):
+async def test_seed_group_page_across_datasets_on_azure_sql(azuresql_instance: AzureSQLMemory):
     test_id = str(uuid4())
     alpha, beta = f"2748-alpha-{test_id}", f"2748-beta-{test_id}"
     shared, newest, oldest = uuid4(), uuid4(), uuid4()
     base_time = datetime(2024, 1, 1, tzinfo=UTC)
     seeds = [
         SeedPrompt(value="newest", dataset_name=alpha, id=newest, date_added=base_time + timedelta(3)),
-        # One logical ID in two datasets: equal dates and IDs, told apart by the dataset name.
+        # One group ID in two datasets: equal dates and IDs, told apart by the dataset name.
         SeedObjective(
             value="objective",
             dataset_name=alpha,
@@ -101,10 +103,10 @@ async def test_dataset_seed_examples_on_azure_sql(azuresql_instance: AzureSQLMem
     await azuresql_instance.add_seeds_to_memory_async(seeds=seeds, added_by=test_id)
 
     async def keys(names: list[str] | None = None, **filters) -> list:
-        examples, _, _ = await azuresql_instance.get_dataset_seed_examples_async(
+        groups, _, _ = await azuresql_instance.get_seed_group_page_async(
             dataset_names=names or [alpha, beta], limit=100, **filters
         )
-        return list(examples)
+        return list(groups)
 
     try:
         assert await keys() == [(alpha, newest), (beta, shared), (alpha, shared), (beta, oldest)]
@@ -115,10 +117,8 @@ async def test_dataset_seed_examples_on_azure_sql(azuresql_instance: AzureSQLMem
         padded = [alpha, beta, *(f"2748-unused-{test_id}-{i}" for i in range(98))]
         assert await keys(padded, seed_types=["objective"], data_types=["text"]) == [(beta, shared), (alpha, shared)]
 
-        first, total, after = await azuresql_instance.get_dataset_seed_examples_async(
-            dataset_names=[alpha, beta], limit=2
-        )
-        rest, _, last = await azuresql_instance.get_dataset_seed_examples_async(
+        first, total, after = await azuresql_instance.get_seed_group_page_async(dataset_names=[alpha, beta], limit=2)
+        rest, _, last = await azuresql_instance.get_seed_group_page_async(
             dataset_names=[alpha, beta], limit=100, after=after
         )
         assert total == 4

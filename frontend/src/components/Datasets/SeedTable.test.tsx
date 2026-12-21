@@ -12,6 +12,8 @@ const KEY = 'dataset:named:harmbench'
 
 function summary(overrides: Partial<SeedExampleSummary> & Pick<SeedExampleSummary, 'example_id' | 'preview'>): SeedExampleSummary {
   return {
+    dataset_name: 'harmbench',
+    selection_key: KEY,
     name: null,
     preview_truncated: false,
     preview_seed_id: `${overrides.example_id}-main`,

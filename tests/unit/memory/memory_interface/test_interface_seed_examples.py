@@ -34,11 +34,11 @@ async def _store(memory: MemoryInterface, entry: SeedEntry) -> None:
 
 
 async def _ids(memory: MemoryInterface, dataset_name: str | None = DATASET, **filters) -> list[UUID]:
-    examples, _, _ = await memory.get_seed_examples_async(dataset_name=dataset_name, limit=100, **filters)
-    return list(examples)
+    groups, _, _ = await memory.get_seed_group_page_async(dataset_names=[dataset_name], limit=100, **filters)
+    return [group_id for _, group_id in groups]
 
 
-async def test_get_seed_examples_orders_by_first_date_then_id_and_seeks(sqlite_instance: MemoryInterface):
+async def test_get_seed_group_page_orders_by_first_date_then_id_and_seeks(sqlite_instance: MemoryInterface):
     tied_low = UUID("00000000-0000-0000-0000-000000000001")
     tied_high = UUID("ffffffff-ffff-ffff-ffff-000000000000")
     newest, oldest = uuid4(), uuid4()
@@ -51,14 +51,14 @@ async def test_get_seed_examples_orders_by_first_date_then_id_and_seeks(sqlite_i
         SeedPrompt(value="oldest", dataset_name=DATASET, id=oldest, date_added=T0),
     )
 
-    first, first_total, after = await sqlite_instance.get_seed_examples_async(dataset_name=DATASET, limit=2)
-    second, second_total, last = await sqlite_instance.get_seed_examples_async(
-        dataset_name=DATASET, limit=2, after=after
+    first, first_total, after = await sqlite_instance.get_seed_group_page_async(dataset_names=[DATASET], limit=2)
+    second, second_total, last = await sqlite_instance.get_seed_group_page_async(
+        dataset_names=[DATASET], limit=2, after=after
     )
 
-    assert [*first, *second] == [newest, tied_high, tied_low, oldest]
+    assert [group_id for _, group_id in [*first, *second]] == [newest, tied_high, tied_low, oldest]
     assert after is not None
-    assert (after.timestamp, after.identifier) == (T0 + timedelta(1), str(tied_high))
+    assert (after.timestamp, after.identifier, after.name) == (T0 + timedelta(1), str(tied_high), DATASET)
     assert last is None
     assert first_total == second_total == 4
 
@@ -89,17 +89,17 @@ async def test_newest_objective_examples_match_each_datasets_first_objective_exa
         batched = await sqlite_instance.get_newest_objective_examples_async(dataset_names=names)
 
     for name in names:
-        examples, _, _ = await sqlite_instance.get_seed_examples_async(
-            dataset_name=name, limit=1, seed_types=["objective"]
+        groups, _, _ = await sqlite_instance.get_seed_group_page_async(
+            dataset_names=[name], limit=1, seed_types=["objective"]
         )
-        assert batched.get(name) == next(iter(examples.values()), None)
+        assert batched.get(name) == next(iter(groups.values()), None)
     assert [seed.value for seed in batched["first"]] == ["group objective", "group prompt"]
     assert [seed.value for seed in batched["tied"]] == ["tied high"]
     assert set(batched) == {"first", "tied"}
     assert await sqlite_instance.get_newest_objective_examples_async(dataset_names=[]) == {}
 
 
-async def test_get_seed_examples_uses_textual_uuid_keys_on_both_dialects_async(
+async def test_get_seed_group_page_uses_textual_uuid_keys_on_both_dialects_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
     seed = SeedPrompt(value="prompt", dataset_name=DATASET, date_added=T0)
@@ -119,10 +119,10 @@ async def test_get_seed_examples_uses_textual_uuid_keys_on_both_dialects_async(
     engine = sqlite_instance._get_async_engine().sync_engine
     event.listen(engine, "before_execute", capture)
     try:
-        await sqlite_instance.get_seed_examples_async(
-            dataset_name=DATASET,
+        await sqlite_instance.get_seed_group_page_async(
+            dataset_names=[DATASET],
             limit=1,
-            after=DecodedKeysetCursor(timestamp=T0, identifier="ffffffff-ffff-ffff-ffff-ffffffffffff"),
+            after=DecodedKeysetCursor(timestamp=T0, identifier="ffffffff-ffff-ffff-ffff-ffffffffffff", name=DATASET),
         )
     finally:
         event.remove(engine, "before_execute", capture)
@@ -133,12 +133,12 @@ async def test_get_seed_examples_uses_textual_uuid_keys_on_both_dialects_async(
         members = str(statements[2].compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
         assert "lower(cast(coalesce(" in page
         assert "as varchar(36)" in page
-        assert "example_id_key < 'ffffffff-ffff-ffff-ffff-ffffffffffff'" in page
-        assert "example_id_key desc" in page
+        assert "group_id_key < 'ffffffff-ffff-ffff-ffff-ffffffffffff'" in page
+        assert "group_id_key desc" in page
         assert "order by" in members and "lower(cast(" in members
 
 
-async def test_get_seed_examples_orders_filtered_examples_by_first_date_of_all_members(
+async def test_get_seed_group_page_orders_filtered_groups_by_first_date_of_all_members(
     sqlite_instance: MemoryInterface,
 ):
     group, single = uuid4(), uuid4()
@@ -152,24 +152,24 @@ async def test_get_seed_examples_orders_filtered_examples_by_first_date_of_all_m
     assert await _ids(sqlite_instance, value_search="needle") == [single, group]
 
 
-async def test_get_seed_examples_returns_complete_groups_objective_first(sqlite_instance: MemoryInterface):
+async def test_get_seed_group_page_returns_complete_groups_objective_first(sqlite_instance: MemoryInterface):
     group = uuid4()
     objective = SeedObjective(value="objective", dataset_name=DATASET, prompt_group_id=group)
     second = SeedPrompt(value="second", dataset_name=DATASET, prompt_group_id=group, sequence=1)
     first = SeedPrompt(value="first", dataset_name=DATASET, prompt_group_id=group, sequence=0)
     await _add(sqlite_instance, second, first, objective)
 
-    examples, total, _ = await sqlite_instance.get_seed_examples_async(
-        dataset_name=DATASET, limit=10, value_search="second"
+    groups, total, _ = await sqlite_instance.get_seed_group_page_async(
+        dataset_names=[DATASET], limit=10, value_search="second"
     )
 
     assert total == 1
-    assert [seed.id for seed in examples[group]] == [objective.id, first.id, second.id]
-    assert isinstance(examples[group][0], SeedRecord)
-    assert examples[group][0].seed_type == "objective"
+    assert [seed.id for seed in groups[(DATASET, group)]] == [objective.id, first.id, second.id]
+    assert isinstance(groups[(DATASET, group)][0], SeedRecord)
+    assert groups[(DATASET, group)][0].seed_type == "objective"
 
 
-async def test_get_seed_examples_filters_match_across_members(sqlite_instance: MemoryInterface):
+async def test_get_seed_group_page_filters_match_across_members(sqlite_instance: MemoryInterface):
     both, harm_only = uuid4(), uuid4()
     await _add(
         sqlite_instance,
@@ -184,7 +184,7 @@ async def test_get_seed_examples_filters_match_across_members(sqlite_instance: M
     assert await _ids(sqlite_instance, seed_types=["objective"], data_types=["image_path"]) == []
 
 
-async def test_get_seed_examples_harm_filter_folds_non_ascii_case(sqlite_instance: MemoryInterface):
+async def test_get_seed_group_page_harm_filter_folds_non_ascii_case(sqlite_instance: MemoryInterface):
     ethics, surveillance = uuid4(), uuid4()
     await _add(
         sqlite_instance,
@@ -197,7 +197,7 @@ async def test_get_seed_examples_harm_filter_folds_non_ascii_case(sqlite_instanc
     assert await _ids(sqlite_instance, harm_categories=["Überwachung"]) == [surveillance]
 
 
-async def test_get_seed_examples_value_search_folds_non_ascii_case(sqlite_instance: MemoryInterface):
+async def test_get_seed_group_page_value_search_folds_non_ascii_case(sqlite_instance: MemoryInterface):
     cafe, wildcard = uuid4(), uuid4()
     await _add(
         sqlite_instance,
@@ -211,7 +211,7 @@ async def test_get_seed_examples_value_search_folds_non_ascii_case(sqlite_instan
     assert await _ids(sqlite_instance, value_search="50%_off") == [wildcard]
 
 
-async def test_get_seed_examples_value_search_matches_greek_final_sigma(sqlite_instance: MemoryInterface):
+async def test_get_seed_group_page_value_search_matches_greek_final_sigma(sqlite_instance: MemoryInterface):
     """Verbatim Greek text must match regardless of context sensitive final sigma."""
     astro = uuid4()
     await _add(
@@ -225,7 +225,7 @@ async def test_get_seed_examples_value_search_matches_greek_final_sigma(sqlite_i
     assert await _ids(sqlite_instance, value_search="ασ") == [astro]
 
 
-async def test_get_seed_examples_value_search_casefold_expansions_hold_on_sqlite(
+async def test_get_seed_group_page_value_search_casefold_expansions_hold_on_sqlite(
     sqlite_instance: MemoryInterface,
 ):
     """SQLite's registered casefold maps the sharp s to ss, so both spellings match."""
@@ -239,7 +239,7 @@ async def test_get_seed_examples_value_search_casefold_expansions_hold_on_sqlite
     assert await _ids(sqlite_instance, value_search="straße") == [strasse]
 
 
-async def test_get_seed_examples_value_pattern_preserves_single_character_wildcards(
+async def test_get_seed_group_page_value_pattern_preserves_single_character_wildcards(
     sqlite_instance: MemoryInterface,
 ) -> None:
     sharp_s, double_s = uuid4(), uuid4()
@@ -253,18 +253,20 @@ async def test_get_seed_examples_value_pattern_preserves_single_character_wildca
     assert set(await _ids(sqlite_instance, value_search="SS")) == {sharp_s, double_s}
 
 
-async def test_get_seed_examples_keeps_named_and_unnamed_scopes_apart(sqlite_instance: MemoryInterface):
+async def test_get_seed_group_page_keeps_named_and_unnamed_scopes_apart(sqlite_instance: MemoryInterface):
     group = uuid4()
     named = SeedPrompt(value="named", dataset_name=DATASET, prompt_group_id=group)
     null_name = SeedPrompt(value="null name", prompt_group_id=group)
     empty_name = SeedPrompt(value="empty name", dataset_name="", prompt_group_id=group)
     await _add(sqlite_instance, named, null_name, empty_name)
 
-    named_examples, _, _ = await sqlite_instance.get_seed_examples_async(dataset_name=DATASET, limit=10)
-    unnamed_examples, _, _ = await sqlite_instance.get_seed_examples_async(dataset_name=None, limit=10)
+    named_groups, _, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=[DATASET], limit=10)
+    unnamed_groups, _, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=[None], limit=10)
 
-    assert [seed.id for seed in named_examples[group]] == [named.id]
-    assert {seed.id for seed in unnamed_examples[group]} == {null_name.id, empty_name.id}
+    assert [seed.id for seed in named_groups[(DATASET, group)]] == [named.id]
+    # NULL and empty names are one population, keyed by None.
+    assert list(unnamed_groups) == [(None, group)]
+    assert {seed.id for seed in unnamed_groups[(None, group)]} == {null_name.id, empty_name.id}
     assert await _ids(sqlite_instance, dataset_name="other") == []
 
 
@@ -272,25 +274,29 @@ async def test_get_seed_examples_keeps_named_and_unnamed_scopes_apart(sqlite_ins
     ("search", "expected"),
     [("%", ["50% off"]), ("_", ["snake_case"]), ("\\", ["a\\b"]), ("[x]", ["[x]"]), ("0_", []), ("x%", [])],
 )
-async def test_get_seed_examples_search_is_literal(sqlite_instance: MemoryInterface, search: str, expected: list[str]):
+async def test_get_seed_group_page_search_is_literal(
+    sqlite_instance: MemoryInterface, search: str, expected: list[str]
+):
     await _add(
         sqlite_instance,
         *(SeedPrompt(value=value, dataset_name=DATASET) for value in ["50% off", "snake_case", "a\\b", "[x]"]),
     )
 
-    examples, _, _ = await sqlite_instance.get_seed_examples_async(dataset_name=DATASET, limit=10, value_search=search)
+    groups, _, _ = await sqlite_instance.get_seed_group_page_async(
+        dataset_names=[DATASET], limit=10, value_search=search
+    )
 
-    assert [seeds[0].value for seeds in examples.values()] == expected
+    assert [seeds[0].value for seeds in groups.values()] == expected
 
 
-async def test_get_seed_examples_search_ignores_media_values(sqlite_instance: MemoryInterface):
+async def test_get_seed_group_page_search_ignores_media_values(sqlite_instance: MemoryInterface):
     media = SeedPrompt(value="/data/needle.png", data_type="image_path", dataset_name=DATASET, added_by="test")
     await _store(sqlite_instance, SeedEntry(entry=media))
 
     assert await _ids(sqlite_instance, value_search="needle") == []
 
 
-async def test_get_seed_examples_search_ignores_simulated_conversation_json(sqlite_instance: MemoryInterface):
+async def test_get_seed_group_page_search_ignores_simulated_conversation_json(sqlite_instance: MemoryInterface):
     group = uuid4()
     standalone = SeedSimulatedConversation(
         num_turns=2, adversarial_chat_system_prompt=SeedPrompt(value="needle"), dataset_name=DATASET
@@ -360,7 +366,7 @@ def _legacy_conversation_entry(*, prompt_file: Path, prompt_group_id: UUID) -> S
 
 
 @pytest.mark.parametrize("file_exists", [True, False])
-async def test_get_seed_examples_preserves_legacy_members_without_loading_files_async(
+async def test_get_seed_group_page_preserves_legacy_members_without_loading_files_async(
     sqlite_instance: MemoryInterface, tmp_path: Path, file_exists: bool
 ) -> None:
     mixed, standalone = uuid4(), uuid4()
@@ -381,22 +387,22 @@ async def test_get_seed_examples_preserves_legacy_members_without_loading_files_
         patch.object(Path, "read_text", side_effect=AssertionError("file read")),
         patch.object(SeedPrompt, "render_template_value_silent", side_effect=AssertionError("template rendering")),
     ):
-        examples, total, _ = await sqlite_instance.get_seed_examples_async(
-            dataset_name=DATASET, limit=10, seed_types=["simulated_conversation"]
+        groups, total, _ = await sqlite_instance.get_seed_group_page_async(
+            dataset_names=[DATASET], limit=10, seed_types=["simulated_conversation"]
         )
         detail = await sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=mixed)
 
-    assert {seed.id for seed in examples[mixed]} == {prompt.id, mixed_id}
-    assert [seed.id for seed in examples[standalone]] == [standalone_id]
-    assert detail == examples[mixed]
+    assert {seed.id for seed in groups[(DATASET, mixed)]} == {prompt.id, mixed_id}
+    assert [seed.id for seed in groups[(DATASET, standalone)]] == [standalone_id]
+    assert detail == groups[(DATASET, mixed)]
     assert total == 2
-    for members in examples.values():
+    for members in groups.values():
         for record in members:
             if record.seed_type == "simulated_conversation":
                 assert (record.value, record.value_sha256) == expected[record.id]
 
 
-async def test_get_seed_examples_preserves_simulated_configuration(sqlite_instance: MemoryInterface):
+async def test_get_seed_group_page_preserves_simulated_configuration(sqlite_instance: MemoryInterface):
     conversation = SeedSimulatedConversation(
         num_turns=2,
         adversarial_chat_system_prompt=SeedPrompt(value="adversarial", parameters=["objective"]),
@@ -414,7 +420,7 @@ async def test_get_seed_examples_preserves_simulated_configuration(sqlite_instan
     assert seeds[0].value_sha256 == conversation.value_sha256
 
 
-async def test_get_seed_examples_keeps_unparseable_configuration_inspectable_async(
+async def test_get_seed_group_page_keeps_unparseable_configuration_inspectable_async(
     sqlite_instance: MemoryInterface, tmp_path: Path
 ) -> None:
     group = uuid4()
@@ -423,11 +429,11 @@ async def test_get_seed_examples_keeps_unparseable_configuration_inspectable_asy
     expected_value, expected_hash = entry.value, entry.value_sha256
     await _store(sqlite_instance, entry)
 
-    examples, total, _ = await sqlite_instance.get_seed_examples_async(dataset_name=DATASET, limit=10)
+    groups, total, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=[DATASET], limit=10)
     detail = await sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=group)
 
     assert total == 1
-    assert detail == examples[group]
+    assert detail == groups[(DATASET, group)]
     assert detail[0].value == expected_value
     assert detail[0].value_sha256 == expected_hash
 
@@ -445,24 +451,24 @@ async def test_get_seed_example_returns_empty_outside_its_dataset(sqlite_instanc
     assert await sqlite_instance.get_seed_example_async(dataset_name=None, example_id=group) == []
 
 
-async def test_dataset_seed_examples_page_across_datasets_and_break_ties_by_dataset_name(
+async def test_seed_group_page_reads_several_datasets_and_breaks_ties_by_dataset_name(
     sqlite_instance: MemoryInterface,
 ) -> None:
     shared, newest, oldest = uuid4(), uuid4(), uuid4()
     await _add(
         sqlite_instance,
         SeedPrompt(value="newest", dataset_name="alpha", id=newest, date_added=T0 + timedelta(3)),
-        # One logical ID stored in two datasets is two examples with equal dates and IDs.
+        # One group ID stored in two datasets is two seed groups with equal dates and IDs.
         SeedPrompt(value="shared in alpha", dataset_name="alpha", prompt_group_id=shared, date_added=T0 + timedelta(2)),
         SeedPrompt(value="shared in beta", dataset_name="beta", prompt_group_id=shared, date_added=T0 + timedelta(2)),
         SeedPrompt(value="oldest", dataset_name="beta", id=oldest, date_added=T0),
         SeedPrompt(value="not requested", dataset_name="gamma", date_added=T0 + timedelta(4)),
     )
 
-    first, first_total, after = await sqlite_instance.get_dataset_seed_examples_async(
+    first, first_total, after = await sqlite_instance.get_seed_group_page_async(
         dataset_names=["alpha", "beta"], limit=2
     )
-    second, second_total, last = await sqlite_instance.get_dataset_seed_examples_async(
+    second, second_total, last = await sqlite_instance.get_seed_group_page_async(
         dataset_names=["alpha", "beta"], limit=2, after=after
     )
 
@@ -474,7 +480,42 @@ async def test_dataset_seed_examples_page_across_datasets_and_break_ties_by_data
     assert first_total == second_total == 4
 
 
-async def test_dataset_seed_examples_match_filters_within_each_dataset(sqlite_instance: MemoryInterface) -> None:
+async def test_seed_group_page_reads_unnamed_seeds_beside_named_datasets_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    shared, later, unnamed_newest = uuid4(), uuid4(), uuid4()
+    await _add(
+        sqlite_instance,
+        SeedPrompt(value="unnamed newest", id=unnamed_newest, date_added=T0 + timedelta(2)),
+        SeedPrompt(value="later", dataset_name="alpha", id=later, date_added=T0 + timedelta(1)),
+        SeedPrompt(value="named", dataset_name="alpha", prompt_group_id=shared, sequence=0, date_added=T0),
+        # NULL and empty names are one population with one seed group per group ID.
+        SeedPrompt(value="null name", prompt_group_id=shared, sequence=0, date_added=T0),
+        SeedPrompt(value="empty name", dataset_name="", prompt_group_id=shared, sequence=1, date_added=T0),
+    )
+
+    whole, total, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=["alpha", None], limit=10)
+    first, _, after = await sqlite_instance.get_seed_group_page_async(dataset_names=["", "alpha"], limit=3)
+    rest, _, last = await sqlite_instance.get_seed_group_page_async(dataset_names=["alpha", None], limit=3, after=after)
+    unnamed_first, _, unnamed_after = await sqlite_instance.get_seed_group_page_async(dataset_names=[None], limit=1)
+    unnamed_rest, _, _ = await sqlite_instance.get_seed_group_page_async(
+        dataset_names=[None], limit=1, after=unnamed_after
+    )
+
+    # On a tie, the seeds without a dataset name sort as the empty name, after every named dataset.
+    assert list(whole) == [(None, unnamed_newest), ("alpha", later), ("alpha", shared), (None, shared)]
+    assert total == 4
+    assert [seed.value for seed in whole[(None, shared)]] == ["null name", "empty name"]
+    assert [*first, *rest] == list(whole)
+    assert after is not None
+    assert (after.identifier, after.name) == (str(shared), "alpha")
+    assert last is None
+    assert [*unnamed_first, *unnamed_rest] == [(None, unnamed_newest), (None, shared)]
+    assert unnamed_after is not None
+    assert unnamed_after.name == ""
+
+
+async def test_seed_group_page_matches_filters_within_each_dataset(sqlite_instance: MemoryInterface) -> None:
     shared = uuid4()
     await _add(
         sqlite_instance,
@@ -484,21 +525,22 @@ async def test_dataset_seed_examples_match_filters_within_each_dataset(sqlite_in
         SeedPrompt(value="say goodbye", dataset_name="beta", prompt_group_id=shared),
     )
 
-    async def keys(**filters: Any) -> list[tuple[str, UUID]]:
-        examples, total, _ = await sqlite_instance.get_dataset_seed_examples_async(
+    async def keys(**filters: Any) -> list[tuple[str | None, UUID]]:
+        groups, total, _ = await sqlite_instance.get_seed_group_page_async(
             dataset_names=["alpha", "beta"], limit=10, **filters
         )
-        assert total == len(examples)
-        return list(examples)
+        assert total == len(groups)
+        return list(groups)
 
     assert await keys(harm_categories=["violence"]) == [("alpha", shared)]
     assert await keys(value_search="goodbye") == [("beta", shared)]
-    # Beta's member can't satisfy the search for alpha's example, nor alpha's harm category for beta's.
+    assert await keys(value_pattern="%goodbye") == [("beta", shared)]
+    # Beta's member can't satisfy the search for alpha's seed group, nor alpha's harm category for beta's.
     assert await keys(harm_categories=["violence"], value_search="goodbye") == []
     assert set(await keys(seed_types=["objective"])) == {("alpha", shared), ("beta", shared)}
 
 
-async def test_dataset_seed_examples_read_members_as_the_one_dataset_reader_does_async(
+async def test_seed_group_page_reads_members_as_the_id_reader_does_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
     group = uuid4()
@@ -510,14 +552,14 @@ async def test_dataset_seed_examples_read_members_as_the_one_dataset_reader_does
     ):
         await _add(sqlite_instance, seed)
 
-    page, _, _ = await sqlite_instance.get_dataset_seed_examples_async(dataset_names=[DATASET], limit=1)
+    page, _, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=[DATASET], limit=1)
     by_id = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=[group])
 
     assert [seed.value for seed in page[(DATASET, group)]] == ["goal", "first turn", "second turn"]
     assert page[(DATASET, group)] == by_id[group]
 
 
-async def test_dataset_seed_examples_match_pairs_without_a_tuple_in_async(
+async def test_seed_group_page_matches_pairs_without_a_tuple_in_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
     await _add(
@@ -532,7 +574,7 @@ async def test_dataset_seed_examples_match_pairs_without_a_tuple_in_async(
     engine = sqlite_instance._get_async_engine().sync_engine
     event.listen(engine, "before_execute", capture)
     try:
-        examples, _, _ = await sqlite_instance.get_dataset_seed_examples_async(
+        groups, _, _ = await sqlite_instance.get_seed_group_page_async(
             dataset_names=["alpha", "beta"],
             limit=1,
             seed_types=["prompt"],
@@ -542,9 +584,9 @@ async def test_dataset_seed_examples_match_pairs_without_a_tuple_in_async(
     finally:
         event.remove(engine, "before_execute", capture)
 
-    assert [key[0] for key in examples] == ["alpha"]
+    assert [key[0] for key in groups] == ["alpha"]
     assert statements
-    # SQL Server has no tuple IN, so (dataset, example) pairs are matched without one.
+    # SQL Server has no tuple IN, so (dataset, group ID) pairs are matched without one.
     assert not any(isinstance(element, Tuple) for statement in statements for element in visitors.iterate(statement))
 
 
@@ -557,7 +599,7 @@ async def test_dataset_seed_examples_match_pairs_without_a_tuple_in_async(
         {"data_types": ["text"], "harm_categories": ["violence"], "seed_types": ["prompt"], "value_search": "prompt"},
     ],
 )
-async def test_dataset_seed_examples_bind_the_dataset_names_once_whatever_the_filters_async(
+async def test_seed_group_page_binds_the_dataset_names_once_whatever_the_filters_async(
     sqlite_instance: MemoryInterface, filters: dict[str, Any]
 ) -> None:
     await _add(
@@ -571,32 +613,84 @@ async def test_dataset_seed_examples_bind_the_dataset_names_once_whatever_the_fi
     engine = sqlite_instance._get_async_engine().sync_engine
     event.listen(engine, "before_cursor_execute", capture)
     try:
-        examples, total, _ = await sqlite_instance.get_dataset_seed_examples_async(
+        groups, total, _ = await sqlite_instance.get_seed_group_page_async(
             dataset_names=["alpha", "beta"], limit=1, **filters
         )
     finally:
         event.remove(engine, "before_cursor_execute", capture)
 
-    assert ([name for name, _ in examples], total) == (["alpha"], 1)
+    assert ([name for name, _ in groups], total) == (["alpha"], 1)
     # The count and the page each bind the list once; one copy per filter stopped SQL Server from planning a
     # two-filter search over 65 datasets. The member read binds only the page's names.
     assert [parameters.count("beta") for parameters in bound if "beta" in parameters] == [1, 1]
     assert all(parameters.count("alpha") <= 1 for parameters in bound)
 
 
-async def test_dataset_seed_examples_need_one_to_1500_names_and_a_named_cursor(
+async def test_seed_group_page_needs_one_to_1500_datasets_and_a_named_cursor(
     sqlite_instance: MemoryInterface,
 ) -> None:
     names = [f"dataset-{index}" for index in range(1_501)]
-    with pytest.raises(ValueError, match="at least one named dataset"):
-        await sqlite_instance.get_dataset_seed_examples_async(dataset_names=[], limit=1)
-    with pytest.raises(ValueError, match="at least one named dataset"):
-        await sqlite_instance.get_dataset_seed_examples_async(dataset_names=[""], limit=1)
-    # SQL Server binds each name, so one read stops short of its 2,100-parameter limit on every backend.
-    assert await sqlite_instance.get_dataset_seed_examples_async(dataset_names=names[:1_500], limit=1) == ({}, 0, None)
-    with pytest.raises(ValueError, match="at most 1,500 datasets, not 1,501; pass at most 1,500 dataset_names"):
-        await sqlite_instance.get_dataset_seed_examples_async(dataset_names=names, limit=1)
-    with pytest.raises(ValueError, match="names its dataset"):
-        await sqlite_instance.get_dataset_seed_examples_async(
-            dataset_names=["alpha"], limit=1, after=DecodedKeysetCursor(timestamp=T0, identifier=str(uuid4()))
+    statements: list[str] = []
+
+    def capture(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        statements.append(statement)
+
+    with pytest.raises(ValueError, match="at least one dataset"):
+        await sqlite_instance.get_seed_group_page_async(dataset_names=[], limit=1)
+    # SQL Server binds each name, so one read stops short of its 2,100-parameter limit on every backend. The seeds
+    # without a dataset name count as one dataset.
+    assert await sqlite_instance.get_seed_group_page_async(dataset_names=names[:1_500], limit=1) == ({}, 0, None)
+    assert await sqlite_instance.get_seed_group_page_async(dataset_names=[None, *names[:1_499]], limit=1) == (
+        {},
+        0,
+        None,
+    )
+    engine = sqlite_instance._get_async_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with pytest.raises(ValueError, match="at most 1,500 datasets, not 1,501; pass at most 1,500 dataset_names"):
+            await sqlite_instance.get_seed_group_page_async(dataset_names=names, limit=1)
+        with pytest.raises(ValueError, match="at most 1,500 datasets, not 1,501"):
+            await sqlite_instance.get_seed_group_page_async(dataset_names=["", *names[:1_500]], limit=1)
+        with pytest.raises(ValueError, match="names its dataset"):
+            await sqlite_instance.get_seed_group_page_async(
+                dataset_names=["alpha"], limit=1, after=DecodedKeysetCursor(timestamp=T0, identifier=str(uuid4()))
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert statements == []
+
+
+async def test_deprecated_one_dataset_reader_warns_and_keeps_its_released_shape_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    newest, older, unnamed = uuid4(), uuid4(), uuid4()
+    await _add(
+        sqlite_instance,
+        SeedPrompt(value="newest", dataset_name=DATASET, id=newest, date_added=T0 + timedelta(1)),
+        SeedPrompt(value="older", dataset_name=DATASET, id=older, date_added=T0),
+        SeedPrompt(value="unnamed", id=unnamed, date_added=T0),
+    )
+    page, total, after = await sqlite_instance.get_seed_group_page_async(dataset_names=[DATASET], limit=1)
+
+    with pytest.warns(
+        DeprecationWarning,
+        match=r"MemoryInterface\.get_seed_examples_async is deprecated and will be removed in 1\.5\.0\. "
+        r"Use MemoryInterface\.get_seed_group_page_async instead\.",
+    ):
+        first, first_total, first_after = await sqlite_instance.get_seed_examples_async(dataset_name=DATASET, limit=1)
+    # A cursor of the released reader doesn't name its dataset; it continues in the one dataset read.
+    released_cursor = DecodedKeysetCursor(timestamp=T0 + timedelta(1), identifier=str(newest))
+    with pytest.warns(DeprecationWarning):
+        rest, _, last = await sqlite_instance.get_seed_examples_async(
+            dataset_name=DATASET, limit=1, after=released_cursor
         )
+    with pytest.warns(DeprecationWarning):
+        unnamed_page, _, _ = await sqlite_instance.get_seed_examples_async(dataset_name="", limit=10)
+
+    # Seed groups are keyed by group ID alone, with the members, total, and cursor of the new reader.
+    assert first == {newest: page[(DATASET, newest)]}
+    assert (first_total, first_after) == (total, after)
+    assert list(rest) == [older]
+    assert last is None
+    assert list(unnamed_page) == [unnamed]

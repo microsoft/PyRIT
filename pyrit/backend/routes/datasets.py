@@ -4,7 +4,7 @@
 """
 Dataset API routes.
 
-Uploads and deletes named seed datasets, lists available datasets, and browses stored examples.
+Uploads and deletes named seed datasets, lists available datasets, and browses stored seed groups.
 Datasets are discovered from registered ``SeedDatasetProvider`` subclasses and from memory.
 """
 
@@ -31,7 +31,7 @@ from pyrit.backend.models.datasets import (
     DatasetMutationResponse,
     DatasetUploadResponse,
     SeedExampleDetailResponse,
-    SeedExampleListResponse,
+    SeedGroupListResponse,
 )
 from pyrit.backend.services import get_dataset_service
 from pyrit.backend.services.dataset_upload_service import upload_dataset_async
@@ -212,14 +212,15 @@ async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:
 
 @router.get(
     "/seeds",
-    response_model=SeedExampleListResponse,
+    response_model=SeedGroupListResponse,
     responses={
         400: {"model": ProblemDetail, "description": "Invalid selection key or cursor"},
     },
 )
-async def list_seed_examples(  # pyrit-async-suffix-exempt
+async def list_seed_groups(  # pyrit-async-suffix-exempt
+    *,
     selection_key: str = Query(..., max_length=MAX_CURSOR_LENGTH, description=_SELECTION_KEY_DESCRIPTION),
-    limit: int = Query(20, ge=1, le=100, description="Maximum examples per page"),
+    limit: int = Query(20, ge=1, le=100, description="Maximum seed groups per page"),
     cursor: CursorStr | None = Query(
         None,
         description="The next_cursor of the previous page. A cursor is valid only with the same "
@@ -241,18 +242,18 @@ async def list_seed_examples(  # pyrit-async-suffix-exempt
     ),
     seed_type: list[SeedType] | None = Query(None, max_length=MAX_ITEMS, description="Seed types, OR-matched"),
     editable: bool = Query(False, description="Include submit-ready replacements and a snapshot-consistent version"),
-) -> SeedExampleListResponse:
+) -> SeedGroupListResponse:
     """
-    List one page of the stored logical seed examples of a dataset.
+    List one page of the stored seed groups of a dataset.
 
-    Examples are ordered newest first. Different filters are AND-matched, and different members
-    of an example can match different filters.
+    Seed groups are ordered newest first. Different filters are AND-matched, and different members
+    of a seed group can match different filters. Each row names its dataset and selection key.
 
     Returns:
-        SeedExampleListResponse: The page, its pagination data, and the number of matching examples.
+        SeedGroupListResponse: The page, its pagination data, and the number of matching seed groups.
     """
-    return await get_dataset_service().list_seed_examples_async(
-        selection_key=selection_key,
+    page, _ = await get_dataset_service().list_seed_groups_async(
+        selection_keys=[selection_key],
         limit=limit,
         cursor=cursor,
         search=search,
@@ -262,6 +263,7 @@ async def list_seed_examples(  # pyrit-async-suffix-exempt
         seed_types=seed_type,
         editable=editable,
     )
+    return page
 
 
 @router.get(

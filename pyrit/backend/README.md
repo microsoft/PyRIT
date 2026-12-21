@@ -284,22 +284,23 @@ The request takes the estimate's scan settings (`techniques`, `technique_overrid
 `seed_types`, `harm_categories`, and `data_types`, and `limit` and `cursor` for paging.
 Rows come newest first.
 
-Each of the response's `items` is a seed-example summary with its `dataset_name`,
-`selection_key`, and `fingerprint`. `total` counts every match, and `dataset_names` lists
-the datasets searched, in catalog order. Rows are marked, not hidden: `seed_group_issues`
-gives the issues the estimate of an exact list of the page's rows reports under the same
-settings, by position in `items`, and a row that can't be a seed group at all, such as one
-without an objective, is marked `rejected` with its reason. `note` names the selected
-techniques the issues leave out, such as one that can't be resolved before the run starts,
-and is null when they leave none out.
+The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
+`dataset_names`, `seed_group_issues`, and `note`. Each row is one stored seed group with its
+`dataset_name`, `selection_key`, and `fingerprint`. `total` counts every match, and
+`dataset_names` lists the datasets searched, in catalog order. Rows are marked, not hidden:
+`seed_group_issues` gives the issues the estimate of an exact list of the page's rows reports
+under the same settings, by position in `items`, and a row that can't be a seed group at all,
+such as one without an objective, is marked `rejected` with its reason. `note` names the
+selected techniques the issues leave out, such as one that can't be resolved before the run
+starts, and is null when they leave none out.
 
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Scan
 settings that fail the scenario's requirements as a whole, such as a technique selection
 that leaves out one the scenario requires (Biosafety without `prompt_sending`), return 400
 with the estimate's message before any row is read. A dataset that isn't loaded, more than
 1,500 datasets, or a cursor from a search with other datasets or filters returns 400.
-`GET /api/datasets/seeds?selection_key=...` also lists one dataset's rows with their
-fingerprints.
+`GET /api/datasets/seeds?selection_key=...` lists one dataset's rows the same way. A row of the
+seeds without a dataset name (`dataset:unnamed`) has a null `dataset_name`.
 
 Send the list as `example_selection` to `POST /api/scenarios/catalog/{scenario_name}/estimate`
 or `POST /api/scenarios/runs`. Each entry is a stored row or a seed group typed in place,

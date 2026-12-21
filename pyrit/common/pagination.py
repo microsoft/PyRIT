@@ -20,7 +20,7 @@ class DecodedKeysetCursor:
     A UTC timestamp/UUID anchor with an optional ordered-reference or message-sequence position.
 
     ``name`` breaks a remaining tie when one UUID can appear in several named scopes, such as one
-    logical seed example stored in two datasets.
+    seed group ID stored in two datasets.
     """
 
     timestamp: datetime

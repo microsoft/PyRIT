@@ -36,7 +36,7 @@ from pyrit.backend.models import (
     ScenarioRunListResponse,
 )
 from pyrit.backend.models.common import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, CursorStr, IdentifierStr, LabelFilterStr
-from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse, SeedGroupSearchResponse
+from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse, ScenarioSeedGroupSearchResponse
 from pyrit.backend.routes.common import parse_label_query_params
 from pyrit.backend.services import get_scenario_run_service, get_scenario_service
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
@@ -300,7 +300,7 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
 
 @router.post(
     "/catalog/{scenario_name}/seed-groups/search",
-    response_model=SeedGroupSearchResponse,
+    response_model=ScenarioSeedGroupSearchResponse,
     responses={
         400: {
             "model": _SelectionOrProblemDetail,
@@ -314,7 +314,7 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
 )
 async def search_scenario_seed_groups_async(
     *, scenario_name: IdentifierStr, request: ScenarioSeedGroupSearchRequest
-) -> SeedGroupSearchResponse:
+) -> ScenarioSeedGroupSearchResponse:
     """
     Find stored seed groups for an exact list for this scenario, across several datasets.
 
@@ -322,7 +322,7 @@ async def search_scenario_seed_groups_async(
     them reports under the same scan settings. Read a row's members with GET /api/datasets/seeds/{example_id}.
 
     Returns:
-        SeedGroupSearchResponse: The page, its pagination data, the number of matches, and the rows' issues
+        ScenarioSeedGroupSearchResponse: The page, its pagination data, the number of matches, and the rows' issues
             with a note naming the techniques they leave out.
     """
     try:

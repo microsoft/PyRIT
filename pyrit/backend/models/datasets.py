@@ -229,9 +229,19 @@ class SeedPreviewMedia(BaseModel):
     value_url: str | None = Field(None, description="Client-fetchable media URL, as on SeedMemberView")
 
 
-class SeedExampleSummary(BaseModel):
-    """One logical seed example: the seeds that share a group ID, or one seed without a group."""
+class SeedGroupSummary(BaseModel):
+    """One stored seed group: the seeds in one dataset that share a group ID, or one seed without a group."""
 
+    dataset_name: str | None = Field(
+        ..., description="The dataset the seed group is stored in; null for the seeds without a dataset name"
+    )
+    selection_key: str = Field(
+        ...,
+        description=(
+            "The dataset's selection_key, dataset:unnamed for the seeds without a dataset name; with example_id "
+            "and fingerprint it selects this seed group"
+        ),
+    )
     example_id: UUID = Field(..., description="The prompt_group_id, or the seed ID of a seed without a group")
     name: str | None = Field(None, description="The previewed seed's name, else the first member name, if any")
     preview: str = Field(..., description="Text preview of at most 500 characters, or a type label")
@@ -263,30 +273,18 @@ class SeedExampleSummary(BaseModel):
     editable_seeds: list[dict[str, Any]] | None = Field(None, description="Opt-in submit-ready seed replacements")
 
 
-class SeedExampleListResponse(BaseModel):
-    """One page of logical seed examples."""
+class SeedGroupListResponse(BaseModel):
+    """One page of stored seed groups."""
 
-    items: list[SeedExampleSummary]
+    items: list[SeedGroupSummary]
     pagination: PaginationInfo
-    total: int = Field(..., description="Number of logical examples that match the filters")
+    total: int = Field(..., description="Number of seed groups that match the filters")
     version: str | None = Field(None, description="Opt-in token from the same snapshot as editable_seeds")
 
 
-class SeedGroupSearchItem(SeedExampleSummary):
-    """One stored seed group found across datasets, with the dataset it belongs to."""
+class ScenarioSeedGroupSearchResponse(SeedGroupListResponse):
+    """A page of stored seed groups found for a scenario, marked with the issues an exact list of them reports."""
 
-    dataset_name: str = Field(..., description="The dataset the seed group is stored in")
-    selection_key: str = Field(
-        ..., description="The dataset's selection_key; with example_id and fingerprint it selects this seed group"
-    )
-
-
-class SeedGroupSearchResponse(BaseModel):
-    """One page of stored seed groups across datasets, marked with the issues an exact list of them reports."""
-
-    items: list[SeedGroupSearchItem]
-    pagination: PaginationInfo
-    total: int = Field(..., description="Number of seed groups that match the filters")
     dataset_names: list[str] = Field(
         ...,
         description=(
@@ -323,7 +321,7 @@ class SeedMemberView(SeedRecord):
     )
 
 
-class SeedExampleDetailResponse(SeedExampleSummary):
+class SeedExampleDetailResponse(SeedGroupSummary):
     """One logical seed example with all of its stored seeds."""
 
     members: list[SeedMemberView] = Field(

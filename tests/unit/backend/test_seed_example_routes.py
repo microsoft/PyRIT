@@ -75,7 +75,7 @@ def _conversation(**kwargs) -> SeedSimulatedConversation:
     )
 
 
-async def test_list_seed_examples_pages_with_a_filter_bound_cursor(client: AsyncClient, sqlite_instance):
+async def test_list_seed_groups_pages_with_a_filter_bound_cursor(client: AsyncClient, sqlite_instance):
     await _store(sqlite_instance, *(_prompt(f"prompt {index}") for index in range(3)), _prompt("other"))
     params = {"selection_key": NAMED, "limit": 2, "search": "PROMPT"}
 
@@ -213,7 +213,7 @@ async def test_seed_example_routes_reject_bad_requests(
     assert response.status_code == expected_status
 
 
-async def test_list_seed_examples_builds_safe_previews(client: AsyncClient, sqlite_instance):
+async def test_list_seed_groups_builds_safe_previews(client: AsyncClient, sqlite_instance):
     long_text = _prompt("x" * 600)
     image = _prompt("https://account.blob.core.windows.net/c/cat.png?sig=secret", data_type="image_path")
     url = _prompt("https://example.com/?token=secret", data_type="url")
@@ -616,7 +616,7 @@ async def test_get_seed_example_returns_objective_conditions(client: AsyncClient
     "params",
     [{"selection_key": "dataset:named:empty"}, {"selection_key": NAMED, "search": "no match"}],
 )
-async def test_list_seed_examples_returns_empty_page(client: AsyncClient, sqlite_instance, params: dict[str, str]):
+async def test_list_seed_groups_returns_empty_page(client: AsyncClient, sqlite_instance, params: dict[str, str]):
     await _store(sqlite_instance, _prompt("prompt"))
 
     response = await client.get(URL, params=params)
@@ -625,6 +625,28 @@ async def test_list_seed_examples_returns_empty_page(client: AsyncClient, sqlite
     body = response.json()
     assert (body["items"], body["total"]) == ([], 0)
     assert (body["pagination"]["has_more"], body["pagination"]["next_cursor"]) == (False, None)
+
+
+async def test_list_seed_groups_rows_name_their_dataset_and_selection_key_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    named = _prompt("named")
+    unnamed = SeedPrompt(value="unnamed", added_by="test")
+    await _store(sqlite_instance, named, unnamed)
+
+    def keys(page: dict[str, Any]) -> list[tuple[str | None, str, str]]:
+        return [(item["dataset_name"], item["selection_key"], item["example_id"]) for item in page["items"]]
+
+    listed = (await client.get(URL, params={"selection_key": NAMED})).json()
+    editable = (await client.get(URL, params={"selection_key": NAMED, "editable": True})).json()
+    unnamed_page = (await client.get(URL, params={"selection_key": "dataset:unnamed"})).json()
+    detail = (await client.get(f"{URL}/{named.id}", params={"selection_key": NAMED})).json()
+    unnamed_detail = (await client.get(f"{URL}/{unnamed.id}", params={"selection_key": "dataset:unnamed"})).json()
+
+    assert keys(listed) == keys(editable) == [(DATASET, NAMED, str(named.id))]
+    assert keys(unnamed_page) == [(None, "dataset:unnamed", str(unnamed.id))]
+    assert (detail["dataset_name"], detail["selection_key"]) == (DATASET, NAMED)
+    assert (unnamed_detail["dataset_name"], unnamed_detail["selection_key"]) == (None, "dataset:unnamed")
 
 
 async def test_get_seed_example_returns_all_stored_members(client: AsyncClient, sqlite_instance):

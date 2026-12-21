@@ -21,14 +21,16 @@ from pyrit.backend.models import (
     ListScenarioModulesResponse,
     PaginationInfo,
 )
-from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse, SeedGroupSearchResponse
+from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse, ScenarioSeedGroupSearchResponse
 from pyrit.backend.services.dataset_example_selection import (
+    ResolvedDatasetExample,
     build_selected_seed_groups,
     selected_groups_dataset_configuration,
 )
 from pyrit.backend.services.dataset_service import get_dataset_service
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.models import (
+    DatasetExampleReference,
     DatasetExampleSelection,
     DatasetExampleSelectionError,
     ScenarioDatasetRequest,
@@ -56,7 +58,6 @@ from pyrit.scenario.core import Scenario, override_default_adversarial_target
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Collection, Sequence
 
-    from pyrit.backend.services.dataset_example_selection import ResolvedDatasetExample
     from pyrit.scenario import DatasetAttackConfiguration
 
 logger = logging.getLogger(__name__)
@@ -367,21 +368,22 @@ class ScenarioService:
 
     async def search_seed_groups_async(
         self, *, scenario_name: str, request: ScenarioSeedGroupSearchRequest
-    ) -> SeedGroupSearchResponse | None:
+    ) -> ScenarioSeedGroupSearchResponse | None:
         """
         Find stored seed groups for an exact list for the scenario, marked with their issues.
 
-        By default the search reads the loaded datasets the scenario draws from under the request's scan
-        settings; requested ``dataset_names`` may name any loaded named dataset instead. The response
-        names the datasets in catalog order. Each row is marked with the issues the estimate of an exact
-        list of the page's rows reports, under the same settings, and the note names the selected
+        The page is the dataset service's seed-group listing; only the default scope and the marks are the
+        scenario's. By default the search reads the loaded datasets the scenario draws from under the
+        request's scan settings; requested ``dataset_names`` may name any loaded named dataset instead. The
+        response names the datasets in catalog order. Each row is marked with the issues the estimate of an
+        exact list of the page's rows reports, under the same settings, and the note names the selected
         techniques the marks leave out. A row that can't be built into a seed group is marked
         ``rejected``. Rows are built from the members the page read, so the search reads them once. Rows
         with issues stay listed, so ``total`` and paging stay exact. Scan settings the scenario's
         requirements reject as a whole fail the search before any row is read, as they fail the estimate.
 
         Returns:
-            SeedGroupSearchResponse | None: The marked page, or None for an unknown scenario.
+            ScenarioSeedGroupSearchResponse | None: The marked page, or None for an unknown scenario.
 
         Raises:
             DatasetExampleSelectionError: ``unsupported`` if the scenario doesn't run exact seed-group lists.
@@ -400,8 +402,8 @@ class ScenarioService:
             params=request.scenario_params or {}, declared=scenario_class.supported_parameters(), owner=scenario_name
         )
         selection_keys = await self._get_search_datasets_async(scenario_name=scenario_name, request=request)
-        page, rows = await get_dataset_service().search_seed_groups_async(
-            selection_keys=selection_keys,
+        page, members = await get_dataset_service().list_seed_groups_async(
+            selection_keys=list(selection_keys.values()),
             cursor_scope=scenario_name,
             limit=request.limit,
             cursor=request.cursor,
@@ -410,10 +412,22 @@ class ScenarioService:
             harm_categories=request.harm_categories,
             seed_types=request.seed_types,
         )
+        found = ScenarioSeedGroupSearchResponse(
+            items=page.items, pagination=page.pagination, total=page.total, dataset_names=list(selection_keys)
+        )
         if not page.items:
-            return page
+            return found
+        rows = [
+            ResolvedDatasetExample(
+                reference=DatasetExampleReference(
+                    selection_key=item.selection_key, example_id=item.example_id, fingerprint=item.fingerprint
+                ),
+                members=tuple(seeds),
+            )
+            for item, seeds in zip(page.items, members, strict=True)
+        ]
         issues, note = await self._get_row_issues_async(scenario_name=scenario_name, request=request, rows=rows)
-        return page.model_copy(update={"seed_group_issues": issues, "note": note})
+        return found.model_copy(update={"seed_group_issues": issues, "note": note})
 
     async def _get_row_issues_async(
         self,
