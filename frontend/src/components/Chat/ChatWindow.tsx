@@ -1882,6 +1882,11 @@ export default function ChatWindow({
 
   const handleUseAsTemplate = (): void => { void beginEdit(defaultBranchTarget ?? activeTarget) }
 
+  // The outcome and automated score of the viewed conversation, as the
+  // objective header shows them and the export header writes them.
+  const viewedOutcome = humanScore ? outcome : viewedScoring?.outcome ?? (scoringInvalidated ? 'undetermined' : outcome)
+  const viewedAutomatedScore = viewedScoring ? viewedScoring.score : scoringInvalidated ? null : automatedScore
+
   // The export header describes the saved attack, so it reads the persisted
   // target, labels, and Operation — never the selected target or the defaults
   // a new attack would get — and the outcome and automated score exactly as
@@ -1890,8 +1895,8 @@ export default function ChatWindow({
     attackId: attackResultId,
     target: attackTarget,
     objective: currentObjective,
-    outcome: humanScore ? outcome : viewedScoring?.outcome ?? (scoringInvalidated ? 'undetermined' : outcome),
-    automatedScore: viewedScoring ? viewedScoring.score : scoringInvalidated ? null : automatedScore,
+    outcome: viewedOutcome,
+    automatedScore: viewedAutomatedScore,
     humanScore,
     operator: attackOperator,
     operationId: attackOperationId,
@@ -2085,8 +2090,8 @@ export default function ChatWindow({
           key={`${attackResultId ?? 'new'}-${viewedConversationId ?? 'new'}-${editDraft === null ? 'saved' : 'draft'}`}
           objective={editDraft === null ? currentObjective : editorObjective}
           draftMode={editDraft !== null}
-          outcome={humanScore ? outcome : viewedScoring?.outcome ?? (scoringInvalidated ? 'undetermined' : outcome)}
-          automatedScore={viewedScoring ? viewedScoring.score : scoringInvalidated ? null : automatedScore}
+          outcome={viewedOutcome}
+          automatedScore={viewedAutomatedScore}
           chatScorer={selectedScorer}
           chatScorerInherited={Boolean(attackResultId) && chatScorerInherited}
           scoringFailure={editDraft !== null ? null : viewedScoring?.failure ?? null}
