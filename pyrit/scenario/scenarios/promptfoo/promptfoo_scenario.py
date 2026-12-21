@@ -314,8 +314,6 @@ class PromptfooScenario(Scenario):
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
         """
-        selected = {technique.value for technique in context.scenario_techniques}
-        factories = {name: factory for name, factory in self._get_readiness_factories().items() if name in selected}
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
@@ -326,7 +324,7 @@ class PromptfooScenario(Scenario):
         )
         return await run_legacy_sync_async(
             builder.build,
-            technique_factories=factories,
+            technique_factories=self._get_dataset_technique_factories(),
             dataset_groups=context.seed_groups_by_dataset,
             include_baseline=context.include_baseline,
             technique_converters=context.technique_converters,
