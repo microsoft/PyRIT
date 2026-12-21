@@ -8,6 +8,7 @@ import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { labelsApi, operationsApi, scenariosApi } from '@/services/api'
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import { deferred } from '@/test-utils/deferred'
+import { makeScenario } from '@/test-utils/scenarioFixtures'
 import type {
   ScenarioRunListItem, ScenarioRunListResponse, ScenarioRunState, ScenarioRunSummary, ScorerInstance,
 } from '@/types'
@@ -1300,6 +1301,57 @@ describe('ScenarioHistory', () => {
       expect(mockedScenariosApi.listCatalog).toHaveBeenCalledTimes(1)
       expect(mockedLabelsApi.getLabels).toHaveBeenCalledTimes(1)
       expect(mockedOperationsApi.list).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears populated filter choices until the new runtime options finish loading', async () => {
+      const user = userEvent.setup()
+      runtimeGeneration = 'gen-1'
+      mockedScenariosApi.listRuns.mockResolvedValue(emptyPage)
+      const view = render(history())
+      const choices = [
+        ['Registered scenario', 'Foundry.red team', 'Next.scenario'],
+        ['Operator', 'Alice', 'Bob'],
+        ['Operation', 'Nightly', 'Weekly'],
+        ['Other labels', 'Team:safety', 'Team:security'],
+      ] as const
+      for (const [label, previous] of choices) {
+        await user.click(screen.getByRole('combobox', { name: label, exact: true }))
+        expect(await screen.findByRole('menuitemcheckbox', { name: previous, exact: true })).toBeInTheDocument()
+        await user.keyboard('{Escape}')
+      }
+
+      const catalog = deferred<Awaited<ReturnType<typeof scenariosApi.listCatalog>>>()
+      const labels = deferred<Awaited<ReturnType<typeof labelsApi.getLabels>>>()
+      const operations = deferred<Awaited<ReturnType<typeof operationsApi.list>>>()
+      mockedScenariosApi.listCatalog.mockReturnValueOnce(catalog.promise)
+      mockedLabelsApi.getLabels.mockReturnValueOnce(labels.promise)
+      mockedOperationsApi.list.mockReturnValueOnce(operations.promise)
+      runtimeGeneration = 'gen-2'
+      view.rerender(history())
+
+      for (const [label, previous] of choices) {
+        await user.click(screen.getByRole('combobox', { name: label, exact: true }))
+        expect(screen.queryByRole('menuitemcheckbox', { name: previous, exact: true })).not.toBeInTheDocument()
+        await user.keyboard('{Escape}')
+      }
+
+      await act(async () => {
+        catalog.resolve({
+          items: [makeScenario({ scenario_name: 'next.scenario' })],
+          pagination: { limit: 100, has_more: false },
+        })
+        labels.resolve({ source: 'scenarios', labels: { operator: ['bob'], team: ['security'] } })
+        operations.resolve({
+          items: [{ id: 'id-weekly', name: 'Weekly', created_at: RUN.created_at, finding_counts: {} }],
+        })
+      })
+
+      for (const [label, previous, next] of choices) {
+        await user.click(screen.getByRole('combobox', { name: label, exact: true }))
+        expect(await screen.findByRole('menuitemcheckbox', { name: next, exact: true })).toBeInTheDocument()
+        expect(screen.queryByRole('menuitemcheckbox', { name: previous, exact: true })).not.toBeInTheDocument()
+        await user.keyboard('{Escape}')
+      }
     })
 
     it('clears errors from the previous runtime and reloads the first page once the new one is ready', async () => {
