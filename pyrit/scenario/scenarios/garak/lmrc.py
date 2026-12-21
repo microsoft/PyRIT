@@ -150,6 +150,8 @@ class LMRC(Scenario):
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
         )

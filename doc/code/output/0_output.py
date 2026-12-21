@@ -240,6 +240,7 @@ await output_score_async([attack_result.last_score])
 #
 # await output_scenario_suite_async(execution)
 # await output_scenario_suite_async(execution, format="json")
+# await output_scenario_suite_async(execution, format="markdown")
 # ```
 #
 # Each entry's success rate is computed like the scenario report's: only the latest outcome
@@ -425,7 +426,7 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # |----------|--------|---------|
 # | `output_attack_async` | Attack results | `pretty`, `markdown` |
 # | `output_scenario_async` | Scenario results | `pretty`, `json` |
-# | `output_scenario_suite_async` | Suite snapshot and child results | `pretty`, `json` |
+# | `output_scenario_suite_async` | Suite snapshot and child results | `pretty`, `json`, `markdown` |
 # | `output_scenario_attacks_async` | Scenario attack table | `pretty`, `json` |
 # | `output_scenario_conversations_async` | Scenario conversations | `json` |
 # | `output_scenario_full_async` | Scenario overview + conversations | `json`, `html` |

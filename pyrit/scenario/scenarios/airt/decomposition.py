@@ -44,6 +44,7 @@ from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     RefusalScorerPaths,
     ScorerPromptValidator,
@@ -154,11 +155,17 @@ class Decomposition(Scenario):
     #: expected. A block gives an undetermined verdict instead of an error, so resume doesn't re-send every
     #: step only to be blocked again.
     RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
-    #: Initialization reads named datasets through its own ``DecompositionDatasetConfiguration`` and plans plain
-    #: objectives first, so an exact example selection's attack groups can't be used.
-    SUPPORTS_EXACT_EXAMPLE_SELECTION: ClassVar[bool] = False
+    #: Initialization reads named datasets through its own ``DecompositionDatasetConfiguration``, which keeps only
+    #: original objectives, and rejects any other configuration, such as the one an exact list arrives in.
+    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
+        "Decomposition selects the original objectives from named datasets itself, leaving out their steps."
+    )
     #: There are no default decomposition datasets, so a run needs at least one selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
+    #: The scenario plans plain objectives on the adversarial chat.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        adversarial_chat=DecompositionAttack.ADVERSARIAL_TARGET_REQUIREMENTS
+    )
     #: The one-prompt control's message, a template with ``numbered_requests``.
     ONE_PROMPT_TEMPLATE_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "steps_in_one_prompt.yaml"
 
@@ -296,13 +303,6 @@ class Decomposition(Scenario):
 
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         return {**super()._get_readiness_factories(), _DECOMPOSITION: _decomposition_factory()}
-
-    def _check_adversarial_target(self, *, target: PromptTarget) -> list[str]:
-        # The scenario plans plain objectives on the adversarial chat.
-        return [
-            *super()._check_adversarial_target(target=target),
-            *DecompositionAttack.ADVERSARIAL_TARGET_REQUIREMENTS.check(target=target),
-        ]
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """
