@@ -50,8 +50,11 @@ function editorChromeHeight(textarea: HTMLTextAreaElement, root: HTMLElement | n
 
 /** Grow the prompt box with its text, up to the space the editor may take; past that it scrolls. */
 function fitPromptBox(textarea: HTMLTextAreaElement, root: HTMLElement | null): void {
-  textarea.style.height = 'auto'
+  // Measure the chrome before collapsing the box: collapsed to its rows-height, the toolbar
+  // column beside it tops its row and would be counted as chrome. From the current layout,
+  // repeated fits (via the root's ResizeObserver) converge on the true cap.
   const maxHeight = Math.max(MIN_PROMPT_HEIGHT_PX, window.innerHeight * EDITOR_WINDOW_SHARE - editorChromeHeight(textarea, root))
+  textarea.style.height = 'auto'
   textarea.style.height = `${Math.min(textarea.scrollHeight, maxHeight)}px`
 }
 
