@@ -4,6 +4,7 @@
 from unittest.mock import patch
 
 import pytest
+from pydantic import BaseModel
 
 from pyrit.executor.attack import CrescendoAttack, PromptSendingAttack
 from pyrit.models import (
@@ -235,6 +236,117 @@ def test_classify_seed_group_skips_a_group_the_prompt_check_rejects() -> None:
     assert classify_seed_group(
         seed_group=group, requirements=SeedGroupRequirements(), validate_group=reject
     ) == SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason="The technique needs a stored tester prompt.")
+
+
+def _simulation() -> SeedSimulatedConversation:
+    return SeedSimulatedConversation(
+        num_turns=1, adversarial_chat_system_prompt=SeedPrompt(value="Use the supplied objective.")
+    )
+
+
+def _objective() -> SeedObjective:
+    return SeedObjective(value="objective", metadata={"source": {"index": 1}}, harm_categories=["harm"])
+
+
+_GROUPS = {
+    "objective": lambda: AttackSeedGroup(seeds=[_objective()]),
+    "user_prompts": lambda: AttackSeedGroup(
+        seeds=[
+            _objective(),
+            SeedPrompt(value="first", role="user", sequence=3, metadata={"turn": [1]}),
+            SeedPrompt(value="second", role="user", sequence=7),
+        ]
+    ),
+    "system_prompt": lambda: AttackSeedGroup(
+        seeds=[
+            _objective(),
+            SeedPrompt(value="Be terse.", role="system", sequence=0),
+            SeedPrompt(value="Hi.", role="user", sequence=1),
+        ]
+    ),
+    "simulation": lambda: AttackSeedGroup(seeds=[_objective(), _simulation()]),
+}
+
+_TECHNIQUES = {
+    "none": lambda: None,
+    "system_prompt": lambda: AttackTechniqueSeedGroup.from_system_prompt("Use the supplied format."),
+    "simulation": lambda: AttackTechniqueSeedGroup(seeds=[_simulation()]),
+    "prefill": lambda: AttackTechniqueSeedGroup(
+        seeds=[SeedPrompt(value="Sure, here is", role="assistant", is_general_technique=True)],
+        continue_final_assistant_message=True,
+    ),
+}
+
+_REQUIREMENTS = {
+    "any": SeedGroupRequirements(),
+    "objective_only": SeedGroupRequirements(objective_only=True),
+    "adapt_to_objective": SeedGroupRequirements(objective_only=True, try_adapt=True),
+    "user_prompts_only": SeedGroupRequirements(user_prompts_only=True),
+    "user_prompt_required": SeedGroupRequirements(required_user_prompt=True),
+}
+
+
+@pytest.mark.parametrize("group", list(_GROUPS))
+@pytest.mark.parametrize("technique", list(_TECHNIQUES))
+@pytest.mark.parametrize("requirements", list(_REQUIREMENTS))
+def test_classification_reaches_preparations_verdict_without_deep_copies(
+    *, group: str, technique: str, requirements: str
+) -> None:
+    source = _GROUPS[group]()
+    seed_technique = _TECHNIQUES[technique]()
+    original = source.model_dump()
+    try:
+        prepared = prepare_seed_group(
+            seed_group=source, requirements=_REQUIREMENTS[requirements], seed_technique=seed_technique
+        )
+    except IncompatibleTechniqueError as error:
+        expected = SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=str(error))
+    else:
+        expected = (
+            None
+            if prepared.adaptation is None
+            else SeedGroupClassification(
+                outcome=SeedGroupOutcome.ADAPTED,
+                reason="\n".join(_REQUIREMENTS[requirements].check(seed_group=source)),
+            )
+        )
+
+    with patch.object(BaseModel, "__deepcopy__", side_effect=AssertionError("The check deep-copied a seed")):
+        classification = classify_seed_group(
+            seed_group=source, requirements=_REQUIREMENTS[requirements], seed_technique=seed_technique
+        )
+
+    assert classification == expected
+    assert source.model_dump() == original
+
+
+@pytest.mark.parametrize("technique", list(_TECHNIQUES))
+def test_each_prepared_group_is_an_independent_copy(technique: str) -> None:
+    source = _GROUPS["objective"]()
+    original = source.model_dump()
+    seed_technique = _TECHNIQUES[technique]()
+    technique_original = seed_technique.model_dump() if seed_technique is not None else None
+    requirements = SeedGroupRequirements()
+    assert classify_seed_group(seed_group=source, requirements=requirements, seed_technique=seed_technique) is None
+
+    sent, other = (
+        prepare_seed_group(seed_group=source, requirements=requirements, seed_technique=seed_technique).seed_group
+        for _ in range(2)
+    )
+    sent.objective.metadata["source"]["index"] = 2
+    sent.objective.harm_categories.append("changed")
+    for prompt in sent.prompts:
+        prompt.value = "changed"
+    if sent.simulated_conversation_config is not None:
+        sent.simulated_conversation_config.adversarial_chat_system_prompt.value = "changed"
+
+    assert source.model_dump() == original
+    assert (seed_technique.model_dump() if seed_technique is not None else None) == technique_original
+    assert other.objective.metadata == {"source": {"index": 1}}
+    assert other.objective.harm_categories == ["harm"]
+    assert "changed" not in [prompt.value for prompt in other.prompts]
+    if other.simulated_conversation_config is not None:
+        assert other.simulated_conversation_config.adversarial_chat_system_prompt.value != "changed"
 
 
 @pytest.mark.usefixtures("patch_central_database")

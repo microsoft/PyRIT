@@ -164,7 +164,7 @@ class AttackSeedGroup(SeedGroup):
         """
         return [sg for sg in seed_groups if sg.is_compatible_with_technique(technique=technique)]
 
-    def with_technique(self, *, technique: AttackTechniqueSeedGroup) -> AttackSeedGroup:
+    def with_technique(self, *, technique: AttackTechniqueSeedGroup, deep_copy: bool = True) -> AttackSeedGroup:
         """
         Return a new AttackSeedGroup with technique seeds merged in.
 
@@ -175,6 +175,9 @@ class AttackSeedGroup(SeedGroup):
 
         Args:
             technique: A validated AttackTechniqueSeedGroup whose seeds will be merged.
+            deep_copy: Whether each merged seed gets its own copy of nested values, such as metadata,
+                so the result is independent of this group and the technique. Pass False only to
+                inspect the merge: the result then shares those values and must not be changed or sent.
 
         Returns:
             A new AttackSeedGroup with the merged seeds.
@@ -200,11 +203,13 @@ class AttackSeedGroup(SeedGroup):
         if technique.continue_final_assistant_message and (self.prompts or self.has_simulated_conversation):
             raise ValueError("Assistant continuation accepts objective-only seed groups.")
 
-        base_seeds = [copy.deepcopy(seed) for seed in self.seeds]
+        # The merge only reassigns seed fields, so a shallow copy keeps both inputs unchanged.
+        copy_seed = copy.deepcopy if deep_copy else copy.copy
+        base_seeds = [copy_seed(seed) for seed in self.seeds]
         if technique.continue_final_assistant_message:
             # This user turn is prepared through the normal history converter path.
             base_seeds.append(SeedPrompt(value=self.objective.value, data_type="text", role="user"))
-        technique_seeds = [copy.deepcopy(seed) for seed in technique.seeds]
+        technique_seeds = [copy_seed(seed) for seed in technique.seeds]
         if technique.continue_final_assistant_message:
             # User objective and assistant prefix are two separate turns even if
             # both input prompts started with the default sequence number (zero).
