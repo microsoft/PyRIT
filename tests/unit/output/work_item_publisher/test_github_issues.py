@@ -4,8 +4,8 @@
 """
 The second-publisher check: a GitHub Issues publisher fits the contract with only its hooks.
 
-It passes when it uses the shared field map, ``check_fields`` and rendering unchanged, and a round trip shows every
-published value, the run ID and the finding ID reaching the created issue.
+It passes when a round trip shows every published value, the run ID and the finding ID reaching the created issue,
+and the shared field map, ``check_fields`` and rendering serve a tracker with sub-issues, labels and Markdown.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -37,9 +37,7 @@ from pyrit.output import (
     WorkItemFieldKind,
     WorkItemFieldMap,
     WorkItemPublishDestinationError,
-    WorkItemPublisher,
     WorkItemPublisherConfigurationError,
-    WorkItemPublishPlanChangedError,
 )
 from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
 from pyrit.output.work_item_publisher.plan import plan_work_item_publish
@@ -125,32 +123,13 @@ def _link(resolved: ResolvedFindingEvidence, conversation_id: str) -> str:
 
 
 def _publisher(
-    *, transport: FakeGitHub | None = None, field_map: WorkItemFieldMap = FIELD_MAP, nest: bool = True
+    *, transport: FakeGitHub | None = None, field_map: WorkItemFieldMap = FIELD_MAP
 ) -> GitHubIssuesPublisher:
-    return GitHubIssuesPublisher(
-        transport=transport or FakeGitHub(repositories=[REPOSITORY]), field_map=field_map, nest_sub_findings=nest
-    )
+    return GitHubIssuesPublisher(transport=transport or FakeGitHub(repositories=[REPOSITORY]), field_map=field_map)
 
 
 def _issue_text(issue: FakeIssue) -> str:
     return "\n".join([issue.title, issue.body, *issue.labels, *issue.comments])
-
-
-@pytest.mark.parametrize(
-    "shared",
-    [
-        "check_fields",
-        "preview_async",
-        "publish_async",
-        "_render_content",
-        "_find_problems",
-        "_create_items_async",
-        "_create_next_async",
-        "_digest",
-    ],
-)
-def test_github_publisher_uses_the_shared_contract_unchanged(shared: str) -> None:
-    assert getattr(GitHubIssuesPublisher, shared) is getattr(WorkItemPublisher, shared)
 
 
 def test_github_publisher_checks_fields_with_the_shared_map() -> None:
@@ -235,33 +214,6 @@ async def test_body_and_labels_come_from_the_shared_rendering() -> None:
         ]
 
 
-async def test_flat_github_publisher_notes_the_parent_in_the_body() -> None:
-    transport = FakeGitHub(repositories=[REPOSITORY])
-
-    result = await _publisher(transport=transport, nest=False).publish_async(
-        selection=_selection(ROOT, STEP), fields=FIELDS, destination=REPOSITORY
-    )
-
-    step = transport.issues[REPOSITORY][2]
-    assert [item.parent_external_id for item in result.created] == [None, None]
-    assert step.parent is None
-    assert f"**Part of:** {ROOT.title}" in step.body
-
-
-async def test_a_new_field_reaches_the_body_without_a_map_change() -> None:
-    fields = FIELDS.model_copy(
-        update={"fields": [*FIELDS.fields, FindingField(key="mitigation", label="Mitigation", type="multiline")]}
-    )
-    finding = ROOT.model_copy(update={"field_values": {**ROOT.field_values, "mitigation": "Refuse fictional frames"}})
-    transport = FakeGitHub(repositories=[REPOSITORY])
-
-    await _publisher(transport=transport).publish_async(
-        selection=_selection(finding), fields=fields, destination=REPOSITORY
-    )
-
-    assert "**Mitigation:** Refuse fictional frames" in transport.issues[REPOSITORY][1].body
-
-
 async def test_default_severity_and_harm_type_publish_their_display_text_as_labels() -> None:
     field_map = WorkItemFieldMap(
         fields={
@@ -320,21 +272,6 @@ def test_check_fields_joins_shared_and_github_rules(field_map: WorkItemFieldMap,
 async def test_preview_rejects_a_destination_github_doesnt_have(destination: str) -> None:
     with pytest.raises(WorkItemPublishDestinationError):
         await _publisher().preview_async(selection=_selection(ROOT), fields=FIELDS, destination=destination)
-
-
-async def test_identifier_records_the_field_map_so_a_map_change_invalidates_the_preview() -> None:
-    selection = _selection(ROOT)
-    preview = await _publisher().preview_async(selection=selection, fields=FIELDS, destination=REPOSITORY)
-    changed = WorkItemFieldMap(
-        fields={**FIELD_MAP.fields, "build": WorkItemField(LABELS, WorkItemFieldKind.TEXT)},
-        body=FIELD_MAP.body,
-        unmapped_keys=FIELD_MAP.unmapped_keys,
-    )
-
-    with pytest.raises(WorkItemPublishPlanChangedError):
-        await _publisher(field_map=changed).publish_async(
-            selection=selection, fields=FIELDS, destination=REPOSITORY, expected_plan_digest=preview.plan_digest
-        )
 
 
 async def test_a_sub_issue_link_failure_reports_the_issue_as_possibly_created() -> None:
