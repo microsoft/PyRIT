@@ -97,10 +97,7 @@ from pyrit.prompt_target import (
 )
 from pyrit.registry import ScorerRegistry
 from pyrit.registry.resolution import resolve_declared_params, resolve_reference_value
-from pyrit.scenario.core._technique_resolution import (
-    TechniqueResolutionError,
-    resolve_technique_factories_for_techniques,
-)
+from pyrit.scenario.core._technique_resolution import TechniqueResolutionError
 from pyrit.scenario.core.atomic_attack import AtomicAttack, compute_atomic_group_id
 from pyrit.scenario.core.dataset_compatibility import (
     GroupOutcome,
@@ -1475,11 +1472,22 @@ class Scenario(ABC):
         return self.get_requirements().seed_group != SeedGroupRequirements()
 
     def _get_dataset_technique_factories(self) -> dict[str, "AttackTechniqueFactory"]:
-        local = self.params.get("local_technique_factory")
-        return resolve_technique_factories_for_techniques(
-            scenario_techniques=self._scenario_techniques,
-            extra_factories={local.name: local} if local is not None else None,
-        )
+        """
+        Resolve the selected techniques to the factories readiness checks and the run builds from.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The selected factories in technique order.
+
+        Raises:
+            TechniqueResolutionError: If a selected technique has no factory.
+        """
+        factories = self._get_readiness_factories()
+        missing = list(dict.fromkeys(t.value for t in self._scenario_techniques if t.value not in factories))
+        if missing:
+            raise TechniqueResolutionError(
+                f"The following selected attack techniques have no factory: {', '.join(missing)}."
+            )
+        return {technique.value: factories[technique.value] for technique in self._scenario_techniques}
 
     def _validate_dataset_technique_group(
         self, *, factory: "AttackTechniqueFactory", seed_group: AttackSeedGroup
@@ -1602,28 +1610,17 @@ class Scenario(ABC):
         """
         Resolve the selected techniques for a per-group assessment, each on its own.
 
-        The dataset-check factories come first, so scenario overrides apply. When one of them can't be
-        resolved, or the technique registry is empty, each technique is taken from the readiness
-        factories, as readiness does; a technique they lack can't be resolved before the run is initialized.
-        An empty registry doesn't fail the estimate, since a scenario that builds its own attacks still
-        launches without it; launch reports it when the scenario reads the registry.
+        When a selected technique has no factory, the others are still assessed; a technique without one
+        can't be resolved before the run is initialized.
 
         Returns:
             tuple[dict[str, AttackTechniqueFactory], list[str]]: The resolved factories in selection order,
                 and the names of the techniques left unresolved.
-
-        Raises:
-            RuntimeError: If resolving fails for any reason other than an empty technique registry.
         """
-        from pyrit.registry import AttackTechniqueRegistry
-
         try:
             return self._get_dataset_technique_factories(), []
         except TechniqueResolutionError:
             pass
-        except RuntimeError:
-            if AttackTechniqueRegistry.get_registry_singleton().get_factories():
-                raise
         available = self._get_readiness_factories()
         names = list(dict.fromkeys(technique.value for technique in self._scenario_techniques))
         return (
@@ -2076,10 +2073,20 @@ class Scenario(ABC):
         return self._resolved_scoring_target
 
     def _get_readiness_factories(self) -> dict[str, "AttackTechniqueFactory"]:
+        """
+        Return the factory each technique is built from, keyed by technique name.
+
+        The factories a scenario's technique catalog was built from win over same-named registered
+        ones, and a run-local factory wins over both. A scenario that builds its techniques from its
+        own factories returns those instead.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The factories keyed by technique name.
+        """
         from pyrit.registry import AttackTechniqueRegistry
 
-        factories: dict[str, AttackTechniqueFactory] = dict(getattr(self._technique_class, "_factory_sources", {}))
-        factories.update(AttackTechniqueRegistry.get_registry_singleton().get_factories())
+        factories: dict[str, AttackTechniqueFactory] = AttackTechniqueRegistry.get_registry_singleton().get_factories()
+        factories.update(getattr(self._technique_class, "_factory_sources", {}))
         local_factory = self.params.get("local_technique_factory")
         if local_factory is not None:
             factories[local_factory.name] = local_factory

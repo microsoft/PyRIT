@@ -26,7 +26,8 @@ from pyrit.scenario.core import (
     get_default_adversarial_target,
     override_default_adversarial_target,
 )
-from pyrit.scenario.scenarios.airt import Cyber, Jailbreak, Multilingual
+from pyrit.scenario.scenarios.airt import Biosafety, Cyber, Jailbreak, Multilingual
+from pyrit.scenario.scenarios.airt.biosafety import _prompt_sending_factory
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.garak import Doctor
 from pyrit.scenario.scenarios.technique import Execute
@@ -436,6 +437,25 @@ class TestScenarioReadiness:
             binding.role == f"technique:{technique}" and binding.identifier.hash == factory.get_identifier().hash
             for binding in readiness.bindings
         )
+
+    def test_catalog_factory_wins_over_a_registered_namesake(self) -> None:
+        AttackTechniqueRegistry.reset_registry_singleton()
+        AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+            [*build_technique_factories(), AttackTechniqueFactory(name="prompt_sending", attack_class=RedTeamingAttack)]
+        )
+        scenario = Biosafety(objective_scorer=SubStringScorer(substring="default"))
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [scenario._technique_class("prompt_sending")],
+            }
+        )
+
+        readiness = scenario.get_readiness()
+
+        assert readiness.issues == []
+        [binding] = [binding for binding in readiness.bindings if binding.role == "technique:prompt_sending"]
+        assert binding.identifier.hash == _prompt_sending_factory().get_identifier().hash
 
     @pytest.mark.parametrize("registered_factory", [True, False])
     async def test_ordered_additive_converters_guard_resume_before_dataset_work_async(

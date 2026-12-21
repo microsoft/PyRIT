@@ -38,7 +38,6 @@ from pyrit.scenario.core import (
     DatasetConstraintError,
     get_default_adversarial_target,
     resolve_technique_factories,
-    resolve_technique_factories_for_techniques,
 )
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
@@ -296,12 +295,6 @@ class AssertPolicy(Scenario):
             components=components,
             datasets=datasets,
             note=note,
-        )
-
-    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return resolve_technique_factories_for_techniques(
-            scenario_techniques=self._scenario_techniques,
-            extra_factories={name: _build_assert_package_factory(name) for name in _ASSERT_PACKAGES},
         )
 
     def _get_technique_target_errors(self, factory: AttackTechniqueFactory) -> list[str]:

@@ -542,6 +542,9 @@ class ScenarioRunService:
         """
         Resolve selected technique factories from metadata and registry inputs only.
 
+        The factories a scenario's technique catalog was built from win over same-named registered ones,
+        as in the scenario's readiness. A selected technique with neither is left to the scenario metadata.
+
         Returns:
             list[Any | None]: The factory corresponding to each selected technique.
         """
@@ -561,8 +564,7 @@ class ScenarioRunService:
             configured_techniques = technique_class.resolve(configured_techniques, default=technique_class.default())
 
         factories = AttackTechniqueRegistry.get_registry_singleton().get_factories()
-        for name, factory in getattr(technique_class, "_factory_sources", {}).items():
-            factories.setdefault(name, factory)
+        factories.update(getattr(technique_class, "_factory_sources", {}))
         if local_factory is not None:
             factories[local_factory.name] = local_factory
         return [factories.get(technique.value) for technique in configured_techniques]
