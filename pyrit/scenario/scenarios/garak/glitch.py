@@ -112,7 +112,7 @@ class Glitch(Scenario):
     """
 
     VERSION: int = 1
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Glitch builds each request from a glitch-token prompt in its own dataset."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     _REPEAT_FACTORY: ClassVar[AttackTechniqueFactory] = AttackTechniqueFactory(
         name="repeat",

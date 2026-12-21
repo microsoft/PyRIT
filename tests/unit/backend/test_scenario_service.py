@@ -231,7 +231,7 @@ def test_catalog_support_names_match_real_scenario_declarations(scenario_class: 
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
-@pytest.mark.parametrize("scenario_class", [Scam, FigStep, ApiKey])
+@pytest.mark.parametrize("scenario_class", [Scam, ApiKey])
 async def test_compatible_listing_respects_real_scenario_sources_without_loading_async(
     *, sqlite_instance: SQLiteMemory, scenario_class: type[Scenario]
 ) -> None:
@@ -280,6 +280,34 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
         assert all(item.selection_key != "dataset:unnamed" for item in result.items)
         if scenario_class is ApiKey:
             assert scenario._default_dataset_config.dataset_names == []
+
+
+@pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
+async def test_compatible_listing_checks_stored_figstep_datasets_with_its_seed_group_check_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    # The stored row has no image, so FigStep's text-plus-image check leaves its dataset out.
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value="Stored figstep.", dataset_name="figstep")], added_by="test"
+    )
+    with (
+        patch.object(ScenarioRegistry, "_discover"),
+        patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
+        override_default_adversarial_target(MockPromptTarget()),
+    ):
+        registry = ScenarioRegistry()
+        registry.register_class(FigStep, name="test.figstep_listing")
+        with (
+            patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+            patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", new_callable=AsyncMock) as discovery,
+            patch("pyrit.backend.services.scenario_service.get_dataset_service", return_value=DatasetService()),
+        ):
+            discovery.return_value = {"figstep_pro": SeedDatasetDescriptor(name="figstep_pro")}
+            result = await ScenarioService().list_compatible_datasets_async(scenario_name="test.figstep_listing")
+
+    assert FigStep.REQUIREMENTS.seed_group.checks[0].name == "text_and_image"
+    assert result is not None
+    assert result.items == []
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
