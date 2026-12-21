@@ -1263,31 +1263,35 @@ async def test_publish_summary_names_a_transport_error_by_its_type_only(
     assert TOKEN not in result.model_dump_json()
 
 
-async def test_publish_warns_when_azure_devops_starts_slowing_requests(
-    destination_route: respx.Route, ado: respx.MockRouter, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("headers", "logged"),
+    [
+        ({"X-RateLimit-Delay": "0"}, None),
+        ({"X-RateLimit-Delay": "0.5"}, "X-RateLimit-Delay 0.5"),
+        ({"Retry-After": "10"}, "Retry-After 10"),
+        ({"X-RateLimit-Delay": "soon"}, "X-RateLimit-Delay soon"),
+        ({"Retry-After": "10", "X-RateLimit-Delay": "0.5"}, "Retry-After 10, X-RateLimit-Delay 0.5"),
+        ({}, None),
+    ],
+    ids=["zero delay", "nonzero delay", "retry-after", "delay that isn't a number", "both", "no headers"],
+)
+async def test_publish_warns_only_when_azure_devops_slows_requests(
+    headers: dict[str, str],
+    logged: str | None,
+    destination_route: respx.Route,
+    ado: respx.MockRouter,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     created = _created(501)
-    created.headers["Retry-After"] = "10"
-    created.headers["X-RateLimit-Delay"] = "0.5"
+    created.headers.update(headers)
     ado.post(CREATE_URL, params=API_VERSION).mock(side_effect=[created])
 
     with caplog.at_level(logging.WARNING):
         result = await _publish(_publisher(), _finding())
 
-    [warning] = [record.getMessage() for record in caplog.records if "Azure DevOps is slowing" in record.getMessage()]
-    assert warning == (
-        f"Azure DevOps is slowing the publishing identity: POST HTTP 200, Retry-After 10, X-RateLimit-Delay 0.5, "
-        f"run {result.run_id}."
-    )
-
-
-async def test_publish_does_not_warn_without_rate_limit_headers(
-    destination_route: respx.Route, create_route: respx.Route, caplog: pytest.LogCaptureFixture
-) -> None:
-    with caplog.at_level(logging.WARNING):
-        await _publish(_publisher(), _finding())
-
-    assert not any("Azure DevOps is slowing" in record.getMessage() for record in caplog.records)
+    warnings = [record.getMessage() for record in caplog.records if "Azure DevOps is slowing" in record.getMessage()]
+    expected = f"Azure DevOps is slowing the publishing identity: POST HTTP 200, {logged}, run {result.run_id}."
+    assert warnings == ([] if logged is None else [expected])
 
 
 async def test_publish_logs_no_tokens_names_emails_titles_values_or_service_messages(
