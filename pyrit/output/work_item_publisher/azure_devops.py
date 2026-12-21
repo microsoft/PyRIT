@@ -236,9 +236,10 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
             token_provider (Callable[[], str | Awaitable[str]] | None): Returns an Azure DevOps access token,
                 asynchronously or not, through ``pyrit.auth.resolve_token_async``. A synchronous provider runs on the
                 event loop, so one that blocks, as a credential waiting for an interactive sign-in does, stalls the
-                loop and isn't bounded by ``REQUEST_TIMEOUT_SECONDS``; prefer an asynchronous provider. Defaults to
-                None, which creates ``get_azure_async_token_provider`` with ``AZURE_DEVOPS_SCOPE`` on the first
-                request.
+                loop until it returns, and ``REQUEST_TIMEOUT_SECONDS`` can't stop it; a token it returns after that
+                time is reported as a token failure, and the request isn't sent. Prefer an asynchronous provider.
+                Defaults to None, which creates ``get_azure_async_token_provider`` with ``AZURE_DEVOPS_SCOPE`` on the
+                first request.
 
         Raises:
             ValueError: If ``organization`` isn't an organization's name, or a required value is empty or blank.
@@ -633,8 +634,14 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         # the handler and keeps only error types, never the error itself in its chain.
         failure: _RequestFailedError
         try:
-            async with asyncio.timeout(self.REQUEST_TIMEOUT_SECONDS):
+            async with asyncio.timeout(self.REQUEST_TIMEOUT_SECONDS) as limit:
                 token = await self._get_token_async()
+                # A synchronous provider runs on the event loop, where the time limit can't stop it, so a token that
+                # comes after the limit is a token timeout, and nothing is sent.
+                deadline = limit.when()
+                if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                    logger.warning("Getting an Azure DevOps token for the publishing identity timed out.")
+                    raise _RequestFailedError(kind=_FailureKind.TOKEN)
                 sent = True
                 response = await self._send_async(method=method, url=url, token=token, document=document)
         except TimeoutError:

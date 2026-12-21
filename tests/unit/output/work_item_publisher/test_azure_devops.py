@@ -7,6 +7,7 @@ import logging
 import re
 import socket
 import ssl
+import time
 import traceback
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -51,6 +52,10 @@ API_VERSION = {"api-version": "7.1"}
 TOKEN = "secret-token-value"
 # How long a test waits for a request it expects to reach the fake Azure DevOps before failing.
 TEST_BLOCK_SECONDS = 5.0
+# A time limit set only once every request that must succeed has finished, for the request a test expects to time out.
+SHORT_REQUEST_TIMEOUT_SECONDS = 0.01
+# How long a slow synchronous token provider blocks: far longer than the short time limit it must not outlast.
+SLOW_TOKEN_SECONDS = 0.2
 OPERATION_ID = UUID(int=1)
 CREATED_AT = datetime(2026, 12, 1, tzinfo=UTC)
 REQUESTER = WorkItemPublishRequester(name="Ada Lovelace", email="ada@example.com")
@@ -737,6 +742,37 @@ async def test_preview_accepts_a_synchronous_token_provider(destination_route: r
     await _preview(_publisher(token_provider=lambda: TOKEN))
 
     assert destination_route.calls.last.request.headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+async def test_publish_reports_a_slow_synchronous_token_before_a_create_as_known(
+    destination_route: respx.Route, create_route: respx.Route
+) -> None:
+    calls = 0
+
+    def provider() -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            # Blocks the event loop past the create's time limit, as a credential waiting for a sign-in does.
+            time.sleep(SLOW_TOKEN_SECONDS)
+        return TOKEN
+
+    publisher = _publisher(token_provider=provider)
+
+    def destination(request: httpx.Request) -> httpx.Response:
+        # Reading the destination is the last request that must succeed; only the create, whose token is slow, gets a
+        # short time limit.
+        publisher.REQUEST_TIMEOUT_SECONDS = SHORT_REQUEST_TIMEOUT_SECONDS
+        return httpx.Response(200, json=_work_item())
+
+    destination_route.mock(side_effect=destination)
+
+    result = await _publish(publisher, _finding())
+
+    assert result.failure is not None
+    assert not result.failure.outcome_unknown
+    assert "Couldn't get a valid Azure DevOps token" in result.failure.message
+    assert not create_route.called
 
 
 async def test_default_token_provider_uses_the_azure_devops_scope_once(destination_route: respx.Route) -> None:
