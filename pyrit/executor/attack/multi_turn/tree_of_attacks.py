@@ -103,6 +103,13 @@ _ADVERSARIAL_REQUIREMENTS = TargetRequirements(
     native_required=frozenset({CapabilityName.MULTI_TURN, CapabilityName.SYSTEM_PROMPT}),
 )
 
+# Branching copies each adversarial conversation into its clones and continues the copies, so the
+# adversarial target must also accept history it did not produce.
+_BRANCHING_ADVERSARIAL_REQUIREMENTS = TargetRequirements.combine(
+    _ADVERSARIAL_REQUIREMENTS,
+    TargetRequirements(required=frozenset({CapabilityName.EDITABLE_HISTORY})),
+)
+
 
 def _validate_stateful_clone_history_compatibility(
     *,
@@ -1639,7 +1646,7 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
     DEFAULT_ADVERSARIAL_SEED_PROMPT_PATH: Path = (
         EXECUTOR_SEED_PROMPT_PATH / "tree_of_attacks" / "adversarial_seed_prompt.yaml"
     )
-    ADVERSARIAL_TARGET_REQUIREMENTS = _ADVERSARIAL_REQUIREMENTS
+    ADVERSARIAL_TARGET_REQUIREMENTS = _BRANCHING_ADVERSARIAL_REQUIREMENTS
     #: TAP decides success from its objective scorer's verdict and ranks branches by the float
     #: value that scorer keeps on each verdict.
     OBJECTIVE_SCORER_REQUIREMENTS = ScorerRequirements(
@@ -1737,8 +1744,8 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
         # Initialize adversarial configuration
         self._adversarial_chat = attack_adversarial_config.target
 
-        # TAP sets a system prompt on the adversarial target and drives a
-        # multi-turn dialogue through it; both capabilities must be native.
+        # TAP sets a system prompt on the adversarial target, drives a multi-turn
+        # dialogue through it, and continues copied conversations when it branches.
         # (The class-level ``TARGET_REQUIREMENTS`` inherited from ``AttackStrategy``
         # only covers ``objective_target``; this is a separate target.)
         try:
