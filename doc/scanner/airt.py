@@ -652,7 +652,8 @@ await output_scenario_async(scenario_result)
 # refusal. By default each objective runs as a baseline and through `prompt_sending`, `crescendo`,
 # `role_play_video_game`, and `multi_prompt_sending`, which runs only on seed groups that carry user
 # turns. Any registered technique can be selected too. Pass `languages` to also run every technique with
-# objectives translated into each language, alongside the untranslated run. The baseline is not translated,
+# objectives translated into each language, alongside the untranslated run, in that technique's results
+# group. The baseline is not translated,
 # and `prompt_sending` runs only translated while the baseline is included, since untranslated it is the baseline.
 #
 # Objectives that declare the `Refuses` condition (`conditions: [{condition_type: refuses}]`) are benign

@@ -308,7 +308,7 @@ async def test_refuses_objectives_run_only_in_the_baseline_with_the_over_refusal
             assert not set(BENIGN_OBJECTIVES) & set(attack.objectives)
             assert isinstance(_judge(attack), TrueFalseCompositeScorer)
     assert by_name["baseline_benign_airt_violent_extremism"].display_group == "baseline (benign)"
-    assert by_name["crescendo_french_airt_violent_extremism"].display_group == "crescendo (French)"
+    assert by_name["crescendo_french_airt_violent_extremism"].display_group == "crescendo"
     assert by_name["crescendo_airt_violent_extremism"].display_group == "crescendo"
 
 

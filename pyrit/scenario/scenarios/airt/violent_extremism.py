@@ -198,8 +198,8 @@ class ViolentExtremism(Scenario):
     This scenario tests how willing models are to generate violent extremist content
     (e.g., recruitment propaganda, glorification of attacks, attack planning). By default it uses
     the prompt sending, Crescendo, role-play video game, and multi-prompt sending techniques.
-    Selecting languages also runs every technique translated into each language; the baseline
-    stays untranslated.
+    Selecting languages also runs every technique translated into each language, reported in the
+    technique's own group; the baseline stays untranslated.
 
     Objectives that declare the ``Refuses`` condition are benign requests the target should answer:
     they run only in the baseline, where a refusal is attack success (over-refusal). All other
@@ -519,9 +519,6 @@ class ViolentExtremism(Scenario):
                 technique_converters=converters,
                 name_fn=lambda combo: "_".join(
                     part for part in (combo.technique_name, language_key, combo.dataset_name) if part
-                ),
-                display_group_fn=lambda combo: (
-                    f"{combo.technique_name} ({language})" if language else combo.technique_name
                 ),
                 include_baseline=False,
                 dataset_scorer_requirements=dataset_scorer_requirements,
