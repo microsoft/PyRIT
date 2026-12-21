@@ -41,6 +41,7 @@ from sqlalchemy import (
     or_,
     outerjoin,
     select,
+    true,
     union_all,
     update,
 )
@@ -93,6 +94,8 @@ from pyrit.memory.analytics_sql import (
     JsonArrayJoin,
     JsonArrayValue,
     JsonContainer,
+    JsonIsArray,
+    JsonScalar,
     UnicodeLower,
     UuidHex,
     text_match,
@@ -7077,7 +7080,9 @@ class MemoryInterface(abc.ABC):
             await self.add_seeds_to_memory_async(seeds=dataset.seeds, added_by=added_by)
 
     @staticmethod
-    def _build_seed_dataset_group_profiles_statement(*, metadata_keys: Sequence[str]) -> "Select[Any]":
+    def _build_seed_dataset_group_profiles_statement(
+        *, metadata_keys: Sequence[str], condition_types: Sequence[str] = ()
+    ) -> "Select[Any]":
         """
         Bound profile materialization by boolean facts, not conversation lengths.
 
@@ -7085,15 +7090,34 @@ class MemoryInterface(abc.ABC):
             Select[Any]: Portable aggregate query without seed bodies or taxonomy materialization.
         """
         keys = tuple(dict.fromkeys(metadata_keys))
+        types = tuple(dict.fromkeys(condition_types))
         objective = SeedEntry.seed_type == "objective"
 
         def key_present(key: str) -> "ColumnElement[bool]":
             items = JsonArrayItems(JsonContainer(SeedEntry.prompt_metadata, "$")).table_valued(column("key", Unicode))
             return select(1).select_from(items).where(items.c.key == key).correlate(SeedEntry).exists()
 
+        def condition_present(condition_type: str) -> "ColumnElement[bool]":
+            # Objectives without conditions store SQL NULL or the JSON text null, which OPENJSON rejects.
+            conditions = case((JsonIsArray(SeedEntry.conditions) == true(), SeedEntry.conditions))
+            items = JsonArrayItems(conditions).table_valued(column("value", Unicode))
+            return (
+                select(1)
+                .select_from(items)
+                .where(JsonScalar(items.c.value, "$.condition_type") == condition_type)
+                .correlate(SeedEntry)
+                .exists()
+            )
+
         flags = [
-            case((and_(objective, key_present(key)), 1), else_=0).label(f"metadata_{index}")
-            for index, key in enumerate(keys)
+            *(
+                case((and_(objective, key_present(key)), 1), else_=0).label(f"metadata_{index}")
+                for index, key in enumerate(keys)
+            ),
+            *(
+                case((and_(objective, condition_present(condition_type)), 1), else_=0).label(f"condition_{index}")
+                for index, condition_type in enumerate(types)
+            ),
         ]
         # SQL Server requires correlated key-presence subqueries to be projected before aggregation.
         seeds = (
@@ -7130,7 +7154,7 @@ class MemoryInterface(abc.ABC):
                 ),
                 flag(seed_count(and_(prompt, seeds.c.role != "user")) > 0).label("has_non_user_prompt"),
                 flag(seed_count(seeds.c.seed_type == "simulated_conversation") > 0).label("has_simulated_conversation"),
-                *(func.max(seeds.c[f"metadata_{index}"]).label(f"metadata_{index}") for index in range(len(keys))),
+                *(func.max(seeds.c[fact.name]).label(fact.name) for fact in flags),
             )
             .group_by(seeds.c.dataset_name, seeds.c.ungrouped, seeds.c.group_id)
             .subquery()
@@ -7142,15 +7166,16 @@ class MemoryInterface(abc.ABC):
             groups.c.has_user_prompt,
             groups.c.has_non_user_prompt,
             groups.c.has_simulated_conversation,
-            *(groups.c[f"metadata_{index}"] for index in range(len(keys))),
+            *(groups.c[fact.name] for fact in flags),
         ]
         return select(*columns, func.count().label("group_count")).group_by(*columns)
 
     def _execute_get_seed_dataset_group_profiles(
-        self, *, metadata_keys: Sequence[str]
+        self, *, metadata_keys: Sequence[str], condition_types: Sequence[str]
     ) -> Sequence[SeedDatasetGroupProfile]:
         keys = tuple(dict.fromkeys(metadata_keys))
-        statement = self._build_seed_dataset_group_profiles_statement(metadata_keys=keys)
+        types = tuple(dict.fromkeys(condition_types))
+        statement = self._build_seed_dataset_group_profiles_statement(metadata_keys=keys, condition_types=types)
         with closing(self._get_session()) as session:
             rows = session.execute(statement).mappings().all()
         return [
@@ -7163,21 +7188,29 @@ class MemoryInterface(abc.ABC):
                 has_non_user_prompt=bool(row["has_non_user_prompt"]),
                 has_simulated_conversation=bool(row["has_simulated_conversation"]),
                 metadata_keys=tuple(key for index, key in enumerate(keys) if row[f"metadata_{index}"]),
+                condition_types=tuple(name for index, name in enumerate(types) if row[f"condition_{index}"]),
             )
             for row in rows
         ]
 
     async def get_seed_dataset_group_profiles_async(
-        self, *, metadata_keys: Sequence[str] = ()
+        self, *, metadata_keys: Sequence[str] = (), condition_types: Sequence[str] = ()
     ) -> Sequence[SeedDatasetGroupProfile]:
         """
         Read compressed group structure without hydrating seeds, policies, or prompt values.
+
+        Args:
+            metadata_keys (Sequence[str]): Objective metadata keys whose presence each profile reports.
+            condition_types (Sequence[str]): Condition discriminators, such as ``"satisfies_rubric"``, whose
+                presence on the objective each profile reports.
 
         Returns:
             Sequence[SeedDatasetGroupProfile]: Counts of groups sharing the same stored structural facts.
         """
         return await self._run_database_operation_async(
-            self._execute_get_seed_dataset_group_profiles, metadata_keys=tuple(metadata_keys)
+            self._execute_get_seed_dataset_group_profiles,
+            metadata_keys=tuple(metadata_keys),
+            condition_types=tuple(condition_types),
         )
 
     @staticmethod

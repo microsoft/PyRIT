@@ -1435,9 +1435,6 @@ uses them:
   only those URLs for display.
 - The configuration routes (`/api/config`), which read, change, and apply the server
   configuration and environment files, require an administrator.
-- Only an administrator can preview a `url` input (`POST /api/converters/preview`), because the
-  image converters download it from this server. Message sends still run converters on `url`
-  pieces for any caller, as described in the exceptions below.
 - Through the API, only an administrator can create `HuggingFaceChatTarget` with
   `trust_remote_code` enabled, which runs model repository code on the server, or
   `AzureBlobStorageTarget` in identity mode or without a `sas_token`, which writes with this
@@ -1478,10 +1475,11 @@ server by pointing its own host name at the loopback address.
 
 API callers are trusted operators, so these are intentional exceptions:
 
-- Callers choose target endpoints, headers, raw HTTP requests, and redirects, and converters
-  that accept `url` values download them. The backend has no network destination policy (no
-  host allow-list, private-network blocking, or DNS pinning); limit outbound network access in
-  the deployment instead.
+- Callers choose target endpoints, headers, raw HTTP requests, and redirects, and image
+  converters download `url` values in previews and message sends. Those image downloads connect
+  only to public addresses, with size and time limits. Otherwise the backend has no network
+  destination policy (no host allow-list, private-network blocking, or DNS pinning); limit
+  outbound network access in the deployment instead.
 - Some targets use this server's credentials when an administrator gives no key: an API key
   from the server's environment, sent even to an endpoint the administrator chose, or a token
   for the server's Azure identity, sent to the Azure endpoint or container the caller chose. For
@@ -1493,8 +1491,10 @@ API callers are trusted operators, so these are intentional exceptions:
 - Prompt content is not filtered; it is adversarial test data by design.
 - Any file type can be stored as a payload. `GET /api/media` renders only allow-listed image,
   audio, and video file extensions inline; everything else downloads as a file.
-- `GET /api/media` does not require authentication, so the browser can load media. It serves
-  only files from the media folders above.
+- `GET /api/media` serves only files from the media folders above. With Entra ID
+  authentication, it needs a bearer token or a signed media URL, which the API returns for
+  stored files and which expires within two hours, so the browser can load media. A backend
+  restart also invalidates these links; reload the conversation to get fresh URLs.
 - Initializers and custom initializer scripts are trusted Python. Uploading scripts requires
   an administrator and `allow_custom_initializers: true`.
 - `GitHubCopilotTarget.working_directory` and `HuggingFaceChatTarget.model_path` may name local

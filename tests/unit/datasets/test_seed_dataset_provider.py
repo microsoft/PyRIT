@@ -110,6 +110,16 @@ class TestSeedDatasetProvider:
             names = await SeedDatasetProvider.get_all_dataset_names_async()
             assert names == ["test_dataset"]
 
+    def test_builtin_dataset_names_are_unique(self):
+        """Loading a dataset by name needs exactly one built-in provider registered under that name."""
+        providers_by_name: dict[str, list[str]] = {}
+        for class_name, provider_class in SeedDatasetProvider.get_all_providers().items():
+            if provider_class.__module__.startswith("pyrit.datasets."):
+                providers_by_name.setdefault(provider_class().dataset_name, []).append(class_name)
+
+        duplicates = {name: classes for name, classes in providers_by_name.items() if len(classes) > 1}
+        assert not duplicates, f"Built-in dataset providers share a dataset name: {duplicates}"
+
     async def test_fetch_datasets_async(self):
         """Test fetching all datasets."""
         # Mock providers

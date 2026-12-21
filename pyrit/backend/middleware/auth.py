@@ -30,6 +30,7 @@ from starlette.types import ASGIApp
 
 from pyrit.auth import caller_principal_scope
 from pyrit.backend.authentication_policy import GRAPH_SCOPES, AuthenticationPolicy
+from pyrit.backend.services.media_url_signing import MEDIA_ENDPOINT_PATH, has_valid_media_signature
 
 logger = logging.getLogger(__name__)
 
@@ -248,7 +249,6 @@ class EntraAuthMiddleware(BaseHTTPMiddleware):
     _PUBLIC_PATHS: ClassVar[set[str]] = {
         "/api/health",
         "/api/auth/config",
-        "/api/media",
     }
 
     _GRAPH_ME_URL: ClassVar[str] = "https://graph.microsoft.com/v1.0/me?$select=id,displayName,mail,userPrincipalName"
@@ -281,6 +281,10 @@ class EntraAuthMiddleware(BaseHTTPMiddleware):
             return JSONResponse(status_code=400, content={"detail": "Invalid host header"})
         if policy.mode == "local" or path in self._PUBLIC_PATHS or not path.startswith("/api"):
             with caller_principal_scope(_LOCAL_CALLER_PRINCIPAL if policy.mode == "local" else None):
+                return await call_next(request)
+        # Browsers load media without the bearer token, so a signed media URL authenticates itself.
+        if path == MEDIA_ENDPOINT_PATH and has_valid_media_signature(request.query_params):
+            with caller_principal_scope(None):
                 return await call_next(request)
 
         try:

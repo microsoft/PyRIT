@@ -980,7 +980,7 @@ async def test_start_async_echoes_log_tail_on_timeout(capsys):
 
     err = capsys.readouterr().err
     assert "Traceback: boom" in err
-    assert "load_default_datasets" not in str(exc_info.value)
+    assert "load_datasets" not in str(exc_info.value)
 
 
 async def test_start_async_timeout_suggests_on_demand_fetching_during_dataset_preload() -> None:
@@ -1004,9 +1004,10 @@ async def test_start_async_timeout_suggests_on_demand_fetching_during_dataset_pr
 
     message = str(exc_info.value)
     assert "Recent logs include dataset preload activity" in message
-    assert "remove load_default_datasets" in message
+    assert "remove load_datasets (formerly load_default_datasets)" in message
     assert "on-demand fetching" in message
     assert "intentional preload" in message
+    assert "set background: true on load_datasets" in message
     assert "larger server.startup_timeout" in message
 
 

@@ -34,6 +34,7 @@ from pyrit.models import (
     SeedPrompt,
     StartsWith,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.scenario import (
     BaselineAttackPolicy,
     DatasetAttackConfiguration,
@@ -367,9 +368,15 @@ class TestLeakReplay:
         target = MockPromptTarget()
         scenario = LeakReplay(objective_scorer=SubStringScorer(substring="Avery"))
         with patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock) as send:
-            with pytest.raises(ValueError, match="supports OutputMatches"):
+            with pytest.raises(ScenarioConfigurationError, match="does not support OutputMatches"):
                 await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target)
             send.assert_not_called()
+        assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [
+            (
+                "objective_scorer",
+                "SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",
+            )
+        ]
 
     async def test_resume_replays_sample_after_corpus_order_changes(
         self, corpus_seeds: dict[str, list[Seed[Any]]]

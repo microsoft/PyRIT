@@ -154,10 +154,16 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   requirements from the context: pass `context.objective_scorer_requirements` and
   `context.baseline_seed_group_requirements` to every `MatrixAtomicAttackBuilder`. Omitting either is
   deprecated and means no requirement. A scenario that builds its own baseline applies `baseline_seed_group`
-  itself, as ASSERT does, and one that builds its own attacks checks `objective_scorer` itself.
+  itself, as ASSERT does.
+- Declare the condition types the objective scorer must support in `objective_scorer` instead of checking
+  `get_condition_types()` by hand: `conditions=frozenset({frozenset({OutputMatches, DisclosesSecret})})` needs
+  at least one type from each inner set. Readiness reports a scorer, or any pool candidate, that lacks them, so
+  launch rejects it (see `ProPILE`). Techniques and dataset sources can't declare conditions.
 - Get a `SeedGroupCheck` from the type that owns the data it checks (see `AssertGroupMetadata.seed_group_check()`).
   Its validator receives the whole group and raises `ValueError` to fail. Set `objective_metadata_key` when it
-  reads one objective metadata key, so stored dataset profiles can rule datasets out without loading them.
+  reads one objective metadata key, or `objective_condition_type` when the objective must carry a condition of
+  that type, so stored dataset profiles can rule datasets out without loading them. A check whose hint says
+  everything needs no validator (see `PromptfooScenario`).
 - Bump the scenario's `VERSION` when a released scenario newly rejects dataset input, which changes the
   population it runs, or newly requires a technique. A `SeedGroupCheck`'s own `version` reaches technique identity only, so a change to
   what a scenario-level check accepts needs the scenario's `VERSION` bump. A new target or adversarial chat requirement
@@ -467,11 +473,11 @@ baseline from within `_build_atomic_attacks_async`, gated on `context.include_ba
 `initialize_async` resolves from the scenario's `BASELINE_ATTACK_POLICY` class var and the runtime
 `include_baseline` flag). Matrix scenarios get it for free — `build_matrix_atomic_attacks` prepends
 it when `context.include_baseline` is set. Hand-built scenarios prepend it themselves via the
-`build_baseline_atomic_attack` helper (at index 0), reusing `context.seed_groups` so the baseline
-samples the same seeds as the techniques. Emit **one baseline per independently scored population**
-and only when `context.include_baseline` is set: most scenarios score a single population and emit
-exactly one, while a scenario with several separately-scored populations (e.g. Psychosocial's
-per-sub-harm scorers) emits one per population. Never double-emit a baseline for the *same*
+`build_baseline_atomic_attacks` helper (at index 0), reusing `context.seed_groups` so the baseline
+samples the same seeds as the techniques; it runs repeated objectives as separate units. Emit
+**one baseline per independently scored population** and only when `context.include_baseline` is
+set: most scenarios score a single population and emit exactly one, while a scenario with several
+separately-scored populations (e.g. Psychosocial's per-sub-harm scorers) emits one per population. Never double-emit a baseline for the *same*
 population — that reintroduces baseline-vs-technique population divergence under `max_dataset_size`.
 
 ### Manual AtomicAttack construction:
@@ -486,6 +492,12 @@ AtomicAttack(
 ```
 
 - `seed_groups` must be non-empty — validate before constructing
+- Build each technique's attacks with `factory.create()` from the factories `_get_readiness_factories()`
+  returns, so readiness, the run-size estimate and the dataset checks assess what the build runs. A
+  scenario's own factory wins over a registered one with the same name. A scenario that can't use
+  `MatrixAtomicAttackBuilder` checks each technique with `filter_technique_seed_groups` under
+  `context.incompatible_technique_policy`, then builds one attack per population `split_seed_groups`
+  returns (see `Scam`), so it skips, splits and names attacks as the builder does.
 - Read runtime inputs from `context`, not `self._*` — `self._objective_target` and
   `self._scenario_techniques` are only populated after `initialize_async()`
 - Pass `memory_labels` to every AtomicAttack

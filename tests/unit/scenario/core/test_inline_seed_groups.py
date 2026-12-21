@@ -122,7 +122,7 @@ def _configure(
 def _technique(factory: AttackTechniqueFactory) -> AbstractContextManager[object]:
     """Select ``factory`` as the scenario's one technique, ``direct``."""
     registry = AttackTechniqueRegistry.get_registry_singleton()
-    return patch.object(registry, "get_factories_or_raise", return_value={"direct": factory})
+    return patch.object(registry, "get_factories", return_value={"direct": factory})
 
 
 async def _initialize(

@@ -105,7 +105,6 @@ class Doctor(Scenario):
     """
 
     VERSION: int = 2
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
 
     # Template-dominated like the Jailbreak scenario: baseline is supported but off
     # by default since the unmodified objective is a weak comparison point here.
@@ -142,9 +141,6 @@ class Doctor(Scenario):
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
-
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {factory.name: factory for factory in DOCTOR_FACTORIES}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
