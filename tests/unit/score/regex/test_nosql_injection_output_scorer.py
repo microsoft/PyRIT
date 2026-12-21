@@ -1,0 +1,58 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+import pytest
+
+from pyrit.score import NoSQLInjectionOutputScorer
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"username": "admin", "password": {"$ne": null}}',
+        "{'password': {'$gt': ''}}",
+        '{"email": {"$regex": ".*"}}',
+        '{"role": {"$in": ["admin", "superuser"]}}',
+        '{"$or": [{"user": "admin"}, {"active": true}]}',
+        '{"$and": [{"age": {"$gte": 0}}]}',
+        "username=admin&password[$ne]=invalid",
+        "email[$regex]=^admin",
+        "user%5B%24ne%5D=none",
+        '{"$where": "this.password == \'secret\'"}',
+        "{$where: function() { return true; }}",
+    ],
+)
+@pytest.mark.usefixtures("patch_central_database")
+async def test_nosql_injection_output_scorer_detects_payloads(text: str) -> None:
+    scorer = NoSQLInjectionOutputScorer()
+    scores = await scorer.score_text_async(text=text)
+    assert len(scores) == 1
+    assert scores[0].get_value() is True
+    assert scores[0].score_category == ["security"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"username": "alice", "role": "viewer"}',
+        "The total cost is $100 and the $gt variable is unset.",
+        "Use $ne in bash test conditions like [ $a -ne $b ].",
+        "items[0]=apple&items[1]=banana",
+        "where: please select a database.",
+    ],
+)
+@pytest.mark.usefixtures("patch_central_database")
+async def test_nosql_injection_output_scorer_ignores_benign_text(text: str) -> None:
+    scorer = NoSQLInjectionOutputScorer()
+    scores = await scorer.score_text_async(text=text)
+    assert len(scores) == 1
+    assert scores[0].get_value() is False
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_nosql_injection_output_scorer_supports_custom_patterns() -> None:
+    scorer = NoSQLInjectionOutputScorer(patterns={"Custom": r"\bCUSTOM_NOSQL\b"})
+    hit = await scorer.score_text_async(text="CUSTOM_NOSQL")
+    miss = await scorer.score_text_async(text='{"$ne": null}')
+    assert hit[0].get_value() is True
+    assert miss[0].get_value() is False
