@@ -57,7 +57,7 @@ from pyrit.scenario.core.technique_requirements import (
 
 if TYPE_CHECKING:
     from pyrit.converter import Converter
-    from pyrit.models import ScenarioIdentifier, ScenarioResult
+    from pyrit.models import ScenarioIdentifier, ScenarioResult, SeedGroupRequirements
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
@@ -246,9 +246,10 @@ class Execute(Scenario):
         The group holds the objective, then the stored conversation when ``prepended_conversation_id`` is
         set and the separate prompt when ``prompt`` is set. Readiness classifies it with the checks the
         estimate and the build apply, so a technique that can't take it can't run under either
-        incompatible-technique policy. Readiness reads no conversation: a user turn stands in for it,
-        since the classifier judges the group's turns, not their text. A technique that can't send a
-        separate prompt is reported on its own, and classified without the prompt.
+        incompatible-technique policy. Readiness reads no conversation: a user turn stands in for it, so
+        the validators of the technique's seed checks, which read the group's content, are left to the
+        build, which checks the real conversation. A technique that can't send a separate prompt is
+        reported on its own, and classified without the prompt.
 
         Returns:
             ScenarioReadiness: The shared roles, plus an issue for each input the technique can't take.
@@ -272,10 +273,14 @@ class Execute(Scenario):
                         remediation="Remove the prompt, or select a technique that sends one.",
                     )
                 )
-            history = [SeedPrompt(value="Stored conversation.", data_type="text", role="user")] if has_history else []
+            requirements = factory.requirements.seed_group
+            history: list[SeedPrompt] = []
+            if has_history:
+                history = [SeedPrompt(value="Stored conversation.", data_type="text", role="user")]
+                requirements = self._without_check_validators(requirements)
             classification = classify_seed_group(
                 seed_group=self._build_seed_group(history=history, prompt=prompt if sends_prompt else None),
-                requirements=factory.requirements.seed_group,
+                requirements=requirements,
                 seed_technique=factory.seed_technique,
                 validate_group=factory.validate_group_adversarial_prompts,
             )
@@ -481,6 +486,24 @@ class Execute(Scenario):
             ),
             requirements=technique.requirements,
         )
+
+    @staticmethod
+    def _without_check_validators(requirements: SeedGroupRequirements) -> SeedGroupRequirements:
+        """
+        Keep each seed check's objective hints, and drop its validator, which reads the group's content.
+
+        Args:
+            requirements (SeedGroupRequirements): The technique's seed group requirements.
+
+        Returns:
+            SeedGroupRequirements: The same requirements, with only the checks the objective decides.
+        """
+        checks = tuple(
+            replace(check, validator=None)
+            for check in requirements.checks
+            if check.objective_metadata_key is not None or check.objective_condition_type is not None
+        )
+        return replace(requirements, checks=checks)
 
     @staticmethod
     def _converts_history_to_non_text(

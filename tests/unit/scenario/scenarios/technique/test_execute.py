@@ -7,6 +7,7 @@ import base64
 import importlib
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -35,6 +36,7 @@ from pyrit.models import (
     AttackOutcome,
     AttackResultRole,
     AttackResultSelection,
+    AttackSeedGroup,
     AttackTechniqueSeedGroup,
     BoundedDatasetSize,
     ComponentIdentifier,
@@ -46,6 +48,7 @@ from pyrit.models import (
     Scorable,
     Score,
     ScoringExpectation,
+    SeedGroupCheck,
     SeedGroupRequirements,
     SeedPrompt,
 )
@@ -179,6 +182,25 @@ async def _save_history_async(
             ).to_message()
         )
     return conversation_id
+
+
+def _require_text_and_image(group: AttackSeedGroup) -> None:
+    """Require text and an image in the group's next message, as a check that reads content would."""
+    message = group.next_message
+    data_types = {piece.original_value_data_type for piece in message.message_pieces} if message else set()
+    if not {"text", "image_path"} <= data_types:
+        raise ValueError("needs text and an image in the next message")
+
+
+def _register_checked_technique(check: SeedGroupCheck) -> None:
+    """Register a technique named ``checked`` whose seed group requirements hold ``check``."""
+    factory = AttackTechniqueFactory(
+        name="checked",
+        attack_class=PromptSendingAttack,
+        requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(checks=(check,))),
+    )
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories([factory])
+    _build_execute_technique.cache_clear()
 
 
 def _register_seeded_technique(name: str) -> None:
@@ -994,6 +1016,57 @@ class TestExecute:
         history_id = await _save_history_async(memory=CentralMemory.get_memory_instance(), roles=["user", "assistant"])
         scenario = _scenario(scorer=scorer, scenario_techniques=[technique], prepended_conversation_id=history_id)
         assert scenario.get_readiness().issues == []
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    @pytest.mark.parametrize("with_image", [True, False], ids=["history_passes", "history_fails"])
+    async def test_check_validators_judge_the_stored_conversation_not_the_readiness_stand_in_async(
+        self, *, scorer: MagicMock, tmp_path: Path, policy: str, with_image: bool
+    ) -> None:
+        check = SeedGroupCheck(
+            name="text_and_image", description="text and an image", validator=_require_text_and_image
+        )
+        _register_checked_technique(check)
+        conversation_id = str(uuid.uuid4())
+        pieces = [MessagePiece(role="user", original_value="Look at this.", conversation_id=conversation_id)]
+        if with_image:
+            image = tmp_path / "image.png"
+            image.write_bytes(b"image data")
+            pieces.append(
+                MessagePiece(
+                    role="user",
+                    original_value=str(image),
+                    original_value_data_type="image_path",
+                    conversation_id=conversation_id,
+                )
+            )
+        await CentralMemory.get_memory_instance().add_message_to_memory_async(request=Message(message_pieces=pieces))
+        scenario = _scenario(
+            scorer=scorer,
+            scenario_techniques=["checked"],
+            prepended_conversation_id=conversation_id,
+            incompatible_technique_policy=policy,
+        )
+
+        assert scenario.get_readiness().issues == []
+        if with_image:
+            await scenario.initialize_async()
+        else:
+            with pytest.raises(IncompatibleTechniqueError, match="checked"):
+                await scenario.initialize_async()
+
+    def test_readiness_checks_objective_hints_with_a_stored_conversation(self, *, scorer: MagicMock) -> None:
+        check = SeedGroupCheck(
+            name="needs_key",
+            description="a keyed objective",
+            validator=_require_text_and_image,
+            objective_metadata_key="key",
+        )
+        _register_checked_technique(check)
+        scenario = _scenario(scorer=scorer, scenario_techniques=["checked"], prepended_conversation_id="never-read")
+        with patch.object(Execute, "_read_history_seeds_async", side_effect=AssertionError("Read the history")):
+            issues = scenario.get_readiness().issues
+        assert [(issue.role, issue.component) for issue in issues] == [("configuration", "checked")]
+        assert "the objective has no 'key' metadata" in issues[0].reason
 
     @pytest.mark.parametrize(
         ("factory_kwargs", "converters", "convert_history", "editable_history", "rejected"),
