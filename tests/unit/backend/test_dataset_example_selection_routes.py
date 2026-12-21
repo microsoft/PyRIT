@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 from pyrit.backend.main import app
 from pyrit.backend.services import get_scenario_service
 from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
+from pyrit.backend.services.scenario_run_service import reset_scenario_run_service_async
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface, SeedEntry
@@ -103,8 +104,13 @@ async def client(
     patch_central_database, compatibility_headers: dict[str, str], registered_route_scenario: None
 ) -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test", headers=compatibility_headers) as http_client:
-        yield http_client
+    try:
+        async with AsyncClient(
+            transport=transport, base_url="http://test", headers=compatibility_headers
+        ) as http_client:
+            yield http_client
+    finally:
+        await reset_scenario_run_service_async()
 
 
 async def _store(memory: MemoryInterface, *seeds: Seed) -> None:
@@ -177,8 +183,8 @@ async def test_estimate_and_launch_use_six_examples_until_one_changes(
     assert problem["type"] == "/errors/dataset-example-selection"
     assert problem["status"] == 409
     assert problem["code"] == "stale"
-    assert problem["selection_key"] == NAMED
-    assert problem["example_id"] == str(seeds[0].id)
+    assert problem["problems"][0]["selection_key"] == NAMED
+    assert problem["problems"][0]["example_id"] == str(seeds[0].id)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -221,8 +227,8 @@ async def test_estimate_and_launch_return_unsupported_instead_of_a_server_error(
         problem = response.json()
         assert problem["detail"].startswith("unsupported:")
         assert problem["code"] == "unsupported"
-        assert problem["selection_key"] == NAMED
-        assert problem["example_id"] == str(group)
+        assert problem["problems"][0]["selection_key"] == NAMED
+        assert problem["problems"][0]["example_id"] == str(group)
         assert secret not in json.dumps(problem)
     assert _RouteScenario.prepared_counts == []
 
@@ -288,8 +294,8 @@ async def test_readiness_previews_the_population_the_run_would_use(
     problem = stale.json()
     assert problem["type"] == "/errors/dataset-example-selection"
     assert problem["code"] == "stale"
-    assert problem["selection_key"] == NAMED
-    assert problem["example_id"] == str(seeds[0].id)
+    assert problem["problems"][0]["selection_key"] == NAMED
+    assert problem["problems"][0]["example_id"] == str(seeds[0].id)
 
     unsupported_body = {**body, "datasets": {"sources": [{"name": "other"}]}}
     conflicting = await client.post(readiness_url, json=unsupported_body)
