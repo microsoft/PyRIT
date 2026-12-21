@@ -1,5 +1,5 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
-import { mobileTouchTarget, mobileTouchTargetHeight, SHORT_VIEWPORT_QUERY } from '../../styles/touchTargets'
+import { mobileTouchTarget, mobileTouchTargetHeight, SHORT_VIEWPORT_QUERY, SHORT_WIDE_VIEWPORT_QUERY } from '../../styles/touchTargets'
 
 export const usePromptEditorStyles = makeStyles({
   root: {
@@ -164,7 +164,7 @@ export const usePromptEditorStyles = makeStyles({
     alignItems: 'center',
     marginRight: tokens.spacingHorizontalS,
     alignSelf: 'center',
-    [SHORT_VIEWPORT_QUERY]: {
+    [SHORT_WIDE_VIEWPORT_QUERY]: {
       flexDirection: 'row',
       gap: tokens.spacingHorizontalXS,
     },
@@ -188,7 +188,7 @@ export const usePromptEditorStyles = makeStyles({
     alignItems: 'center',
     marginLeft: tokens.spacingHorizontalS,
     alignSelf: 'center',
-    [SHORT_VIEWPORT_QUERY]: {
+    [SHORT_WIDE_VIEWPORT_QUERY]: {
       flexDirection: 'row',
       gap: tokens.spacingHorizontalXS,
     },

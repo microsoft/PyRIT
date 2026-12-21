@@ -11,6 +11,10 @@ export const COMPACT_WIDTH_SCREEN_QUERY = '(max-width: 900px)'
 // transcript should stay compact so messages keep most of the height.
 export const SHORT_VIEWPORT_QUERY = '@media (max-height: 760px)'
 
+// Short viewports that are still wide enough (> 600px) to lay composer action
+// groups out horizontally without squeezing the prompt input on small phones.
+export const SHORT_WIDE_VIEWPORT_QUERY = '@media (max-height: 760px) and (min-width: 601px)'
+
 // Input mechanism only - for sizing hit areas for a finger vs. a cursor.
 export const TOUCH_INPUT_QUERY = '@media (pointer: coarse)'
 

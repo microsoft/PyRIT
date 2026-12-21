@@ -378,8 +378,11 @@ export default function ChatWindow({
   const [importSystemChoice, setImportSystemChoice] = useState<{ id: string; choice: 'destination' | 'imported' } | null>(null)
   const exitSaveRef = useRef<Promise<boolean> | null>(null)
   const [isPanelOpen, setIsPanelOpen] = useState(false)
-  const isNarrowScreen = useMediaQuery(NARROW_SCREEN_QUERY)
-  const isCompactWidth = useMediaQuery(COMPACT_WIDTH_SCREEN_QUERY)
+  const closePanel = useCallback((): void => {
+    setIsPanelOpen(false)
+  }, [])
+  const isNarrowScreen = useMediaQuery(NARROW_SCREEN_QUERY, closePanel)
+  const isCompactWidth = useMediaQuery(COMPACT_WIDTH_SCREEN_QUERY, closePanel)
   const useOverlayDrawer = isNarrowScreen || isCompactWidth
   const [isConverterPanelOpen, setIsConverterPanelOpen] = useState(false)
   const launchStateRef = useRef({ generation: runtime.generation, ready: runtime.ready, defaultsReady, scorerSelectionReady })
