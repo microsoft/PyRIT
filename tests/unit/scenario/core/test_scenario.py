@@ -2005,12 +2005,8 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         )
         scenario = self._StrategyScenario(name="Named sources", version=1)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "dataset_config": config})
-        with patch.object(
-            scenario._memory,
-            "get_seed_dataset_names_async",
-            side_effect=AssertionError("Estimates must not read dataset presence"),
-        ):
-            await scenario.get_run_size_estimate_async()
+        # The estimate checks stored selections, but leaves a dataset that isn't stored yet to launch.
+        await scenario.get_run_size_estimate_async()
         provider.fetch_dataset_async.assert_not_awaited()
         with (
             patch.object(config, "prepare_async", wraps=config.prepare_async) as prepare,

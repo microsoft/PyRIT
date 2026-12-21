@@ -548,6 +548,32 @@ async def test_stop_on_success_refuses_to_start_when_no_selected_technique_can_r
     assert target.prompt_sent == []
 
 
+async def test_stop_on_success_estimate_refuses_a_stored_selection_no_technique_can_run_async(
+    sqlite_instance: SQLiteMemory, catalog: AttackTechniqueRegistry
+) -> None:
+    _register_prompted_probe(catalog)
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value=value, dataset_name="objectives") for value in ("A", "B")], added_by="test"
+    )
+    target = _ScriptedTarget()
+    scenario = Sweep(objective_scorer=SubStringScorer(substring="achieved"))
+    scenario.set_params_from_args(
+        args={
+            "objective_target": target,
+            "scenario_techniques": [scenario._technique_class["prompted_probe"]],
+            "dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name="objectives")]),
+            "stop_on_success": True,
+        }
+    )
+
+    expected = "No usable selected techniques.*'prompted_probe' skips 2 group"
+    with pytest.raises(IncompatibleTechniqueError, match=expected):
+        await scenario.get_run_size_estimate_async()
+    with pytest.raises(IncompatibleTechniqueError, match=expected):
+        await scenario.initialize_async()
+    assert target.prompt_sent == []
+
+
 @pytest.mark.parametrize(
     ("include_baseline", "expected_attempts", "expected_warnings"),
     [

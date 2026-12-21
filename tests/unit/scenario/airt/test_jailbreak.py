@@ -14,6 +14,7 @@ from pyrit.common.path import JAILBREAK_TEMPLATES_PATH
 from pyrit.converter import TextJailbreakConverter
 from pyrit.datasets import TextJailBreak
 from pyrit.executor.attack import PromptSendingAttack
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
@@ -25,7 +26,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, IncompatibleTechniqueError
+from pyrit.scenario import AttackTechniqueFactory, DatasetSource, IncompatibleTechniqueError
 from pyrit.scenario.core import BaselineAttackPolicy, DatasetAttackConfiguration
 from pyrit.scenario.scenarios.airt import (
     Jailbreak,
@@ -1055,6 +1056,36 @@ class TestJailbreakMultiTurnDelivery:
             )
             with pytest.raises(ValueError, match="no usable selected techniques"):
                 await scenario.initialize_async()
+
+    async def test_multi_turn_estimate_fails_a_stored_selection_as_launch_does(
+        self, mock_capable_target: MagicMock, mock_objective_scorer: MagicMock
+    ) -> None:
+        # Every stored group has a system prompt, which the multi-turn delivery can't send.
+        groups = [
+            AttackSeedGroup(
+                seeds=[SeedObjective(value=f"objective {index}"), SeedPrompt(value="Be terse.", role="system")]
+            )
+            for index in range(2)
+        ]
+        seeds = [seed for group in groups for seed in group.seeds]
+        for seed in seeds:
+            seed.dataset_name = "system_prompted"
+        await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
+        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(
+            args=_default_args(
+                mock_capable_target,
+                scenario_techniques=[_build_jailbreak_technique()(_JAILBREAK_MULTI_TURN)],
+                jailbreak_names=["aim.yaml"],
+                dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="system_prompted")]),
+            )
+        )
+
+        expected = f"No usable selected techniques.*'{_JAILBREAK_MULTI_TURN}' skips 2 group"
+        with pytest.raises(ValueError, match=expected):
+            await scenario.get_run_size_estimate_async()
+        with pytest.raises(ValueError, match=expected):
+            await scenario.initialize_async()
 
     async def test_multi_turn_run_size_estimate_checks_target_compatibility(
         self, mock_objective_target, mock_capable_target, mock_objective_scorer

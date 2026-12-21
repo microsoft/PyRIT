@@ -729,6 +729,31 @@ async def test_raise_policy_fails_when_another_technique_has_nothing_to_run_asyn
         await scenario.initialize_async()
 
 
+async def test_raise_policy_fails_the_estimate_of_a_stored_selection_as_launch_does_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    # Every stored row declares Refuses, so 'fixture_attack' has nothing to run.
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[_objective(f"row-{index}", dataset_name="allow_only", allow=True) for index in range(2)],
+        added_by="test",
+    )
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [scenario._technique_class[name] for name in ("prompt_sending", "fixture_attack")],
+            "incompatible_technique_policy": "raise",
+            "dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name="allow_only")]),
+        }
+    )
+
+    with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
+        await scenario.get_run_size_estimate_async()
+    with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
+        await scenario.initialize_async()
+
+
 @pytest.mark.usefixtures("patch_central_database")
 async def test_resume_keeps_the_planned_conditions_async() -> None:
     target = MockPromptTarget()

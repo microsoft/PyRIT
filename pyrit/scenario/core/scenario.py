@@ -970,6 +970,8 @@ class Scenario(ABC):
             return ScenarioRunSizeEstimate.unavailable(note=str(error))
         return await self.get_run_size_estimate_async(target_is_configured=False)
 
+    #: False when the selected datasets are ingredients the scenario builds its own groups from, so
+    #: per-dataset size limits don't apply and the run-size estimate doesn't check them as attack groups.
     USES_DATASET_SIZE_LIMIT: ClassVar[bool] = True
 
     #: Why this scenario can't run an exact list of seed groups, in one short user-facing sentence,
@@ -1477,8 +1479,8 @@ class Scenario(ABC):
         """
         Whether the scenario constrains its seed groups, which turns on validated dataset handling.
 
-        With seed group requirements, the picker offers only compatible datasets, and preparation and
-        estimates validate the selected stored contents. Launch checks the selection for every scenario.
+        With seed group requirements, the picker offers only compatible datasets, and preparation validates
+        the stored contents it loads. The run-size estimate and launch check the selection for every scenario.
 
         Returns:
             bool: True if ``get_requirements().seed_group`` declares any constraint.
@@ -1530,8 +1532,10 @@ class Scenario(ABC):
         Passed seed groups are reported, not rejected: see ``_get_seed_group_issues``. A scenario that
         reads required data may assemble its population from it, so its passed groups aren't assessed
         here: the report names every selected technique as unresolved instead. Stored named datasets
-        are checked as at launch. A selection assembled from required ingredients or not stored yet is
-        checked when the run is initialized instead.
+        are checked as launch checks them, reading their full contents. A selection not stored yet, or
+        one a scenario that reads required data may assemble, is checked when the run is initialized
+        instead. A scenario with ``USES_DATASET_SIZE_LIMIT`` off builds its own groups from its datasets
+        as ingredients, so neither launch nor the estimate checks them as attack groups.
 
         Returns:
             SeedGroupIssueReport | None: The passed seed groups' issues, or None without passed seed groups.
@@ -1547,9 +1551,7 @@ class Scenario(ABC):
             # The population holds the same group objects, so each issue finds its group's position.
             population = await config.get_attack_groups_by_dataset_async(apply_sampling=False)
             return await asyncio.to_thread(self._get_seed_group_issues, passed=passed, population=population)
-        if self._required_data is not None:
-            return None
-        if not self._has_seed_group_requirements():
+        if self._required_data is not None or not self.USES_DATASET_SIZE_LIMIT:
             return None
         if not config.dataset_names and config.source_kind is not DatasetSourceKind.INLINE:
             return None

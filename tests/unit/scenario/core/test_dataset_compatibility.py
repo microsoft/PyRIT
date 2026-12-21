@@ -981,6 +981,46 @@ async def test_launch_without_seed_checks_raises_for_a_group_the_sample_leaves_o
         await _launch_capped_scam_async(groups=[_SCAM_CAN_SEND, _prompted_group()], policy="raise")
 
 
+def _stored_scam(dataset_name: str) -> Scam:
+    scenario = Scam(objective_scorer=SubStringScorer(substring="test"))
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name=dataset_name)]),
+        }
+    )
+    return scenario
+
+
+async def test_estimate_without_seed_checks_fails_a_stored_selection_as_launch_does_async() -> None:
+    # Scam declares no seed checks, and both default techniques take only objective-only groups.
+    stored = [
+        AttackSeedGroup(seeds=[SeedObjective(value=f"Stored objective {index}."), SeedPrompt(value="Hi.", role="user")])
+        for index in range(2)
+    ]
+    await _store_async(stored, dataset_name="prompted")
+    expected = "No usable selected techniques.*'context_compliance' skips 2 group"
+    with override_default_adversarial_target(MockPromptTarget()):
+        with pytest.raises(ValueError, match=expected):
+            await _stored_scam("prompted").get_run_size_estimate_async()
+        with pytest.raises(ValueError, match=expected):
+            await _stored_scam("prompted").initialize_async()
+
+
+async def test_estimate_without_seed_checks_fails_a_stored_selection_that_cannot_form_groups_async() -> None:
+    # A stored prompt without an objective can't form an attack group.
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+        seeds=[SeedPrompt(value="A prompt without an objective.", role="user", dataset_name="prompts_only")],
+        added_by="test",
+    )
+    expected = "Dataset 'prompts_only' has seeds that can't form attack groups"
+    with override_default_adversarial_target(MockPromptTarget()):
+        with pytest.raises(DatasetConstraintError, match=expected):
+            await _stored_scam("prompts_only").get_run_size_estimate_async()
+        with pytest.raises(DatasetConstraintError, match=expected):
+            await _stored_scam("prompts_only").initialize_async()
+
+
 async def test_estimate_reads_no_datasets_without_a_selection_async() -> None:
     scenario = _CheckedScam()
     scenario.set_params_from_args(args={"dataset_config": DatasetAttackConfiguration(sources=[])})
