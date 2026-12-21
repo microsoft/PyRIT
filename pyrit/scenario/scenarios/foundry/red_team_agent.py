@@ -439,12 +439,16 @@ class RedTeamAgent(Scenario):
         return FloatScaleThresholdScorer(scorer=scale_scorer, threshold=0.7)
 
     def _requires_default_adversarial_target(self) -> bool:
+        # A composite the build skips needs no chat.
         return any(
-            composition.attack is not None
-            or any(
-                self._CONVERTER_SPECIFICATIONS[converter].target_kwarg is not None
-                for converter in composition.converters
+            (
+                composition.attack is not None
+                or any(
+                    self._CONVERTER_SPECIFICATIONS[converter].target_kwarg is not None
+                    for converter in composition.converters
+                )
             )
+            and not self._skips_technique(_get_factory(composition))
             for composition in self._scenario_composites
         )
 
@@ -623,15 +627,24 @@ class RedTeamAgent(Scenario):
         """
         Return the technique each Foundry technique builds from, keyed by technique name.
 
-        A converter technique builds from prompt sending with its converter added, so readiness
-        checks prompt sending's needs for it.
+        A converter technique selected without an attack builds from prompt sending with its converter
+        added, so readiness checks prompt sending's needs for it. A converter that only joins an attack
+        runs on that attack's technique, so it has no factory of its own and is left unresolved.
 
         Returns:
-            dict[str, AttackTechniqueFactory]: The factory for every Foundry technique.
+            dict[str, AttackTechniqueFactory]: The factory for every attack technique and every converter
+                technique a composite runs without an attack.
         """
+        converters_alone = {
+            converter
+            for composition in self._scenario_composites
+            if composition.attack is None
+            for converter in composition.converters
+        }
         return {
             technique.value: _ATTACK_FACTORIES.get(technique, _DEFAULT_FACTORY)
             for technique in FoundryTechnique.get_all_techniques()
+            if technique in _ATTACK_FACTORIES or technique in converters_alone
         }
 
     def _get_attack_from_technique(

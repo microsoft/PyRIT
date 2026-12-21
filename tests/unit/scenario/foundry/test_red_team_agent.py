@@ -48,6 +48,7 @@ from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
     DatasetFetchPolicy,
+    ScenarioRunSizeEstimateStatus,
     SeedObjective,
     SeedPrompt,
     get_common_json_schema,
@@ -1159,7 +1160,7 @@ def _prompted_group(instructions: str) -> AttackSeedGroup:
 
 def _technique_scenario(
     *,
-    techniques: list[FoundryTechnique],
+    techniques: list[FoundryTechnique | FoundryComposite],
     seed_groups: list[AttackSeedGroup],
     policy: str,
     objective_target: PromptTarget | None = None,
@@ -1265,3 +1266,48 @@ class TestFoundryTechniqueContracts:
         assert issues == []
         await scenario.initialize_async()
         assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == ["base64"]
+
+    async def test_an_attack_skipped_under_skip_needs_no_adversarial_chat_async(self) -> None:
+        scenario = RedTeamAgent(
+            attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="policy"))
+        )
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [FoundryTechnique.Tap, FoundryTechnique.Base64],
+                "incompatible_technique_policy": "skip",
+                "dataset_config": DatasetAttackConfiguration(
+                    seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])]
+                ),
+                "include_baseline": False,
+            }
+        )
+        unavailable = AssertionError("Only a skipped attack would use the default adversarial chat")
+        with (
+            patch("pyrit.scenario.core.scenario.get_default_adversarial_target", side_effect=unavailable),
+            patch(
+                "pyrit.scenario.scenarios.foundry.red_team_agent.get_default_adversarial_target",
+                side_effect=unavailable,
+            ),
+        ):
+            assert scenario.get_readiness().issues == []
+            await scenario.initialize_async()
+
+        assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == ["base64"]
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_a_converter_joined_to_an_attack_is_assessed_as_that_attack_async(self, policy: str) -> None:
+        # The groups' own adversarial prompts suit the multi-turn attack, not prompt sending.
+        groups = [_prompted_group("Act as a customer."), _prompted_group("Act as an auditor.")]
+        scenario = _technique_scenario(
+            techniques=[FoundryComposite(attack=FoundryTechnique.MultiTurn, converters=[FoundryTechnique.Base64])],
+            seed_groups=groups,
+            policy=policy,
+        )
+
+        estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+        await scenario.initialize_async()
+
+        assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable, estimate.note
+        assert estimate.seed_group_issues == []
+        assert [atomic.seed_groups for atomic in scenario._atomic_attacks] == [[group] for group in groups]
