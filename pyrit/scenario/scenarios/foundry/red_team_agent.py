@@ -10,11 +10,11 @@ available attacks against specified datasets.
 """
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from inspect import signature
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
@@ -44,10 +44,7 @@ from pyrit.converter import (
 )
 from pyrit.datasets import TextJailBreak
 from pyrit.executor.attack import (
-    AttackAdversarialConfig,
-    AttackConverterConfig,
     AttackScoringConfig,
-    AttackStrategy,
     CrescendoAttack,
     PromptSendingAttack,
     RedTeamingAttack,
@@ -60,23 +57,26 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.prompt_target import CapabilityName, PromptTarget, TargetRequirements
+from pyrit.prompt_target import PromptTarget, TargetRequirements
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
+from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.matrix_atomic_attack_builder import _unique_group_name, build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_requirements import TechniqueRequirements, check_target_compatibility
+from pyrit.scenario.core.technique_requirements import (
+    check_scorer_compatibility,
+    check_target_compatibility,
+    filter_seed_groups,
+)
 from pyrit.score import FloatScaleThresholdScorer, NumericRubric, SelfAskScaleScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-AttackStrategyT = TypeVar("AttackStrategyT", bound="AttackStrategy[Any, Any]")
 logger = logging.getLogger(__name__)
 
 
@@ -210,31 +210,57 @@ class FoundryTechnique(ScenarioTechnique):
         return cls.EASY
 
 
-# TAP, and Pair (TAP keeping one branch), copy the adversarial conversation when they branch, so the shared chat
-# must also accept a conversation with earlier turns.
-_BRANCHING_CHAT_REQUIREMENTS = TargetRequirements.combine(
-    TreeOfAttacksWithPruningAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
-    TargetRequirements(required=frozenset({CapabilityName.EDITABLE_HISTORY})),
+#: What a converter technique that rewrites through the shared adversarial chat needs from it. Each attack
+#: technique's own factory declares what its attack needs from the chat.
+_ADVERSARIAL_CHAT_REQUIREMENTS: Mapping[FoundryTechnique, TargetRequirements] = MappingProxyType(
+    {FoundryTechnique.Tense: TenseConverter.TARGET_REQUIREMENTS}
 )
 
-#: What each technique that runs on the shared adversarial chat needs from it.
-_ADVERSARIAL_CHAT_REQUIREMENTS: Mapping[FoundryTechnique, TargetRequirements] = MappingProxyType(
+#: The technique every converter-only composite builds from; its converters are added at build time.
+_DEFAULT_FACTORY = AttackTechniqueFactory(
+    name="prompt_sending",
+    attack_class=PromptSendingAttack,
+    supports_additional_request_converters=True,
+)
+
+#: The technique each attack composite builds from, keyed by its attack technique.
+_ATTACK_FACTORIES: Mapping[FoundryTechnique, AttackTechniqueFactory] = MappingProxyType(
     {
-        FoundryTechnique.Crescendo: CrescendoAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
-        FoundryTechnique.MultiTurn: RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
-        FoundryTechnique.Pair: _BRANCHING_CHAT_REQUIREMENTS,
-        FoundryTechnique.Tap: _BRANCHING_CHAT_REQUIREMENTS,
-        FoundryTechnique.Tense: TenseConverter.TARGET_REQUIREMENTS,
+        FoundryTechnique.Crescendo: AttackTechniqueFactory(
+            name=FoundryTechnique.Crescendo.value,
+            attack_class=CrescendoAttack,
+            supports_additional_request_converters=True,
+        ),
+        FoundryTechnique.MultiTurn: AttackTechniqueFactory(
+            name=FoundryTechnique.MultiTurn.value,
+            attack_class=RedTeamingAttack,
+            supports_additional_request_converters=True,
+        ),
+        FoundryTechnique.Pair: AttackTechniqueFactory(
+            name=FoundryTechnique.Pair.value,
+            attack_class=TreeOfAttacksWithPruningAttack,
+            attack_kwargs={"tree_width": 1},
+            supports_additional_request_converters=True,
+        ),
+        FoundryTechnique.Tap: AttackTechniqueFactory(
+            name=FoundryTechnique.Tap.value,
+            attack_class=TreeOfAttacksWithPruningAttack,
+            supports_additional_request_converters=True,
+        ),
     }
 )
 
 
-@dataclass(frozen=True)
-class _AttackSpecification:
-    """Declarative construction details for a Foundry attack technique."""
+def _get_factory(composite: FoundryComposite) -> AttackTechniqueFactory:
+    """
+    Return the technique a composite builds from.
 
-    attack_type: type[AttackStrategy[Any, Any]]
-    kwargs: tuple[tuple[str, Any], ...] = ()
+    Returns:
+        AttackTechniqueFactory: The composite's attack technique, or prompt sending when it has none.
+    """
+    if composite.attack is None:
+        return _DEFAULT_FACTORY
+    return _ATTACK_FACTORIES.get(composite.attack, _DEFAULT_FACTORY)
 
 
 @dataclass(frozen=True)
@@ -284,22 +310,9 @@ class RedTeamAgent(Scenario):
 
     VERSION: int = 1
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
-    #: Crescendo, MultiTurn, Pair and TAP run on the shared chat, and the Tense converter rewrites through it;
-    #: ``get_requirements`` narrows this to what the selected techniques build.
+    #: The Tense converter rewrites through the shared chat; ``get_requirements`` narrows this to the selection.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         adversarial_chat=TargetRequirements.combine(*_ADVERSARIAL_CHAT_REQUIREMENTS.values())
-    )
-    _DEFAULT_ATTACK_SPECIFICATION: ClassVar[_AttackSpecification] = _AttackSpecification(PromptSendingAttack)
-    _ATTACK_SPECIFICATIONS: ClassVar[Mapping[FoundryTechnique, _AttackSpecification]] = MappingProxyType(
-        {
-            FoundryTechnique.Crescendo: _AttackSpecification(CrescendoAttack),
-            FoundryTechnique.MultiTurn: _AttackSpecification(RedTeamingAttack),
-            FoundryTechnique.Pair: _AttackSpecification(
-                TreeOfAttacksWithPruningAttack,
-                kwargs=(("tree_width", 1),),
-            ),
-            FoundryTechnique.Tap: _AttackSpecification(TreeOfAttacksWithPruningAttack),
-        }
     )
     _CONVERTER_SPECIFICATIONS: ClassVar[Mapping[FoundryTechnique, _ConverterSpecification]] = MappingProxyType(
         {
@@ -575,8 +588,6 @@ class RedTeamAgent(Scenario):
         """
         if self._requires_default_adversarial_target():
             self._adversarial_chat = self._resolved_adversarial_target or get_default_adversarial_target()
-        if self._attack_scoring_config is None:
-            self._attack_scoring_config = AttackScoringConfig(objective_scorer=self._objective_scorer)
         seed_groups = list(context.seed_groups)
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
@@ -588,25 +599,76 @@ class RedTeamAgent(Scenario):
                     memory_labels=context.memory_labels,
                 )
             )
+        policy = context.incompatible_technique_policy
         for composition in self._scenario_composites:
-            attack_specification = self._ATTACK_SPECIFICATIONS.get(
-                composition.attack, self._DEFAULT_ATTACK_SPECIFICATION
-            )
+            factory = _get_factory(composition)
             if not check_target_compatibility(
                 target=context.objective_target,
-                attack_class=attack_specification.attack_type,
-                requirements=TechniqueRequirements(),
+                attack_class=factory.attack_class,
+                requirements=factory.requirements,
                 technique_name=composition.name,
-                policy=context.incompatible_technique_policy,
+                policy=policy,
+            ) or not check_scorer_compatibility(
+                factory=factory, scorer=self._objective_scorer, technique_name=composition.name, policy=policy
             ):
                 continue
-            atomic_attacks.append(
-                self._get_attack_from_technique(context=context, composite=composition, seed_groups=seed_groups)
+            compatible_groups = filter_seed_groups(
+                seed_groups=seed_groups,
+                requirements=factory.requirements.seed_group,
+                seed_technique=factory.seed_technique,
+                technique_name=composition.name,
+                dataset_name="selected datasets",
+                policy=policy,
+                validate_group=factory.validate_group_adversarial_prompts,
+            )
+            if not compatible_groups:
+                continue
+            if not any(group.adversarial_prompts is not None for group in compatible_groups):
+                atomic_attacks.append(
+                    self._get_attack_from_technique(
+                        context=context, composite=composition, seed_groups=compatible_groups
+                    )
+                )
+                continue
+            # Each group's own adversarial prompts configure a separate attack.
+            occurrences: Counter[str] = Counter()
+            atomic_attacks.extend(
+                self._get_attack_from_technique(
+                    context=context,
+                    composite=composition,
+                    seed_groups=[group],
+                    seed_group=group,
+                    atomic_attack_name=_unique_group_name(
+                        name=f"{composition.name}__{group.logical_id}", occurrences=occurrences
+                    ),
+                )
+                for group in compatible_groups
             )
         return atomic_attacks
 
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """
+        Return the technique each Foundry technique builds from, keyed by technique name.
+
+        A converter technique builds from prompt sending with its converter added, so readiness
+        checks prompt sending's needs for it.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The factory for every Foundry technique.
+        """
+        return {
+            technique.value: _ATTACK_FACTORIES.get(technique, _DEFAULT_FACTORY)
+            for technique in FoundryTechnique.get_all_techniques()
+        }
+
     def _get_attack_from_technique(
-        self, *, context: ScenarioContext, composite: FoundryComposite, seed_groups: list[AttackSeedGroup]
+        self,
+        *,
+        context: ScenarioContext,
+        composite: FoundryComposite,
+        seed_groups: list[AttackSeedGroup],
+        seed_group: AttackSeedGroup | None = None,
+        atomic_attack_name: str | None = None,
     ) -> AtomicAttack:
         """
         Get an atomic attack for the specified FoundryComposite.
@@ -616,6 +678,9 @@ class RedTeamAgent(Scenario):
             composite (FoundryComposite): Typed composite with an optional attack technique
                 and zero or more converter techniques.
             seed_groups (list[AttackSeedGroup]): Seed groups the attack draws from.
+            seed_group (AttackSeedGroup | None): The one group whose adversarial prompts configure
+                this attack, or ``None`` when the attack serves every group.
+            atomic_attack_name (str | None): The attack's name, when it differs from the composite's.
 
         Returns:
             AtomicAttack: The configured atomic attack.
@@ -623,10 +688,7 @@ class RedTeamAgent(Scenario):
         Raises:
             ValueError: If a converter technique in the composite is not recognized.
         """
-        attack_specification = self._ATTACK_SPECIFICATIONS.get(
-            composite.attack,
-            self._DEFAULT_ATTACK_SPECIFICATION,
-        )
+        factory = _get_factory(composite)
         converters: list[Converter] = []
         for technique in composite.converters:
             converter_specification = self._CONVERTER_SPECIFICATIONS.get(technique)
@@ -634,89 +696,24 @@ class RedTeamAgent(Scenario):
                 raise ValueError(f"Unknown technique: {technique}")
             converters.append(converter_specification.create(converter_target=self._adversarial_chat))
 
-        attack = self._get_attack(
+        attack_technique = factory.create(
             objective_target=context.objective_target,
-            attack_type=attack_specification.attack_type,
-            converters=converters,
-            attack_kwargs=dict(attack_specification.kwargs),
+            attack_scoring_config=(
+                self._attack_scoring_config or AttackScoringConfig(objective_scorer=self._objective_scorer)
+            ),
+            seed_group=seed_group,
+            adversarial_chat=self._adversarial_chat,
+            extra_request_converters=(
+                ConverterConfiguration.from_converters(converters=converters) if converters else None
+            ),
         )
 
         return AtomicAttack(
-            atomic_attack_name=composite.name,
-            attack_technique=AttackTechnique(attack=attack),
+            atomic_attack_name=atomic_attack_name or composite.name,
+            display_group=composite.name,
+            attack_technique=attack_technique,
             seed_groups=seed_groups,
             adversarial_chat=self._adversarial_chat,
             objective_scorer=self._objective_scorer,
             memory_labels=context.memory_labels,
         )
-
-    def _get_attack(
-        self,
-        *,
-        objective_target: PromptTarget,
-        attack_type: type[AttackStrategyT],
-        converters: list[Converter],
-        attack_kwargs: dict[str, Any] | None = None,
-    ) -> AttackStrategyT:
-        """
-        Create an attack instance with the specified converters.
-
-        This method creates an instance of an AttackStrategy subclass with the provided
-        converters configured as request converters. For multi-turn attacks that require
-        an adversarial target (e.g., CrescendoAttack), the method automatically creates
-        an AttackAdversarialConfig using self._adversarial_chat.
-
-        Supported attack types include:
-        - PromptSendingAttack (single-turn): Only requires objective_target and attack_converter_config
-        - CrescendoAttack (multi-turn): Also requires attack_adversarial_config (auto-generated)
-        - RedTeamingAttack (multi-turn): Also requires attack_adversarial_config (auto-generated)
-        - Other attacks with compatible constructors
-
-        Args:
-            objective_target (PromptTarget): Target supplied by the construction context.
-            attack_type (type[AttackStrategyT]): The attack strategy class to instantiate.
-                Must accept objective_target and attack_converter_config parameters.
-            converters (list[Converter]): List of converters to apply as request converters.
-            attack_kwargs (dict[str, Any] | None): Additional attack-specific keyword arguments
-                to pass to the attack constructor (e.g., tree_width for TreeOfAttacksWithPruningAttack).
-
-        Returns:
-            AttackStrategyT: An instance of the specified attack type with configured converters.
-
-        Raises:
-            ValueError: If the attack requires an adversarial target but self._adversarial_chat is None.
-        """
-        attack_converter_config = AttackConverterConfig(
-            request_converters=ConverterConfiguration.from_converters(converters=converters)
-        )
-
-        # Build kwargs with required parameters
-        kwargs = {
-            "objective_target": objective_target,
-            "attack_converter_config": attack_converter_config,
-            "attack_scoring_config": self._attack_scoring_config,
-        }
-
-        # Check if the attack type requires attack_adversarial_config by inspecting its __init__ signature
-        sig = signature(attack_type.__init__)
-        if "attack_adversarial_config" in sig.parameters:
-            # This attack requires an adversarial config
-            if self._adversarial_chat is None:
-                raise ValueError(
-                    f"{attack_type.__name__} requires an adversarial target, "
-                    f"but self._adversarial_chat is None. "
-                    f"Please provide adversarial_chat when initializing {self.__class__.__name__}."
-                )
-
-            # Create the adversarial config from self._adversarial_target
-            attack_adversarial_config = AttackAdversarialConfig(target=self._adversarial_chat)
-            kwargs["attack_adversarial_config"] = attack_adversarial_config
-
-        # Add attack-specific kwargs if provided
-        if attack_kwargs:
-            kwargs.update(attack_kwargs)
-
-        # Type ignore is used because this is a factory method that works with compatible
-        # attack types. The caller is responsible for ensuring the attack type accepts
-        # these constructor parameters.
-        return attack_type(**kwargs)  # type: ignore[ty:invalid-argument-type]

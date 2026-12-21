@@ -43,6 +43,7 @@ from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    check_scorer_compatibility,
     check_target_compatibility,
     filter_seed_groups,
     prepare_seed_group,
@@ -560,13 +561,9 @@ class MatrixAtomicAttackBuilder:
                 policy=self._incompatible_technique_policy,
             ):
                 continue
-            if scoring_errors := factory.check_objective_scorer():
-                message = f"Technique '{technique_name}' is incompatible with the objective scorer:\n" + "\n".join(
-                    scoring_errors
-                )
-                if self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-                    raise IncompatibleTechniqueError(message)
-                logger.warning("Skipping %s", message)
+            if not check_scorer_compatibility(
+                factory=factory, scorer=None, technique_name=technique_name, policy=self._incompatible_technique_policy
+            ):
                 continue
             compatible_datasets = {
                 name: filter_seed_groups(

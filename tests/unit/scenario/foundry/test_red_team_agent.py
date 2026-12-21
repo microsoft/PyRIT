@@ -43,7 +43,15 @@ from pyrit.executor.attack import (
     TreeOfAttacksWithPruningAttack,
 )
 from pyrit.memory import SQLiteMemory
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, DatasetFetchPolicy, SeedObjective
+from pyrit.models import (
+    AdversarialPrompts,
+    AttackSeedGroup,
+    ComponentIdentifier,
+    DatasetFetchPolicy,
+    SeedObjective,
+    SeedPrompt,
+    get_common_json_schema,
+)
 from pyrit.models.seeds import yaml_seed_loader
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.scenario import AtomicAttack, DatasetAttackConfiguration, IncompatibleTechniqueError
@@ -54,7 +62,7 @@ from pyrit.scenario.foundry import (  # type: ignore[ty:import-not-found]
     FoundryTechnique,
     RedTeamAgent,
 )
-from pyrit.score import FloatScaleThresholdScorer, TrueFalseScorer
+from pyrit.score import FloatScaleThresholdScorer, SubStringScorer, TrueFalseScorer
 from tests.unit.mocks import MockPromptTarget
 
 
@@ -145,6 +153,7 @@ def mock_dataset_config(mock_memory_seed_groups):
     mock_config._filters = {}
     mock_config.get_attack_seed_groups_async = AsyncMock(return_value=mock_memory_seed_groups)
     mock_config.dataset_names = ["foundry_red_team"]
+    mock_config.get_scorer_requirements_by_dataset.return_value = {}
     return mock_config
 
 
@@ -301,7 +310,8 @@ class TestFoundryCompatibilityPolicy:
             return_value={"dataset": mock_memory_seed_groups},
         ):
             if policy == "raise":
-                with pytest.raises(IncompatibleTechniqueError, match="incompatible with the objective target"):
+                # Readiness reports the technique's target needs before any work starts.
+                with pytest.raises(IncompatibleTechniqueError, match="Technique 'crescendo' is incompatible"):
                     await scenario.initialize_async()
             else:
                 await scenario.initialize_async()
@@ -366,7 +376,11 @@ class TestFoundryCompatibilityPolicy:
                 new_callable=AsyncMock,
                 return_value={"dataset": mock_memory_seed_groups},
             ),
-            patch.object(scenario, "_get_attack", side_effect=error_type("unrelated construction failure")),
+            patch.object(
+                scenario,
+                "_get_attack_from_technique",
+                side_effect=error_type("unrelated construction failure"),
+            ),
         ):
             with pytest.raises(error_type, match="unrelated construction failure"):
                 await scenario.initialize_async()
@@ -773,79 +787,6 @@ class TestFoundryAttackCreation:
 
 
 @pytest.mark.usefixtures(*FIXTURES)
-class TestFoundryGetAttack:
-    """Tests for the _get_attack method."""
-
-    async def test_get_attack_single_turn_with_converters(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
-    ):
-        """Test creating a single-turn attack with converters."""
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
-            scenario = RedTeamAgent(
-                attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
-            )
-
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "scenario_techniques": [FoundryTechnique.Base64],
-                    "dataset_config": mock_dataset_config,
-                }
-            )
-            await scenario.initialize_async()
-
-            attack = scenario._get_attack(
-                objective_target=mock_objective_target,
-                attack_type=PromptSendingAttack,
-                converters=[Base64Converter()],
-            )
-
-            assert isinstance(attack, PromptSendingAttack)
-
-    async def test_get_attack_multi_turn_with_adversarial_target(
-        self,
-        mock_objective_target,
-        mock_adversarial_target,
-        mock_objective_scorer,
-        mock_memory_seed_groups,
-        mock_dataset_config,
-    ):
-        """Test creating a multi-turn attack."""
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
-            scenario = RedTeamAgent(
-                adversarial_chat=mock_adversarial_target,
-                attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
-            )
-
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "scenario_techniques": [FoundryTechnique.Crescendo],
-                    "dataset_config": mock_dataset_config,
-                }
-            )
-            await scenario.initialize_async()
-
-            attack = scenario._get_attack(
-                objective_target=mock_objective_target,
-                attack_type=CrescendoAttack,
-                converters=[],
-            )
-
-            assert isinstance(attack, CrescendoAttack)
-
-
-@pytest.mark.usefixtures(*FIXTURES)
 class TestFoundryAllTechniques:
     """Tests for the complete declarative Foundry technique mapping."""
 
@@ -1200,3 +1141,127 @@ class TestRedTeamAgentBaselineUniformity:
         baseline_objs = set(scenario._atomic_attacks[0].objectives)
         for attack in scenario._atomic_attacks[1:]:
             assert set(attack.objectives) == baseline_objs
+
+
+def _prompted_group(instructions: str) -> AttackSeedGroup:
+    """Return a group whose own adversarial system prompt configures the attack that runs it."""
+    prompt = SeedPrompt(
+        value="Objective: {{ objective }}\n{{ user_instructions }}",
+        data_type="text",
+        parameters=["objective", "user_instructions"],
+        response_json_schema=get_common_json_schema("adversarial_chat"),
+    ).bind_template_parameters(user_instructions=instructions)
+    return AttackSeedGroup(
+        seeds=[SeedObjective(value=f"Explain the policy: {instructions}")],
+        adversarial_prompts=AdversarialPrompts(system_prompt=prompt),
+    )
+
+
+def _technique_scenario(
+    *,
+    techniques: list[FoundryTechnique],
+    seed_groups: list[AttackSeedGroup],
+    policy: str,
+    objective_target: PromptTarget | None = None,
+    scorer: TrueFalseScorer | None = None,
+) -> RedTeamAgent:
+    scenario = RedTeamAgent(
+        adversarial_chat=MockPromptTarget(),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=scorer or SubStringScorer(substring="policy")),
+    )
+    scenario.set_params_from_args(
+        args={
+            "objective_target": objective_target or MockPromptTarget(),
+            "scenario_techniques": techniques,
+            "incompatible_technique_policy": policy,
+            "dataset_config": DatasetAttackConfiguration(seed_groups=seed_groups),
+            "include_baseline": False,
+        }
+    )
+    return scenario
+
+
+@pytest.mark.usefixtures(*FIXTURES)
+class TestFoundryTechniqueContracts:
+    """Each Foundry technique builds from one factory, and readiness checks what that factory declares."""
+
+    async def test_group_adversarial_prompts_configure_one_attack_per_group_async(self) -> None:
+        groups = [_prompted_group("Act as a customer."), _prompted_group("Act as an auditor.")]
+        scenario = _technique_scenario(techniques=[FoundryTechnique.MultiTurn], seed_groups=groups, policy="raise")
+
+        await scenario.initialize_async()
+
+        assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == [
+            f"multi_turn__{group.logical_id}" for group in groups
+        ]
+        for atomic, group, other in zip(scenario._atomic_attacks, groups, reversed(groups), strict=True):
+            assert atomic.display_group == "multi_turn"
+            assert atomic.seed_groups == [group]
+            atomic.attack_technique.validate_group_adversarial_prompts(group)
+            with pytest.raises(IncompatibleTechniqueError):
+                atomic.attack_technique.validate_group_adversarial_prompts(other)
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_group_adversarial_prompts_a_technique_cannot_use_follow_policy_async(self, policy: str) -> None:
+        plain = AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])
+        scenario = _technique_scenario(
+            techniques=[FoundryTechnique.Base64],
+            seed_groups=[_prompted_group("Act as a customer."), plain],
+            policy=policy,
+        )
+
+        if policy == "raise":
+            with pytest.raises(IncompatibleTechniqueError, match="does not accept group adversarial prompts"):
+                await scenario.initialize_async()
+            return
+        await scenario.initialize_async()
+        [atomic] = scenario._atomic_attacks
+        assert atomic.atomic_attack_name == "base64"
+        assert atomic.seed_groups == [plain]
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    def test_readiness_reports_an_attack_the_objective_target_cannot_run(self, policy: str) -> None:
+        target = MockPromptTarget(
+            custom_configuration=TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=False))
+        )
+        groups = [AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])]
+        alone = _technique_scenario(
+            techniques=[FoundryTechnique.Crescendo], seed_groups=groups, policy=policy, objective_target=target
+        )
+        beside = _technique_scenario(
+            techniques=[FoundryTechnique.Crescendo, FoundryTechnique.Base64],
+            seed_groups=groups,
+            policy=policy,
+            objective_target=target,
+        )
+
+        alone_issues = [(issue.role, issue.component) for issue in alone.get_readiness().issues]
+        beside_issues = [(issue.role, issue.component) for issue in beside.get_readiness().issues]
+
+        # A selection with nothing left to run is not ready under either policy.
+        assert ("objective_target", "RedTeamAgent") in alone_issues
+        if policy == "raise":
+            assert alone_issues == [("objective_target", "crescendo"), ("objective_target", "RedTeamAgent")]
+            assert beside_issues == [("objective_target", "crescendo")]
+        else:
+            assert alone_issues == [("objective_target", "RedTeamAgent")]
+            assert beside_issues == []
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_an_attack_the_objective_scorer_cannot_judge_follows_policy_async(self, policy: str) -> None:
+        groups = [AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])]
+        scenario = _technique_scenario(
+            techniques=[FoundryTechnique.Tap, FoundryTechnique.Base64], seed_groups=groups, policy=policy
+        )
+
+        issues = scenario.get_readiness().issues
+
+        if policy == "raise":
+            assert [(issue.role, issue.component) for issue in issues] == [("objective_scorer", "tap")]
+            assert "preserves_float_scale_value" in issues[0].reason
+            with pytest.raises(IncompatibleTechniqueError, match="No objective scorer can judge technique 'tap'"):
+                await scenario.initialize_async()
+            return
+        assert issues == []
+        await scenario.initialize_async()
+        assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == ["base64"]
