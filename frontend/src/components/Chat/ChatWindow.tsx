@@ -989,7 +989,7 @@ export default function ChatWindow({
           if (backendMsgs.length === 0) {
             try {
               const res = await attacksApi.getMessages(draftAttackId, draftConversationId)
-              backendMsgs = res?.messages ?? []
+              backendMsgs = res.messages
             } catch (err) {
               importInFlightRef.current = null
               if (!importMountedRef.current || pendingImportRef.current?.id !== snapshotPendingId
@@ -1149,18 +1149,15 @@ export default function ChatWindow({
     }
     // Claiming a handoff synchronizes the imperative input and its parent-owned draft atomically.
     const attachments = restoreComposerDraft(draft)
-    if (restoringPreserved) {
-      if (draft.converters?.generation === runtime.generation) {
-        restoreConverterSnapshot(draft.converters, draft.text, attachments)
-      } else {
-        restoreConversions(draft.text, attachments, {}, Object.fromEntries(
-          Object.entries(draft.converters?.pipelines ?? {}).map(([pieceType, stages]: [string, ConverterPipelineStage[]]) => [
-            pieceType, stages.map((stage: ConverterPipelineStage) => ({ id: stage.id, converterId: stage.converterId })),
-          ]),
-        ))
-      }
+    if (draft.converters?.generation === runtime.generation) {
+      restoreConverterSnapshot(draft.converters, draft.text, attachments)
+    } else {
+      restoreConversions(draft.text, attachments, {}, Object.fromEntries(
+        Object.entries(draft.converters?.pipelines ?? {}).map(([pieceType, stages]: [string, ConverterPipelineStage[]]) => [
+          pieceType, stages.map((stage: ConverterPipelineStage) => ({ id: stage.id, converterId: stage.converterId })),
+        ]),
+      ))
     }
-    if (focus) inputBoxRef.current.focus()
   }, [
     canApplyImportNow, pending, draftHandoff, draftAttackId, draftConversationId, converters,
     isDraftDestinationReady, composerIdentityMatches, matchingPreservedDraft, isActiveDraftDirty, runtime.ready, runtime.generation,
@@ -1543,6 +1540,7 @@ export default function ChatWindow({
           const conversion = activePieceConversions[piece.draftId]
           return conversion ? {
             ...piece, converted_value: conversion.convertedValue,
+            convertedPreviewUrl: conversion.convertedValueUrl,
             converted_value_data_type: conversion.convertedDataType,
             applied_converter_ids: conversion.converterInstanceIds,
             applied_converter_provenance: conversion.converterProvenance,
@@ -2149,7 +2147,7 @@ export default function ChatWindow({
             } else {
               discardDraftOnUnmountRef.current = false
             }
-            if (editDraft?.unsavedImport) {
+            if (editDraft.unsavedImport) {
               lastTextRef.current = ''
               lastAttachmentsSignatureRef.current = ''
               setChatInputText('')
@@ -2160,7 +2158,7 @@ export default function ChatWindow({
           }}
           saveDestination={attackResultId ? 'same_attack' : 'new_attack'}
           saveLabel="Save"
-          blockNavigation={!editDraft?.unsavedImport}
+          blockNavigation={!editDraft.unsavedImport}
           preserveOnDatasetNavigation
         />}
         {editDraft === null && conversationLoadIssue?.conversationId === viewedConversationId && (
@@ -2299,7 +2297,7 @@ export default function ChatWindow({
           isConverterPanelOpen={isConverterPanelOpen}
           onInputChange={handleComposerInputChange}
           onAttachmentsChange={handleComposerAttachmentsChange}
-          convertedValue={activePieceConversions['text']?.convertedDataType === 'text' ? (activePieceConversions['text']?.convertedValue ?? null) : null}
+          convertedValue={activePieceConversions['text']?.convertedDataType === 'text' ? activePieceConversions['text'].convertedValue : null}
           originalValue={activePieceConversions['text']?.originalValue ?? null}
           onClearConversion={() => converters.clear('text')}
           onClearAllConversions={converters.clearAll}
@@ -2310,7 +2308,7 @@ export default function ChatWindow({
             if (!isPathDataType(tc.convertedDataType)) return null
             return {
               name: basenameFromValue(tc.convertedValue, 'output'),
-              url: buildMediaUrl(tc.convertedValue),
+              url: tc.convertedValueUrl ?? buildMediaUrl(tc.convertedValue),
               iconKind: dataTypeToAttachmentKind(tc.convertedDataType),
             }
           })()}

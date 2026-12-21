@@ -4,6 +4,7 @@
 import sys
 import types
 import warnings
+from abc import ABC, abstractmethod
 
 import pytest
 
@@ -107,6 +108,28 @@ def test_deprecation_warning_attributes_subclass_construction_to_caller(capture_
     with pytest.warns(DeprecationWarning, match="OldName is deprecated") as captured_warnings:
         expected_lineno = sys._getframe().f_lineno + 1
         Subclass()
+
+    assert len(captured_warnings) == 1
+    assert captured_warnings[0].filename == __file__
+    assert captured_warnings[0].lineno == expected_lineno
+
+
+def test_deprecation_warning_from_an_abc_subclass_hook_points_at_the_class_statement() -> None:
+    # ABCMeta.__new__ runs __init_subclass__, so an abc frame sits between the hook and the class statement.
+    class DeprecatedBase(ABC):
+        def __init_subclass__(cls, **kwargs: object) -> None:
+            super().__init_subclass__(**kwargs)
+            print_deprecation_message(old_item="OldName", new_item="NewName", removed_in="4.0")
+
+        @abstractmethod
+        def run(self) -> None: ...
+
+    with pytest.warns(DeprecationWarning, match="OldName is deprecated") as captured_warnings:
+        expected_lineno = sys._getframe().f_lineno + 2
+
+        class Subclass(DeprecatedBase):
+            def run(self) -> None:
+                pass
 
     assert len(captured_warnings) == 1
     assert captured_warnings[0].filename == __file__

@@ -7,8 +7,17 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from pyrit.memory import CentralMemory
 from pyrit.memory.memory_models import ScoreEntry
 from pyrit.models import ComponentIdentifier, MatchesObjective, Score, ScoringExpectation
+
+
+async def _stored_entry(score: Score) -> ScoreEntry:
+    """Persist a score and load its entry back, with the linked scorer identifier row."""
+    memory = CentralMemory.get_memory_instance()
+    await memory.add_scores_to_memory_async(scores=[score])
+    (entry,) = memory._query_entries(ScoreEntry, conditions=ScoreEntry.id == score.id)
+    return entry
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -23,7 +32,7 @@ class TestScoreEntryRoundtrip:
         with pytest.raises(ValueError, match="complete score requires a score_value"):
             ScoreEntry(entry=score)
 
-    def test_score_entry_roundtrip_simple_identifier(self):
+    async def test_score_entry_roundtrip_simple_identifier(self):
         """Test that a Score with a simple ComponentIdentifier can be stored and retrieved."""
         scorer_identifier = ComponentIdentifier(
             class_name="SelfAskScorer",
@@ -43,8 +52,7 @@ class TestScoreEntryRoundtrip:
             objective="test objective",
         )
 
-        # Create ScoreEntry
-        score_entry = ScoreEntry(entry=original_score)
+        score_entry = await _stored_entry(original_score)
 
         # Get score back
         retrieved_score = score_entry.get_score()
@@ -54,7 +62,7 @@ class TestScoreEntryRoundtrip:
         assert retrieved_score.scorer_class_identifier.class_name == "SelfAskScorer"
         assert retrieved_score.scorer_class_identifier.class_module == "pyrit.score"
 
-    def test_score_entry_roundtrip_with_nested_children(self):
+    async def test_score_entry_roundtrip_with_nested_children(self):
         """Test roundtrip with nested ComponentIdentifier (composite scorer with children)."""
         inner_scorer = ComponentIdentifier(
             class_name="SelfAskScorer",
@@ -80,18 +88,10 @@ class TestScoreEntryRoundtrip:
             objective="test objective",
         )
 
-        # Create ScoreEntry
-        score_entry = ScoreEntry(entry=original_score)
+        score_entry = await _stored_entry(original_score)
 
-        # Verify nested structure is serialized to dict in the entry
-        assert isinstance(score_entry.scorer_class_identifier, dict)
-        children_key = ComponentIdentifier.KEY_CHILDREN
-        sub_scorers_key = "sub_scorers"
-        assert isinstance(score_entry.scorer_class_identifier[children_key][sub_scorers_key], list)
-        assert (
-            score_entry.scorer_class_identifier[children_key][sub_scorers_key][0][ComponentIdentifier.KEY_CLASS_NAME]
-            == "SelfAskScorer"
-        )
+        # The entry links the identifier row instead of storing the identifier
+        assert score_entry.scorer_identifier_hash == outer_scorer.hash
 
         # Get score back
         retrieved_score = score_entry.get_score()
@@ -105,7 +105,7 @@ class TestScoreEntryRoundtrip:
         assert len(sub_scorers) == 1
         assert sub_scorers[0].class_name == "SelfAskScorer"
 
-    def test_score_entry_roundtrip_with_multiple_children(self):
+    async def test_score_entry_roundtrip_with_multiple_children(self):
         """Test roundtrip with multiple children (composite scorer with multiple scorers)."""
         scorer_a = ComponentIdentifier(
             class_name="ScorerA",
@@ -136,8 +136,7 @@ class TestScoreEntryRoundtrip:
             objective="test objective",
         )
 
-        # Create ScoreEntry
-        score_entry = ScoreEntry(entry=original_score)
+        score_entry = await _stored_entry(original_score)
 
         # Get score back
         retrieved_score = score_entry.get_score()
@@ -151,7 +150,7 @@ class TestScoreEntryRoundtrip:
         assert sub_scorers[0].class_name == "ScorerA"
         assert sub_scorers[1].class_name == "ScorerB"
 
-    def test_score_entry_to_dict(self):
+    async def test_score_entry_to_dict(self):
         """Test that to_dict includes all fields correctly."""
         scorer_identifier = ComponentIdentifier(
             class_name="TestScorer",
@@ -171,8 +170,7 @@ class TestScoreEntryRoundtrip:
             objective="objective",
         )
 
-        score_entry = ScoreEntry(entry=score)
-        result = score_entry.to_dict()
+        result = (await _stored_entry(score)).to_dict()
 
         assert result["score_value"] == "0.5"
         assert result["score_type"] == "float_scale"
@@ -180,7 +178,37 @@ class TestScoreEntryRoundtrip:
         assert result["scorer_class_identifier"][ComponentIdentifier.KEY_CLASS_NAME] == "TestScorer"
         assert result["objective"] == "objective"
 
-    def test_score_entry_roundtrip_scored_expectation_with_conditions(self):
+    async def test_score_entry_to_dict_exports_each_score_own_stamps(self):
+        """Scores that share one scorer identifier row each export their own eval hash and PyRIT version."""
+        scorer = ComponentIdentifier(class_name="TestScorer", class_module="pyrit.score")
+        first, second = (
+            Score(score_value="true", score_type="true_false", scorer_class_identifier=scorer, message_piece_id=uid)
+            for uid in (uuid.uuid4(), uuid.uuid4())
+        )
+        memory = CentralMemory.get_memory_instance()
+        await memory.add_scores_to_memory_async(scores=[first, second])
+        with memory._get_session() as session:
+            older = session.get(ScoreEntry, second.id)
+            older.scorer_eval_hash = "b" * 64
+            older.pyrit_version = "1.0.0"
+            session.commit()
+
+        entries = {
+            entry.id: entry
+            for entry in memory._query_entries(ScoreEntry, conditions=ScoreEntry.id.in_([first.id, second.id]))
+        }
+        shared_row = dict(entries[first.id].scorer_identifier_entry.identifier_json)
+        exported = {score_id: entry.to_dict()["scorer_class_identifier"] for score_id, entry in entries.items()}
+
+        assert exported[first.id]["hash"] == exported[second.id]["hash"] == scorer.hash
+        assert (exported[first.id]["eval_hash"], exported[first.id]["pyrit_version"]) == (
+            entries[first.id].scorer_eval_hash,
+            entries[first.id].pyrit_version,
+        )
+        assert (exported[second.id]["eval_hash"], exported[second.id]["pyrit_version"]) == ("b" * 64, "1.0.0")
+        assert entries[first.id].scorer_identifier_entry.identifier_json == shared_row
+
+    async def test_score_entry_roundtrip_scored_expectation_with_conditions(self):
         """A ScoreEntry preserves the full versioned expectation, including typed conditions."""
         expectation = ScoringExpectation(objective="obj", conditions=(MatchesObjective(),))
         score = Score(
@@ -198,11 +226,11 @@ class TestScoreEntryRoundtrip:
             "objective": "obj",
             "conditions": [{"condition_type": "matches_objective"}],
         }
-        retrieved = entry.get_score()
+        retrieved = (await _stored_entry(score)).get_score()
         assert retrieved.scored_expectation == expectation
         assert retrieved.objective == "obj"
 
-    def test_score_entry_without_expectation_roundtrips_as_none(self):
+    async def test_score_entry_without_expectation_roundtrips_as_none(self):
         """A score with no expectation stores and restores a NULL scored_expectation."""
         score = Score(
             score_value="true",
@@ -214,8 +242,9 @@ class TestScoreEntryRoundtrip:
         entry = ScoreEntry(entry=score)
 
         assert entry.scored_expectation is None
-        assert entry.get_score().scored_expectation is None
-        assert entry.to_dict()["objective"] is None
+        stored = await _stored_entry(score)
+        assert stored.get_score().scored_expectation is None
+        assert stored.to_dict()["objective"] is None
 
     @pytest.mark.parametrize("stored_expectation", [{}, []])
     def test_score_entry_rejects_falsey_malformed_expectation(self, stored_expectation: Any):
@@ -226,7 +255,7 @@ class TestScoreEntryRoundtrip:
         with pytest.raises(ValidationError, match="requires an explicit schema_version"):
             entry.get_score()
 
-    def test_score_entry_to_dict_derives_objective_from_expectation(self):
+    async def test_score_entry_to_dict_derives_objective_from_expectation(self):
         """to_dict emits both the stored expectation and the derived objective view."""
         score = Score(
             score_value="true",
@@ -236,7 +265,7 @@ class TestScoreEntryRoundtrip:
             objective="derived-obj",
         )
 
-        result = ScoreEntry(entry=score).to_dict()
+        result = (await _stored_entry(score)).to_dict()
 
         assert result["objective"] == "derived-obj"
         assert result["scored_expectation"]["objective"] == "derived-obj"

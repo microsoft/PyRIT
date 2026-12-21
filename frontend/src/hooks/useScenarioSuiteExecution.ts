@@ -88,6 +88,7 @@ export function useScenarioSuiteExecution(
       controllerRef.current = controller
       try {
         const execution = await scenarioSuitesApi.getExecution(executionId, controller.signal)
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active and the stop ref during the await; TS narrowing cannot see assignments from other closures
         if (!active || pollingStoppedRef.current) {
           return
         }
@@ -100,6 +101,7 @@ export function useScenarioSuiteExecution(
         }
         schedulePoll()
       } catch (error: unknown) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active during the await; TS narrowing cannot see assignments from other closures
         if (!active || controller.signal.aborted) {
           return
         }

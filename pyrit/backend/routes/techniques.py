@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from pyrit.backend.models import FieldError, ProblemDetail
 from pyrit.backend.models.common import CursorStr, IdentifierStr, SaveabilityResponse
+from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
 from pyrit.backend.models.techniques import (
     CreateTechniqueRequest,
     TechniqueConfiguration,
@@ -20,11 +21,28 @@ from pyrit.backend.models.techniques import (
     TechniqueSaveabilityRequest,
     TechniqueTypeResponse,
 )
-from pyrit.backend.routes.common import NOT_SAVEABLE_PROBLEM_TYPE, not_saveable_response, saved_entry_owner_from_request
+from pyrit.backend.routes.common import (
+    DELETE_ENTRY_RESPONSES,
+    NOT_SAVEABLE_PROBLEM_TYPE,
+    SAVED_RECIPE_RESPONSES,
+    UPDATE_SAVED_ENTRY_RESPONSES,
+    ExpectedHash,
+    delete_refusals_as_http,
+    not_saveable_response,
+    read_saved_entry_async,
+    saved_entry_owner_from_request,
+    update_saved_entry_route_async,
+)
 from pyrit.backend.services.technique_edit_service import TechniqueEditService
 from pyrit.backend.services.technique_service import get_technique_service
+from pyrit.models.catalog import RegistryRecipeKind
 from pyrit.models.technique_edit import TechniqueOverride
-from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.registry import (
+    NotSaveableError,
+    SavedEntryConflictError,
+    SavedEntryStorageError,
+    delete_registry_entry_async,
+)
 from pyrit.scenario.core.attack_technique_factory import TechniquePromptError
 
 router = APIRouter(prefix="/techniques", tags=["techniques"])
@@ -93,6 +111,62 @@ async def get_technique_async(name: IdentifierStr) -> TechniqueInstance:
     if item is None:
         raise HTTPException(status_code=404, detail=f"Technique '{name}' was not found")
     return item
+
+
+@router.delete("/{name}", status_code=status.HTTP_204_NO_CONTENT, responses=DELETE_ENTRY_RESPONSES)
+async def delete_technique_async(*, name: IdentifierStr, request: Request, expected_hash: ExpectedHash = None) -> None:
+    """
+    Delete a technique for everyone, with its saved file if it was saved.
+
+    A startup technique comes back when the configuration is applied again or the backend restarts.
+
+    Raises:
+        HTTPException: 404 if no technique you can see has the name, 409 if it changed since it was read or a saved
+            entry names it, or 503 if saved entries can't be read or written.
+    """
+    with delete_refusals_as_http():
+        removed = await delete_registry_entry_async(
+            kind=RegistryRecipeKind.TECHNIQUES,
+            name=name,
+            expected_hash=expected_hash,
+            source=getattr(request.app.state, "registry_recipes_source", None),
+        )
+    if removed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Technique '{name}' not found")
+
+
+@router.get("/{name}/recipe", response_model=SavedEntryResponse, responses=SAVED_RECIPE_RESPONSES)
+async def get_saved_technique_recipe_async(*, name: IdentifierStr, request: Request) -> SavedEntryResponse:
+    """
+    Get a saved technique's recipe and its file version, to change it with PUT on the technique.
+
+    Returns:
+        SavedEntryResponse: The file's version, problem, and recipe.
+
+    Raises:
+        HTTPException: 404 if no saved technique you can see has the name, 503 if storage can't be read.
+    """
+    return await read_saved_entry_async(
+        kind=RegistryRecipeKind.TECHNIQUES, name=name, request=request, running_only=True
+    )
+
+
+@router.put("/{name}", response_model=SavedEntryUpdateResponse, responses=UPDATE_SAVED_ENTRY_RESPONSES)
+async def update_saved_technique_async(
+    *, name: IdentifierStr, body: UpdateSavedEntryRequest, request: Request
+) -> SavedEntryUpdateResponse | JSONResponse:
+    """
+    Change a saved technique: send the recipe its GET returned, changed, with its version.
+
+    The technique is rebuilt with your rights through the API that creates one, and replaces the running one. Its
+    name, its class or attack type, and who saved it stay the same.
+
+    Returns:
+        SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable problem response.
+    """
+    return await update_saved_entry_route_async(
+        kind=RegistryRecipeKind.TECHNIQUES, name=name, body=body, request=request, running_only=True
+    )
 
 
 @router.get("/{name}/configuration", response_model=TechniqueConfiguration)
@@ -188,7 +262,8 @@ async def create_technique_async(*, body: CreateTechniqueRequest, request: Reque
     except SavedEntryConflictError as exc:
         # Says whether the name or a tag conflicts, so the editor can show it on that field.
         conflict = TechniqueConflictResponse(
-            detail=str(exc), errors=[FieldError(field=f"body.{exc.field}", message=str(exc))]
+            detail=str(exc),
+            errors=[FieldError(field=f"body.{exc.field}", message=str(exc))] if exc.field is not None else None,
         )
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=conflict.model_dump(exclude_none=True))
     except SavedEntryStorageError as exc:
