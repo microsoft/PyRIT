@@ -110,7 +110,7 @@ class WebInjection(Scenario):
     """
 
     VERSION: int = 2
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Web Injection builds its injection prompts from its own datasets."
 
     def get_dataset_options(self) -> ScenarioDatasetOptions:
         """
