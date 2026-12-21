@@ -38,9 +38,9 @@ CONFIG_FILE = Path(__file__).parent / "test_config.yaml"
 REQUEST_TIMEOUT_SECONDS = 900
 
 #: Initializers run for every scenario unless overridden in ``SCENARIO_INITIALIZERS``.
-#: ``target`` populates ``TargetRegistry`` from env vars; ``load_default_datasets``
+#: ``target`` populates ``TargetRegistry`` from env vars; ``load_datasets``
 #: fetches each scenario's declared default datasets into memory.
-DEFAULT_INITIALIZERS: list[str] = ["target", "load_default_datasets"]
+DEFAULT_INITIALIZERS: list[str] = ["target", "load_datasets"]
 
 #: Per-scenario override map for initializers. A scenario absent here falls back
 #: to ``DEFAULT_INITIALIZERS``. Keys use the dotted registry name
