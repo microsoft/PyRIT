@@ -1348,7 +1348,9 @@ class _TreeOfAttacksNode:
         logger.debug(f"Node {self.node_id}: Using initial seed prompt for first turn")
 
         # Use seed prompt for first turn
-        return self._adversarial_chat_seed_prompt.render_template_value(objective=objective)
+        return self._adversarial_chat_seed_prompt.render_template_value(
+            objective=objective, desired_prefix=self._desired_response_prefix
+        )
 
     async def _generate_subsequent_turn_prompt_async(self, objective: str) -> str:
         """
