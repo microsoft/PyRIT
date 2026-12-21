@@ -209,7 +209,7 @@ async def test_technique_skips_an_inline_group_it_cannot_run_with_a_warning(capl
         scenario = await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY)
 
     assert _planned(scenario) == [[("goal", 0)]]
-    assert "Technique 'direct', dataset 'inline': skipped 1 seed group(s)" in caplog.text
+    assert "Dataset 'inline': excluding 1 group(s) that no selected technique or baseline can use" in caplog.text
 
 
 @pytest.mark.usefixtures("patch_central_database")

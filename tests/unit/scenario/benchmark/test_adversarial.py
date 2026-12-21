@@ -38,7 +38,12 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import MockPromptTarget, store_message_async
+from unit.mocks import (
+    MockPromptTarget,
+    mock_resolved_attack_groups,
+    patch_resolved_attack_groups,
+    store_message_async,
+)
 
 from pyrit.analytics import compute_scenario_statistics
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
@@ -142,6 +147,8 @@ async def test_named_source_limits_keep_benchmark_selection_stable() -> None:
         sources=[DatasetSource(name="a", max_size=2), DatasetSource(name="b", max_size=3)],
         max_total=4,
     )
+    # Launch checks the selection before sampling it; the baseline can use every group.
+    bench._include_baseline = True
     groups = {
         name: [
             AttackSeedGroup(seeds=[SeedObjective(value=f"{name}-{index}", harm_categories=[str(index % 2)])])
@@ -149,11 +156,7 @@ async def test_named_source_limits_keep_benchmark_selection_stable() -> None:
         ]
         for name in ("a", "b")
     }
-    with patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        side_effect=lambda **_: {name: list(items) for name, items in groups.items()},
-    ) as read:
+    with patch_resolved_attack_groups(groups) as read:
         first = await bench._resolve_seed_groups_by_dataset_async()
         second = await bench._resolve_seed_groups_by_dataset_async()
         full = await bench._resolve_seed_groups_by_dataset_async(apply_sampling=False)
@@ -162,7 +165,7 @@ async def test_named_source_limits_keep_benchmark_selection_stable() -> None:
     assert len(first.get("a", [])) <= 2
     assert len(first.get("b", [])) <= 3
     assert sum(map(len, full.values())) == 16
-    assert all(call.kwargs == {"apply_sampling": False} for call in read.await_args_list)
+    assert read.await_count == 3
 
 
 # ---------------------------------------------------------------------------
@@ -1032,7 +1035,7 @@ class TestGetAtomicAttacksCrossProduct:
         bench._dataset_config = MagicMock(spec=DatasetAttackConfiguration)
         bench._dataset_config.sources = ()
         bench._dataset_config.max_total = "all"
-        bench._dataset_config.get_attack_groups_by_dataset_async = AsyncMock(return_value={"harmbench": [seed_group]})
+        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups({"harmbench": [seed_group]})
 
         return bench
 
@@ -1097,7 +1100,7 @@ class TestGetAtomicAttacksCrossProduct:
         bench._dataset_config = MagicMock(spec=DatasetAttackConfiguration)
         bench._dataset_config.sources = ()
         bench._dataset_config.max_total = "all"
-        bench._dataset_config.get_attack_groups_by_dataset_async = AsyncMock(return_value={"harmbench": [seed_group]})
+        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups({"harmbench": [seed_group]})
 
         result = await _build_atomic_attacks(bench)
 
@@ -1607,7 +1610,7 @@ class TestSkipCachedFilter:
         bench._dataset_config = MagicMock(spec=DatasetAttackConfiguration)
         bench._dataset_config.sources = ()
         bench._dataset_config.max_total = "all"
-        bench._dataset_config.get_attack_groups_by_dataset_async = AsyncMock(return_value={"harmbench": [seed_group]})
+        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups({"harmbench": [seed_group]})
 
         return bench
 

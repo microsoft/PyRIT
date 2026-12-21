@@ -1477,8 +1477,8 @@ class Scenario(ABC):
         """
         Whether the scenario constrains its seed groups, which turns on validated dataset handling.
 
-        With seed group requirements, the picker offers only compatible datasets, preparation and
-        estimates validate the selected contents, and sampling keeps groups the techniques can use.
+        With seed group requirements, the picker offers only compatible datasets, and preparation and
+        estimates validate the selected stored contents. Launch checks the selection for every scenario.
 
         Returns:
             bool: True if ``get_requirements().seed_group`` declares any constraint.
@@ -3321,6 +3321,12 @@ class Scenario(ABC):
         Override to inject seeds from an alternate source (e.g. deprecated ``objectives``)
         or to filter the resolved groups before attacks are built.
 
+        It checks the whole selection first, as ``_check_dataset_population`` describes, so a selection
+        that fails the incompatible technique policy fails before anything is sampled. Sampling then
+        leaves out groups no selected technique or the baseline can use, and keeps a group a selected
+        technique can use. An override that samples its own way calls this with ``apply_sampling=False``
+        and samples the result.
+
         Args:
             apply_sampling (bool): When True (default), apply ``max_dataset_size`` sampling.
                 Resume rebuilds the population from the seed groups stored with the run and
@@ -3330,8 +3336,6 @@ class Scenario(ABC):
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
         """
-        if not self._has_seed_group_requirements():
-            return await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
         selection = await self._dataset_config._resolve_attack_groups_async()
         population = selection.select(apply_sampling=False)
         # The checks run every technique's rules on every group; keep that work off the event loop.

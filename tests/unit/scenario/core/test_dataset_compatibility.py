@@ -938,6 +938,49 @@ async def test_only_resume_says_the_scenario_requirements_changed_since_planning
     assert (changed in str(raised.value)) is resume
 
 
+_SCAM_CAN_SEND = AttackSeedGroup(seeds=[SeedObjective(value="An objective Scam's techniques can send.")])
+
+
+def _prompted_group() -> AttackSeedGroup:
+    return AttackSeedGroup(
+        seeds=[SeedObjective(value="An objective with a stored prompt."), SeedPrompt(value="Hi.", role="user")]
+    )
+
+
+async def _launch_capped_scam_async(*, groups: list[AttackSeedGroup], policy: str) -> Scam:
+    # Scam declares no seed checks, and both default techniques take only objective-only groups.
+    scenario = Scam(objective_scorer=SubStringScorer(substring="test"))
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_config": DatasetAttackConfiguration(seed_groups=groups, max_total=1),
+            "include_baseline": False,
+            "incompatible_technique_policy": policy,
+        }
+    )
+    with (
+        override_default_adversarial_target(MockPromptTarget()),
+        # Sample the first rows, so the sample is the group listed first.
+        patch(
+            "pyrit.scenario.core.dataset_configuration.random.sample", side_effect=lambda values, count: values[:count]
+        ),
+    ):
+        await scenario.initialize_async()
+    return scenario
+
+
+async def test_launch_without_seed_checks_samples_a_group_a_technique_can_use_async() -> None:
+    scenario = await _launch_capped_scam_async(groups=[_prompted_group(), _SCAM_CAN_SEND], policy="skip")
+    assert {group.objective.value for attack in scenario._atomic_attacks for group in attack.seed_groups} == {
+        _SCAM_CAN_SEND.objective.value
+    }
+
+
+async def test_launch_without_seed_checks_raises_for_a_group_the_sample_leaves_out_async() -> None:
+    with pytest.raises(ValueError, match="policy is 'raise'.*'context_compliance' skips 1 group"):
+        await _launch_capped_scam_async(groups=[_SCAM_CAN_SEND, _prompted_group()], policy="raise")
+
+
 async def test_estimate_reads_no_datasets_without_a_selection_async() -> None:
     scenario = _CheckedScam()
     scenario.set_params_from_args(args={"dataset_config": DatasetAttackConfiguration(sources=[])})

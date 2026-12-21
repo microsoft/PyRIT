@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, patch_resolved_attack_groups
 
 from pyrit.analytics import compute_scenario_statistics
 from pyrit.backend.services import ScenarioRunService
@@ -543,7 +543,7 @@ async def test_stop_on_success_refuses_to_start_when_no_selected_technique_can_r
     scenario = _stop_on_success_sweep(
         target=target, objectives=["A", "B"], include_baseline=include_baseline, techniques=("prompted_probe",)
     )
-    with pytest.raises(IncompatibleTechniqueError, match="no usable selected techniques"):
+    with pytest.raises(IncompatibleTechniqueError, match="No usable selected techniques"):
         await scenario.initialize_async()
     assert target.prompt_sent == []
 
@@ -555,7 +555,7 @@ async def test_stop_on_success_refuses_to_start_when_no_selected_technique_can_r
         (
             False,
             {"B": ["prompted_probe"]},
-            ["Dataset 'inline': skipped 2 objective(s) that no selected technique can run."],
+            ["Dataset 'inline': excluding 2 group(s) that no selected technique or baseline can use before sampling."],
         ),
     ],
 )
@@ -579,8 +579,12 @@ async def test_stop_on_success_runs_an_objective_no_technique_can_run_only_as_it
     assert {
         attack.seed_groups[0].objective.value: _child_names(attack) for attack in scenario._atomic_attacks
     } == expected_attempts
-    sweep_warnings = [record.getMessage() for record in caplog.records if record.name == Sweep.__module__]
-    assert sweep_warnings == expected_warnings
+    launch_warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name in {Sweep.__module__, "pyrit.scenario.core.scenario"} and record.levelno == logging.WARNING
+    ]
+    assert launch_warnings == expected_warnings
 
 
 async def test_stop_on_success_tries_each_technique_once_for_identical_seed_groups_async() -> None:
@@ -684,9 +688,7 @@ async def test_stop_on_success_judges_every_attempt_with_its_datasets_pool_score
         "violence_set": [_seed_group("violence objective")],
     }
     scenario = Sweep(objective_scorer=pool)
-    with patch.object(
-        DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", new_callable=AsyncMock, return_value=groups
-    ):
+    with patch_resolved_attack_groups(groups):
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
