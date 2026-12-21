@@ -303,9 +303,6 @@ class Decomposition(Scenario):
                 "selected. Use dataset_overrides to pick stored datasets."
             )
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {**super()._get_readiness_factories(), _DECOMPOSITION: _decomposition_factory()}
-
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """
         Judge with PyRIT's refined task-achieved question on the scoring target.

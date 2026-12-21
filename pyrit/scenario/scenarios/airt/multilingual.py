@@ -380,9 +380,6 @@ class Multilingual(Scenario):
         metadata[_LANGUAGES_METADATA_KEY] = list(self._resolved_languages)
         return metadata
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {**super()._get_readiness_factories(), **_extra_default_factories()}
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build the technique x dataset x translation-strategy/language attack matrix.

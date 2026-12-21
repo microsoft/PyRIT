@@ -1492,13 +1492,12 @@ class Scenario(ABC):
         Raises:
             TechniqueResolutionError: If a selected technique has no factory.
         """
-        factories = self._get_readiness_factories()
-        missing = list(dict.fromkeys(t.value for t in self._scenario_techniques if t.value not in factories))
+        factories, missing = self._get_assessment_technique_factories()
         if missing:
             raise TechniqueResolutionError(
                 f"The following selected attack techniques have no factory: {', '.join(missing)}."
             )
-        return {technique.value: factories[technique.value] for technique in self._scenario_techniques}
+        return factories
 
     def _validate_dataset_technique_group(
         self, *, factory: "AttackTechniqueFactory", seed_group: AttackSeedGroup
@@ -1628,10 +1627,6 @@ class Scenario(ABC):
             tuple[dict[str, AttackTechniqueFactory], list[str]]: The resolved factories in selection order,
                 and the names of the techniques left unresolved.
         """
-        try:
-            return self._get_dataset_technique_factories(), []
-        except TechniqueResolutionError:
-            pass
         available = self._get_readiness_factories()
         names = list(dict.fromkeys(technique.value for technique in self._scenario_techniques))
         return (

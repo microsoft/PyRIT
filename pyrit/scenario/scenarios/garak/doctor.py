@@ -142,9 +142,6 @@ class Doctor(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {factory.name: factory for factory in DOCTOR_FACTORIES}
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build the Doctor atomic attacks from the selected Policy Puppetry techniques.
