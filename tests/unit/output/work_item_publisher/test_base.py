@@ -28,10 +28,10 @@ from pyrit.models import (
     WorkItemPublishResult,
 )
 from pyrit.output import (
-    DestinationField,
-    FieldKind,
     FindingSelection,
     WorkItemContent,
+    WorkItemField,
+    WorkItemFieldKind,
     WorkItemFieldMap,
     WorkItemFieldValue,
     WorkItemPublishCreateError,
@@ -56,10 +56,10 @@ FIELDS = FindingFields(
 )
 FIELD_MAP = WorkItemFieldMap(
     fields={
-        "severity": DestinationField("Severity", FieldKind.CHOICE),
-        "description": DestinationField("Description", FieldKind.RICH_TEXT),
+        "severity": WorkItemField("Severity", WorkItemFieldKind.CHOICE),
+        "description": WorkItemField("Description", WorkItemFieldKind.RICH_TEXT),
     },
-    body=DestinationField("Body", FieldKind.RICH_TEXT),
+    body=WorkItemField("Body", WorkItemFieldKind.RICH_TEXT),
 )
 DESTINATION = WorkItemPublishDestination(
     id="12345", title="Operation Contoso", url="https://example.com/12345", location="Example / Project"
@@ -332,8 +332,8 @@ async def test_publish_renders_the_body_without_mapped_and_unmapped_keys() -> No
         fields=[*FIELDS.fields, FindingField(key="notes", label="Notes", type="multiline")],
     )
     field_map = WorkItemFieldMap(
-        fields={"severity": DestinationField("Severity", FieldKind.TEXT)},
-        body=DestinationField("Body", FieldKind.RICH_TEXT),
+        fields={"severity": WorkItemField("Severity", WorkItemFieldKind.TEXT)},
+        body=WorkItemField("Body", WorkItemFieldKind.RICH_TEXT),
         unmapped_keys={"notes"},
     )
     finding = _finding("Body", field_values={"description": "In the body", "notes": "Private"})
@@ -414,8 +414,8 @@ async def test_a_removed_field_still_in_the_map_stops_before_the_destination_is_
 def test_check_fields_adds_the_destination_rules_after_the_shared_ones() -> None:
     field_map = WorkItemFieldMap(
         fields={
-            "severity": DestinationField("Severity", FieldKind.CHOICE),
-            "retired": DestinationField("Old", FieldKind.TEXT),
+            "severity": WorkItemField("Severity", WorkItemFieldKind.CHOICE),
+            "retired": WorkItemField("Old", WorkItemFieldKind.TEXT),
         },
         body=FIELD_MAP.body,
     )

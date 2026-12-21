@@ -12,8 +12,8 @@ from typing import Any
 from pyrit.models import FindingField, FindingFields, FindingFieldType
 
 
-class FieldKind(StrEnum):
-    """What a destination field holds, whatever the tracker calls it."""
+class WorkItemFieldKind(StrEnum):
+    """What a work item field holds, whatever the tracker calls it."""
 
     CHOICE = "choice"
     """An option key, as stored, so the destination's values must equal the option keys."""
@@ -24,22 +24,22 @@ class FieldKind(StrEnum):
 
 
 @dataclass(frozen=True)
-class DestinationField:
+class WorkItemField:
     """A field of the destination's items that a finding value is written to, such as ``Custom.FindingSeverity``."""
 
     name: str
-    kind: FieldKind
+    kind: WorkItemFieldKind
 
     def __post_init__(self) -> None:
         """
         Check the name and accept the kind's value as a string.
 
         Raises:
-            ValueError: If the name is blank or the kind isn't a ``FieldKind``.
+            ValueError: If the name is blank or the kind isn't a ``WorkItemFieldKind``.
         """
         if not self.name.strip():
-            raise ValueError("A destination field needs a name.")
-        object.__setattr__(self, "kind", FieldKind(self.kind))
+            raise ValueError("A work item field needs a name.")
+        object.__setattr__(self, "kind", WorkItemFieldKind(self.kind))
 
 
 @dataclass(frozen=True)
@@ -47,7 +47,7 @@ class WorkItemFieldValue:
     """A finished value for one native field: the finding field's key, where it goes and what to write."""
 
     key: str
-    field: DestinationField
+    field: WorkItemField
     value: str
 
 
@@ -81,8 +81,8 @@ class WorkItemFieldMap:
     publisher whose destination can't take that says so in ``_destination_field_errors``.
     """
 
-    fields: Mapping[str, DestinationField]
-    body: DestinationField
+    fields: Mapping[str, WorkItemField]
+    body: WorkItemField
     unmapped_keys: Collection[str] = frozenset()
     body_omit: frozenset[str] = field(init=False, repr=False, compare=False)
     """The keys that the body leaves out: the mapped keys and ``unmapped_keys``."""
@@ -99,7 +99,7 @@ class WorkItemFieldMap:
             raise TypeError("unmapped_keys must be a collection of keys, not one string.")
         object.__setattr__(self, "fields", MappingProxyType(dict(self.fields)))
         object.__setattr__(self, "unmapped_keys", frozenset(self.unmapped_keys))
-        if self.body.kind != FieldKind.RICH_TEXT:
+        if self.body.kind != WorkItemFieldKind.RICH_TEXT:
             raise ValueError(f"The body '{self.body.name}' must be a rich_text field, not {self.body.kind}.")
         for key, target in self.fields.items():
             if target.name == self.body.name:
@@ -145,14 +145,16 @@ class WorkItemFieldMap:
         return errors
 
 
-def _kind_error(*, key: str, target: DestinationField, source: FindingField) -> str | None:
-    if target.kind == FieldKind.CHOICE and not (source.type == FindingFieldType.CHOICE and not source.allow_other):
+def _kind_error(*, key: str, target: WorkItemField, source: FindingField) -> str | None:
+    if target.kind == WorkItemFieldKind.CHOICE and not (
+        source.type == FindingFieldType.CHOICE and not source.allow_other
+    ):
         what = "takes Other text" if source.type == FindingFieldType.CHOICE else f"is a {source.type} field"
         return (
             f"'{key}' {what}, so it can't go to choice field '{target.name}'; map it to a text or rich_text field or "
             "leave it to the body."
         )
-    if target.kind == FieldKind.TEXT and source.type == FindingFieldType.MULTILINE:
+    if target.kind == WorkItemFieldKind.TEXT and source.type == FindingFieldType.MULTILINE:
         return (
             f"'{key}' is a multiline field, so it can't go to text field '{target.name}'; map it to a rich_text field "
             "or leave it to the body."
@@ -173,5 +175,5 @@ def _field_sources(fields: FindingFields) -> Iterator[tuple[str, FindingField]]:
             yield level_key, finding_field
 
 
-def _field_params(target: DestinationField) -> dict[str, str]:
+def _field_params(target: WorkItemField) -> dict[str, str]:
     return {"name": target.name, "kind": target.kind.value}

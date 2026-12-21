@@ -31,9 +31,9 @@ from pyrit.models import (
 )
 from pyrit.output import (
     AzureDevOpsWorkItemPublisher,
-    DestinationField,
-    FieldKind,
     FindingSelection,
+    WorkItemField,
+    WorkItemFieldKind,
     WorkItemFieldMap,
     WorkItemPublishDeadlineError,
     WorkItemPublishDestinationError,
@@ -58,9 +58,9 @@ SHORT_REQUEST_TIMEOUT_SECONDS = 0.01
 OPERATION_ID = UUID(int=1)
 CREATED_AT = datetime(2026, 12, 1, tzinfo=UTC)
 REQUESTER = WorkItemPublishRequester(name="Ada Lovelace", email="ada@example.com")
-CHOICE = FieldKind.CHOICE
-TEXT = FieldKind.TEXT
-RICH_TEXT = FieldKind.RICH_TEXT
+CHOICE = WorkItemFieldKind.CHOICE
+TEXT = WorkItemFieldKind.TEXT
+RICH_TEXT = WorkItemFieldKind.RICH_TEXT
 
 FIELDS = FindingFields(
     severity=FindingField(
@@ -82,17 +82,17 @@ FIELDS = FindingFields(
     ],
 )
 MAPPED = {
-    "severity": DestinationField("Custom.Severity", CHOICE),
-    "summary": DestinationField("Custom.Summary", TEXT),
-    "evidence": DestinationField("Custom.Evidence", RICH_TEXT),
-    "risk": DestinationField("Custom.Risk", CHOICE),
-    "subrisk": DestinationField("Custom.Subrisk", CHOICE),
+    "severity": WorkItemField("Custom.Severity", CHOICE),
+    "summary": WorkItemField("Custom.Summary", TEXT),
+    "evidence": WorkItemField("Custom.Evidence", RICH_TEXT),
+    "risk": WorkItemField("Custom.Risk", CHOICE),
+    "subrisk": WorkItemField("Custom.Subrisk", CHOICE),
 }
-BODY = DestinationField("System.Description", RICH_TEXT)
+BODY = WorkItemField("System.Description", RICH_TEXT)
 FIELD_MAP = WorkItemFieldMap(fields=MAPPED, body=BODY, unmapped_keys={"notes"})
 
 
-def _field_map(*, fields: dict[str, DestinationField] | None = None, **overrides: Any) -> WorkItemFieldMap:
+def _field_map(*, fields: dict[str, WorkItemField] | None = None, **overrides: Any) -> WorkItemFieldMap:
     settings: dict[str, Any] = {"body": BODY, "unmapped_keys": {"notes"}, **overrides}
     return WorkItemFieldMap(fields={**MAPPED, **(fields or {})}, **settings)
 
@@ -285,24 +285,24 @@ def test_check_fields_accepts_a_complete_map() -> None:
     "fields",
     [
         {
-            "steps": DestinationField("Microsoft.VSTS.TCM.ReproSteps", RICH_TEXT),
-            "description": DestinationField("Custom.Details", RICH_TEXT),
+            "steps": WorkItemField("Microsoft.VSTS.TCM.ReproSteps", RICH_TEXT),
+            "description": WorkItemField("Custom.Details", RICH_TEXT),
         },
         {
-            "steps": DestinationField("Microsoft.VSTS.CMMI.Symptom", RICH_TEXT),
-            "description": DestinationField("Microsoft.VSTS.CMMI.ProposedFix", RICH_TEXT),
+            "steps": WorkItemField("Microsoft.VSTS.CMMI.Symptom", RICH_TEXT),
+            "description": WorkItemField("Microsoft.VSTS.CMMI.ProposedFix", RICH_TEXT),
         },
         # Custom fields are trusted to be what the map declares, because only Azure DevOps knows their types.
-        {"summary": DestinationField("Custom.MaybeHtml", TEXT), "steps": DestinationField("Custom.Notes", RICH_TEXT)},
-        {"summary": DestinationField("Microsoft.VSTS.Common.Priority", TEXT)},
+        {"summary": WorkItemField("Custom.MaybeHtml", TEXT), "steps": WorkItemField("Custom.Notes", RICH_TEXT)},
+        {"summary": WorkItemField("Microsoft.VSTS.Common.Priority", TEXT)},
     ],
 )
-def test_check_fields_accepts_kinds_that_fit_the_fields(fields: dict[str, DestinationField]) -> None:
+def test_check_fields_accepts_kinds_that_fit_the_fields(fields: dict[str, WorkItemField]) -> None:
     _publisher(field_map=_field_map(fields=fields)).check_fields(fields=FIELDS)
 
 
 def test_check_fields_accepts_a_built_in_html_field_as_the_body() -> None:
-    field_map = _field_map(body=DestinationField("Microsoft.VSTS.CMMI.Analysis", RICH_TEXT))
+    field_map = _field_map(body=WorkItemField("Microsoft.VSTS.CMMI.Analysis", RICH_TEXT))
 
     _publisher(field_map=field_map).check_fields(fields=FIELDS)
 
@@ -315,85 +315,81 @@ def _with_field(field: FindingField) -> FindingFields:
     ("overrides", "fields", "message"),
     [
         (
-            {
-                "field_map": _field_map(
-                    fields={"notes": DestinationField("custom.summary", RICH_TEXT)}, unmapped_keys=()
-                )
-            },
+            {"field_map": _field_map(fields={"notes": WorkItemField("custom.summary", RICH_TEXT)}, unmapped_keys=())},
             FIELDS,
             "Only one key can map to 'Custom.Summary', because an Azure DevOps field holds one value.",
         ),
         (
-            {"field_map": _field_map(fields={"steps": DestinationField("system.description", RICH_TEXT)})},
+            {"field_map": _field_map(fields={"steps": WorkItemField("system.description", RICH_TEXT)})},
             FIELDS,
             "'steps' maps to 'system.description', which is the body.",
         ),
         (
-            {"field_map": _field_map(fields={"summary": DestinationField("System.Title", TEXT)})},
+            {"field_map": _field_map(fields={"summary": WorkItemField("System.Title", TEXT)})},
             FIELDS,
             "'System.Title' is set by the publisher",
         ),
-        ({"field_map": _field_map(body=DestinationField("System.History", RICH_TEXT))}, FIELDS, "'System.History'"),
+        ({"field_map": _field_map(body=WorkItemField("System.History", RICH_TEXT))}, FIELDS, "'System.History'"),
         ({"fixed_fields": {"System.AssignedTo": "x"}}, FIELDS, "'System.AssignedTo' is set by the publisher"),
         ({"fixed_fields": {"System.AreaPath": "x"}}, FIELDS, "'System.AreaPath' is set by the publisher"),
         ({"fixed_fields": {"system.description": "x"}}, FIELDS, "Fixed field 'system.description' is also written"),
         ({"fixed_fields": {"Custom.Risk": "x"}}, FIELDS, "Fixed field 'Custom.Risk' is also written"),
         (
-            {"field_map": _field_map(fields={"summary": DestinationField("Microsoft.VSTS.TCM.ReproSteps", TEXT)})},
+            {"field_map": _field_map(fields={"summary": WorkItemField("Microsoft.VSTS.TCM.ReproSteps", TEXT)})},
             FIELDS,
             "'summary' maps to 'Microsoft.VSTS.TCM.ReproSteps', an HTML field, so its kind must be rich_text.",
         ),
         (
-            {"field_map": _field_map(fields={"steps": DestinationField("System.Tags", RICH_TEXT)})},
+            {"field_map": _field_map(fields={"steps": WorkItemField("System.Tags", RICH_TEXT)})},
             FIELDS,
             "'steps' is rich_text, but 'System.Tags' isn't an HTML field",
         ),
         (
-            {"field_map": _field_map(body=DestinationField("System.Tags", RICH_TEXT))},
+            {"field_map": _field_map(body=WorkItemField("System.Tags", RICH_TEXT))},
             FIELDS,
             "The body 'System.Tags' isn't an HTML field. Set it to an HTML field, such as System.Description.",
         ),
         (
-            {"field_map": _field_map(fields={"summary": DestinationField("Microsoft.VSTS.CMMI.Symptom", TEXT)})},
+            {"field_map": _field_map(fields={"summary": WorkItemField("Microsoft.VSTS.CMMI.Symptom", TEXT)})},
             FIELDS,
             "'summary' maps to 'Microsoft.VSTS.CMMI.Symptom', an HTML field, so its kind must be rich_text.",
         ),
         (
-            {"field_map": _field_map(fields={"risk": DestinationField("microsoft.vsts.cmmi.proposedfix", CHOICE)})},
+            {"field_map": _field_map(fields={"risk": WorkItemField("microsoft.vsts.cmmi.proposedfix", CHOICE)})},
             FIELDS,
             "'risk' maps to 'microsoft.vsts.cmmi.proposedfix', an HTML field, so its kind must be rich_text.",
         ),
         (
-            {"field_map": _field_map(fields={"steps": DestinationField("Microsoft.VSTS.Common.Priority", RICH_TEXT)})},
+            {"field_map": _field_map(fields={"steps": WorkItemField("Microsoft.VSTS.Common.Priority", RICH_TEXT)})},
             FIELDS,
             "'steps' is rich_text, but 'Microsoft.VSTS.Common.Priority' isn't an HTML field",
         ),
         (
-            {"field_map": _field_map(body=DestinationField("Microsoft.VSTS.CMMI.RootCause", RICH_TEXT))},
+            {"field_map": _field_map(body=WorkItemField("Microsoft.VSTS.CMMI.RootCause", RICH_TEXT))},
             FIELDS,
             "The body 'Microsoft.VSTS.CMMI.RootCause' isn't an HTML field.",
         ),
         (
             {
                 "field_map": _field_map(
-                    fields={"steps": DestinationField("Microsoft.CodeReview.ClosingComment", RICH_TEXT)}
+                    fields={"steps": WorkItemField("Microsoft.CodeReview.ClosingComment", RICH_TEXT)}
                 )
             },
             FIELDS,
             "'steps' is rich_text, but 'Microsoft.CodeReview.ClosingComment' isn't an HTML field",
         ),
         (
-            {"field_map": _field_map(fields={"harm": DestinationField("Custom.Harm", CHOICE)})},
+            {"field_map": _field_map(fields={"harm": WorkItemField("Custom.Harm", CHOICE)})},
             _with_field(FindingField(key="harm", label="Harm", type="choice", options=[("x" * 256, "Long")])),
             "Option key 'xxx",
         ),
         (
-            {"field_map": _field_map(fields={"harm": DestinationField("Custom.Harm", CHOICE)})},
+            {"field_map": _field_map(fields={"harm": WorkItemField("Custom.Harm", CHOICE)})},
             _with_field(FindingField(key="harm", label="Harm", type="choice", options=[("a\tb", "Tabbed")])),
             "Option key 'a\\tb' of 'harm' must be one line of at most 255 characters, as Azure DevOps counts them.",
         ),
         (
-            {"field_map": _field_map(fields={"harm": DestinationField("Custom.Harm", CHOICE)})},
+            {"field_map": _field_map(fields={"harm": WorkItemField("Custom.Harm", CHOICE)})},
             _with_field(FindingField(key="harm", label="Harm", type="choice", options=[("\U0001f600" * 128, "Wide")])),
             "of 'harm' must be one line of at most 255 characters",
         ),
@@ -411,10 +407,10 @@ def test_check_fields_rejects_each_azure_devops_rule(
     [
         # A spaced name would otherwise dodge the HTML field checks: this one passes as TEXT without the rule.
         (
-            {"field_map": _field_map(fields={"summary": DestinationField("System.Description ", TEXT)})},
+            {"field_map": _field_map(fields={"summary": WorkItemField("System.Description ", TEXT)})},
             "System.Description ",
         ),
-        ({"field_map": _field_map(body=DestinationField(" System.Description", RICH_TEXT))}, " System.Description"),
+        ({"field_map": _field_map(body=WorkItemField(" System.Description", RICH_TEXT))}, " System.Description"),
         ({"fixed_fields": {"Custom.Linked\t": "yes"}}, "Custom.Linked\t"),
     ],
 )
@@ -450,13 +446,13 @@ def test_check_fields_accepts_an_option_key_of_exactly_255_code_units() -> None:
     fields = _with_field(
         FindingField(key="harm", label="Harm", type="choice", options=[("\U0001f600" * 127 + "x", "Wide")])
     )
-    field_map = _field_map(fields={"harm": DestinationField("Custom.Harm", CHOICE)})
+    field_map = _field_map(fields={"harm": WorkItemField("Custom.Harm", CHOICE)})
 
     _publisher(field_map=field_map).check_fields(fields=fields)
 
 
 def test_check_fields_reports_every_problem_at_once() -> None:
-    field_map = _field_map(fields={"summary": DestinationField("System.Title", TEXT)}, unmapped_keys={"notes", "gone"})
+    field_map = _field_map(fields={"summary": WorkItemField("System.Title", TEXT)}, unmapped_keys={"notes", "gone"})
 
     with pytest.raises(WorkItemPublisherConfigurationError) as raised:
         _publisher(field_map=field_map, fixed_fields={"Custom.Risk": "x"}).check_fields(fields=FIELDS)
@@ -801,7 +797,7 @@ async def test_preview_checks_the_display_text_a_text_field_publishes(
     fields = _with_field(
         FindingField(key="harm", label="Harm", type="choice", options=[("short", "L" * 300)], allow_other=True)
     )
-    field_map = _field_map(fields={"harm": DestinationField("Custom.Harm", TEXT)})
+    field_map = _field_map(fields={"harm": WorkItemField("Custom.Harm", TEXT)})
     finding = _finding(field_values={"harm": stored})
 
     preview = await _publisher(field_map=field_map).preview_async(
@@ -893,8 +889,8 @@ async def test_publish_refuses_to_write_text_unescaped_into_a_built_in_html_fiel
     destination_route: respx.Route, create_route: respx.Route
 ) -> None:
     finding = _finding(field_values={"summary": '<img src="https://attacker.example/p.png">'})
-    as_text = _field_map(fields={"summary": DestinationField("Microsoft.VSTS.CMMI.Symptom", TEXT)})
-    as_rich_text = _field_map(fields={"summary": DestinationField("Microsoft.VSTS.CMMI.Symptom", RICH_TEXT)})
+    as_text = _field_map(fields={"summary": WorkItemField("Microsoft.VSTS.CMMI.Symptom", TEXT)})
+    as_rich_text = _field_map(fields={"summary": WorkItemField("Microsoft.VSTS.CMMI.Symptom", RICH_TEXT)})
 
     with pytest.raises(WorkItemPublisherConfigurationError, match="an HTML field, so its kind must be rich_text"):
         await _publish(_publisher(field_map=as_text), finding)
@@ -909,7 +905,7 @@ async def test_publish_refuses_to_write_text_unescaped_into_a_built_in_html_fiel
 async def test_publish_refuses_rich_text_for_a_plain_built_in_field(
     destination_route: respx.Route, create_route: respx.Route
 ) -> None:
-    field_map = _field_map(fields={"steps": DestinationField("Microsoft.VSTS.Common.Priority", RICH_TEXT)})
+    field_map = _field_map(fields={"steps": WorkItemField("Microsoft.VSTS.Common.Priority", RICH_TEXT)})
 
     with pytest.raises(WorkItemPublisherConfigurationError, match="isn't an HTML field"):
         await _publish(_publisher(field_map=field_map), _finding(field_values={"steps": "1. Ask"}))

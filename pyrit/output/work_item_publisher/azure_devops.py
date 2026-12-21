@@ -40,7 +40,7 @@ from pyrit.output.work_item_publisher.errors import (
     WorkItemPublishDestinationError,
     WorkItemPublisherUnavailableError,
 )
-from pyrit.output.work_item_publisher.mapping import FieldKind, WorkItemContent, WorkItemFieldMap
+from pyrit.output.work_item_publisher.mapping import WorkItemContent, WorkItemFieldKind, WorkItemFieldMap
 from pyrit.output.work_item_publisher.plan import WorkItemPublishPlan, WorkItemPublishPlanItem
 
 logger = logging.getLogger(__name__)
@@ -426,15 +426,15 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         if _is_plain_built_in_field(body):
             yield f"The body '{body}' isn't an HTML field. Set it to an HTML field, such as System.Description."
         for key, target in sorted(self.field_map.fields.items()):
-            if target.kind != FieldKind.RICH_TEXT and _is_one_of(target.name, names=_HTML_FIELDS):
+            if target.kind != WorkItemFieldKind.RICH_TEXT and _is_one_of(target.name, names=_HTML_FIELDS):
                 yield f"'{key}' maps to '{target.name}', an HTML field, so its kind must be rich_text."
-            elif target.kind == FieldKind.RICH_TEXT and _is_plain_built_in_field(target.name):
+            elif target.kind == WorkItemFieldKind.RICH_TEXT and _is_plain_built_in_field(target.name):
                 yield f"'{key}' is rich_text, but '{target.name}' isn't an HTML field; map it as text or choice."
 
     def _choice_errors(self, fields: FindingFields) -> Iterator[str]:
         sources = dict(_field_sources(fields))
         for key, target in sorted(self.field_map.fields.items()):
-            if target.kind != FieldKind.CHOICE or key not in sources:
+            if target.kind != WorkItemFieldKind.CHOICE or key not in sources:
                 continue
             finding_field, depth = sources[key]
             if finding_field.type != FindingFieldType.CHOICE:
@@ -460,7 +460,7 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         shown = {field.key: field for field in (entry.severity, *entry.fields) if field.key is not None}
         for key, target in self.field_map.fields.items():
             field = shown.get(key)
-            if target.kind == FieldKind.TEXT and field is not None and field.value.strip():
+            if target.kind == WorkItemFieldKind.TEXT and field is not None and field.value.strip():
                 yield field.label, "single-line fields", field.value
 
     def _single_line_problem(self, *, label: str, noun: str, value: str) -> str | None:

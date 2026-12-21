@@ -22,8 +22,8 @@ from pyrit.models import (
     WorkItemPublishRequester,
 )
 from pyrit.output import (
-    FieldKind,
     WorkItemContent,
+    WorkItemFieldKind,
     WorkItemFieldMap,
     WorkItemPublishCreateError,
     WorkItemPublishDestinationError,
@@ -148,7 +148,7 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
         for key, target in sorted(self.field_map.fields.items()):
             if target.name != LABELS:
                 errors.append(f"GitHub issues have no field '{target.name}'; map '{key}' to labels or the body.")
-            elif target.kind == FieldKind.RICH_TEXT:
+            elif target.kind == WorkItemFieldKind.RICH_TEXT:
                 errors.append(f"Labels take plain text, so '{key}' can't go to them as rich_text.")
         if self.field_map.body.name != BODY:
             errors.append("Set the field map's body to the issue's 'body'.")

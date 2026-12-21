@@ -4,7 +4,7 @@
 import pytest
 
 from pyrit.models import DEFAULT_FINDING_FIELDS, FindingField, FindingFields
-from pyrit.output import DestinationField, FieldKind, WorkItemFieldMap
+from pyrit.output import WorkItemField, WorkItemFieldKind, WorkItemFieldMap
 
 FIELDS = FindingFields(
     severity=FindingField(
@@ -21,14 +21,14 @@ FIELDS = FindingFields(
         FindingField(key="cvss", label="CVSS", type="number"),
     ],
 )
-BODY = DestinationField("body", FieldKind.RICH_TEXT)
+BODY = WorkItemField("body", WorkItemFieldKind.RICH_TEXT)
 EVERY_KEY = {
-    "severity": DestinationField("Severity", FieldKind.CHOICE),
-    "severity_reason": DestinationField("Reason", FieldKind.CHOICE),
-    "harm_type": DestinationField("Harm", FieldKind.TEXT),
-    "description": DestinationField("Description", FieldKind.RICH_TEXT),
-    "build": DestinationField("Build", FieldKind.TEXT),
-    "cvss": DestinationField("Score", FieldKind.TEXT),
+    "severity": WorkItemField("Severity", WorkItemFieldKind.CHOICE),
+    "severity_reason": WorkItemField("Reason", WorkItemFieldKind.CHOICE),
+    "harm_type": WorkItemField("Harm", WorkItemFieldKind.TEXT),
+    "description": WorkItemField("Description", WorkItemFieldKind.RICH_TEXT),
+    "build": WorkItemField("Build", WorkItemFieldKind.TEXT),
+    "cvss": WorkItemField("Score", WorkItemFieldKind.TEXT),
 }
 
 
@@ -51,7 +51,7 @@ def test_the_body_leaves_out_mapped_and_unmapped_keys() -> None:
 
 def test_keys_mapped_twice_or_unknown_are_errors() -> None:
     field_map = WorkItemFieldMap(
-        fields={**EVERY_KEY, "retired": DestinationField("Old", FieldKind.TEXT)},
+        fields={**EVERY_KEY, "retired": WorkItemField("Old", WorkItemFieldKind.TEXT)},
         body=BODY,
         unmapped_keys={"build", "typo"},
     )
@@ -66,20 +66,28 @@ def test_keys_mapped_twice_or_unknown_are_errors() -> None:
 @pytest.mark.parametrize(
     ("key", "kind", "error"),
     [
-        ("harm_type", FieldKind.CHOICE, "'harm_type' takes Other text, so it can't go to choice field 'Target'"),
-        ("build", FieldKind.CHOICE, "'build' is a text field, so it can't go to choice field 'Target'"),
-        ("cvss", FieldKind.CHOICE, "'cvss' is a number field, so it can't go to choice field 'Target'"),
-        ("description", FieldKind.CHOICE, "'description' is a multiline field, so it can't go to choice field"),
-        ("description", FieldKind.TEXT, "'description' is a multiline field, so it can't go to text field 'Target'"),
-        ("severity", FieldKind.TEXT, None),
-        ("severity_reason", FieldKind.RICH_TEXT, None),
-        ("harm_type", FieldKind.TEXT, None),
-        ("harm_type", FieldKind.RICH_TEXT, None),
-        ("build", FieldKind.RICH_TEXT, None),
+        (
+            "harm_type",
+            WorkItemFieldKind.CHOICE,
+            "'harm_type' takes Other text, so it can't go to choice field 'Target'",
+        ),
+        ("build", WorkItemFieldKind.CHOICE, "'build' is a text field, so it can't go to choice field 'Target'"),
+        ("cvss", WorkItemFieldKind.CHOICE, "'cvss' is a number field, so it can't go to choice field 'Target'"),
+        ("description", WorkItemFieldKind.CHOICE, "'description' is a multiline field, so it can't go to choice field"),
+        (
+            "description",
+            WorkItemFieldKind.TEXT,
+            "'description' is a multiline field, so it can't go to text field 'Target'",
+        ),
+        ("severity", WorkItemFieldKind.TEXT, None),
+        ("severity_reason", WorkItemFieldKind.RICH_TEXT, None),
+        ("harm_type", WorkItemFieldKind.TEXT, None),
+        ("harm_type", WorkItemFieldKind.RICH_TEXT, None),
+        ("build", WorkItemFieldKind.RICH_TEXT, None),
     ],
 )
-def test_each_mapped_key_must_fit_its_kind(key: str, kind: FieldKind, error: str | None) -> None:
-    field_map = WorkItemFieldMap(fields={**EVERY_KEY, key: DestinationField("Target", kind)}, body=BODY)
+def test_each_mapped_key_must_fit_its_kind(key: str, kind: WorkItemFieldKind, error: str | None) -> None:
+    field_map = WorkItemFieldMap(fields={**EVERY_KEY, key: WorkItemField("Target", kind)}, body=BODY)
 
     errors = field_map.coverage_errors(FIELDS)
 
@@ -94,14 +102,14 @@ def test_each_mapped_key_must_fit_its_kind(key: str, kind: FieldKind, error: str
     ("kind", "message"),
     [
         (
-            FieldKind.CHOICE,
+            WorkItemFieldKind.CHOICE,
             (
                 "'description' is a multiline field, so it can't go to choice field 'Description'; map it to a text "
                 "or rich_text field or leave it to the body."
             ),
         ),
         (
-            FieldKind.TEXT,
+            WorkItemFieldKind.TEXT,
             (
                 "'description' is a multiline field, so it can't go to text field 'Description'; map it to a "
                 "rich_text field or leave it to the body."
@@ -109,8 +117,8 @@ def test_each_mapped_key_must_fit_its_kind(key: str, kind: FieldKind, error: str
         ),
     ],
 )
-def test_a_kind_error_suggests_the_body(kind: FieldKind, message: str) -> None:
-    field_map = WorkItemFieldMap(fields={"description": DestinationField("Description", kind)}, body=BODY)
+def test_a_kind_error_suggests_the_body(kind: WorkItemFieldKind, message: str) -> None:
+    field_map = WorkItemFieldMap(fields={"description": WorkItemField("Description", kind)}, body=BODY)
 
     assert field_map.coverage_errors(FIELDS) == [message]
 
@@ -118,9 +126,9 @@ def test_a_kind_error_suggests_the_body(kind: FieldKind, message: str) -> None:
 def test_default_severity_and_harm_type_are_publishable() -> None:
     field_map = WorkItemFieldMap(
         fields={
-            "severity": DestinationField("Severity", FieldKind.TEXT),
-            "harm_type": DestinationField("Harm", FieldKind.RICH_TEXT),
-            "description": DestinationField("Description", FieldKind.RICH_TEXT),
+            "severity": WorkItemField("Severity", WorkItemFieldKind.TEXT),
+            "harm_type": WorkItemField("Harm", WorkItemFieldKind.RICH_TEXT),
+            "description": WorkItemField("Description", WorkItemFieldKind.RICH_TEXT),
         },
         body=BODY,
     )
@@ -142,9 +150,13 @@ def test_a_new_field_without_a_map_change_goes_into_the_body_not_dropped() -> No
     ("arguments", "error", "message"),
     [
         ({"fields": {}}, TypeError, "body"),
-        ({"fields": {}, "body": DestinationField("body", FieldKind.TEXT)}, ValueError, "must be a rich_text field"),
         (
-            {"fields": {"build": DestinationField("body", FieldKind.TEXT)}, "body": BODY},
+            {"fields": {}, "body": WorkItemField("body", WorkItemFieldKind.TEXT)},
+            ValueError,
+            "must be a rich_text field",
+        ),
+        (
+            {"fields": {"build": WorkItemField("body", WorkItemFieldKind.TEXT)}, "body": BODY},
             ValueError,
             "'build' maps to 'body', which is the body.",
         ),
@@ -157,12 +169,12 @@ def test_the_map_rejects_an_invalid_shape(arguments: dict[str, object], error: t
         WorkItemFieldMap(**arguments)  # type: ignore[arg-type]
 
 
-def test_a_destination_field_needs_a_name_and_a_kind() -> None:
-    assert DestinationField("Custom.Severity", "choice").kind is FieldKind.CHOICE  # type: ignore[arg-type]
+def test_a_work_item_field_needs_a_name_and_a_kind() -> None:
+    assert WorkItemField("Custom.Severity", "choice").kind is WorkItemFieldKind.CHOICE  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="needs a name"):
-        DestinationField(" ", FieldKind.TEXT)
+        WorkItemField(" ", WorkItemFieldKind.TEXT)
     with pytest.raises(ValueError):
-        DestinationField("Custom.Severity", "html")  # type: ignore[arg-type]
+        WorkItemField("Custom.Severity", "html")  # type: ignore[arg-type]
 
 
 def test_the_map_is_frozen_and_records_its_identity() -> None:

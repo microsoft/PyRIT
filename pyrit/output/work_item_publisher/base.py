@@ -36,8 +36,8 @@ from pyrit.output.work_item_publisher.errors import (
     WorkItemPublishValidationError,
 )
 from pyrit.output.work_item_publisher.mapping import (
-    FieldKind,
     WorkItemContent,
+    WorkItemFieldKind,
     WorkItemFieldMap,
     WorkItemFieldValue,
 )
@@ -336,10 +336,10 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         stored = {**item.finding.field_values, "severity": item.finding.severity}
         values = []
         for key, target in self._field_map.fields.items():
-            value = stored.get(key, "") if target.kind == FieldKind.CHOICE else display.get(key, "")
+            value = stored.get(key, "") if target.kind == WorkItemFieldKind.CHOICE else display.get(key, "")
             if not value.strip():
                 continue
-            if target.kind == FieldKind.RICH_TEXT:
+            if target.kind == WorkItemFieldKind.RICH_TEXT:
                 value = self.item_format.render_value(value)
             values.append(WorkItemFieldValue(key=key, field=target, value=value))
         body = self.item_format.render_finding(entry, omit=self._field_map.body_omit)

@@ -58,9 +58,9 @@ if TYPE_CHECKING:
         WorkItemPublishValidationError,
     )
     from pyrit.output.work_item_publisher.mapping import (
-        DestinationField,
-        FieldKind,
         WorkItemContent,
+        WorkItemField,
+        WorkItemFieldKind,
         WorkItemFieldMap,
         WorkItemFieldValue,
     )
@@ -74,8 +74,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AzureDevOpsWorkItemPublisher": "pyrit.output.work_item_publisher.azure_devops",
     "build_finding_report": "pyrit.output.finding_report.report",
     "build_finding_selection_async": "pyrit.output.finding_report.selection",
-    "DestinationField": "pyrit.output.work_item_publisher.mapping",
-    "FieldKind": "pyrit.output.work_item_publisher.mapping",
     "FileSink": "pyrit.output.sink",
     "FindingSelection": "pyrit.output.finding_report.report",
     "FindingSelectionNotFoundError": "pyrit.output.finding_report.selection",
@@ -99,6 +97,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Sink": "pyrit.output.sink",
     "StdoutSink": "pyrit.output.sink",
     "WorkItemContent": "pyrit.output.work_item_publisher.mapping",
+    "WorkItemField": "pyrit.output.work_item_publisher.mapping",
+    "WorkItemFieldKind": "pyrit.output.work_item_publisher.mapping",
     "WorkItemFieldMap": "pyrit.output.work_item_publisher.mapping",
     "WorkItemFieldValue": "pyrit.output.work_item_publisher.mapping",
     "WorkItemPublishCreateError": "pyrit.output.work_item_publisher.errors",

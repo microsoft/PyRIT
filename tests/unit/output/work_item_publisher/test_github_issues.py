@@ -32,9 +32,9 @@ from pyrit.models import (
     WorkItemPublishRequester,
 )
 from pyrit.output import (
-    DestinationField,
-    FieldKind,
     FindingSelection,
+    WorkItemField,
+    WorkItemFieldKind,
     WorkItemFieldMap,
     WorkItemPublishDestinationError,
     WorkItemPublisher,
@@ -66,11 +66,11 @@ FIELDS = FindingFields(
 )
 FIELD_MAP = WorkItemFieldMap(
     fields={
-        "severity": DestinationField(LABELS, FieldKind.CHOICE),
-        "category": DestinationField(LABELS, FieldKind.CHOICE),
-        "harm_type": DestinationField(LABELS, FieldKind.TEXT),
+        "severity": WorkItemField(LABELS, WorkItemFieldKind.CHOICE),
+        "category": WorkItemField(LABELS, WorkItemFieldKind.CHOICE),
+        "harm_type": WorkItemField(LABELS, WorkItemFieldKind.TEXT),
     },
-    body=DestinationField(BODY, FieldKind.RICH_TEXT),
+    body=WorkItemField(BODY, WorkItemFieldKind.RICH_TEXT),
     unmapped_keys={"internal_notes"},
 )
 ROOT = Finding(
@@ -265,10 +265,10 @@ async def test_a_new_field_reaches_the_body_without_a_map_change() -> None:
 async def test_default_severity_and_harm_type_publish_their_display_text_as_labels() -> None:
     field_map = WorkItemFieldMap(
         fields={
-            "severity": DestinationField(LABELS, FieldKind.TEXT),
-            "harm_type": DestinationField(LABELS, FieldKind.TEXT),
+            "severity": WorkItemField(LABELS, WorkItemFieldKind.TEXT),
+            "harm_type": WorkItemField(LABELS, WorkItemFieldKind.TEXT),
         },
-        body=DestinationField(BODY, FieldKind.RICH_TEXT),
+        body=WorkItemField(BODY, WorkItemFieldKind.RICH_TEXT),
     )
     finding = Finding(
         operation_id=OPERATION_ID,
@@ -292,20 +292,20 @@ async def test_default_severity_and_harm_type_publish_their_display_text_as_labe
     [
         (
             WorkItemFieldMap(
-                fields={"severity": DestinationField(LABELS, FieldKind.CHOICE)},
-                body=DestinationField(BODY, FieldKind.RICH_TEXT),
+                fields={"severity": WorkItemField(LABELS, WorkItemFieldKind.CHOICE)},
+                body=WorkItemField(BODY, WorkItemFieldKind.RICH_TEXT),
             ),
             "'severity' takes Other text, so it can't go to choice field 'labels'",
         ),
         (
             WorkItemFieldMap(
-                fields={"severity": DestinationField("milestone", FieldKind.TEXT)},
-                body=DestinationField(BODY, FieldKind.RICH_TEXT),
+                fields={"severity": WorkItemField("milestone", WorkItemFieldKind.TEXT)},
+                body=WorkItemField(BODY, WorkItemFieldKind.RICH_TEXT),
             ),
             "GitHub issues have no field 'milestone'",
         ),
         (
-            WorkItemFieldMap(fields={}, body=DestinationField("description", FieldKind.RICH_TEXT)),
+            WorkItemFieldMap(fields={}, body=WorkItemField("description", WorkItemFieldKind.RICH_TEXT)),
             "Set the field map's body to the issue's 'body'.",
         ),
     ],
@@ -326,7 +326,7 @@ async def test_identifier_records_the_field_map_so_a_map_change_invalidates_the_
     selection = _selection(ROOT)
     preview = await _publisher().preview_async(selection=selection, fields=FIELDS, destination=REPOSITORY)
     changed = WorkItemFieldMap(
-        fields={**FIELD_MAP.fields, "build": DestinationField(LABELS, FieldKind.TEXT)},
+        fields={**FIELD_MAP.fields, "build": WorkItemField(LABELS, WorkItemFieldKind.TEXT)},
         body=FIELD_MAP.body,
         unmapped_keys=FIELD_MAP.unmapped_keys,
     )

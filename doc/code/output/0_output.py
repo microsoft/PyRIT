@@ -325,7 +325,7 @@ from pyrit.models import (
     WorkItemPublishDestination,
     WorkItemPublishedItem,
 )
-from pyrit.output import DestinationField, FieldKind, FindingSelection, WorkItemFieldMap, WorkItemPublisher
+from pyrit.output import FindingSelection, WorkItemField, WorkItemFieldKind, WorkItemFieldMap, WorkItemPublisher
 from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
 
 
@@ -370,10 +370,10 @@ class InMemoryTrackerPublisher(WorkItemPublisher[str]):
 publisher = InMemoryTrackerPublisher(
     field_map=WorkItemFieldMap(
         fields={
-            "severity": DestinationField("Priority", FieldKind.TEXT),
-            "harm_type": DestinationField("Category", FieldKind.TEXT),
+            "severity": WorkItemField("Priority", WorkItemFieldKind.TEXT),
+            "harm_type": WorkItemField("Category", WorkItemFieldKind.TEXT),
         },
-        body=DestinationField("Body", FieldKind.RICH_TEXT),
+        body=WorkItemField("Body", WorkItemFieldKind.RICH_TEXT),
     )
 )
 publisher.check_fields(fields=DEFAULT_FINDING_FIELDS)
@@ -437,10 +437,10 @@ print(publisher.items["1"]["body"])
 #     destination_work_item_types={"Epic"},
 #     field_map=WorkItemFieldMap(
 #         fields={
-#             "severity": DestinationField("Custom.FindingSeverity", FieldKind.TEXT),
-#             "harm_type": DestinationField("Custom.HarmType", FieldKind.TEXT),
+#             "severity": WorkItemField("Custom.FindingSeverity", WorkItemFieldKind.TEXT),
+#             "harm_type": WorkItemField("Custom.HarmType", WorkItemFieldKind.TEXT),
 #         },
-#         body=DestinationField("System.Description", FieldKind.RICH_TEXT),
+#         body=WorkItemField("System.Description", WorkItemFieldKind.RICH_TEXT),
 #     ),
 # )
 # ado.check_fields(fields=DEFAULT_FINDING_FIELDS)
