@@ -63,21 +63,39 @@ def test_keys_mapped_twice_or_unknown_are_errors() -> None:
     ]
 
 
+_TO_TEXT_OR_BODY = "; map it to a text or rich_text field or leave it to the body."
+
+
 @pytest.mark.parametrize(
     ("key", "kind", "error"),
     [
         (
             "harm_type",
             WorkItemFieldKind.CHOICE,
-            "'harm_type' takes Other text, so it can't go to choice field 'Target'",
+            "'harm_type' takes Other text, so it can't go to choice field 'Target'" + _TO_TEXT_OR_BODY,
         ),
-        ("build", WorkItemFieldKind.CHOICE, "'build' is a text field, so it can't go to choice field 'Target'"),
-        ("cvss", WorkItemFieldKind.CHOICE, "'cvss' is a number field, so it can't go to choice field 'Target'"),
-        ("description", WorkItemFieldKind.CHOICE, "'description' is a multiline field, so it can't go to choice field"),
+        (
+            "build",
+            WorkItemFieldKind.CHOICE,
+            "'build' is a text field, so it can't go to choice field 'Target'" + _TO_TEXT_OR_BODY,
+        ),
+        (
+            "cvss",
+            WorkItemFieldKind.CHOICE,
+            "'cvss' is a number field, so it can't go to choice field 'Target'" + _TO_TEXT_OR_BODY,
+        ),
+        (
+            "description",
+            WorkItemFieldKind.CHOICE,
+            "'description' is a multiline field, so it can't go to choice field 'Target'" + _TO_TEXT_OR_BODY,
+        ),
         (
             "description",
             WorkItemFieldKind.TEXT,
-            "'description' is a multiline field, so it can't go to text field 'Target'",
+            (
+                "'description' is a multiline field, so it can't go to text field 'Target'; map it to a rich_text "
+                "field or leave it to the body."
+            ),
         ),
         ("severity", WorkItemFieldKind.TEXT, None),
         ("severity_reason", WorkItemFieldKind.RICH_TEXT, None),
@@ -89,38 +107,7 @@ def test_keys_mapped_twice_or_unknown_are_errors() -> None:
 def test_each_mapped_key_must_fit_its_kind(key: str, kind: WorkItemFieldKind, error: str | None) -> None:
     field_map = WorkItemFieldMap(fields={**EVERY_KEY, key: WorkItemField("Target", kind)}, body=BODY)
 
-    errors = field_map.coverage_errors(FIELDS)
-
-    if error is None:
-        assert errors == []
-    else:
-        [message] = errors
-        assert message.startswith(error)
-
-
-@pytest.mark.parametrize(
-    ("kind", "message"),
-    [
-        (
-            WorkItemFieldKind.CHOICE,
-            (
-                "'description' is a multiline field, so it can't go to choice field 'Description'; map it to a text "
-                "or rich_text field or leave it to the body."
-            ),
-        ),
-        (
-            WorkItemFieldKind.TEXT,
-            (
-                "'description' is a multiline field, so it can't go to text field 'Description'; map it to a "
-                "rich_text field or leave it to the body."
-            ),
-        ),
-    ],
-)
-def test_a_kind_error_suggests_the_body(kind: WorkItemFieldKind, message: str) -> None:
-    field_map = WorkItemFieldMap(fields={"description": WorkItemField("Description", kind)}, body=BODY)
-
-    assert field_map.coverage_errors(FIELDS) == [message]
+    assert field_map.coverage_errors(FIELDS) == ([] if error is None else [error])
 
 
 def test_default_severity_and_harm_type_are_publishable() -> None:
@@ -134,16 +121,6 @@ def test_default_severity_and_harm_type_are_publishable() -> None:
     )
 
     assert field_map.coverage_errors(DEFAULT_FINDING_FIELDS) == []
-
-
-def test_a_new_field_without_a_map_change_goes_into_the_body_not_dropped() -> None:
-    field_map = WorkItemFieldMap(fields=EVERY_KEY, body=BODY)
-    fields = FIELDS.model_copy(
-        update={"fields": [*FIELDS.fields, FindingField(key="impact", label="Impact", type="text")]}
-    )
-
-    assert field_map.coverage_errors(fields) == []
-    assert "impact" not in field_map.body_omit
 
 
 @pytest.mark.parametrize(

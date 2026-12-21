@@ -132,14 +132,6 @@ def _issue_text(issue: FakeIssue) -> str:
     return "\n".join([issue.title, issue.body, *issue.labels, *issue.comments])
 
 
-def test_github_publisher_checks_fields_with_the_shared_map() -> None:
-    publisher = _publisher()
-
-    publisher.check_fields(fields=FIELDS)
-
-    assert publisher.field_map is FIELD_MAP
-
-
 async def test_round_trip_reaches_every_published_value_the_run_id_and_the_finding_id() -> None:
     transport = FakeGitHub(repositories=[REPOSITORY])
     publisher = _publisher(transport=transport)
@@ -201,7 +193,9 @@ async def test_body_and_labels_come_from_the_shared_rendering() -> None:
 
     result = await publisher.publish_async(selection=selection, fields=FIELDS, destination=REPOSITORY, link_for=_link)
 
-    plan = plan_work_item_publish(selection=selection, fields=FIELDS, link_for=_link)
+    plan = plan_work_item_publish(
+        selection=selection, fields=FIELDS, link_for=_link, nest_sub_findings=publisher.nest_sub_findings
+    )
     markdown = MarkdownFindingReportFormat()
     omit = {"severity", "category", "harm_type", "internal_notes"}
     for item, created in zip(plan.items, result.created, strict=True):

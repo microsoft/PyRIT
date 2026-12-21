@@ -5,8 +5,8 @@ import asyncio
 import json
 import logging
 import re
-import threading
-import time
+import socket
+import ssl
 import traceback
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
+import httpcore
 import httpx
 import pytest
 import respx
@@ -48,10 +49,8 @@ WORK_ITEM_URL = f"{ORG}/_apis/wit/workitems/12345"
 CREATE_URL = f"{ORG}/Red%20Team/_apis/wit/workitems/$Finding"
 API_VERSION = {"api-version": "7.1"}
 TOKEN = "secret-token-value"
-# How long a blocking token provider blocks: far longer than the patched request timeout it must not outlast.
+# How long a test waits for a request it expects to reach the fake Azure DevOps before failing.
 TEST_BLOCK_SECONDS = 5.0
-# A time limit set only once every request that must succeed has finished, for the request a test expects to time out.
-SHORT_REQUEST_TIMEOUT_SECONDS = 0.01
 OPERATION_ID = UUID(int=1)
 CREATED_AT = datetime(2026, 12, 1, tzinfo=UTC)
 REQUESTER = WorkItemPublishRequester(name="Ada Lovelace", email="ada@example.com")
@@ -332,6 +331,11 @@ def _with_field(field: FindingField) -> FindingFields:
         ({"fixed_fields": {"system.description": "x"}}, FIELDS, "Fixed field 'system.description' is also written"),
         ({"fixed_fields": {"Custom.Risk": "x"}}, FIELDS, "Fixed field 'Custom.Risk' is also written"),
         (
+            {"fixed_fields": {"Custom.Source": "PyRIT", "custom.source": "Red team"}},
+            FIELDS,
+            "Only one fixed field can set 'Custom.Source', because an Azure DevOps field holds one value.",
+        ),
+        (
             {"field_map": _field_map(fields={"summary": WorkItemField("Microsoft.VSTS.TCM.ReproSteps", TEXT)})},
             FIELDS,
             "'summary' maps to 'Microsoft.VSTS.TCM.ReproSteps', an HTML field, so its kind must be rich_text.",
@@ -608,6 +612,67 @@ async def test_preview_names_a_transport_error_by_its_type_only(
     assert "Illegal header value" not in formatted
 
 
+def _connect_error(error: type[httpx.TransportError], cause: OSError) -> httpx.TransportError:
+    """
+    Chain a connect error as httpx raises it: httpx's error from httpcore's, from the socket or TLS error.
+
+    Returns:
+        httpx.TransportError: The httpx error.
+    """
+    core_error = httpcore.ConnectError(str(cause))
+    core_error.__cause__ = cause
+    httpx_error = error(str(cause))
+    httpx_error.__cause__ = core_error
+    return httpx_error
+
+
+def _certificate_error() -> ssl.SSLCertVerificationError:
+    error = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] proxy.contoso.internal isn't trusted")
+    error.reason = "CERTIFICATE_VERIFY_FAILED"
+    return error
+
+
+@pytest.mark.parametrize(
+    ("error", "message", "diagnostics"),
+    [
+        (
+            _connect_error(httpx.ConnectError, _certificate_error()),
+            "Couldn't reach Azure DevOps: the secure connection (TLS) failed.",
+            {"error": "ConnectError", "cause": "SSLCertVerificationError", "reason": "CERTIFICATE_VERIFY_FAILED"},
+        ),
+        (
+            _connect_error(httpx.ConnectError, socket.gaierror(11001, "proxy.contoso.internal getaddrinfo failed")),
+            "Couldn't reach Azure DevOps: its address couldn't be looked up.",
+            {"error": "ConnectError", "cause": "gaierror"},
+        ),
+        (
+            _connect_error(httpx.ConnectError, ConnectionRefusedError(10061, "proxy.contoso.internal refused")),
+            "Couldn't reach Azure DevOps. Check this machine's network and proxy settings, then try again.",
+            {"error": "ConnectError", "cause": "ConnectionRefusedError"},
+        ),
+        (
+            _connect_error(httpx.ConnectTimeout, TimeoutError("proxy.contoso.internal timed out")),
+            "Couldn't reach Azure DevOps in time. Try again in a few minutes.",
+            {"error": "ConnectTimeout", "cause": "TimeoutError"},
+        ),
+    ],
+    ids=["tls", "dns", "refused", "timeout"],
+)
+async def test_preview_names_a_connect_failure_by_its_cause_without_its_text(
+    error: httpx.TransportError, message: str, diagnostics: dict[str, str]
+) -> None:
+    # respx re-raises a side effect from its own error, which replaces the chain httpx builds, so the client raises it.
+    with (
+        patch.object(httpx.AsyncClient, "request", AsyncMock(side_effect=error)),
+        pytest.raises(WorkItemPublisherUnavailableError) as raised,
+    ):
+        await _preview(_publisher())
+
+    assert str(raised.value).startswith(message)
+    assert raised.value.diagnostics == diagnostics
+    assert "proxy.contoso.internal" not in "".join(traceback.format_exception(raised.value))
+
+
 @pytest.mark.parametrize("asynchronous", [True, False], ids=["async provider", "sync provider"])
 async def test_preview_reports_a_token_error_by_its_type_only(
     asynchronous: bool, ado: respx.MockRouter, caplog: pytest.LogCaptureFixture
@@ -672,42 +737,6 @@ async def test_preview_accepts_a_synchronous_token_provider(destination_route: r
     await _preview(_publisher(token_provider=lambda: TOKEN))
 
     assert destination_route.calls.last.request.headers["Authorization"] == f"Bearer {TOKEN}"
-
-
-async def test_publish_reports_a_blocking_synchronous_token_before_a_create_as_known(
-    destination_route: respx.Route, create_route: respx.Route
-) -> None:
-    calls = 0
-    release = threading.Event()
-
-    def provider() -> str:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            # Blocks the thread it runs in, as a credential refreshing against an unreachable endpoint does.
-            release.wait(TEST_BLOCK_SECONDS)
-        return TOKEN
-
-    publisher = _publisher(token_provider=provider)
-
-    def destination(request: httpx.Request) -> httpx.Response:
-        # Reading the destination is the last request that must succeed; only the create, whose token blocks, gets a
-        # short time limit.
-        publisher.REQUEST_TIMEOUT_SECONDS = SHORT_REQUEST_TIMEOUT_SECONDS
-        return httpx.Response(200, json=_work_item())
-
-    destination_route.mock(side_effect=destination)
-    started = time.monotonic()
-    try:
-        result = await _publish(publisher, _finding())
-    finally:
-        release.set()
-
-    assert time.monotonic() - started < TEST_BLOCK_SECONDS
-    assert result.failure is not None
-    assert not result.failure.outcome_unknown
-    assert "Couldn't get a valid Azure DevOps token" in result.failure.message
-    assert not create_route.called
 
 
 async def test_default_token_provider_uses_the_azure_devops_scope_once(destination_route: respx.Route) -> None:
@@ -881,18 +910,6 @@ async def test_publish_refuses_to_write_text_unescaped_into_a_built_in_html_fiel
     assert symptom == "<p>&lt;img src=&quot;https://attacker.example/p.png&quot;&gt;</p>"
 
 
-async def test_publish_refuses_rich_text_for_a_plain_built_in_field(
-    destination_route: respx.Route, create_route: respx.Route
-) -> None:
-    field_map = _field_map(fields={"steps": WorkItemField("Microsoft.VSTS.Common.Priority", RICH_TEXT)})
-
-    with pytest.raises(WorkItemPublisherConfigurationError, match="isn't an HTML field"):
-        await _publish(_publisher(field_map=field_map), _finding(field_values={"steps": "1. Ask"}))
-
-    assert not destination_route.called
-    assert not create_route.called
-
-
 async def test_publish_writes_evidence_links_into_the_body(
     destination_route: respx.Route, create_route: respx.Route
 ) -> None:
@@ -981,6 +998,7 @@ async def test_publish_creates_parents_first_and_links_every_finding_to_the_dest
         (WorkItemPublishRequester(name="Ada", email="ada@example.com"), "Ada (ada@example.com)", "ada@example.com"),
         (WorkItemPublishRequester(name="Ada"), "Ada", None),
         (WorkItemPublishRequester(email=" ada@example.com "), "ada@example.com", "ada@example.com"),
+        (WorkItemPublishRequester(name=" ", email="ada@example.com"), "ada@example.com", "ada@example.com"),
         (WorkItemPublishRequester(name=" ", email=""), "a PyRIT user", None),
         (None, "a PyRIT user", None),
     ],

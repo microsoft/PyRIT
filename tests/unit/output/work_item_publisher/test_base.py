@@ -203,7 +203,7 @@ async def test_preview_returns_the_destination_plan_and_digest() -> None:
 
     preview = await publisher.preview_async(selection=SELECTION, fields=FIELDS, destination="12345")
 
-    plan = plan_work_item_publish(selection=SELECTION, fields=FIELDS)
+    plan = plan_work_item_publish(selection=SELECTION, fields=FIELDS, nest_sub_findings=True)
     assert preview.destination == DESTINATION
     assert [(item.title, item.parent_finding_id) for item in preview.planned] == [
         ("Root A", None),
@@ -215,6 +215,20 @@ async def test_preview_returns_the_destination_plan_and_digest() -> None:
     assert preview.problems == ()
     assert preview.plan_digest == plan.digest(identifier_hash=publisher.get_identifier().hash, destination="12345")
     assert publisher.calls == ["open 12345"]
+
+
+async def test_a_publisher_that_keeps_the_default_publishes_flat_with_part_of() -> None:
+    class _DefaultNestingPublisher(_FakePublisher):
+        nest_sub_findings = WorkItemPublisher.nest_sub_findings
+
+    preview = await _DefaultNestingPublisher().preview_async(
+        selection=_selection(ROOT, CHILD), fields=FIELDS, destination="12345"
+    )
+
+    assert [(item.title, item.parent_finding_id, item.part_of) for item in preview.planned] == [
+        ("Root A", None, None),
+        ("Child B", None, "Root A"),
+    ]
 
 
 def _linked_selection() -> FindingSelection:

@@ -125,7 +125,7 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
 
     Labels are the only native field: map choice keys to ``labels`` as ``CHOICE`` to label with the option key, or as
     ``TEXT`` to label with the display text. Everything else goes into the issue's Markdown body. Each issue's first
-    comment notes the requester, the run ID and the finding ID.
+    comment is the shared publish note: the requester, the run ID and the finding ID.
     """
 
     _ITEM_FORMAT = MarkdownFindingReportFormat()
@@ -197,16 +197,13 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
             known = exc.status is not None and exc.status < 500
             raise WorkItemPublishCreateError("GitHub didn't create the issue.", outcome_unknown=not known) from exc
         number = created["number"]
-        requester = (requested_by.name or requested_by.email) if requested_by else None
-        note = f"Published from PyRIT by {requester or 'a PyRIT user'}. Run {run_id}, finding {item.finding.id}."
+        note = self._publish_note(item=item, run_id=run_id, requested_by=requested_by)
         try:
             if parent_external_id is not None:
                 await self._transport.request_async(
                     "POST", f"{issues}/{parent_external_id}/sub_issues", {"sub_issue_id": created["id"]}
                 )
-            await self._transport.request_async(
-                "POST", f"{issues}/{number}/comments", {"body": self.item_format.render_value(note)}
-            )
+            await self._transport.request_async("POST", f"{issues}/{number}/comments", {"body": note})
         except FakeGitHubError as exc:
             raise WorkItemPublishCreateError(
                 f"Issue #{number} was created, but isn't complete. Check it before publishing again.",

@@ -82,7 +82,7 @@ def plan_work_item_publish(
     selection: FindingSelection,
     fields: FindingFields,
     link_for: Callable[[ResolvedFindingEvidence, str], str] | None = None,
-    nest_sub_findings: bool = True,
+    nest_sub_findings: bool = False,
 ) -> WorkItemPublishPlan:
     """
     Plan a publish: order the findings as the reports do, skip those that weren't demonstrated, and decide nesting.
@@ -102,7 +102,7 @@ def plan_work_item_publish(
         link_for (Callable[[ResolvedFindingEvidence, str], str] | None): Builds the link for evidence whose
             conversation can be opened, as ``build_finding_report`` takes it. Defaults to None, for evidence without
             links.
-        nest_sub_findings (bool): Whether a sub-finding goes under its planned parent's new item. Defaults to True.
+        nest_sub_findings (bool): Whether a sub-finding goes under its planned parent's new item. Defaults to False.
 
     Returns:
         WorkItemPublishPlan: The planned findings, parents before children, and the skipped ones.
