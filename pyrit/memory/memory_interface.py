@@ -234,12 +234,6 @@ _DEFAULT_SEVERITY_ORDER: tuple[str, ...] = tuple(DEFAULT_FINDING_FIELDS.severity
 # statement and each term uses two; SQLite rejects expression trees deeper than 1000 levels.
 _MAX_JSON_MATCH_BATCH = 500
 
-# The caller's seed group for each seed object, by object id, while add_seed_groups_to_memory_async
-# stores the flattened groups through add_seeds_to_memory_async. A stored group copied into several
-# datasets in one call shares its group and seed IDs across those input groups, so only the input
-# groups say which members belong to which copy.
-_input_seed_groups: ContextVar[Mapping[int, int] | None] = ContextVar("input_seed_groups", default=None)
-
 
 @dataclass(frozen=True)
 class PreparedSeedBatch:
@@ -6412,13 +6406,9 @@ class MemoryInterface(abc.ABC):
             ValueError: If the 'added_by' attribute is not set for each prompt.
         """
         await self._prepare_seeds_for_storage_async(seeds=seeds, added_by=added_by)
-        await self._run_database_operation_async(
-            self._insert_prepared_seeds, seeds=seeds, input_groups=_input_seed_groups.get()
-        )
+        await self._run_database_operation_async(self._insert_prepared_seeds, seeds=seeds)
 
-    def _insert_prepared_seeds(
-        self, *, seeds: Sequence[Seed[Any]], input_groups: Mapping[int, int] | None = None
-    ) -> None:
+    def _insert_prepared_seeds(self, *, seeds: Sequence[Seed[Any]], input_groups: Sequence[int] | None = None) -> None:
         """
         Deduplicate and store seeds after their media is prepared.
 
@@ -6427,14 +6417,29 @@ class MemoryInterface(abc.ABC):
 
         Args:
             seeds (Sequence[Seed]): The prepared seeds to store.
-            input_groups (Mapping[int, int] | None): The caller's seed group index for each seed object, by
-                object id, when the seeds came from separate seed groups.
+            input_groups (Sequence[int] | None): The caller's seed group index of each position in
+                ``seeds``, when the seeds came from separate seed groups.
         """
         units, independent = split_decomposition_units(seeds)
         for unit in units:
             self._insert_decomposition_unit(unit=unit)
-        if independent:
-            self._insert_independent_seeds(seeds=independent, input_groups=input_groups)
+        if not independent:
+            return
+        if input_groups is None:
+            self._insert_independent_seeds(seeds=independent)
+            return
+        independent_ids = {id(seed) for seed in independent}
+        appearances: list[Seed[Any]] = []
+        appearance_groups: dict[int, int] = {}
+        for seed, group_index in zip(seeds, input_groups, strict=True):
+            if id(seed) not in independent_ids:
+                continue
+            # A seed object in several input groups is a member of each. Its later appearances are
+            # internal copies, so the caller's object takes the IDs of its first group's row.
+            appearance = seed if id(seed) not in appearance_groups else seed.model_copy()
+            appearance_groups[id(appearance)] = group_index
+            appearances.append(appearance)
+        self._insert_independent_seeds(seeds=appearances, input_groups=appearance_groups)
 
     def _insert_decomposition_unit(self, *, unit: DecompositionUnit) -> None:
         """
@@ -6668,7 +6673,15 @@ class MemoryInterface(abc.ABC):
     def _insert_independent_seeds(
         self, *, seeds: Sequence[Seed[Any]], input_groups: Mapping[int, int] | None = None
     ) -> None:
-        """Deduplicate and store seeds that are not part of a decomposition tree."""
+        """
+        Deduplicate and store seeds that are not part of a decomposition tree.
+
+        Args:
+            seeds (Sequence[Seed]): The seeds to store.
+            input_groups (Mapping[int, int] | None): The caller's seed group index of each seed, by
+                object id, when the seeds came from separate seed groups. Each seed is then a
+                distinct object.
+        """
         existing_seeds = self._exclude_stored_decomposition_seeds(
             existing_seeds=self._get_existing_seed_keys(seeds=seeds)
         )
@@ -7817,6 +7830,11 @@ class MemoryInterface(abc.ABC):
         """
         Insert a list of seed groups into the memory storage.
 
+        Seeds are deduplicated as in ``add_seeds_to_memory_async``. Each seed group is one copy
+        unit: when it copies a stored group into another dataset, every member goes to that copy,
+        including members whose dataset did not change. A seed object in several seed groups is a
+        member of each; when those groups are copies, the object takes the IDs of its first copy.
+
         Args:
             prompt_groups (Sequence[SeedGroup]): A list of prompt groups to insert.
             added_by (str): The user who added the prompt groups.
@@ -7827,10 +7845,10 @@ class MemoryInterface(abc.ABC):
         """
         if not prompt_groups:
             raise ValueError("At least one prompt group must be provided.")
-        # Validates the prompt group IDs and sets them if possible before leveraging
-        # the add_seeds_to_memory_async method.
+        # Validates the prompt group IDs and sets them if possible before storing the seeds.
         all_seeds: MutableSequence[Seed[Any]] = []
-        for prompt_group in prompt_groups:
+        input_groups: list[int] = []
+        for group_index, prompt_group in enumerate(prompt_groups):
             if not prompt_group.seeds:
                 raise ValueError("Seed group must have at least one seed.")
             # Determine the prompt group ID.
@@ -7847,13 +7865,11 @@ class MemoryInterface(abc.ABC):
                 seed.prompt_group_id = prompt_group_id
 
             all_seeds.extend(prompt_group.seeds)
-        token = _input_seed_groups.set(
-            {id(seed): index for index, prompt_group in enumerate(prompt_groups) for seed in prompt_group.seeds}
+            input_groups.extend([group_index] * len(prompt_group.seeds))
+        await self._prepare_seeds_for_storage_async(seeds=all_seeds, added_by=added_by)
+        await self._run_database_operation_async(
+            self._insert_prepared_seeds, seeds=all_seeds, input_groups=input_groups
         )
-        try:
-            await self.add_seeds_to_memory_async(seeds=all_seeds, added_by=added_by)
-        finally:
-            _input_seed_groups.reset(token)
 
     def _execute_get_seed_groups(
         self,

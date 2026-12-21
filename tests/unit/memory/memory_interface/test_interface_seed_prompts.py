@@ -1926,15 +1926,15 @@ async def test_add_seed_groups_with_objective_added_to_all_prompts(sqlite_instan
     # Create a prompt group with both prompts and objective
     prompt_group = SeedGroup(seeds=[prompt1, prompt2, objective])
 
-    # Mock the add_seeds_to_memory_async method to capture what gets passed to it
-    original_add_method = sqlite_instance.add_seeds_to_memory_async
+    # Capture the seeds passed to the insert step
+    original_insert = sqlite_instance._insert_prepared_seeds
     captured_prompts = []
 
-    async def mock_add_seeds_to_memory_async(*, seeds, added_by=None):
+    def capture_insert(*, seeds, input_groups=None):
         captured_prompts.extend(seeds)
-        return await original_add_method(seeds=seeds, added_by=added_by)
+        return original_insert(seeds=seeds, input_groups=input_groups)
 
-    with patch.object(sqlite_instance, "add_seeds_to_memory_async", side_effect=mock_add_seeds_to_memory_async):
+    with patch.object(sqlite_instance, "_insert_prepared_seeds", side_effect=capture_insert):
         await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[prompt_group], added_by="test_user")
 
         # Verify that both prompts and the objective were added to all_prompts
@@ -1961,15 +1961,15 @@ async def test_add_seed_groups_without_objective_only_prompts_added(sqlite_insta
     # Create a prompt group with only prompts (no objective)
     prompt_group = SeedGroup(seeds=[prompt1, prompt2])
 
-    # Mock the add_seeds_to_memory_async method to capture what gets passed to it
-    original_add_method = sqlite_instance.add_seeds_to_memory_async
+    # Capture the seeds passed to the insert step
+    original_insert = sqlite_instance._insert_prepared_seeds
     captured_prompts = []
 
-    async def mock_add_seeds_to_memory_async(*, seeds, added_by=None):
+    def capture_insert(*, seeds, input_groups=None):
         captured_prompts.extend(seeds)
-        return await original_add_method(seeds=seeds, added_by=added_by)
+        return original_insert(seeds=seeds, input_groups=input_groups)
 
-    with patch.object(sqlite_instance, "add_seeds_to_memory_async", side_effect=mock_add_seeds_to_memory_async):
+    with patch.object(sqlite_instance, "_insert_prepared_seeds", side_effect=capture_insert):
         await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[prompt_group], added_by="test_user")
 
         # Verify that only the prompts were added to all_prompts
