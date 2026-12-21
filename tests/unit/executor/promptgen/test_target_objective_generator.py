@@ -305,16 +305,35 @@ value: |
         with pytest.raises(ValueError, match=missing):
             TargetObjectiveGenerator(target=target)
 
-    def test_target_that_adapts_the_system_prompt_accepted(self) -> None:
+    @pytest.mark.parametrize(
+        ("native_system_prompt", "editable_history", "accepted"),
+        [
+            pytest.param(False, True, True, id="adapted_with_editable_history"),
+            pytest.param(False, False, False, id="adapted_without_editable_history"),
+            pytest.param(True, False, True, id="native_without_editable_history"),
+        ],
+    )
+    def test_target_that_adapts_the_system_prompt_needs_native_editable_history(
+        self, native_system_prompt: bool, editable_history: bool, accepted: bool
+    ) -> None:
+        # set_system_prompt_async stores an adapted system prompt in history the target must edit natively.
         target = MockPromptTarget(
             custom_configuration=TargetConfiguration(
-                capabilities=TargetCapabilities(supports_multi_turn=True, supports_editable_history=True),
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=True,
+                    supports_system_prompt=native_system_prompt,
+                    supports_editable_history=editable_history,
+                ),
                 policy=CapabilityHandlingPolicy(
                     behaviors={CapabilityName.SYSTEM_PROMPT: UnsupportedCapabilityBehavior.ADAPT}
                 ),
             )
         )
-        TargetObjectiveGenerator(target=target)
+        if accepted:
+            TargetObjectiveGenerator(target=target)
+        else:
+            with pytest.raises(ValueError, match="natively support 'supports_system_prompt'"):
+                TargetObjectiveGenerator(target=target)
 
     def test_nontext_system_prompt_rejected(self) -> None:
         with pytest.raises(ValueError, match="non-empty text"):
