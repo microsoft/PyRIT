@@ -1260,15 +1260,14 @@ async def test_publish_stops_before_a_create_that_cannot_finish_in_time(
     assert create_route.call_count == 1
 
 
-async def test_publish_reports_a_deadline_at_the_first_create_as_a_stop(
+async def test_publish_raises_a_deadline_at_the_first_create(
     destination_route: respx.Route, create_route: respx.Route
 ) -> None:
     with patch(BASE_CLOCK, return_value=100.0), patch(CLOCK, side_effect=[100.0, 175.0]):
-        result = await _publish(_publisher(), _finding("First"), _finding("Second", minutes=1), deadline=200.0)
+        with pytest.raises(WorkItemPublishDeadlineError):
+            await _publish(_publisher(), _finding("First"), _finding("Second", minutes=1), deadline=200.0)
 
-    assert (result.created, result.failure) == ((), None)
-    assert result.stopped_reason is not None
-    assert [item.title for item in result.not_attempted] == ["First", "Second"]
+    assert destination_route.called
     assert not create_route.called
 
 

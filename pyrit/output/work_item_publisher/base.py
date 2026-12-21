@@ -57,7 +57,8 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
 
     ``preview_async`` shows where every finding would go and writes nothing. ``publish_async`` creates the items one
     at a time, parents first, and stops at the first failure. Until it first asks a subclass to create an item,
-    errors propagate. From then on, every outcome is in the result and only cancellation escapes.
+    errors propagate. From then on, every outcome is in the result and only cancellation escapes, except that running
+    out of time before the first item is created raises ``WorkItemPublishDeadlineError``.
 
     The base class owns the shared steps: the field map's coverage check, planning, value checks, the plan digest,
     rendering, the create loop, outcome accounting and the run summary. It renders each ``RICH_TEXT`` value and the
@@ -227,7 +228,10 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             WorkItemPublisherConfigurationError: If the publisher can't represent the fields.
             WorkItemPublishDestinationError: If the destination is invalid, missing or not one the publisher takes.
             WorkItemPublisherUnavailableError: If the destination's service can't be used.
-            WorkItemPublishDeadlineError: If too little time is left before the first item is created.
+            WorkItemPublishDeadlineError: If the time runs out before the first item is created: when too little time
+                is left to open the destination, when the deadline passes before the first create, or when the first
+                create raises it. Once an item is created, running out of time stops the run instead: the result's
+                ``stopped_reason`` is ``STOPPED_FOR_TIME`` and the rest are in ``not_attempted``.
             ValueError: If ``link_for`` returns a link that ``FindingReportEvidence`` rejects. Planning builds the
                 links, so this is raised before the destination is opened and nothing is created.
         """
@@ -475,7 +479,10 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             # Recording stays guarded: once the create has returned, the item may exist, so nothing may escape.
             run.add(item=item, published=_require_published_item(published))
         except WorkItemPublishDeadlineError:
+            # Raised only before sending, so this item wasn't created. Before the first item, the caller gets the error.
             run.stop(reason=self.STOPPED_FOR_TIME)
+            if not run.created:
+                raise
             return False
         except WorkItemPublishCreateError as exc:
             run.fail(item=item, message=str(exc), outcome_unknown=exc.outcome_unknown, diagnostics=exc.diagnostics)

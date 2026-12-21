@@ -69,8 +69,9 @@ class WorkItemPublishDeadlineError(WorkItemPublishError):
     """
     Raised when the deadline passed, or too little time is left to send another request.
 
-    It escapes ``publish_async`` only before the first item is created; after that, the run records it as its stopped
-    reason.
+    ``publish_async`` raises it whenever the time runs out before the first item is created, whether the deadline
+    passed before the first create or the first create raised it. Once an item is created, the run stops instead: the
+    result's ``stopped_reason`` says why and the rest are in ``not_attempted``. ``preview_async`` raises it too.
     """
 
 

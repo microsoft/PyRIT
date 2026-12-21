@@ -595,7 +595,6 @@ async def test_publish_creates_parents_first_and_nests_children_under_their_new_
         ("Child B", WorkItemPublishCreateError("Rejected.", outcome_unknown=False), 1, ("Rejected.", False), False),
         ("Child B", WorkItemPublishCreateError("No answer.", outcome_unknown=True), 1, ("No answer.", True), False),
         ("Child B", WorkItemPublishDeadlineError("Too late."), 1, None, True),
-        ("Root A", WorkItemPublishDeadlineError("Too late."), 0, None, True),
         (
             "Child B",
             RuntimeError("Bug."),
@@ -609,7 +608,6 @@ async def test_publish_creates_parents_first_and_nests_children_under_their_new_
         "known failure",
         "unknown failure",
         "adapter deadline",
-        "adapter deadline at first create",
         "unexpected error",
     ],
 )
@@ -662,6 +660,17 @@ async def test_publish_raises_a_deadline_that_passes_before_the_first_create() -
         await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345", deadline=15)
 
     assert publisher.calls == ["open 12345"]
+
+
+async def test_publish_raises_a_deadline_that_the_first_create_raises() -> None:
+    error = WorkItemPublishDeadlineError("Too late.")
+    publisher = _FakePublisher(outcomes={"Root A": error})
+
+    with pytest.raises(WorkItemPublishDeadlineError) as raised:
+        await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345")
+
+    assert raised.value is error
+    assert publisher.calls == ["open 12345", "create Root A under the top"]
 
 
 async def test_publish_propagates_a_destination_error() -> None:
