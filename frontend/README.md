@@ -171,7 +171,11 @@ conversation or message count is invented. Result-dependent actions remain
 unavailable.
 
 Live and manual transcripts follow new messages only while the reader is within
-48 px of the end; scrolling further up keeps the reading position. Historical
+48 px of the end; scrolling further up keeps the reading position. While the
+reader is following the end, the transcript also stays there when a message
+grows after it renders (an image loading, rendered Markdown), except that
+opening or closing a long message keeps the reading position until the reader
+scrolls back near the end. Historical
 saved evidence keeps its bounded paging and narrow-screen reading behavior
 described above.
 
