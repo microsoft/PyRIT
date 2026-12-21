@@ -155,6 +155,60 @@ class TestSeedConditions:
         assert sorted(seed.dataset_name or "" for seed in copied) == ["B", "X"]
         assert len(await sqlite_instance.get_seeds_async()) == 4
 
+    async def test_mixed_dataset_group_moved_to_several_datasets_keeps_every_member_async(
+        self, sqlite_instance: MemoryInterface
+    ) -> None:
+        original = SeedGroup(seeds=[_objective(dataset="A"), SeedPrompt(value="Choose an answer.", dataset_name="X")])
+        await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[original], added_by="tester")
+        stored = await sqlite_instance.get_seeds_async()
+        moved = [
+            SeedGroup(
+                seeds=[
+                    seed.model_copy(update={"dataset_name": name} if seed.dataset_name == "A" else {})
+                    for seed in stored
+                ]
+            )
+            for name in ("C", "D")
+        ]
+
+        await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=moved, added_by="tester")
+
+        group_ids = {stored[0].prompt_group_id}
+        for name in ("C", "D"):
+            [copied] = await sqlite_instance.get_seed_groups_async(dataset_name=name)
+            assert sorted(seed.dataset_name or "" for seed in copied.seeds) == [name, "X"]
+            group_ids.add(copied.seeds[0].prompt_group_id)
+        assert len(group_ids) == 3
+        assert len(await sqlite_instance.get_seeds_async()) == 6
+
+    async def test_group_extended_under_a_collation_equal_dataset_name_keeps_its_group_async(
+        self, sqlite_instance: MemoryInterface
+    ) -> None:
+        table = SeedEntry.__table__
+        original_type = table.c.dataset_name.type
+        table.drop(sqlite_instance.engine)
+        table.c.dataset_name.type = String(collation="NOCASE")
+        try:
+            table.create(sqlite_instance.engine)
+            original = SeedGroup(
+                seeds=[_objective(dataset="Fruit"), SeedPrompt(value="Choose an answer.", dataset_name="Fruit")]
+            )
+            await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[original], added_by="tester")
+            [stored] = await sqlite_instance.get_seed_groups_async(dataset_name="Fruit")
+            group_id = stored.seeds[0].prompt_group_id
+            added = SeedPrompt(value="Additional context.", dataset_name="fruit", prompt_group_id=group_id)
+            extended = SeedGroup(
+                seeds=[*(seed.model_copy(update={"dataset_name": "fruit"}) for seed in stored.seeds), added]
+            )
+
+            await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[extended], added_by="tester")
+
+            seeds = await sqlite_instance.get_seeds_async()
+            assert len(seeds) == 3
+            assert {seed.prompt_group_id for seed in seeds} == {group_id}
+        finally:
+            table.c.dataset_name.type = original_type
+
     async def test_seed_entry_roundtrip_async(self, sqlite_instance: MemoryInterface) -> None:
         objective = _objective()
         await sqlite_instance.add_seeds_to_memory_async(seeds=[objective], added_by="tester")
