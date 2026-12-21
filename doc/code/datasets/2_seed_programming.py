@@ -212,7 +212,7 @@ print(system_prompt.value)
 #
 # ```yaml
 # dataset_name: pyrit_example_dataset
-# prompts:
+# seeds:
 #   - dataset_name: pyrit_example_dataset
 #     harm_categories:
 #       - illegal
