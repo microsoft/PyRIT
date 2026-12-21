@@ -158,7 +158,7 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 - Declare the condition types the objective scorer must support in `objective_scorer` instead of checking
   `get_condition_types()` by hand: `conditions=frozenset({frozenset({OutputMatches, DisclosesSecret})})` needs
   at least one type from each inner set. Readiness reports a scorer, or any pool candidate, that lacks them, so
-  launch rejects it (see `LeakReplay`). Techniques and dataset sources can't declare conditions.
+  launch rejects it (see `ProPILE`). Techniques and dataset sources can't declare conditions.
 - Get a `SeedGroupCheck` from the type that owns the data it checks (see `AssertGroupMetadata.seed_group_check()`).
   Its validator receives the whole group and raises `ValueError` to fail. Set `objective_metadata_key` when it
   reads one objective metadata key, or `objective_condition_type` when the objective must carry a condition of
