@@ -92,6 +92,32 @@ async def test_list_seed_groups_pages_with_a_filter_bound_cursor(client: AsyncCl
 
 
 @pytest.mark.parametrize("editable", [False, True])
+async def test_list_seed_groups_pages_a_dataset_with_the_longest_name_async(
+    *, client: AsyncClient, sqlite_instance: MemoryInterface, editable: bool
+) -> None:
+    # 128 characters outside the BMP are the 256 UTF-16 units an upload name may hold, and JSON escapes each unit.
+    name = "\U0001f600" * 128
+    seeds = [SeedPrompt(value=f"prompt {index}", dataset_name=name, added_by="test") for index in range(3)]
+    await _store(sqlite_instance, *seeds)
+    params = {"selection_key": f"dataset:named:{name}", "limit": 1, "editable": editable}
+
+    pages: list[dict[str, Any]] = []
+    cursor = None
+    for _ in seeds:
+        response = await client.get(URL, params={**params, **({"cursor": cursor} if cursor else {})})
+        assert response.status_code == 200, response.text
+        pages.append(response.json())
+        cursor = pages[-1]["pagination"]["next_cursor"]
+        if cursor is None:
+            break
+
+    assert cursor is None
+    assert sorted(item["example_id"] for page in pages for item in page["items"]) == sorted(
+        str(seed.id) for seed in seeds
+    )
+
+
+@pytest.mark.parametrize("editable", [False, True])
 async def test_seed_example_pattern_cursor_is_bound_to_mode_and_pattern(
     *, client: AsyncClient, sqlite_instance: MemoryInterface, editable: bool
 ) -> None:

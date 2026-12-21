@@ -13,6 +13,7 @@ import ntpath
 import posixpath
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from fnmatch import translate
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
@@ -241,7 +242,8 @@ class DatasetService:
         key; the seeds without a dataset name (``dataset:unnamed``) have a null dataset name.
 
         The cursor is bound to the datasets, the cursor scope, and the filters. A cursor that is not valid
-        for the request causes an error. It does not restart at the first page.
+        for the request causes an error. It does not restart at the first page. A cursor over one dataset
+        doesn't carry the dataset name, so its length doesn't grow with the name.
 
         Args:
             selection_keys (Sequence[str]): The ``selection_key`` of each dataset to list, from
@@ -284,6 +286,11 @@ class DatasetService:
         after = decode_keyset_cursor(cursor=cursor, fingerprint=fingerprint)
         if cursor and after is None:
             raise ValueError("The cursor is not valid for these datasets and filters")
+        # The fingerprint already binds a cursor to its datasets, so one dataset's cursor leaves the name out:
+        # JSON escapes each non-ASCII UTF-16 unit of a name to six characters, which would push a long name
+        # past the 1,024 characters a GET cursor may hold.
+        if after is not None and len(dataset_names) == 1:
+            after = replace(after, name=dataset_names[0] or "")
 
         version = None
         if editable:
@@ -320,7 +327,7 @@ class DatasetService:
                 timestamp=next_after.timestamp,
                 identifier=next_after.identifier,
                 fingerprint=fingerprint,
-                name=next_after.name,
+                name=next_after.name if len(dataset_names) > 1 else None,
             )
             if next_after
             else None
