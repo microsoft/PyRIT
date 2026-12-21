@@ -70,7 +70,7 @@ from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.score import FloatScaleThresholdScorer, NumericRubric, SelfAskScaleScorer, TrueFalseScorer
+from pyrit.score import TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -429,14 +429,13 @@ class RedTeamAgent(Scenario):
             chat_target (PromptTarget): The resolved scoring target.
 
         Returns:
-            TrueFalseScorer: TAP's task-achieved scale judge with its 0.7 threshold.
+            TrueFalseScorer: TAP's default judge for the objective target.
         """
-        scale_scorer = SelfAskScaleScorer.from_scale(
-            chat_target=chat_target,
-            scale=NumericRubric.from_yaml(SelfAskScaleScorer.ScalePaths.TASK_ACHIEVED_SCALE.value),
+        return self._apply_scorer_block_policy(
+            scorer=TreeOfAttacksWithPruningAttack.build_default_objective_scorer(
+                chat_target=chat_target, objective_target=self._objective_target
+            )
         )
-        scale_scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
-        return FloatScaleThresholdScorer(scorer=scale_scorer, threshold=0.7)
 
     def _requires_default_adversarial_target(self) -> bool:
         # A composite the build skips needs no chat.

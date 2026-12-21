@@ -516,6 +516,24 @@ class TestFoundryInitialization:
         assert scenario._objective_scorer.threshold == 0.7
         assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == ["tap", "pair"]
 
+    def test_the_default_objective_scorer_is_taps_default_judge_for_the_target(self) -> None:
+        image_target = MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(output_modalities=frozenset({frozenset({"image_path"})}))
+            )
+        )
+        scoring_target = MockPromptTarget()
+        scenario = RedTeamAgent()
+        scenario.set_params_from_args(args={"objective_target": image_target, "scoring_target": scoring_target})
+        scenario._resolve_runtime_configuration(require_objective_target=True)
+
+        judge = scenario._objective_scorer
+        expected = TreeOfAttacksWithPruningAttack.build_default_objective_scorer(
+            chat_target=scoring_target, objective_target=image_target
+        )
+        assert judge.get_identifier().hash == expected.get_identifier().hash
+        assert "image_path" in judge._get_supported_data_types()
+
     @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
     def test_init_creates_default_scorer_when_not_provided(
         self, mock_get_scorer, mock_objective_target, mock_memory_seed_groups
