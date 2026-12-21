@@ -1780,7 +1780,13 @@ class Scenario(ABC):
         coverage = self._get_population_coverage(outcomes)
         if coverage.failure is not None:
             raise IncompatibleTechniqueError(coverage.failure)
-        return coverage
+        return PopulationCoverage(
+            usable_ids=coverage.usable_ids,
+            eligible_ids=coverage.eligible_ids,
+            exclusion_reasons=self._describe_exclusions(
+                population, outcomes=outcomes, eligible_ids=coverage.eligible_ids
+            ),
+        )
 
     def _get_population_coverage(self, outcomes: PopulationOutcomes) -> PopulationCoverage:
         """
@@ -1819,6 +1825,38 @@ class Scenario(ABC):
             return PopulationCoverage(usable_ids=usable_ids, eligible_ids=eligible_ids)
         failure = " ".join([summary, *dict.fromkeys(reasons)])
         return PopulationCoverage(usable_ids=usable_ids, eligible_ids=eligible_ids, failure=failure)
+
+    @staticmethod
+    def _describe_exclusions(
+        population: dict[str, list[AttackSeedGroup]], *, outcomes: PopulationOutcomes, eligible_ids: frozenset[int]
+    ) -> dict[str, list[str]]:
+        """
+        Say why each dataset's groups that no selected technique or baseline can use are left out.
+
+        A technique the objective target can't run skips every group, so its reason applies to each dataset.
+
+        Args:
+            population (dict[str, list[AttackSeedGroup]]): The selected groups, by dataset.
+            outcomes (PopulationOutcomes): Each selected technique's and the baseline's outcomes.
+            eligible_ids (frozenset[int]): The groups a selected technique or the baseline can use.
+
+        Returns:
+            dict[str, list[str]]: The ``describe_skips`` lines for each dataset with left-out groups, without its name.
+        """
+        dataset_by_id = {
+            id(group): name for name, groups in population.items() for group in groups if id(group) not in eligible_ids
+        }
+        if not dataset_by_id:
+            return {}
+        whole = [outcome for outcome in outcomes.techniques if outcome.group is None]
+        left_out: dict[str, list[GroupOutcome]] = {name: [] for name in dataset_by_id.values()}
+        for outcome in [*outcomes.techniques, *outcomes.baseline]:
+            if outcome.group is not None and id(outcome.group) in dataset_by_id:
+                left_out[dataset_by_id[id(outcome.group)]].append(outcome)
+        return {
+            name: [line.removeprefix(f"Dataset '{name}': ") for line in describe_skips([*whole, *rows])]
+            for name, rows in left_out.items()
+        }
 
     def _get_dataset_population_outcomes(
         self,
@@ -1889,9 +1927,10 @@ class Scenario(ABC):
             if excluded:
                 logger.warning(
                     "Dataset '%s': excluding %d group(s) that no selected technique or baseline can use "
-                    "before sampling.",
+                    "before sampling. %s",
                     name,
                     excluded,
+                    " ".join(coverage.exclusion_reasons.get(name, [])),
                 )
 
         def select(

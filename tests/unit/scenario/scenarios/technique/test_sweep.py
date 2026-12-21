@@ -581,7 +581,12 @@ async def test_stop_on_success_estimate_refuses_a_stored_selection_no_technique_
         (
             False,
             {"B": ["prompted_probe"]},
-            ["Dataset 'inline': excluding 2 group(s) that no selected technique or baseline can use before sampling."],
+            [
+                (
+                    "Dataset 'inline': excluding 2 group(s) that no selected technique or baseline can use before "
+                    "sampling. 'prompted_probe' skips 2 group(s): A stored user prompt is required."
+                )
+            ],
         ),
     ],
 )

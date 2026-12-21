@@ -209,7 +209,10 @@ async def test_technique_skips_an_inline_group_it_cannot_run_with_a_warning(capl
         scenario = await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY)
 
     assert _planned(scenario) == [[("goal", 0)]]
-    assert "Dataset 'inline': excluding 1 group(s) that no selected technique or baseline can use" in caplog.text
+    assert (
+        "Dataset 'inline': excluding 1 group(s) that no selected technique or baseline can use before sampling. "
+        "'direct' skips 1 group(s): Technique accepts only an objective" in caplog.text
+    )
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -248,7 +251,10 @@ async def test_scenario_with_dataset_requirements_excludes_an_inline_group_no_te
         )
 
     assert _planned(scenario) == [[("goal", 0)]]
-    assert "Dataset 'inline': excluding 1 group(s) that no selected technique or baseline can use" in caplog.text
+    assert (
+        "Dataset 'inline': excluding 1 group(s) that no selected technique or baseline can use before sampling. "
+        "'direct' skips 1 group(s): Technique accepts only an objective" in caplog.text
+    )
 
 
 async def _estimate_issues(

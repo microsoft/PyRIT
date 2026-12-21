@@ -34,11 +34,14 @@ class PopulationCoverage:
     The selected source groups a technique or the baseline can use, and why launch fails when it can't run.
 
     Groups are identified by object ID: logical IDs can coincide when only metadata differs.
+    ``exclusion_reasons`` holds, for each dataset with groups that nothing can use, the
+    ``describe_skips`` lines that say why, without the dataset's name.
     """
 
     usable_ids: frozenset[int]
     eligible_ids: frozenset[int]
     failure: str | None = None
+    exclusion_reasons: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

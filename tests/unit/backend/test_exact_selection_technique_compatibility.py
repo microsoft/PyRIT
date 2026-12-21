@@ -142,7 +142,10 @@ async def test_technique_that_cannot_run_a_selected_example_skips_it_with_a_warn
         scenario = await _initialize(resolved)
 
     assert _planned(scenario) == [[("separate goal", 0)]]
-    assert f"Dataset '{DATASET}': excluding 1 group(s) that no selected technique or baseline can use" in caplog.text
+    assert (
+        f"Dataset '{DATASET}': excluding 1 group(s) that no selected technique or baseline can use before sampling. "
+        "'role_play_movie_script' skips 1 group(s): Technique accepts only an objective" in caplog.text
+    )
 
 
 @pytest.mark.usefixtures("patch_central_database")

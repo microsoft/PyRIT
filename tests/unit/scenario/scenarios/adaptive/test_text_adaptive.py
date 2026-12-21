@@ -785,7 +785,11 @@ class TestTextAdaptiveAtomicAttacks:
 
         # Only the compatible objective produced an atomic attack.
         assert len(attacks) == 1
-        assert any("Dataset 'hate': excluding 1 group(s)" in record.getMessage() for record in caplog.records)
+        assert any(
+            "Dataset 'hate': excluding 1 group(s)" in message
+            and "'role_play_movie_script' skips 1 group(s): Technique seeds cannot be composed" in message
+            for message in (record.getMessage() for record in caplog.records)
+        )
 
     async def test_a_technique_needing_float_feedback_is_skipped_with_its_reason(
         self, mock_objective_target, mock_objective_scorer, caplog
