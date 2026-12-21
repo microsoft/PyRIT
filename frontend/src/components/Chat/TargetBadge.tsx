@@ -11,6 +11,8 @@ interface TargetBadgeProps {
   target: TargetInstance | null
   picker?: ReactNode
   emptyLabel?: string
+  /** Shows the registry name instead of the type and model, where every choice shares a type. */
+  showRegistryName?: boolean
 }
 
 const CAPABILITY_LABELS: Array<{ key: keyof NonNullable<TargetInstance['capabilities']>; label: string }> = [
@@ -24,7 +26,9 @@ const CAPABILITY_LABELS: Array<{ key: keyof NonNullable<TargetInstance['capabili
 
 const formatParams = (params?: Record<string, unknown> | null): string => formatTargetParams(params, 2)
 
-export default function TargetBadge({ target, picker, emptyLabel = 'No target selected' }: TargetBadgeProps) {
+export default function TargetBadge({
+  target, picker, emptyLabel = 'No target selected', showRegistryName = false,
+}: TargetBadgeProps) {
   const styles = useTargetBadgeStyles()
   const innerTargets = target?.inner_targets ?? []
   const isRoundRobin = innerTargets.length > 0
@@ -52,8 +56,9 @@ export default function TargetBadge({ target, picker, emptyLabel = 'No target se
     underlyingModelName &&
     modelName &&
     underlyingModelName !== modelName
-  const supportedCaps = target?.capabilities
-    ? CAPABILITY_LABELS.filter(c => target?.capabilities?.[c.key]).map(c => c.label)
+  const caps = target?.capabilities
+  const supportedCaps = caps
+    ? CAPABILITY_LABELS.filter(c => caps[c.key]).map(c => c.label)
     : []
   const inputModalities = target?.capabilities?.supported_input_modalities ?? []
   const fileTypes = target?.capabilities?.input_file_types
@@ -155,7 +160,7 @@ export default function TargetBadge({ target, picker, emptyLabel = 'No target se
         tabIndex={picker ? undefined : 0}
       >
         <Text className={styles.badgeText} size={200} weight="semibold">
-          {target ? displayName : emptyLabel}
+          {target ? (showRegistryName ? target.target_registry_name : displayName) : emptyLabel}
         </Text>
         {picker}
       </span>

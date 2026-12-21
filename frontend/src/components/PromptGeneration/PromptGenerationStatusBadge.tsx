@@ -42,7 +42,7 @@ export default function PromptGenerationStatusBadge({
   return (
     <Badge
       appearance={appearance}
-      color={GENERATION_STATUS_COLORS[status] ?? 'informative'}
+      color={GENERATION_STATUS_COLORS[status]}
       icon={statusIcon(status)}
       data-testid={testId}
     >

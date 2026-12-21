@@ -33,6 +33,7 @@ const API_RESPONSES: Record<string, unknown> = {
   '/api/auth/access': { isAdmin: true },
   '/api/health': { status: 'healthy' },
   '/api/runtime': READY_RUNTIME,
+  '/api/agent/status': { eligible_target_names: [], excluded_targets: [] },
   '/api/targets': EMPTY_PAGE,
   '/api/scorers': EMPTY_PAGE,
   '/api/targets/catalog': { items: [] },

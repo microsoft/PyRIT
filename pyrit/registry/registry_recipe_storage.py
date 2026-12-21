@@ -188,24 +188,29 @@ class RegistryRecipeStorage(FileDocumentStorage):
             causes=MappingProxyType(causes),
         )
 
-    def create_recipe(self, *, name: str, recipe: ComponentRecipe | TechniqueRecipe) -> str:
+    def save_recipe(self, *, name: str, recipe: ComponentRecipe | TechniqueRecipe, expected_version: str | None) -> str:
         """
-        Save a new recipe under a name that no saved recipe of this kind has.
+        Save a recipe: create it, or overwrite the version the caller read.
 
         Args:
             name (str): The entry's name, which is also its document name.
             recipe (ComponentRecipe | TechniqueRecipe): The recipe to save.
+            expected_version (str | None): None to create a recipe that isn't saved yet, or the version the caller
+                read, so a recipe that changed or was deleted since isn't overwritten.
 
         Returns:
             str: The version of the saved document.
 
         Raises:
-            DocumentConflictError: If a recipe with this name is already saved.
+            DocumentConflictError: If a recipe to create is already saved, or the one to overwrite is gone or isn't
+                ``expected_version``.
             ValueError: If the name isn't a legal registry name.
             DocumentStorageUnavailableError: If the folder or container can't be written, or a local write
                 could not acquire the document lock.
         """
-        return self._save_document_conditional(name=name, content=self._serialize(recipe), expected_version=None)
+        return self._save_document_conditional(
+            name=name, content=self._serialize(recipe), expected_version=expected_version
+        )
 
     def read_recipe(self, name: str) -> StoredRecipe | RestoreFailure | None:
         """
