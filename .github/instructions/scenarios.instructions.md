@@ -135,11 +135,16 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 )
 ```
 
-- The five fields are `objective_target`, `seed_group`, `baseline_seed_group`, `objective_scorer` and
-  `adversarial_chat` (the default adversarial target). Each defaults to empty, which requires nothing,
-  and applies only when its role is part of the run. Techniques declare their own needs in
-  `TechniqueRequirements`; `seed_group` rejects their `objective_only` and `try_adapt` adaptations, and
+- The six fields are `objective_target`, `seed_group`, `baseline_seed_group`, `objective_scorer`,
+  `adversarial_chat` (the default adversarial target) and `required_techniques`. Each defaults to empty,
+  which requires nothing, and applies only when its role is part of the run. Techniques declare their own
+  needs in `TechniqueRequirements`; `seed_group` rejects their `objective_only` and `try_adapt` adaptations, and
   `baseline_seed_group` rejects `try_adapt` because the baseline never adapts a group.
+- `required_techniques` names the techniques every selection must include, because the scenario can't run
+  without them (Biosafety requires `prompt_sending`). It reads no datasets, so readiness reports a missing one,
+  and the run-size estimate and launch reject it with the same wording. A rule about which groups a selected
+  technique gets is not a selection requirement: assess it per group, so the estimate marks those rows
+  skipped and launch follows the incompatible technique policy.
 - Unmet requirements block the run under either incompatible technique policy, except
   `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
   docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker offer
@@ -160,7 +165,7 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   that type, so stored dataset profiles can rule datasets out without loading them. A check whose hint says
   everything needs no validator (see `PromptfooScenario`).
 - Bump the scenario's `VERSION` when a released scenario newly rejects dataset input, which changes the
-  population it runs. A `SeedGroupCheck`'s own `version` reaches technique identity only, so a change to
+  population it runs, or newly requires a technique. A `SeedGroupCheck`'s own `version` reaches technique identity only, so a change to
   what a scenario-level check accepts needs the scenario's `VERSION` bump. A new target or adversarial chat requirement
   doesn't change the population, so it needs no bump. Requirements stay out of run identity. A
   scenario-level `TARGET_REQUIREMENTS` is deprecated: a definition is moved into `REQUIREMENTS.objective_target`,

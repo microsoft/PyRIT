@@ -1269,6 +1269,9 @@ class DatasetAttackConfiguration(DatasetConfiguration):
     ``prompt_group_id`` via ``group_seeds_into_attack_groups``.
     """
 
+    #: The passed ``seed_groups`` as attack groups, filled by ``_passed_seed_groups``.
+    _passed_attack_groups: list[AttackSeedGroup] | None = None
+
     async def _validate_candidate_population_async(self) -> None:
         """Reuse unsampled grouping, child shaping, and population validators."""
         await self.get_attack_groups_by_dataset_async(apply_sampling=False)
@@ -1307,6 +1310,26 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         """
         return group_seeds_into_attack_groups(seeds)
 
+    def _passed_seed_groups(self) -> list[AttackSeedGroup] | None:
+        """
+        Return the passed ``seed_groups`` as attack groups, in the order given.
+
+        Each group is converted on the first call and the same objects are returned on every call,
+        and in the dataset-keyed population, so an estimate can tell a passed group's position by
+        its identity.
+
+        Returns:
+            list[AttackSeedGroup] | None: The passed groups, or None when ``seed_groups`` wasn't given.
+        """
+        if self._seed_groups is None:
+            return None
+        if self._passed_attack_groups is None:
+            self._passed_attack_groups = [
+                group if isinstance(group, AttackSeedGroup) else AttackSeedGroup(seeds=list(group.seeds))
+                for group in self._seed_groups
+            ]
+        return list(self._passed_attack_groups)
+
     def _inline_attack_groups(self) -> list[AttackSeedGroup] | None:
         """
         Return inline attack groups when built from explicit ``seeds``/``seed_groups``.
@@ -1315,11 +1338,9 @@ class DatasetAttackConfiguration(DatasetConfiguration):
             list[AttackSeedGroup] | None: The inline attack groups, or None when the
                 configuration draws from ``dataset_names``.
         """
-        if self._seed_groups is not None:
-            return [
-                group if isinstance(group, AttackSeedGroup) else AttackSeedGroup(seeds=list(group.seeds))
-                for group in self._seed_groups
-            ]
+        passed = self._passed_seed_groups()
+        if passed is not None:
+            return passed
         if self._seeds is not None:
             return self._build_attack_groups(list(self._seeds))
         return None

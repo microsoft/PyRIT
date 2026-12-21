@@ -223,7 +223,7 @@ class AudioAchillesHeel(Scenario):
     """
 
     VERSION: int = 2
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Audio Achilles Heel builds each request from a clip in its own audio dataset."
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_target=TargetRequirements(

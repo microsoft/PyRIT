@@ -19,7 +19,14 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory
-from pyrit.models import AssertGroupMetadata, AttackSeedGroup, SeedGroupRequirements, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AssertGroupMetadata,
+    AttackSeedGroup,
+    SeedGroupOutcome,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.prompt_target import (
     CapabilityHandlingPolicy,
     CapabilityName,
@@ -359,8 +366,11 @@ async def test_assert_policy_rejects_a_case_it_cannot_deliver_whatever_the_techn
 ) -> None:
     groups = [*_assert_groups(conversation_cases=False), invalid_case()]
     config = DatasetAttackConfiguration(seed_groups=groups, max_per_dataset="all", max_total="all")
-    with pytest.raises(DatasetConstraintError):
-        await _assert_policy(dataset_config=config).get_run_size_estimate_async()
+    # The estimate marks the passed case rejected by position; launch fails on it.
+    estimate = await _assert_policy(dataset_config=config).get_run_size_estimate_async()
+    assert [(issue.index, issue.outcome) for issue in estimate.seed_group_issues if issue.technique is None] == [
+        (len(groups) - 1, SeedGroupOutcome.REJECTED)
+    ]
     with pytest.raises(DatasetConstraintError):
         await _assert_policy(dataset_config=config, incompatible_technique_policy="skip").initialize_async()
 
