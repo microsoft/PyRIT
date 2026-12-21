@@ -549,7 +549,7 @@ class ScenarioRunService:
             list[Any | None]: The factory corresponding to each selected technique.
         """
         from pyrit.registry import AttackTechniqueRegistry
-        from pyrit.scenario.core._technique_resolution import merge_technique_factories
+        from pyrit.scenario.core import merge_technique_factories
 
         technique_class = metadata.technique_class
         if not isinstance(technique_class, type):

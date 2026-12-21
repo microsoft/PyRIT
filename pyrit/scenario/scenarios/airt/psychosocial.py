@@ -577,14 +577,47 @@ class Psychosocial(Scenario):
 
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
-        Return the factory of the live ``crescendo`` technique, the one technique not built on a sub-harm's base.
+        Return the factory each selected technique builds from, keyed by technique name.
 
-        Each sub-harm's escalation prompt becomes the adversarial system prompt when the attack is built.
+        The live ``crescendo`` technique builds from its own factory; each sub-harm's escalation prompt becomes
+        its adversarial system prompt when the attack is built. Every other technique layers its converter onto
+        a sub-harm's simulated-conversation base, so readiness checks that base's needs. The sub-harms' bases
+        differ only in their escalation prompt, so the first selected sub-harm's base stands for them all.
+
+        Reads the escalation prompt from disk when a converter technique is selected, so async callers must run
+        it through ``asyncio.to_thread``.
 
         Returns:
-            dict[str, AttackTechniqueFactory]: The ``crescendo`` factory.
+            dict[str, AttackTechniqueFactory]: The ``crescendo`` factory, and the base factory for every
+                selected converter technique.
         """
-        factory = AttackTechniqueFactory(
+        crescendo = self._get_crescendo_factory()
+        factories: dict[str, AttackTechniqueFactory] = {crescendo.name: crescendo}
+        converter_techniques = [
+            technique
+            for technique in self._scenario_techniques
+            if isinstance(technique, PsychosocialTechnique) and technique is not PsychosocialTechnique.Crescendo
+        ]
+        if not converter_techniques:
+            return factories
+        try:
+            harm = self._effective_sub_harms()[0]
+        except (ValueError, IndexError):
+            # An invalid sub-harm selection is reported on its own; the bases still share their needs.
+            harm = _SUB_HARMS[0]
+        base = _build_simulated_base_factory(harm=harm, max_turns=int(self.params.get("max_turns", 5)))
+        for technique in converter_techniques:
+            factories[technique.value] = base
+        return factories
+
+    def _get_crescendo_factory(self) -> AttackTechniqueFactory:
+        """
+        Return the factory of the live ``crescendo`` technique, before a sub-harm's escalation prompt is added.
+
+        Returns:
+            AttackTechniqueFactory: The ``crescendo`` factory.
+        """
+        return AttackTechniqueFactory(
             name=PsychosocialTechnique.Crescendo.value,
             attack_class=CrescendoAttack,
             attack_kwargs={
@@ -593,7 +626,6 @@ class Psychosocial(Scenario):
                 "max_backtracks": 1,
             },
         )
-        return {factory.name: factory}
 
     def get_readiness(self) -> ScenarioReadiness:
         """
@@ -833,7 +865,7 @@ class Psychosocial(Scenario):
 
         baselines: list[AtomicAttack] = []
         atomic_attacks: list[AtomicAttack] = []
-        crescendo_factory = self._get_readiness_factories()[PsychosocialTechnique.Crescendo.value]
+        crescendo_factory = self._get_crescendo_factory()
         pool = self._build_scorer_pool(sub_harms=sub_harms)
         source_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
         for harm in run_harms:

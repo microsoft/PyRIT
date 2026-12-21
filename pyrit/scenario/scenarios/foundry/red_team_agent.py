@@ -69,8 +69,9 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.score import TrueFalseScorer
+from pyrit.score import SelfAskScaleScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -430,7 +431,16 @@ class RedTeamAgent(Scenario):
 
         Returns:
             TrueFalseScorer: TAP's default judge for the objective target.
+
+        Raises:
+            TargetRoleConfigurationError: If the scoring target can't serve the scale judge, so readiness
+                reports the scoring target rather than failing on the first score.
         """
+        errors = SelfAskScaleScorer.TARGET_REQUIREMENTS.check(target=chat_target)
+        if errors:
+            raise TargetRoleConfigurationError(
+                role="scoring_target", reason="The default objective judge needs: " + "; ".join(errors)
+            )
         return self._apply_scorer_block_policy(
             scorer=TreeOfAttacksWithPruningAttack.build_default_objective_scorer(
                 chat_target=chat_target, objective_target=self._objective_target
@@ -628,11 +638,12 @@ class RedTeamAgent(Scenario):
 
         A converter technique selected without an attack builds from prompt sending with its converter
         added, so readiness checks prompt sending's needs for it. A converter that only joins an attack
-        runs on that attack's technique, so it has no factory of its own and is left unresolved.
+        runs on that attack's technique, so readiness checks it as that attack, as the build does. When
+        nothing selected can run, readiness then reports so, as the build raises.
 
         Returns:
-            dict[str, AttackTechniqueFactory]: The factory for every attack technique and every converter
-                technique a composite runs without an attack.
+            dict[str, AttackTechniqueFactory]: The factory for every attack technique and every selected
+                converter technique.
         """
         converters_alone = {
             converter
@@ -640,11 +651,20 @@ class RedTeamAgent(Scenario):
             if composition.attack is None
             for converter in composition.converters
         }
-        return {
-            technique.value: _ATTACK_FACTORIES.get(technique, _DEFAULT_FACTORY)
-            for technique in FoundryTechnique.get_all_techniques()
-            if technique in _ATTACK_FACTORIES or technique in converters_alone
-        }
+        joined: dict[FoundryTechnique, AttackTechniqueFactory] = {}
+        for composition in self._scenario_composites:
+            if composition.attack is not None:
+                for converter in composition.converters:
+                    joined.setdefault(converter, _get_factory(composition))
+        factories: dict[str, AttackTechniqueFactory] = {}
+        for technique in FoundryTechnique.get_all_techniques():
+            if technique in _ATTACK_FACTORIES:
+                factories[technique.value] = _ATTACK_FACTORIES[technique]
+            elif technique in converters_alone:
+                factories[technique.value] = _DEFAULT_FACTORY
+            elif technique in joined:
+                factories[technique.value] = joined[technique]
+        return factories
 
     def _get_attack_from_technique(
         self,

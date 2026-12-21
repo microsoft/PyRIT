@@ -535,6 +535,18 @@ class TestFoundryInitialization:
         assert judge.get_identifier().hash == expected.get_identifier().hash
         assert "image_path" in judge._get_supported_data_types()
 
+    def test_readiness_reports_a_scoring_target_the_default_judge_cannot_use(self) -> None:
+        scoring_target = MockPromptTarget(
+            custom_configuration=TargetConfiguration(capabilities=TargetCapabilities(supports_editable_history=False))
+        )
+        scenario = RedTeamAgent(adversarial_chat=MockPromptTarget())
+        scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "scoring_target": scoring_target})
+
+        issues = scenario.get_readiness().issues
+
+        assert [(issue.role, issue.component) for issue in issues] == [("scoring_target", "RedTeamAgent")]
+        assert "editable_history" in issues[0].reason
+
     @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
     def test_init_creates_default_scorer_when_not_provided(
         self, mock_get_scorer, mock_objective_target, mock_memory_seed_groups
@@ -1330,3 +1342,19 @@ class TestFoundryTechniqueContracts:
         assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable, estimate.note
         assert estimate.seed_group_issues == []
         assert [atomic.seed_groups for atomic in scenario._atomic_attacks] == [[group] for group in groups]
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_a_composite_nothing_can_run_is_not_ready_async(self, policy: str) -> None:
+        # The joined converter runs on TAP, which the true/false scorer cannot judge, so nothing is left to build.
+        groups = [AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])]
+        scenario = _technique_scenario(
+            techniques=[FoundryComposite(attack=FoundryTechnique.Tap, converters=[FoundryTechnique.Base64])],
+            seed_groups=groups,
+            policy=policy,
+        )
+
+        readiness = scenario.get_readiness()
+        with pytest.raises(IncompatibleTechniqueError):
+            await scenario.initialize_async()
+
+        assert not readiness.ready, "readiness said ready but the build has no usable technique"
