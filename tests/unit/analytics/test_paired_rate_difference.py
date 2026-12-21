@@ -128,6 +128,13 @@ def test_two_clusters_use_one_degree_of_freedom() -> None:
         ({"a": S, "b": F}, {"a": F, "b": S}, {"a": "one", "b": "one"}),
         ({"a": S, "b": F, "c": S}, {"a": S, "b": F, "c": S}, None),
         ({"a": S, "b": S}, {"a": F, "b": F}, None),
+        # Two clusters of 22 pairs, 15 of them failure to success in each. Every residual is
+        # exactly zero, though floats give D_c - d * n_c a spread of about 6e-30.
+        (
+            {f"{c}{i}": F for c in "ab" for i in range(22)},
+            {f"{c}{i}": S if i < 15 else F for c in "ab" for i in range(22)},
+            {f"{c}{i}": c for c in "ab" for i in range(22)},
+        ),
     ],
 )
 def test_one_cluster_or_zero_variance_has_no_bounds(
@@ -141,6 +148,24 @@ def test_one_cluster_or_zero_variance_has_no_bounds(
     assert result.paired_difference is not None
     assert result.paired_difference_ci_lower is None
     assert result.paired_difference_ci_upper is None
+
+
+def test_small_positive_variance_still_has_bounds() -> None:
+    # Cluster a: 4,000 pairs, one failure to success (D = 1); cluster b: 3,999 pairs, one failure
+    # to success (D = 1). n = 7,999 and d = 2/7,999, so the residuals are -1/7,999 and 1/7,999,
+    # v = 2 * (2 / 7,999 ** 2) / 7,999 ** 2 = 4 / 7,999 ** 4 (about 9.8e-16) and sqrt(v) = 2 / 7,999 ** 2.
+    sizes = {"a": 4000, "b": 3999}
+    keys = [f"{cluster}{i}" for cluster, size in sizes.items() for i in range(size)]
+    result = compute_paired_success_rate_difference(
+        reference_outcomes=dict.fromkeys(keys, F),
+        candidate_outcomes={key: S if key[1:] == "0" else F for key in keys},
+        clusters={key: key[0] for key in keys},
+    )
+    half_width = _T_975_DF1 * 2 / 7999**2
+    assert result.cluster_count == 2
+    assert result.paired_difference == pytest.approx(2 / 7999)
+    assert result.paired_difference_ci_lower == pytest.approx(2 / 7999 - half_width, rel=1e-12)
+    assert result.paired_difference_ci_upper == pytest.approx(2 / 7999 + half_width, rel=1e-12)
 
 
 def test_unchanged_pairs_have_p_value_one() -> None:

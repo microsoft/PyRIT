@@ -174,10 +174,14 @@ def _clustered_bounds(*, clusters: list[list[int]], difference: float, count: in
     cluster_count = len(clusters)
     if cluster_count < 2:
         return None, None
-    spread = sum((score_sum - difference * size) ** 2 for score_sum, size in clusters)
-    variance = cluster_count / (cluster_count - 1) * spread / count**2
-    if variance <= 1e-15:
+    # Scaled by count, each residual D_c - d * n_c becomes the integer D_c * n - D * n_c, where D
+    # is the total score. Summing their squares exactly tells true zero variance apart from small
+    # positive variance, which rounding in floats can blur either way.
+    total = sum(score_sum for score_sum, _ in clusters)
+    spread = sum((score_sum * count - total * size) ** 2 for score_sum, size in clusters)
+    if spread == 0:
         return None, None
+    variance = cluster_count * spread / ((cluster_count - 1) * count**4)
 
     from scipy.stats import t  # deferred: heavy
 
