@@ -64,11 +64,7 @@ if TYPE_CHECKING:
         WorkItemFieldMap,
         WorkItemFieldValue,
     )
-    from pyrit.output.work_item_publisher.plan import (
-        WorkItemPublishPlan,
-        WorkItemPublishPlanItem,
-        plan_work_item_publish,
-    )
+    from pyrit.output.work_item_publisher.plan import WorkItemPublishPlan, WorkItemPublishPlanItem
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AzureDevOpsWorkItemPublisher": "pyrit.output.work_item_publisher.azure_devops",
@@ -92,7 +88,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "output_score_async": "pyrit.output.helpers",
     "output_scorer_async": "pyrit.output.helpers",
     "output_scorer_selection_report_async": "pyrit.output.helpers",
-    "plan_work_item_publish": "pyrit.output.work_item_publisher.plan",
     "PrinterBase": "pyrit.output.base",
     "Sink": "pyrit.output.sink",
     "StdoutSink": "pyrit.output.sink",

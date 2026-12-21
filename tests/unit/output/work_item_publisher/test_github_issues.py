@@ -40,9 +40,9 @@ from pyrit.output import (
     WorkItemPublisher,
     WorkItemPublisherConfigurationError,
     WorkItemPublishPlanChangedError,
-    plan_work_item_publish,
 )
 from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
+from pyrit.output.work_item_publisher.plan import plan_work_item_publish
 
 OPERATION_ID = UUID(int=1)
 REPOSITORY = "contoso/red-team-findings"

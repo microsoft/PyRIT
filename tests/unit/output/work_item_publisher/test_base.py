@@ -43,10 +43,10 @@ from pyrit.output import (
     WorkItemPublishPlanChangedError,
     WorkItemPublishPlanItem,
     WorkItemPublishValidationError,
-    plan_work_item_publish,
 )
 from pyrit.output.finding_report.format import TextFindingReportFormat
 from pyrit.output.finding_report.html import HtmlFindingReportFormat
+from pyrit.output.work_item_publisher.plan import plan_work_item_publish
 
 OPERATION_ID = uuid4()
 CREATED_AT = datetime(2026, 12, 1, tzinfo=UTC)

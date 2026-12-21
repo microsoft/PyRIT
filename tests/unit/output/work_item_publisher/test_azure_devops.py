@@ -40,9 +40,9 @@ from pyrit.output import (
     WorkItemPublisherConfigurationError,
     WorkItemPublisherUnavailableError,
     WorkItemPublishValidationError,
-    plan_work_item_publish,
 )
 from pyrit.output.finding_report.html import HtmlFindingReportFormat
+from pyrit.output.work_item_publisher.plan import plan_work_item_publish
 
 ORG = "https://dev.azure.com/contoso"
 WORK_ITEM_URL = f"{ORG}/_apis/wit/workitems/12345"
