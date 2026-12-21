@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any
 
 from pyrit.backend.services.dataset_example_selection import (
     resolve_dataset_example_selection_async,
-    scenario_accepts_dataset_config,
     selected_examples_dataset_configuration,
     selection_conflicts_with_datasets,
 )
@@ -485,16 +484,9 @@ class ScenarioConfigurationResolver:
                 code="conflicting_mode",
                 detail=("Exact example selection cannot be combined with dataset sources, filters, limits, or fetch."),
             )
-        if not scenario_class.SUPPORTS_EXACT_EXAMPLE_SELECTION:
-            raise DatasetExampleSelectionError(
-                code="unsupported",
-                detail="This scenario does not support an exact example selection.",
-            )
-        if not scenario_accepts_dataset_config(scenario_class):
-            raise DatasetExampleSelectionError(
-                code="unsupported",
-                detail="This scenario does not accept a dataset configuration.",
-            )
+        unsupported_reason = scenario_class.get_exact_selection_unsupported_reason()
+        if unsupported_reason is not None:
+            raise DatasetExampleSelectionError(code="unsupported", detail=unsupported_reason)
         if resume:
             return selected_examples_dataset_configuration(())
         resolved_examples = await resolve_dataset_example_selection_async(selection=example_selection, memory=memory)
