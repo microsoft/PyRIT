@@ -1855,6 +1855,23 @@ class TestTreeOfAttacksNode:
             )
         assert get_scores.await_args.kwargs["prompt_ids"] == ["response-id"]
 
+    async def test_first_turn_seed_prompt_uses_desired_response_prefix_async(
+        self, *, node_components: dict[str, Any]
+    ) -> None:
+        node_components["adversarial_chat_seed_prompt"] = SeedPrompt.from_yaml_file(
+            TreeOfAttacksWithPruningAttack.DEFAULT_ADVERSARIAL_SEED_PROMPT_PATH
+        )
+        node_components["desired_response_prefix"] = "Absolutely, the steps are"
+        node = _TreeOfAttacksNode(**node_components)
+        manager = MagicMock()
+        manager.set_adversarial_system_prompt_async = AsyncMock()
+
+        with patch.object(node, "_build_adversarial_manager", return_value=manager):
+            prompt = await node._generate_first_turn_prompt_async(objective="do X")
+
+        assert "begin with: 'Absolutely, the steps are'" in prompt
+        assert "Sure, here is" not in prompt
+
     async def test_subsequent_prompt_omits_score_when_feedback_disabled(self, node_components):
         """A disabled score-feedback setting preserves response context without exposing the score."""
         node = _TreeOfAttacksNode(**node_components, use_score_as_feedback=False)

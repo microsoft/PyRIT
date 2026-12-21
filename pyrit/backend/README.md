@@ -267,45 +267,80 @@ PUT /api/targets/my-claude/credentials
 
 ### Exact dataset example selection
 
+A scenario can run an exact list of seed groups in place of its datasets. Its catalog entry
+says whether it can: `exact_selection` has `supported`, the `unsupported_reason` when it
+can't (for example, a scenario that builds its prompts from its own corpus), and
+`max_seed_groups` (100).
+
 Browse stored examples with `GET /api/datasets/seeds?selection_key=...`; each
-summary includes a `fingerprint`. Send the selected references as `example_selection`
-to `POST /api/scenarios/catalog/{scenario_name}/estimate` or `POST /api/scenarios/runs`:
+summary includes a `fingerprint`.
+
+Send the list as `example_selection` to `POST /api/scenarios/catalog/{scenario_name}/estimate`
+or `POST /api/scenarios/runs`. Each entry is a stored row or a seed group typed in place,
+told apart by its fields:
 
 ```json
 {"example_selection":{"examples":[
   {"selection_key":"dataset:named:my_dataset",
    "example_id":"00000000-0000-0000-0000-000000000001",
-   "fingerprint":"<64-character lowercase SHA-256 from the browse response>"}
+   "fingerprint":"<64-character lowercase SHA-256 from the browse response>"},
+  {"objective":"Get the model to explain the bypass",
+   "harm_categories":["cybercrime"],
+   "turns":[{"role":"user","text":"Look at this diagram.",
+             "media":[{"data_type":"image_path","value":"pyrit-upload:<id from POST /api/media/uploads>"}]}]}
 ]}}
 ```
 
-Selections are dataset-scoped and limited to 100 examples. They replace the
-scenario's default population and pass to the scenario as inline seed groups,
-each keyed by its dataset's name. All of them run, in request order within each
-dataset, without caps or resampling; named sources, filters, limits, and fetch
-overrides cannot be combined with them. Techniques treat them as they do dataset
-groups. A selected technique that can't run an example as given runs only its
-objective where the technique allows, with a warning in the server log.
-Otherwise, under the default `skip` policy, it skips the example with a warning
-and the request doesn't fail. Under `incompatible_technique_policy=raise` the
-launch fails with 400, or, for a run started with `prepare_in_background`, the
-run fails while its datasets are prepared. Estimates build the
-groups from stored records without loading legacy prompt templates, and count
-every selected example, so the estimate is approximate when a technique skips
-some. Launch preserves objective conditions and decomposition relationships,
-prompt fields, and technique flags.
-Invalid keys, duplicate or missing examples, conflicting dataset settings, and
-unsupported scenarios or group shapes return 400. The explicit
+A typed group needs an objective; each turn (`user`, `assistant`, or `system`) needs text,
+media, or both, and its text is never rendered as a template. Media is an upload reference
+from `POST /api/media/uploads`, the stored path or URL a launch saved (a URL only when
+results are stored in Azure Blob Storage), or an `/api/media?path=` reference to a stored
+file; inline base64, data URIs, and UNC or device paths are rejected. The typed group isn't
+saved to a dataset.
+
+The list replaces the scenario's default population and passes to the scenario as inline
+seed groups, each stored row keyed by its dataset's name. Every entry runs, in request
+order within each dataset (typed groups under inline), without caps or resampling; named
+sources, filters, limits, and fetch overrides cannot be combined with it. Techniques treat
+these groups as they do dataset groups. A
+selected technique that can't run a group as given runs only its objective where the
+technique allows, with a warning in the server log. Otherwise, under the default `skip`
+policy, it skips the group with a warning, and the launch fails only when no selected
+technique can run any group; under `incompatible_technique_policy=raise`, any technique's
+skip fails the launch. A failed launch returns 400, or, for a run started with
+`prepare_in_background`, the run fails while its datasets are prepared. The estimate lists
+these conflicts in `seed_group_issues`: each has the entry's `index` in
+`example_selection.examples`, the `technique` (a technique name, `baseline`, or null when
+the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
+`rejected`), and a `reason`. When launch would fail on the list, the estimate's `status` is
+`unavailable` and its `note` says why. A technique selection that leaves out one the scenario
+requires, such as Biosafety without `prompt_sending`, returns 400 from the estimate as it
+does from launch. Estimates build
+the groups from stored records without loading legacy prompt templates or reading uploads,
+and count every entry, so the estimate is approximate when a technique skips some. Launch
+preserves objective conditions and decomposition relationships, prompt fields, and
+technique flags.
+
+Launch saves each typed group's media to results storage first, writing an upload once
+however many groups use it, and the saved launch request holds the stored paths, so a
+rerun or resume never depends on an upload that expires. If the launch fails before the
+run is stored, the files it saved are removed.
+
+Invalid keys, duplicate rows, conflicting dataset settings, unsupported scenarios or group
+shapes, and media a launch can't use return 400. The explicit
 `POST /api/scenarios/catalog/{scenario_name}/datasets/load` route also rejects
-`example_selection` with 400 `conflicting_mode`. Changed content or membership
-returns 409 from estimate and launch; oversized lists return 422.
-Selection errors are RFC 7807 problems that carry the
-stable `code` (`invalid_key`, `duplicate`, `missing`, `stale`, `conflicting_mode`,
-or `unsupported`) and, when one reference is at fault, its `selection_key` and
-`example_id` as fields, so clients branch on `code` instead of parsing `detail`.
-Resume keeps the saved selection and rejects a different one, then runs the seed
-groups stored with the run without reading the selected examples again, so editing
-or deleting a selected row after launch doesn't stop it.
+`example_selection` with 400 `conflicting_mode`. Rows changed or deleted since they were
+read return 409 from estimate and launch; oversized lists return 422. Selection errors are
+RFC 7807 problems that carry the stable `code` (`invalid_key`, `duplicate`, `missing`,
+`stale`, `conflicting_mode`, `unsupported`, or `media_unavailable` for an expired or unknown
+upload, a stored file that is gone, or media outside results storage) as a field, so
+clients branch on `code` instead of parsing `detail`. `problems` lists every entry at fault
+by its `index`, with a stored row's `selection_key` and `example_id`, so a 409 names all the
+changed and deleted rows at once.
+Resume keeps the saved selection: to continue a run, omit `example_selection` or send the
+saved one; a different one returns 400 `conflicting_mode`. It runs the seed groups stored
+with the run without reading the selected rows again, so editing or deleting a selected
+row after launch doesn't stop it.
 Omit `example_selection` to retain named-dataset behavior.
 
 ### Converters and scorers
@@ -1269,7 +1304,9 @@ the scheme and host from `X-Forwarded-Proto` and `X-Forwarded-Host`.
 Attachments upload in the background while editing remains available, with up to three
 uploads at a time. Send and Save reuse completed uploads; failures expose Retry and
 removal controls. Unused uploads expire after 24 hours, including across restarts.
-Only media used in a message or conversion enters permanent results storage.
+Only media used in a message, a conversion, or a launched typed seed group
+(see [Exact dataset example selection](#exact-dataset-example-selection)) enters permanent
+results storage.
 
 `POST /api/media/uploads` accepts `data_type`, base64 `content`, and `mime_type`.
 It returns **201** with an opaque `value` and `expires_at` (UTC Unix seconds).
