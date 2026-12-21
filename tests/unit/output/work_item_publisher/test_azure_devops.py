@@ -1109,27 +1109,48 @@ async def test_publish_without_a_requester_email_reports_an_assigned_to_400_as_r
     assert not result.failure.outcome_unknown
 
 
-async def test_publish_reports_a_create_that_times_out_after_sending_as_unknown(
-    destination_route: respx.Route, ado: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Each request runs under its own asyncio.timeout. Expiring the create's once it has been sent times it out
-    # exactly then, so no request that must succeed races a short time limit.
-    limits: list[asyncio.Timeout] = []
+def _record_time_limits(limits: list[asyncio.Timeout]) -> Any:
+    """
+    Patch ``asyncio.timeout`` to record each time limit made, so a test can expire one request's limit at a chosen time.
+
+    A request makes its limit and then asks for its token, so the limit made last when a token provider runs belongs
+    to the request the token is for.
+
+    Returns:
+        Any: The patch, to use as a context manager.
+    """
     real_timeout = asyncio.timeout
 
     def record(delay: float | None) -> asyncio.Timeout:
         limits.append(real_timeout(delay))
         return limits[-1]
 
+    return patch.object(asyncio, "timeout", new=record)
+
+
+async def test_publish_reports_a_create_that_times_out_after_sending_as_unknown(
+    destination_route: respx.Route, ado: respx.MockRouter
+) -> None:
+    # Each request runs under its own time limit. Expiring the create's own limit once its request has been sent times
+    # it out exactly then, so no request that must succeed races a short time limit.
+    limits: list[asyncio.Timeout] = []
+    request_limits: list[asyncio.Timeout] = []
+
+    async def provider() -> str:
+        request_limits.append(limits[-1])
+        return TOKEN
+
     async def hang(request: httpx.Request) -> httpx.Response:
-        limits[-1].reschedule(asyncio.get_running_loop().time())
+        # The destination is read first, so the second request's limit is the create's.
+        _, create_limit = request_limits
+        create_limit.reschedule(asyncio.get_running_loop().time())
         await asyncio.Event().wait()
         return httpx.Response(200)
 
     ado.post(CREATE_URL, params=API_VERSION).mock(side_effect=hang)
-    monkeypatch.setattr(asyncio, "timeout", record)
 
-    result = await _publish(_publisher(), _finding())
+    with _record_time_limits(limits):
+        result = await _publish(_publisher(token_provider=provider), _finding())
 
     assert result.failure is not None
     assert result.failure.outcome_unknown
@@ -1159,39 +1180,48 @@ async def test_publish_cancelled_during_a_create_escapes_as_cancellation(
     assert len(creates) == 1
 
 
-@pytest.mark.parametrize("failure", ["raises", "hangs"])
+@pytest.mark.parametrize(
+    ("failure", "summary"),
+    [
+        ("raises", "failure with known outcome (error RuntimeError);"),
+        ("hangs", "failure with known outcome;"),
+    ],
+)
 async def test_publish_reports_a_token_failure_at_a_later_create_as_known(
-    failure: str, destination_route: respx.Route, create_route: respx.Route
+    failure: str,
+    summary: str,
+    destination_route: respx.Route,
+    create_route: respx.Route,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    limits: list[asyncio.Timeout] = []
     calls = 0
 
     async def provider() -> str:
         nonlocal calls
         calls += 1
+        own_limit = limits[-1]
+        if calls == 3 and failure == "raises":
+            raise RuntimeError("Expired credential.")
         if calls == 3:
-            if failure == "raises":
-                raise RuntimeError("Expired credential.")
+            # Only the second create's own limit runs out, once its provider is waiting for the token.
+            own_limit.reschedule(asyncio.get_running_loop().time())
             await asyncio.Event().wait()
         return TOKEN
 
-    publisher = _publisher(token_provider=provider)
-    created = iter([_created(501)])
+    create_route.mock(side_effect=[_created(501)])
 
-    def create(request: httpx.Request) -> httpx.Response:
-        # The first create is the last request that must succeed; only the second, whose token fails, gets a short
-        # time limit.
-        publisher.REQUEST_TIMEOUT_SECONDS = SHORT_REQUEST_TIMEOUT_SECONDS
-        return next(created)
-
-    create_route.mock(side_effect=create)
-
-    result = await _publish(publisher, _finding("First"), _finding("Second", minutes=1))
+    with _record_time_limits(limits), caplog.at_level(logging.WARNING):
+        result = await _publish(_publisher(token_provider=provider), _finding("First"), _finding("Second", minutes=1))
 
     assert [item.title for item in result.created] == ["First"]
     assert result.failure is not None
     assert not result.failure.outcome_unknown
     assert "Couldn't get a valid Azure DevOps token" in result.failure.message
     assert create_route.call_count == 1
+    # The summary names the provider's error type only when the provider raised, not when its request timed out.
+    [line] = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Finding publish run")]
+    assert summary in line
 
 
 async def test_publish_reports_an_unexpected_error_after_the_first_create_as_unknown(
