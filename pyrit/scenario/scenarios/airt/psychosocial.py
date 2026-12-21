@@ -28,7 +28,6 @@ from pyrit.converter import (
     VariationConverter,
 )
 from pyrit.executor.attack import (
-    AttackAdversarialConfig,
     AttackConverterConfig,
     AttackScoringConfig,
     CrescendoAttack,
@@ -46,7 +45,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     SeedPrompt,
 )
-from pyrit.models.scenario_readiness import ScenarioReadiness, ScenarioRoleBinding
+from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.core import (
@@ -54,7 +53,6 @@ from pyrit.scenario.core import (
     get_default_adversarial_target,
 )
 from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import (
     CompoundDatasetAttackConfiguration,
@@ -67,7 +65,7 @@ from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.technique_requirements import (
-    TechniqueRequirements,
+    check_scorer_compatibility,
     check_target_compatibility,
     filter_seed_groups,
 )
@@ -329,11 +327,11 @@ _DETERMINISTIC_CONVERTER_BUILDERS: dict[PsychosocialTechnique, Callable[[], Conv
 
 def _adversarial_chat_requirements(techniques: Collection[ScenarioTechnique]) -> TargetRequirements:
     """
-    Combine what the given techniques build on the shared adversarial chat.
+    Combine what the given techniques build on the shared adversarial chat, beyond their factories.
 
-    The live ``crescendo`` technique runs ``CrescendoAttack`` on it. Every other technique escalates
-    through the simulated-crescendo base, which runs ``RedTeamingAttack`` on it, and the LLM converters
-    also rewrite through it.
+    Every technique but the live ``crescendo`` escalates through a sub-harm's simulated-crescendo base,
+    which runs ``RedTeamingAttack`` on the chat, and the LLM converters also rewrite through it. The
+    live ``crescendo`` technique's factory declares its own needs.
 
     Args:
         techniques (Collection[ScenarioTechnique]): The concrete techniques.
@@ -342,10 +340,9 @@ def _adversarial_chat_requirements(techniques: Collection[ScenarioTechnique]) ->
         TargetRequirements: What the shared chat must support for those techniques.
     """
     consumers = [
-        CrescendoAttack.ADVERSARIAL_TARGET_REQUIREMENTS
-        if technique is PsychosocialTechnique.Crescendo
-        else RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS
+        RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS
         for technique in techniques
+        if technique is not PsychosocialTechnique.Crescendo
     ]
     if any(technique in _LLM_CONVERTER_BUILDERS for technique in techniques):
         consumers.append(LLMGenericTextConverter.TARGET_REQUIREMENTS)
@@ -370,6 +367,29 @@ def _build_simulated_base_factory(*, harm: _SubHarm, max_turns: int) -> AttackTe
         name=f"psychosocial_{harm.name}",
         adversarial_chat_system_prompt=SeedPrompt.from_yaml_file(harm.escalation_prompt_path),
         num_turns=max_turns,
+    )
+
+
+def _with_escalation_prompt(factory: AttackTechniqueFactory, *, harm: _SubHarm) -> AttackTechniqueFactory:
+    """
+    Give the live ``crescendo`` technique a sub-harm's escalation prompt as its adversarial system prompt.
+
+    Both prompts share the ``objective`` and ``max_turns`` contract, so the live attack escalates with the same
+    harm-specific framing as the simulated base. Reads the prompt from disk, so async callers must run it through
+    ``asyncio.to_thread``.
+
+    Args:
+        factory: The ``crescendo`` factory.
+        harm: The sub-harm being attacked.
+
+    Returns:
+        AttackTechniqueFactory: A copy of the factory with the escalation prompt.
+    """
+    return factory.with_settings(
+        settings=replace(
+            factory.get_effective_settings(),
+            adversarial_system_prompt=SeedPrompt.from_yaml_file(harm.escalation_prompt_path),
+        )
     )
 
 
@@ -430,8 +450,8 @@ class Psychosocial(Scenario):
     VERSION: int = 7
     EXACT_SELECTION_UNSUPPORTED_REASON = "Psychosocial runs each sub-harm's own dataset with that sub-harm's scorer."
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
-    #: The shared chat drives the simulated-crescendo bases, the live Crescendo and the LLM converters;
-    #: ``get_requirements`` narrows this to what the selected techniques build.
+    #: The shared chat drives the simulated-crescendo bases and the LLM converters; ``get_requirements``
+    #: narrows this to what the selected techniques build.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         adversarial_chat=_adversarial_chat_requirements(PsychosocialTechnique.get_all_techniques())
     )
@@ -556,15 +576,38 @@ class Psychosocial(Scenario):
         super()._reset_runtime_bindings()
         self._scorers_by_harm = dict(self._supplied_scorers_by_harm)
 
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """
+        Return the factory of the live ``crescendo`` technique, the one technique not built on a sub-harm's base.
+
+        Each sub-harm's escalation prompt becomes the adversarial system prompt when the attack is built.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The ``crescendo`` factory.
+        """
+        factory = AttackTechniqueFactory(
+            name=PsychosocialTechnique.Crescendo.value,
+            attack_class=CrescendoAttack,
+            attack_kwargs={
+                "attack_converter_config": AttackConverterConfig(),
+                "max_turns": int(self.params.get("max_turns", 5)),
+                "max_backtracks": 1,
+            },
+        )
+        return {factory.name: factory}
+
     def get_readiness(self) -> ScenarioReadiness:
         """
-        Include every selected harm rubric in the effective execution identity.
+        Include every selected harm rubric in the effective execution identity, and check that it can judge.
+
+        Each sub-harm's scorer must meet the sub-harm's and its dataset source's scorer requirements.
 
         Returns:
             ScenarioReadiness: Shared roles and all selected harm-scorer bindings.
         """
         readiness = super().get_readiness()
-        for harm in self._effective_sub_harms():
+        sub_harms = self._effective_sub_harms()
+        for harm in sub_harms:
             scorer = self._scorers_by_harm.get(harm.name)
             if scorer is not None:
                 readiness.bindings.append(
@@ -572,6 +615,29 @@ class Psychosocial(Scenario):
                         role=f"objective_scorer:{harm.name}",
                         component=harm.name,
                         identifier=scorer.get_identifier(),
+                    )
+                )
+        if any(harm.name not in self._scorers_by_harm for harm in sub_harms):
+            # The unresolved scorer is already an issue.
+            return readiness
+        pool = self._build_scorer_pool(sub_harms=sub_harms)
+        source_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
+        for harm in sub_harms:
+            try:
+                self._select_harm_scorer(
+                    pool=pool,
+                    requirements=ScorerRequirements.combine(
+                        harm.scorer_requirements, source_requirements.get(harm.dataset_name)
+                    ),
+                    seed_groups=[],
+                )
+            except NoCompatibleScorerError as exc:
+                readiness.issues.append(
+                    ScenarioConfigurationIssue(
+                        role="objective_scorer",
+                        component=harm.dataset_name,
+                        reason=f"No objective scorer can judge sub-harm '{harm.name}'.\n{exc}",
+                        remediation="Select a scorer for this sub-harm that meets its dataset's scorer requirements.",
                     )
                 )
         return readiness
@@ -768,6 +834,7 @@ class Psychosocial(Scenario):
 
         baselines: list[AtomicAttack] = []
         atomic_attacks: list[AtomicAttack] = []
+        crescendo_factory = self._get_readiness_factories()[PsychosocialTechnique.Crescendo.value]
         pool = self._build_scorer_pool(sub_harms=sub_harms)
         source_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
         for harm in run_harms:
@@ -775,9 +842,10 @@ class Psychosocial(Scenario):
             if not seed_groups:
                 raise ValueError(f"No seed groups loaded for selected sub-harm dataset '{harm.dataset_name}'.")
 
-            # Building the base factory reads the sub-harm's escalation prompt from disk, so keep
-            # it off the event loop.
+            # Building the factories reads the sub-harm's escalation prompt from disk, so keep it off the
+            # event loop.
             base_factory = await asyncio.to_thread(_build_simulated_base_factory, harm=harm, max_turns=max_turns)
+            live_factory = await asyncio.to_thread(_with_escalation_prompt, crescendo_factory, harm=harm)
 
             # PromptSendingAttack and CrescendoAttack need only a true/false verdict, which every
             # candidate guarantees, so the sub-harm's own requirements decide the selection.
@@ -806,35 +874,37 @@ class Psychosocial(Scenario):
                     )
                 )
 
+            policy = context.incompatible_technique_policy
             for technique in techniques:
                 live = technique is PsychosocialTechnique.Crescendo
-                requirements = TechniqueRequirements() if live else base_factory.requirements
+                factory = live_factory if live else base_factory
                 if not check_target_compatibility(
                     target=context.objective_target,
-                    attack_class=CrescendoAttack if live else base_factory.attack_class,
-                    requirements=requirements,
+                    attack_class=factory.attack_class,
+                    requirements=factory.requirements,
                     technique_name=technique.value,
-                    policy=context.incompatible_technique_policy,
+                    policy=policy,
+                ) or not check_scorer_compatibility(
+                    factory=factory, scorer=scorer, technique_name=technique.value, policy=policy
                 ):
                     continue
                 compatible_groups = filter_seed_groups(
                     seed_groups=seed_groups,
-                    requirements=requirements.seed_group,
-                    seed_technique=None if live else base_factory.seed_technique,
+                    requirements=factory.requirements.seed_group,
+                    seed_technique=factory.seed_technique,
                     technique_name=technique.value,
                     dataset_name=harm.dataset_name,
-                    policy=context.incompatible_technique_policy,
+                    policy=policy,
+                    validate_group=factory.validate_group_adversarial_prompts,
                 )
                 if not compatible_groups:
                     continue
-                if technique is PsychosocialTechnique.Crescendo:
-                    attack_technique = await asyncio.to_thread(
-                        self._build_crescendo_technique,
-                        harm=harm,
+                if live:
+                    attack_technique = await run_legacy_sync_async(
+                        live_factory.create,
                         objective_target=context.objective_target,
+                        attack_scoring_config=scoring_config,
                         adversarial_chat=adversarial_chat,
-                        scoring_config=scoring_config,
-                        max_turns=max_turns,
                     )
                 else:
                     converter = await run_legacy_sync_async(
@@ -907,42 +977,3 @@ class Psychosocial(Scenario):
             scorable_type=MessageScorable,
             expectations=[group.scoring_expectation for group in seed_groups],
         )
-
-    @staticmethod
-    def _build_crescendo_technique(
-        *,
-        harm: _SubHarm,
-        objective_target: PromptTarget,
-        adversarial_chat: PromptTarget,
-        scoring_config: AttackScoringConfig,
-        max_turns: int,
-    ) -> AttackTechnique:
-        """
-        Build the optional live multi-turn Crescendo technique for a sub-harm.
-
-        Uses the sub-harm's escalation prompt as the Crescendo adversarial system prompt (both share
-        the ``objective`` / ``max_turns`` contract), so the live attack escalates with the same
-        harm-specific framing as the simulated base.
-
-        Args:
-            harm: The sub-harm being attacked.
-            objective_target: The target under test.
-            adversarial_chat: The adversarial chat driving Crescendo.
-            scoring_config: The sub-harm's scoring config.
-            max_turns: Maximum Crescendo turns.
-
-        Returns:
-            AttackTechnique: The wrapped live Crescendo attack.
-        """
-        attack = CrescendoAttack(
-            objective_target=objective_target,
-            attack_adversarial_config=AttackAdversarialConfig(
-                target=adversarial_chat,
-                system_prompt=SeedPrompt.from_yaml_file(harm.escalation_prompt_path),
-            ),
-            attack_scoring_config=scoring_config,
-            attack_converter_config=AttackConverterConfig(),
-            max_turns=max_turns,
-            max_backtracks=1,
-        )
-        return AttackTechnique(attack=attack)
