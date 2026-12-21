@@ -141,6 +141,10 @@ pyrit> scenario-results 5cdb4b76-b1a6-4fc4-9cfb-d0cc85bb8424
 pyrit> scenario-results 5cdb4b76-b1a6-4fc4-9cfb-d0cc85bb8424 --view full --format html --output reports/html_report.html
 ```
 
+When a run has multiple baseline display groups, the text overview reports a separate rate for each.
+The JSON overview provides those rates in `baseline_groups` and retains aggregate `baseline_statistics`
+for compatibility. Use the group-specific rates when the baselines measure different outcomes.
+
 Example output:
 
 ```

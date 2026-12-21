@@ -20,6 +20,7 @@ from pyrit.models._json_report_types import (
     ScenarioOverview,
 )
 from pyrit.output._derivation import (
+    SuiteEntryStatistics,
     attack_score_display,
     attack_technique_label,
     objective_scorer_label,
@@ -220,7 +221,7 @@ class JsonScenarioResultPrinter(ScenarioResultPrinterBase):
             for objective_scorer in overview.objective_scorers
         ]
 
-        return {
+        report: ScenarioOverview = {
             "view": "overview",
             "scenario": {
                 "name": result.scenario_name,
@@ -248,22 +249,16 @@ class JsonScenarioResultPrinter(ScenarioResultPrinterBase):
                 else None,
             },
             "baseline_statistics": (
-                BaselineStatistics(
-                    completed=overview.baseline.completed,
-                    planned=overview.baseline.planned,
-                    successes=overview.baseline.successes,
-                    failures=overview.baseline.failures,
-                    errors=overview.baseline.errors,
-                    undetermined=overview.baseline.undetermined,
-                    success_rate_all=overview.baseline.success_rate_all,
-                    success_percentage=overview.baseline.success_percentage,
-                )
-                if overview.baseline is not None
-                else None
+                _baseline_statistics(counts=overview.baseline) if overview.baseline is not None else None
             ),
             "objective_scorers": objective_scorers,
             "groups": groups,
         }
+        if len(overview.baseline_groups) > 1:
+            report["baseline_groups"] = {
+                label: _baseline_statistics(counts=counts) for label, counts in overview.baseline_groups
+            }
+        return report
 
     def _build_attacks(
         self,
@@ -323,6 +318,19 @@ class JsonScenarioResultMemoryPrinter(JsonScenarioResultPrinter):
         from pyrit.output.scorer.json import JsonScorerMemoryPrinter
 
         super().__init__(sink=sink, indent=indent, scorer_printer=JsonScorerMemoryPrinter(indent=indent))
+
+
+def _baseline_statistics(*, counts: SuiteEntryStatistics) -> BaselineStatistics:
+    return BaselineStatistics(
+        completed=counts.completed,
+        planned=counts.planned,
+        successes=counts.successes,
+        failures=counts.failures,
+        errors=counts.errors,
+        undetermined=counts.undetermined,
+        success_rate_all=counts.success_rate_all,
+        success_percentage=counts.success_percentage,
+    )
 
 
 def _attack_entry(*, atomic_attack_name: str, attack: AttackResult) -> AttackInfo:

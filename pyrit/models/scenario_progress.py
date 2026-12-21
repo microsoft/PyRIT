@@ -436,6 +436,8 @@ class ScenarioExecutionStatistics(BaseModel):
     attack_counts: ScenarioProgressCounts | None = None
     #: Explicit baseline counts, or None when the plan has no baseline groups.
     baseline_counts: ScenarioProgressCounts | None = None
+    #: Baseline-only counts keyed by display group label.
+    baseline_display_groups: dict[str, ScenarioProgressCounts] = Field(default_factory=dict)
     #: Attack-side attempts, retaining unattributed attempts and excluding duplicate envelopes.
     attack_attempts: int = Field(default=0, ge=0)
     #: Attack-side scorer statistics, attributed against the complete original plan.

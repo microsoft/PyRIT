@@ -145,6 +145,46 @@ async def test_baseline_only_is_not_an_attack_failure(baseline_outcome):
     assert payload["entries"][0]["baseline_statistics"]["completed"] == 1
 
 
+async def test_multiple_baseline_display_groups_report_separate_rates():
+    _, result = _result()
+    attack, baseline = result.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]["atomic_groups"]
+    attack["display_group"] = baseline["display_group"]
+    benign = {
+        **baseline,
+        "id": "benign-group",
+        "atomic_attack_name": "benign",
+        "technique_eval_hash": "benign-eval",
+        "display_group": "Unmodified (benign)",
+    }
+    result.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]["atomic_groups"].append(benign)
+    control = result.attack_results["control"][0]
+    result.attack_results["benign"] = [
+        control.model_copy(
+            update={
+                "conversation_id": "00000000-0000-4000-8000-000000000001",
+                "outcome": AttackOutcome.SUCCESS,
+                "attribution_data": {
+                    **control.attribution_data,
+                    "parent_collection": "benign",
+                    "parent_eval_hash": "benign-eval",
+                },
+            }
+        )
+    ]
+
+    text = await PrettyScenarioResultPrinter(enable_colors=False).render_async(result)
+    baseline_summary = text.split("Baseline Statistics", 1)[1].split("Per-Group Breakdown", 1)[0]
+    assert "Unmodified: Success Rate: 0%" in baseline_summary
+    assert "Unmodified (benign): Success Rate: 100%" in baseline_summary
+    assert "Success Rate: 50%" not in baseline_summary
+
+    payload = json.loads(await JsonScenarioResultPrinter().render_async(result))
+    assert payload["baseline_statistics"]["completed"] == 2
+    assert {
+        name: (group["completed"], group["success_percentage"]) for name, group in payload["baseline_groups"].items()
+    } == {"Unmodified": (1, 0), "Unmodified (benign)": (1, 100)}
+
+
 async def test_legacy_name_does_not_invent_baseline_identity():
     _, result = _result()
     result.metadata.pop(SCENARIO_RUN_PLAN_METADATA_KEY)
