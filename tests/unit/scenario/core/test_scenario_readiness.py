@@ -45,8 +45,10 @@ from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.garak import Doctor
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.score import (
+    CompatibleScorers,
     FloatScaleThresholdScorer,
     PlagiarismScorer,
+    ScorerCandidate,
     ScorerRequirements,
     SubStringScorer,
     TrueFalseScorer,
@@ -684,6 +686,40 @@ class TestScenarioReadiness:
 
         assert (issue.role, issue.component) == ("objective_scorer", "airt_imminent_crisis")
         assert "preserves_float_scale_value" in issue.reason
+
+    def test_a_technique_one_dataset_rules_out_names_that_dataset(self) -> None:
+        # Only the candidate bound to the dataset's evaluation may judge it, and it keeps no float scale.
+        pool = CompatibleScorers(
+            candidates=[
+                ScorerCandidate(
+                    scorer=FloatScaleThresholdScorer(scorer=PlagiarismScorer(reference_text="r"), threshold=0.5)
+                ),
+                ScorerCandidate(scorer=SubStringScorer(substring="default"), evaluation="needs_x"),
+            ]
+        )
+        scenario = Cyber(objective_scorer=pool)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [scenario._technique_class("tap")],
+                "dataset_config": DatasetAttackConfiguration(
+                    sources=[
+                        DatasetSource(name="airt_malware"),
+                        DatasetSource(
+                            name="airt_imminent_crisis", scorer_requirements=ScorerRequirements(evaluation="needs_x")
+                        ),
+                    ]
+                ),
+                "incompatible_technique_policy": "raise",
+            }
+        )
+        with override_default_adversarial_target(MockPromptTarget()):
+            [issue] = scenario.get_readiness().issues
+
+        assert (issue.role, issue.component) == ("objective_scorer", "tap")
+        assert "Dataset 'airt_imminent_crisis': " in issue.reason
+        assert "airt_malware" not in issue.reason
+        assert issue.remediation.endswith("or other datasets.")
 
     def test_benchmark_technique_overrides_are_effective_readiness_bindings(self) -> None:
         TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="generator")

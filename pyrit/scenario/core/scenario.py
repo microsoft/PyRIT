@@ -2159,7 +2159,7 @@ class Scenario(ABC):
             return [], True
         scenario_requirements = self.get_requirements().objective_scorer
         dataset_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
-        reasons: list[str] = []
+        datasets_by_reason: dict[str, list[str]] = {}
         judged = False
         for dataset_name in self._dataset_config.dataset_names or [INLINE_DATASET_NAME]:
             try:
@@ -2172,10 +2172,14 @@ class Scenario(ABC):
             try:
                 select_technique_objective_scorer(pool=pool, factory=factory, requirements=requirements, seed_groups=[])
             except NoCompatibleScorerError as exc:
-                reasons.append(str(exc))
+                datasets_by_reason.setdefault(str(exc), []).append(dataset_name)
             else:
                 judged = True
-        return list(dict.fromkeys(reasons)), judged or not reasons
+        reasons = [
+            f"Dataset{'s' if len(names) > 1 else ''} {', '.join(repr(name) for name in names)}: {reason}"
+            for reason, names in datasets_by_reason.items()
+        ]
+        return reasons, judged or not reasons
 
     def _requires_default_adversarial_target(self) -> bool:
         if self._supplied_adversarial_target is not None:
@@ -2398,7 +2402,9 @@ class Scenario(ABC):
                         component=technique.value,
                         reason=f"No objective scorer can judge technique '{technique.value}': "
                         + "; ".join(scorer_errors),
-                        remediation="Select a scorer that meets this technique's needs, or other techniques.",
+                        remediation=(
+                            "Select a scorer that meets this technique's needs, other techniques, or other datasets."
+                        ),
                     )
                 )
             if factory.adversarial_chat is not None and not self._skips_technique(factory):
