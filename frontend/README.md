@@ -42,8 +42,9 @@ Resizing the window or sidebar updates those bounds automatically.
 Opening a saved attack with related conversations automatically opens the
 desktop conversation drawer. This default applies once per attack; later send
 refreshes do not override your open/closed choice. Creating, copying, or repeating
-conversations still opens the desktop drawer. On narrow screens the drawer opens
-only when requested and closes after selecting a conversation.
+conversations still opens the desktop drawer. On narrow and tablet-width screens
+(at most 900px wide) the drawer is an overlay that opens only when requested and
+closes after selecting a conversation, and the sidebar collapses to its icon rail.
 
 Each saved turn, including a system turn, has a **Copy or Branch** menu with
 visible descriptions for each action. **Copy to next message** copies only that message

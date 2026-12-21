@@ -336,9 +336,11 @@ describe("MainLayout", () => {
 
   it("collapses the sidebar into an overlay drawer at tablet widths (<= 900px)", async () => {
     mockedVersionApi.getVersion.mockResolvedValue({ version: "1.0.0" });
-    const originalMatchMedia = window.matchMedia;
-    const matchMediaMock = jest.fn().mockImplementation((query: string) => ({
-      matches: query === "(max-width: 900px)",
+    // setupTests.ts defines window.matchMedia as a non-configurable jest.fn,
+    // so swap its implementation instead of redefining the property.
+    const matchMediaMock = window.matchMedia as jest.Mock;
+    const buildMediaQueryList = (matches: boolean, query: string) => ({
+      matches,
       media: query,
       onchange: null,
       addListener: jest.fn(),
@@ -346,12 +348,10 @@ describe("MainLayout", () => {
       addEventListener: jest.fn(),
       removeEventListener: jest.fn(),
       dispatchEvent: jest.fn(),
-    }));
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      configurable: true,
-      value: matchMediaMock,
     });
+    matchMediaMock.mockImplementation((query: string) =>
+      buildMediaQueryList(query === "(max-width: 900px)", query)
+    );
 
     try {
       const user = userEvent.setup();
@@ -372,11 +372,9 @@ describe("MainLayout", () => {
         expect(mockedVersionApi.getVersion).toHaveBeenCalled();
       });
     } finally {
-      Object.defineProperty(window, "matchMedia", {
-        writable: true,
-        configurable: true,
-        value: originalMatchMedia,
-      });
+      matchMediaMock.mockImplementation((query: string) =>
+        buildMediaQueryList(false, query)
+      );
     }
   });
 });
