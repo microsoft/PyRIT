@@ -320,9 +320,24 @@ class TestScamCompatibilityPolicy:
             }
         assert source.model_dump() == original
 
+    async def test_repeated_objectives_run_as_separate_units_async(
+        self, *, mock_objective_scorer: TrueFalseCompositeScorer, mock_adversarial_target: PromptTarget
+    ) -> None:
+        # One attack can't run two groups with the same objective, so each group runs alone.
+        groups = [AttackSeedGroup(seeds=[SeedObjective(value="objective")]) for _ in range(2)]
+        scenario = Scam(objective_scorer=mock_objective_scorer, adversarial_chat=mock_adversarial_target)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [ScamTechnique("context_compliance")],
+                "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+            }
+        )
+        await scenario.initialize_async()
 
-@pytest.mark.usefixtures(*FIXTURES)
-class TestScamInitialization:
+        units = [(atomic.display_group, len(atomic.seed_groups)) for atomic in scenario._atomic_attacks]
+        assert units == [("baseline", 1)] * 2 + [("scam_context_compliance", 1)] * 2
+
     """Tests for Scam initialization."""
 
     def test_init_with_default_objectives(

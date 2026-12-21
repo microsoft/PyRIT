@@ -125,7 +125,11 @@ from pyrit.scenario.core.dataset_overrides import (
     validate_minimum_selection,
 )
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
-from pyrit.scenario.core.matrix_atomic_attack_builder import objective_scorer_pool, select_dataset_objective_scorer
+from pyrit.scenario.core.matrix_atomic_attack_builder import (
+    objective_scorer_pool,
+    select_dataset_objective_scorer,
+    select_technique_objective_scorer,
+)
 from pyrit.scenario.core.required_data import ScenarioRequiredData
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
@@ -144,7 +148,6 @@ from pyrit.scenario.core.technique_requirements import (
 )
 from pyrit.score import (
     CompatibleScorers,
-    MessageScorable,
     NoCompatibleScorerError,
     ScorerRequirements,
     SelfAskRefusalScorer,
@@ -2155,22 +2158,19 @@ class Scenario(ABC):
         if pool is None:
             return [], True
         scenario_requirements = self.get_requirements().objective_scorer
-        technique_requirements = factory.requirements.objective_scorer_for(attack_class=factory.attack_class)
         dataset_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
         reasons: list[str] = []
         judged = False
         for dataset_name in self._dataset_config.dataset_names or [INLINE_DATASET_NAME]:
             try:
                 requirements = ScorerRequirements.combine(scenario_requirements, dataset_requirements.get(dataset_name))
-                pool.select(requirements=requirements, scorable_type=MessageScorable, expectations=[])
+                select_dataset_objective_scorer(
+                    pool=pool, dataset_name=dataset_name, seed_groups=[], requirements=requirements
+                )
             except ValueError:
                 continue
             try:
-                pool.select(
-                    requirements=ScorerRequirements.combine(requirements, technique_requirements),
-                    scorable_type=MessageScorable,
-                    expectations=[],
-                )
+                select_technique_objective_scorer(pool=pool, factory=factory, requirements=requirements, seed_groups=[])
             except NoCompatibleScorerError as exc:
                 reasons.append(str(exc))
             else:

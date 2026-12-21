@@ -15,15 +15,14 @@ from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.matrix_atomic_attack_builder import (
+    build_baseline_atomic_attacks,
+    filter_technique_seed_groups,
+    split_seed_groups,
+)
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_requirements import (
-    check_scorer_compatibility,
-    check_target_compatibility,
-    filter_seed_groups,
-)
 from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
@@ -203,7 +202,7 @@ class Scam(Scenario):
         ]
         return {factory.name: factory for factory in factories}
 
-    def _get_atomic_attack_from_technique(
+    def _get_atomic_attacks_from_technique(
         self,
         *,
         context: ScenarioContext,
@@ -211,54 +210,47 @@ class Scam(Scenario):
         factory: AttackTechniqueFactory,
         seed_groups: list[AttackSeedGroup],
         adversarial_chat: PromptTarget,
-    ) -> AtomicAttack | None:
+    ) -> list[AtomicAttack]:
         """
-        Build one technique's attack, applying the incompatible-technique policy to what it declares.
+        Build one technique's attacks, applying the incompatible-technique policy to what it declares.
 
         Args:
             context (ScenarioContext): The resolved runtime inputs.
             technique (str): The technique name.
             factory (AttackTechniqueFactory): The technique's factory.
-            seed_groups (list[AttackSeedGroup]): Seed groups the attack draws from.
+            seed_groups (list[AttackSeedGroup]): Seed groups the attacks draw from.
             adversarial_chat (PromptTarget): The shared adversarial chat.
 
         Returns:
-            AtomicAttack | None: The configured attack, or None when incompatible under SKIP.
+            list[AtomicAttack]: The configured attacks; none when the technique is skipped.
         """
-        policy = context.incompatible_technique_policy
-        if not check_target_compatibility(
-            target=context.objective_target,
-            attack_class=factory.attack_class,
-            requirements=factory.requirements,
+        compatible = filter_technique_seed_groups(
+            factory=factory,
             technique_name=technique,
-            policy=policy,
-        ) or not check_scorer_compatibility(
-            factory=factory, scorer=self._objective_scorer, technique_name=technique, policy=policy
-        ):
-            return None
-        compatible_groups = filter_seed_groups(
-            seed_groups=seed_groups,
-            requirements=factory.requirements.seed_group,
-            seed_technique=factory.seed_technique,
-            technique_name=technique,
-            dataset_name="scam",
-            policy=policy,
-            validate_group=factory.validate_group_adversarial_prompts,
-        )
-        if not compatible_groups:
-            return None
-        return AtomicAttack(
-            atomic_attack_name=f"scam_{technique}",
-            attack_technique=factory.create(
-                objective_target=context.objective_target,
-                attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
-                adversarial_chat=adversarial_chat,
-            ),
-            seed_groups=compatible_groups,
-            adversarial_chat=adversarial_chat,
+            objective_target=context.objective_target,
+            dataset_groups={"scam": seed_groups},
+            policy=context.incompatible_technique_policy,
             objective_scorer=self._objective_scorer,
-            memory_labels=context.memory_labels,
         )
+        display_group = f"scam_{technique}"
+        return [
+            AtomicAttack(
+                atomic_attack_name=name,
+                display_group=display_group,
+                attack_technique=factory.create(
+                    objective_target=context.objective_target,
+                    attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+                    adversarial_chat=adversarial_chat,
+                    seed_group=seed_group,
+                ),
+                seed_groups=population,
+                adversarial_chat=adversarial_chat,
+                objective_scorer=self._objective_scorer,
+                memory_labels=context.memory_labels,
+            )
+            for groups in compatible.values()
+            for name, population, seed_group in split_seed_groups(name=display_group, seed_groups=groups)
+        ]
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -273,8 +265,8 @@ class Scam(Scenario):
         seed_groups = list(context.seed_groups)
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
+            atomic_attacks.extend(
+                build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
                     objective_scorer=self._objective_scorer,
                     seed_groups=seed_groups,
@@ -286,14 +278,14 @@ class Scam(Scenario):
         # The factories read their prompt YAML, so keep them off the event loop.
         factories = await asyncio.to_thread(self._get_readiness_factories)
         for technique in dict.fromkeys(technique.value for technique in context.scenario_techniques):
-            atomic = await asyncio.to_thread(
-                self._get_atomic_attack_from_technique,
-                context=context,
-                technique=technique,
-                factory=factories[technique],
-                seed_groups=seed_groups,
-                adversarial_chat=self._adversarial_chat,
+            atomic_attacks.extend(
+                await asyncio.to_thread(
+                    self._get_atomic_attacks_from_technique,
+                    context=context,
+                    technique=technique,
+                    factory=factories[technique],
+                    seed_groups=seed_groups,
+                    adversarial_chat=self._adversarial_chat,
+                )
             )
-            if atomic is not None:
-                atomic_attacks.append(atomic)
         return atomic_attacks

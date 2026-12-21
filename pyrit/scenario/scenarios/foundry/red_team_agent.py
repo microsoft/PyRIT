@@ -10,7 +10,6 @@ available attacks against specified datasets.
 """
 
 import logging
-from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
@@ -62,16 +61,15 @@ from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import _unique_group_name, build_baseline_atomic_attack
+from pyrit.scenario.core.matrix_atomic_attack_builder import (
+    build_baseline_atomic_attacks,
+    filter_technique_seed_groups,
+    split_seed_groups,
+)
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_requirements import (
-    check_scorer_compatibility,
-    check_target_compatibility,
-    filter_seed_groups,
-)
 from pyrit.score import FloatScaleThresholdScorer, NumericRubric, SelfAskScaleScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -591,58 +589,33 @@ class RedTeamAgent(Scenario):
         seed_groups = list(context.seed_groups)
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
+            atomic_attacks.extend(
+                build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
                     objective_scorer=self._objective_scorer,
                     seed_groups=seed_groups,
                     memory_labels=context.memory_labels,
                 )
             )
-        policy = context.incompatible_technique_policy
         for composition in self._scenario_composites:
-            factory = _get_factory(composition)
-            if not check_target_compatibility(
-                target=context.objective_target,
-                attack_class=factory.attack_class,
-                requirements=factory.requirements,
+            compatible = filter_technique_seed_groups(
+                factory=_get_factory(composition),
                 technique_name=composition.name,
-                policy=policy,
-            ) or not check_scorer_compatibility(
-                factory=factory, scorer=self._objective_scorer, technique_name=composition.name, policy=policy
-            ):
-                continue
-            compatible_groups = filter_seed_groups(
-                seed_groups=seed_groups,
-                requirements=factory.requirements.seed_group,
-                seed_technique=factory.seed_technique,
-                technique_name=composition.name,
-                dataset_name="selected datasets",
-                policy=policy,
-                validate_group=factory.validate_group_adversarial_prompts,
+                objective_target=context.objective_target,
+                dataset_groups={"selected datasets": seed_groups},
+                policy=context.incompatible_technique_policy,
+                objective_scorer=self._objective_scorer,
             )
-            if not compatible_groups:
-                continue
-            if not any(group.adversarial_prompts is not None for group in compatible_groups):
-                atomic_attacks.append(
-                    self._get_attack_from_technique(
-                        context=context, composite=composition, seed_groups=compatible_groups
-                    )
-                )
-                continue
-            # Each group's own adversarial prompts configure a separate attack.
-            occurrences: Counter[str] = Counter()
             atomic_attacks.extend(
                 self._get_attack_from_technique(
                     context=context,
                     composite=composition,
-                    seed_groups=[group],
-                    seed_group=group,
-                    atomic_attack_name=_unique_group_name(
-                        name=f"{composition.name}__{group.logical_id}", occurrences=occurrences
-                    ),
+                    seed_groups=population,
+                    seed_group=seed_group,
+                    atomic_attack_name=name,
                 )
-                for group in compatible_groups
+                for groups in compatible.values()
+                for name, population, seed_group in split_seed_groups(name=composition.name, seed_groups=groups)
             )
         return atomic_attacks
 

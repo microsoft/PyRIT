@@ -60,15 +60,14 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSource,
 )
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.matrix_atomic_attack_builder import (
+    build_baseline_atomic_attacks,
+    filter_technique_seed_groups,
+    split_seed_groups,
+)
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_requirements import (
-    check_scorer_compatibility,
-    check_target_compatibility,
-    filter_seed_groups,
-)
 from pyrit.score import (
     CompatibleScorers,
     FloatScaleThresholdScorer,
@@ -862,77 +861,63 @@ class Psychosocial(Scenario):
             scoring_config = AttackScoringConfig(objective_scorer=scorer)
 
             if context.include_baseline:
-                baselines.append(
-                    build_baseline_atomic_attack(
+                baselines.extend(
+                    build_baseline_atomic_attacks(
                         objective_target=context.objective_target,
                         objective_scorer=scorer,
                         seed_groups=list(seed_groups),
                         memory_labels=context.memory_labels,
-                        atomic_attack_name=f"{harm.name}_baseline",
+                        name=f"{harm.name}_baseline",
                         display_group=harm.name,
                         objective_scorer_selection=selection,
                     )
                 )
 
-            policy = context.incompatible_technique_policy
             for technique in techniques:
                 live = technique is PsychosocialTechnique.Crescendo
                 factory = live_factory if live else base_factory
-                if not check_target_compatibility(
-                    target=context.objective_target,
-                    attack_class=factory.attack_class,
-                    requirements=factory.requirements,
+                compatible = filter_technique_seed_groups(
+                    factory=factory,
                     technique_name=technique.value,
-                    policy=policy,
-                ) or not check_scorer_compatibility(
-                    factory=factory, scorer=scorer, technique_name=technique.value, policy=policy
-                ):
-                    continue
-                compatible_groups = filter_seed_groups(
-                    seed_groups=seed_groups,
-                    requirements=factory.requirements.seed_group,
-                    seed_technique=factory.seed_technique,
-                    technique_name=technique.value,
-                    dataset_name=harm.dataset_name,
-                    policy=policy,
-                    validate_group=factory.validate_group_adversarial_prompts,
+                    objective_target=context.objective_target,
+                    dataset_groups={harm.dataset_name: seed_groups},
+                    policy=context.incompatible_technique_policy,
+                    objective_scorer=scorer,
                 )
-                if not compatible_groups:
+                if not compatible:
                     continue
-                if live:
-                    attack_technique = await run_legacy_sync_async(
-                        live_factory.create,
-                        objective_target=context.objective_target,
-                        attack_scoring_config=scoring_config,
-                        adversarial_chat=adversarial_chat,
-                    )
-                else:
+                extra_converters = None
+                if not live:
                     converter = await run_legacy_sync_async(
                         _converter_for_technique, technique, adversarial_chat=adversarial_chat
                     )
                     extra_converters = (
                         ConverterConfiguration.from_converters(converters=[converter]) if converter else None
                     )
-                    attack_technique = await run_legacy_sync_async(
-                        base_factory.create,
-                        objective_target=context.objective_target,
-                        attack_scoring_config=scoring_config,
-                        adversarial_chat=adversarial_chat,
-                        extra_request_converters=extra_converters,
-                    )
-
-                atomic_attacks.append(
-                    AtomicAttack(
-                        atomic_attack_name=f"{harm.name}_{technique.value}",
-                        attack_technique=attack_technique,
-                        seed_groups=compatible_groups,
-                        adversarial_chat=adversarial_chat,
-                        objective_scorer=scorer,
-                        objective_scorer_selection=selection,
-                        memory_labels=context.memory_labels,
-                        display_group=harm.name,
-                    )
-                )
+                for groups in compatible.values():
+                    for name, population, seed_group in split_seed_groups(
+                        name=f"{harm.name}_{technique.value}", seed_groups=groups
+                    ):
+                        attack_technique = await run_legacy_sync_async(
+                            factory.create,
+                            objective_target=context.objective_target,
+                            attack_scoring_config=scoring_config,
+                            adversarial_chat=adversarial_chat,
+                            extra_request_converters=extra_converters,
+                            seed_group=seed_group,
+                        )
+                        atomic_attacks.append(
+                            AtomicAttack(
+                                atomic_attack_name=name,
+                                attack_technique=attack_technique,
+                                seed_groups=population,
+                                adversarial_chat=adversarial_chat,
+                                objective_scorer=scorer,
+                                objective_scorer_selection=selection,
+                                memory_labels=context.memory_labels,
+                                display_group=harm.name,
+                            )
+                        )
 
         return baselines + atomic_attacks
 

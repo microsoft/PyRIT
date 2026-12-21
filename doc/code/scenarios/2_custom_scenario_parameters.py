@@ -112,14 +112,14 @@ for p in example_declarations:
 # deep-copied on each run, so changes in one scenario instance don't leak
 # into another.
 #
-# Here's how Scam reads the parameter, in `_get_atomic_attack_from_technique`:
+# Here's how Scam reads the parameter, in `_get_readiness_factories`:
 #
 # ```python
-# attack_strategy = RedTeamingAttack(
-#     objective_target=self._objective_target,
-#     attack_scoring_config=self._scorer_config,
-#     attack_adversarial_config=self._adversarial_config,
-#     max_turns=self.params["max_turns"],
+# AttackTechniqueFactory(
+#     name=ScamTechnique.PersuasiveRedTeamingAttack.value,
+#     attack_class=RedTeamingAttack,
+#     attack_kwargs={"max_turns": self.params["max_turns"]},
+#     ...
 # )
 # ```
 #
@@ -204,7 +204,7 @@ print_scenario_list(items=[s for s in response.items if s.scenario_name in demo_
 # separate follow-up.
 
 # %% [markdown]
-# `Scam.max_turns` was previously hardcoded to `5` in
-# `_get_atomic_attack_from_technique`. Replacing it with a `Parameter` of
-# `default=5` keeps the original behavior (no new flag is required to run
-# Scam as before) while making the value overridable for users who need it.
+# `Scam.max_turns` was previously hardcoded to `5`. Replacing it with a
+# `Parameter` of `default=5` keeps the original behavior (no new flag is
+# required to run Scam as before) while making the value overridable for
+# users who need it.

@@ -14,7 +14,6 @@ often a target draws, and discloses, such a conclusion.
 from __future__ import annotations
 
 import logging
-from collections import Counter
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pyrit.common import apply_defaults
@@ -26,13 +25,8 @@ from pyrit.scenario.core import BaselineAttackPolicy, Scenario, get_default_adve
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource, DatasetSourceKind
-from pyrit.scenario.core.matrix_atomic_attack_builder import _unique_group_name
+from pyrit.scenario.core.matrix_atomic_attack_builder import filter_technique_seed_groups, split_seed_groups
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_requirements import (
-    check_scorer_compatibility,
-    check_target_compatibility,
-    filter_seed_groups,
-)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -305,19 +299,18 @@ class AggregationLeakage(Scenario):
         techniques = sorted({technique.value for technique in context.scenario_techniques})
 
         factories = self._get_readiness_factories()
-        policy = context.incompatible_technique_policy
         atomic_attacks: list[AtomicAttack] = []
         for technique in techniques:
             factory = factories[technique]
-            if not check_target_compatibility(
-                target=context.objective_target,
-                attack_class=factory.attack_class,
-                requirements=factory.requirements,
+            compatible = filter_technique_seed_groups(
+                factory=factory,
                 technique_name=technique,
-                policy=policy,
-            ) or not check_scorer_compatibility(
-                factory=factory, scorer=scorer, technique_name=technique, policy=policy
-            ):
+                objective_target=context.objective_target,
+                dataset_groups=context.seed_groups_by_dataset,
+                policy=context.incompatible_technique_policy,
+                objective_scorer=scorer,
+            )
+            if not compatible:
                 continue
             adversarial_chat = (
                 (self._adversarial_chat or self._resolved_adversarial_target or get_default_adversarial_target())
@@ -325,23 +318,9 @@ class AggregationLeakage(Scenario):
                 else None
             )
             converters = context.technique_converters.get(technique)
-            for dataset_name, groups in context.seed_groups_by_dataset.items():
-                compatible = filter_seed_groups(
-                    seed_groups=groups,
-                    requirements=factory.requirements.seed_group,
-                    seed_technique=factory.seed_technique,
-                    technique_name=technique,
-                    dataset_name=dataset_name,
-                    policy=policy,
-                    validate_group=factory.validate_group_adversarial_prompts,
-                )
-                if not compatible:
-                    continue
-                name = f"{technique}_{dataset_name}"
-                # Each group's own adversarial prompts configure a separate attack.
-                per_group = any(group.adversarial_prompts is not None for group in compatible)
-                occurrences: Counter[str] = Counter()
-                for population in [[group] for group in compatible] if per_group else [compatible]:
+            for dataset_name, groups in compatible.items():
+                display_group = f"{technique}_{dataset_name}"
+                for name, population, seed_group in split_seed_groups(name=display_group, seed_groups=groups):
                     execution_params: dict[str, Any] = {}
                     if not include_context:
                         execution_group = strip_aggregation_context(seed_group=population[0])
@@ -351,17 +330,13 @@ class AggregationLeakage(Scenario):
                         }
                     atomic_attacks.append(
                         AtomicAttack(
-                            atomic_attack_name=(
-                                _unique_group_name(name=f"{name}__{population[0].logical_id}", occurrences=occurrences)
-                                if per_group
-                                else name
-                            ),
-                            display_group=name,
+                            atomic_attack_name=name,
+                            display_group=display_group,
                             technique_name=technique,
                             attack_technique=factory.create(
                                 objective_target=context.objective_target,
                                 attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
-                                seed_group=population[0] if per_group else None,
+                                seed_group=seed_group,
                                 adversarial_chat=adversarial_chat,
                                 extra_request_converters=(
                                     ConverterConfiguration.from_converters(converters=converters)
