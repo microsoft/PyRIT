@@ -2195,6 +2195,10 @@ export default function ChatWindow({
           announceUpdates={!executionReadOnly || inProgress || preservesLiveLayout}
           globalMarkdown={globalMarkdown}
           onEditConversation={executionReadOnly ? undefined : () => { void beginEdit() }}
+          // Reloading saved evidence restarts its paging, so only whole transcripts reload media.
+          onReloadMedia={attackResultId && viewedConversationId && !pagesSavedEvidence
+            ? () => loadConversation(attackResultId, viewedConversationId)
+            : undefined}
         />}
         {editDraft === null && executionReadOnly && messagePagination && !isEvidenceUnavailable && (
           <section className={styles.savedTranscriptControls} aria-label="Saved transcript paging">

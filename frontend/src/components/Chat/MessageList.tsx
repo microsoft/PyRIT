@@ -68,6 +68,8 @@ interface MessageListProps {
   showGenerationInfo?: boolean
   /** Conversation-wide default: render message text as Markdown. */
   globalMarkdown?: boolean
+  /** Reloads the conversation so a failed media preview gets a freshly signed URL. */
+  onReloadMedia?: (() => Promise<void>) | undefined
 }
 
 function scoreDisplayValue(score: DisplayScore): string {
@@ -484,6 +486,7 @@ export default function MessageList({
   copyConversationDisabledReason,
   newConversationDisabledReason, getBranchConversationDisabledReason, getBranchConversationDescription, copyToInputDisabledReason,
   isLoading, savedEvidence = false, announceUpdates = !savedEvidence, showGenerationInfo = false, globalMarkdown = false, onEditConversation,
+  onReloadMedia,
 }: MessageListProps) {
   const styles = useMessageListStyles()
   const listRef = useRef<HTMLDivElement>(null)
@@ -642,9 +645,9 @@ export default function MessageList({
                     <div className={styles.attachmentsContainer}>
                       {message.originalAttachments.map((att, i) => (
                         <div key={i} className={styles.attachmentItem}>
-                          {att.type === 'image' && <MediaPreview type="image" src={att.url} alt={att.name} className={styles.attachmentPreview} hiddenClassName={styles.attachmentPreviewHidden} containerClassName={styles.imageContainer} spinnerClassName={styles.imageSpinner} />}
-                          {att.type === 'video' && <MediaPreview type="video" src={att.url} className={styles.videoPreview} />}
-                          {att.type === 'audio' && <MediaPreview type="audio" src={att.url} className={styles.audioPreview} />}
+                          {att.type === 'image' && <MediaPreview type="image" src={att.url} alt={att.name} className={styles.attachmentPreview} hiddenClassName={styles.attachmentPreviewHidden} containerClassName={styles.imageContainer} spinnerClassName={styles.imageSpinner} onReload={onReloadMedia} />}
+                          {att.type === 'video' && <MediaPreview type="video" src={att.url} className={styles.videoPreview} onReload={onReloadMedia} />}
+                          {att.type === 'audio' && <MediaPreview type="audio" src={att.url} className={styles.audioPreview} onReload={onReloadMedia} />}
                           {att.type === 'file' && <div className={styles.attachmentFile}><Text size={200}>📄 {att.name}</Text></div>}
                         </div>
                       ))}
@@ -724,13 +727,14 @@ export default function MessageList({
                             hiddenClassName={styles.attachmentPreviewHidden}
                             containerClassName={styles.imageContainer}
                             spinnerClassName={styles.imageSpinner}
+                            onReload={onReloadMedia}
                           />
                         )}
                         {att?.type === 'video' && att.url && (
-                          <MediaPreview type="video" src={att.url} className={styles.videoPreview} />
+                          <MediaPreview type="video" src={att.url} className={styles.videoPreview} onReload={onReloadMedia} />
                         )}
                         {att?.type === 'audio' && att.url && (
-                          <MediaPreview type="audio" src={att.url} className={styles.audioPreview} />
+                          <MediaPreview type="audio" src={att.url} className={styles.audioPreview} onReload={onReloadMedia} />
                         )}
                         {att?.type === 'file' && (
                           <div className={styles.attachmentFile}>
