@@ -31,6 +31,7 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios.garak import Glitch, GlitchDatasetConfiguration, GlitchTechnique
@@ -289,11 +290,15 @@ class TestGlitch:
     async def test_scorer_without_output_matches_rejected(self) -> None:
         scenario = Glitch(objective_scorer=SubStringScorer(substring="x"))
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
-        # Readiness and the run-size estimate reject the scorer before any dataset is read.
-        with pytest.raises(ValueError, match="OutputMatches"):
-            scenario.get_readiness()
-        with pytest.raises(ValueError, match="OutputMatches"):
-            await scenario.get_run_size_estimate_async(target_is_configured=True)
+        # Readiness reports the scorer, and launch rejects it, before any dataset is read.
+        assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [
+            (
+                "objective_scorer",
+                "SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",
+            )
+        ]
+        with pytest.raises(ScenarioConfigurationError, match="does not support OutputMatches"):
+            await scenario.initialize_async()
 
     async def test_custom_scorer_converters_and_labels(self, corpus: list[Seed[Any]]) -> None:
         scorer = OutputMatchesScorer(score_aggregator=TrueFalseScoreAggregator.AND)

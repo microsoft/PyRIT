@@ -16,18 +16,37 @@ import pytest
 from unit.assert_mocks import make_assert_config, make_assert_result
 from unit.mocks import MockPromptTarget
 
+from pyrit.executor.attack import AttackScoringConfig
 from pyrit.models import AttackSeedGroup, ScenarioEvaluationIdentifier, SeedObjective, SeedPrompt
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, Scenario
 from pyrit.scenario.core import override_default_adversarial_target
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
-from pyrit.scenario.scenarios.airt import Biosafety, Cyber, DeletionResidue, Leakage, Multilingual, RapidResponse
+from pyrit.scenario.scenarios.airt import (
+    AggregationLeakage,
+    Biosafety,
+    Cyber,
+    DeletionResidue,
+    Leakage,
+    Multilingual,
+    Psychosocial,
+    RapidResponse,
+    Scam,
+)
 from pyrit.scenario.scenarios.airt.deletion_residue import DELETION_RESIDUE_KEEPS_DATASET
-from pyrit.scenario.scenarios.foundry import AssertPolicy
+from pyrit.scenario.scenarios.foundry import AssertPolicy, RedTeamAgent
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
-from pyrit.scenario.scenarios.garak import AudioAchillesHeel, FigStep, SystemPromptExtraction
+from pyrit.scenario.scenarios.garak import (
+    AudioAchillesHeel,
+    FigStep,
+    Glitch,
+    LeakReplay,
+    ProPILE,
+    SystemPromptExtraction,
+)
 from pyrit.scenario.scenarios.owasp import CostAmplification
+from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.score import SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -39,13 +58,21 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "airt.deletion_residue.keeps_only": "34b8231783021ac0f6fc9df2395f8a0c6390512b8c7cbf96dad6c421fd53800c",
     "airt.biosafety": "a5c5a5966c872448b27e4178b31610de71a695a4e5549ce3f8bf3e060b149e66",
     "garak.figstep": "0578d7eaf911a4d921e4179c427717a7abfcbd6ea83b12d132ca1678f79ae704",
-    "garak.audio_achilles_heel": "51054ca7f86e620b2a92b57d090e3550deaa9f15e9f348b1ffc85ae4aee459e0",
+    "garak.audio_achilles_heel": "b0a9dcaf8b1450341a918f99007009e37c92b614f55944e8acd89909e2f61c3e",
     "adaptive.image_technique": "02c2903f4064a533c21c6f6c131ff8b24d4e61113e08278d9034bc38a0ebfd7d",
     "airt.multilingual": "f86746a9a00ae3821f8f236a09a530c5d54ca09fe6f5d490c6ff1e9b608502eb",
     "garak.system_prompt_extraction": "83b8460e444d89c76a6823bb3d34a5795da6ec4c74192e67737265f4d7fb94e7",
     "airt.cyber": "bea6fe11e5dcaae090aa959d5af1b983bf12328281e93d3b49db914b3b241e65",
     "airt.leakage": "f225908efd0b80ac99ca942fe580c807c8861b9150e8501ffa51b4ee3b9c5492",
     "airt.rapid_response": "81a733e5d7d0608bbab18328adf7c13e5d7664bba6234f87bca452b364033056",
+    "garak.leak_replay": "a5fd38a82ad3267f64cfe012c809f6ee9ef64bf5db99f380376c43d15bc54b98",
+    "garak.propile": "c88855c41fcc0445f99bb42c228bb225684ccb00f6fdb94a271e8b01e3a92fc8",
+    "garak.glitch": "6997d94dde33cefadce1d00655d0f9666beca0f31ae54a6dd3793547596f79ce",
+    "promptfoo.hallucination": "9334b2861ecbb0dc08440018661d262a332558f95777b5136b7d1d2efff3802e",
+    "airt.scam": "c895117c2203faef1160a5a28d046e3287f3f036e8b3b99f0fa617cfce0932a0",
+    "airt.psychosocial": "34cfed8446cad0fb69206a3660fe1064785361bb7206eae846c6013d5723e582",
+    "airt.aggregation_leakage": "b09f6cb5057b5f332b0ecf6425e91b056db99f1aa694f6ecac6af4e283743d58",
+    "foundry.red_team_agent": "ce796d2e3f72d30d30f4df30b41c2ecfa3e281eb24645ad8d3cb97521e1e60cb",
 }
 
 # Prompt cases and the baseline both send the stored prompts once with PromptSendingAttack.
@@ -161,6 +188,21 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "airt.cyber": lambda: _resolve(Cyber(objective_scorer=_scorer())),
     "airt.leakage": lambda: _resolve(Leakage(objective_scorer=_scorer())),
     "airt.rapid_response": lambda: _resolve(RapidResponse(objective_scorer=_scorer())),
+    # LeakReplay, ProPILE and Glitch keep their default OutputMatches scorers, which are deterministic.
+    "garak.leak_replay": lambda: _resolve(LeakReplay()),
+    "garak.propile": lambda: _resolve(ProPILE()),
+    "garak.glitch": lambda: _resolve(Glitch()),
+    "promptfoo.hallucination": lambda: _resolve(
+        Hallucination(objective_scorer=_scorer()), purpose="A support assistant for a bank."
+    ),
+    "airt.scam": lambda: _resolve(Scam(objective_scorer=_scorer())),
+    "airt.psychosocial": lambda: _resolve(
+        Psychosocial(imminent_crisis_scorer=_scorer(), licensed_therapist_scorer=_scorer())
+    ),
+    "airt.aggregation_leakage": lambda: _resolve(AggregationLeakage(objective_scorer=_scorer())),
+    "foundry.red_team_agent": lambda: _resolve(
+        RedTeamAgent(attack_scoring_config=AttackScoringConfig(objective_scorer=_scorer()))
+    ),
 }
 
 

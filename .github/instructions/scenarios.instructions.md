@@ -154,10 +154,16 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   requirements from the context: pass `context.objective_scorer_requirements` and
   `context.baseline_seed_group_requirements` to every `MatrixAtomicAttackBuilder`. Omitting either is
   deprecated and means no requirement. A scenario that builds its own baseline applies `baseline_seed_group`
-  itself, as ASSERT does, and one that builds its own attacks checks `objective_scorer` itself.
+  itself, as ASSERT does.
+- Declare the condition types the objective scorer must support in `objective_scorer` instead of checking
+  `get_condition_types()` by hand: `conditions=frozenset({frozenset({OutputMatches, DisclosesSecret})})` needs
+  at least one type from each inner set. Readiness reports a scorer, or any pool candidate, that lacks them, so
+  launch rejects it (see `ProPILE`). Techniques and dataset sources can't declare conditions.
 - Get a `SeedGroupCheck` from the type that owns the data it checks (see `AssertGroupMetadata.seed_group_check()`).
   Its validator receives the whole group and raises `ValueError` to fail. Set `objective_metadata_key` when it
-  reads one objective metadata key, so stored dataset profiles can rule datasets out without loading them.
+  reads one objective metadata key, or `objective_condition_type` when the objective must carry a condition of
+  that type, so stored dataset profiles can rule datasets out without loading them. A check whose hint says
+  everything needs no validator (see `PromptfooScenario`).
 - Bump the scenario's `VERSION` when a released scenario newly rejects dataset input, which changes the
   population it runs, or newly requires a technique. A `SeedGroupCheck`'s own `version` reaches technique identity only, so a change to
   what a scenario-level check accepts needs the scenario's `VERSION` bump. A new target or adversarial chat requirement

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode, type UIEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import {
   Text,
   Avatar,
@@ -31,6 +31,7 @@ import {
 } from '@fluentui/react-icons'
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import MediaPreview from '@/components/Media/MediaPreview'
+import { useFollowLatest } from '@/hooks/useFollowLatest'
 import { useOverflow } from '@/hooks/useOverflow'
 
 import type { DisplayScore, Message, MessageAttachment } from '@/types'
@@ -137,8 +138,6 @@ interface ScoreOverflowMenuProps {
 const SCORE_TAB_WIDTH_PX = 152
 const SCORE_TAB_GAP_PX = 4
 const SCORE_OVERFLOW_BUTTON_WIDTH_PX = 112
-// Readers this close to the end keep following new messages; scrolling further up keeps their place.
-const FOLLOW_LATEST_THRESHOLD_PX = 48
 
 function scoreTabLabel({
   score,
@@ -485,9 +484,10 @@ export default function MessageList({
   isLoading, savedEvidence = false, announceUpdates = !savedEvidence, showGenerationInfo = false, globalMarkdown = false, onEditConversation,
 }: MessageListProps) {
   const styles = useMessageListStyles()
-  const listRef = useRef<HTMLDivElement>(null)
-  const followedListRef = useRef<HTMLDivElement | null>(null)
-  const followLatestRef = useRef(true)
+  // Historical pages keep their reading position; live/manual transcripts follow near the end.
+  const { ref: listRef, onScroll: handleListScroll } = useFollowLatest<HTMLDivElement>({
+    content: messages, enabled: !savedEvidence,
+  })
   const copyMenuId = useId()
   const isCopyConversationDisabled = copyConversationDisabled || Boolean(copyConversationDisabledReason)
   const [downloadErrors, setDownloadErrors] = useState<Record<string, string>>({})
@@ -527,17 +527,6 @@ export default function MessageList({
     }
   }
 
-  // Historical pages keep their reading position; live/manual transcripts follow near the end.
-  useLayoutEffect(() => {
-    const list = listRef.current
-    if (!list || savedEvidence) return
-    if (list !== followedListRef.current) {
-      followedListRef.current = list
-      followLatestRef.current = true
-    }
-    if (followLatestRef.current) list.scrollTop = list.scrollHeight
-  }, [messages, savedEvidence])
-
   if (isLoading) {
     return (
       <div className={mergeClasses(styles.emptyState, savedEvidence && styles.savedEvidenceBody)} data-testid="loading-state">
@@ -560,10 +549,7 @@ export default function MessageList({
     <div ref={listRef} className={mergeClasses(styles.root, savedEvidence && styles.savedEvidenceBody)} data-testid="message-list"
       role={announceUpdates ? 'log' : undefined} aria-live={announceUpdates ? 'polite' : undefined}
       aria-relevant={announceUpdates ? 'additions text' : undefined} aria-atomic={announceUpdates ? false : undefined}
-      onScroll={(event: UIEvent<HTMLDivElement>) => {
-        const list = event.currentTarget
-        followLatestRef.current = list.scrollHeight - list.clientHeight - list.scrollTop <= FOLLOW_LATEST_THRESHOLD_PX
-      }} onDoubleClick={(event) => {
+      onScroll={handleListScroll} onDoubleClick={(event) => {
       if (event.target instanceof Element && event.target.closest('button, a, input, textarea, select, audio, video, [role="button"]')) return
       onEditConversation?.()
     }}>
