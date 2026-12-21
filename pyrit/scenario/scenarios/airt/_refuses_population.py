@@ -90,11 +90,21 @@ def sample_with_refuses_coverage(
     scenario_name: str,
     populations: Mapping[str, list[AttackSeedGroup]],
     dataset_config: DatasetAttackConfiguration,
+    technique_usable_ids: Collection[int] | None = None,
 ) -> dict[str, list[AttackSeedGroup]]:
     """
     Sample each dataset, then the total, keeping objectives with and without ``Refuses``.
 
-    Techniques run only on objectives without ``Refuses``, so a sample must not drop them all.
+    Techniques run only on objectives without ``Refuses``, so a sample must not drop them all. When
+    ``technique_usable_ids`` is given, the kept objective without ``Refuses`` is one a selected
+    technique can run, if any is.
+
+    Args:
+        scenario_name (str): The scenario, for the error message.
+        populations (Mapping[str, list[AttackSeedGroup]]): The unsampled groups, keyed by dataset.
+        dataset_config (DatasetAttackConfiguration): The per-source and total sample limits.
+        technique_usable_ids (Collection[int] | None): Ids of the groups a selected technique can run,
+            or None when every objective without ``Refuses`` counts.
 
     Returns:
         dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
@@ -102,9 +112,20 @@ def sample_with_refuses_coverage(
     Raises:
         DatasetConstraintError: If a sample limit is smaller than the kinds of objective it must keep.
     """
+
+    def kind(group: AttackSeedGroup) -> str:
+        if declares_refuses(group):
+            return "refuses"
+        return "usable" if technique_usable_ids is None or id(group) in technique_usable_ids else "unusable"
+
+    def required_kinds(groups: Iterable[AttackSeedGroup]) -> list[str]:
+        present = {kind(group) for group in groups}
+        # Any objective without Refuses counts only when no selected technique can run one.
+        return sorted(present - {"unusable"} if "usable" in present else present)
+
     selected: dict[str, list[AttackSeedGroup]] = {}
     for name, groups in populations.items():
-        kinds = sorted({declares_refuses(group) for group in groups})
+        kinds = required_kinds(groups)
         # Inline seed groups have no per-source limit, only the total.
         cap = dataset_config.source_limit(name) if dataset_config.sources else "all"
         if cap != "all" and cap < len(kinds):
@@ -117,14 +138,14 @@ def sample_with_refuses_coverage(
                 groups_by_dataset={name: groups},
                 cap=cap,
                 required_keys=kinds,
-                key=lambda _, group: declares_refuses(group),
+                key=lambda _, group: kind(group),
             )
         )
     return sample_with_coverage(
         groups_by_dataset=selected,
         cap=dataset_config.max_total,
-        required_keys=sorted({declares_refuses(group) for groups in selected.values() for group in groups}),
-        key=lambda _, group: declares_refuses(group),
+        required_keys=required_kinds(group for groups in selected.values() for group in groups),
+        key=lambda _, group: kind(group),
     )
 
 

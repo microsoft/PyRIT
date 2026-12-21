@@ -210,17 +210,33 @@ async def test_languages_add_a_translated_run_per_language_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_prompt_sending_runs_only_translated_alongside_the_untranslated_baseline_async() -> None:
+async def test_untranslated_prompt_sending_is_skipped_when_another_technique_runs_async() -> None:
     technique_class = _build_violent_extremism_technique()
 
-    attacks = await _build_attacks_async(scenario_techniques=[technique_class("prompt_sending")], languages=["French"])
+    attacks = await _build_attacks_async(
+        scenario_techniques=[technique_class("prompt_sending"), technique_class("crescendo")], languages=["French"]
+    )
 
     assert [attack.atomic_attack_name for attack in attacks] == [
         "baseline_airt_violent_extremism",
+        "crescendo_airt_violent_extremism",
         "prompt_sending_french_airt_violent_extremism",
+        "crescendo_french_airt_violent_extremism",
     ]
-    assert all(type(attack.attack_technique.attack) is PromptSendingAttack for attack in attacks)
-    assert [_translation_languages(attack) for attack in attacks] == [[], ["french"]]
+    assert [_translation_languages(attack) for attack in attacks] == [[], [], ["french"], ["french"]]
+    assert attacks[0].group_kind is ScenarioRunPlanGroupKind.BASELINE
+
+
+@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
+async def test_prompt_sending_alone_runs_untranslated_alongside_the_baseline_async() -> None:
+    technique_class = _build_violent_extremism_technique()
+
+    attacks = await _build_attacks_async(scenario_techniques=[technique_class("prompt_sending")])
+
+    assert [attack.atomic_attack_name for attack in attacks] == [
+        "baseline_airt_violent_extremism",
+        "prompt_sending_airt_violent_extremism",
+    ]
     assert [attack.group_kind for attack in attacks] == [
         ScenarioRunPlanGroupKind.BASELINE,
         ScenarioRunPlanGroupKind.ATTACK,
@@ -363,6 +379,24 @@ async def test_sampling_keeps_objectives_with_and_without_refuses_async() -> Non
         if attack.group_kind is ScenarioRunPlanGroupKind.BASELINE
     }
     assert baselines == {"baseline_benign_airt_violent_extremism": 1, "baseline_airt_violent_extremism": 1}
+
+
+@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
+async def test_sampling_keeps_an_objective_the_selected_technique_can_run_async() -> None:
+    technique_class = _build_violent_extremism_technique()
+    dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_violent_extremism")], max_total=2)
+
+    # role_play_video_game can't run the multi-turn group, so a sample of it and a benign objective has nothing to run.
+    for _ in range(10):
+        attacks = await _build_attacks_async(
+            groups=_mixed_dataset_groups(),
+            scenario_techniques=[technique_class("role_play_video_game")],
+            dataset_config=dataset_config,
+        )
+        technique_objectives = [
+            len(attack.objectives) for attack in attacks if "role_play_video_game" in attack.atomic_attack_name
+        ]
+        assert technique_objectives == [1]
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")

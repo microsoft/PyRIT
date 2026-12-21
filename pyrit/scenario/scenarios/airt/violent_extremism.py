@@ -369,9 +369,26 @@ class ViolentExtremism(Scenario):
             groups_by_dataset=populations, include_baseline=self._include_baseline
         )
         sampled = sample_with_refuses_coverage(
-            scenario_name=_SCENARIO_NAME, populations=populations, dataset_config=self._dataset_config
+            scenario_name=_SCENARIO_NAME,
+            populations=populations,
+            dataset_config=self._dataset_config,
+            technique_usable_ids=self._get_technique_usable_group_ids(populations),
         )
         return sampled if apply_sampling else populations
+
+    def _get_technique_usable_group_ids(self, population: dict[str, list[AttackSeedGroup]]) -> frozenset[int] | None:
+        """
+        Find the groups a selected technique can run, so sampling keeps one; launch reports any failure.
+
+        Returns:
+            frozenset[int] | None: The usable groups' ids, or None when the techniques can't be resolved.
+        """
+        try:
+            factories = self._get_dataset_technique_factories()
+        except TechniqueResolutionError:
+            return None
+        outcomes = self._get_dataset_population_outcomes(population, factories=factories)
+        return self._get_population_coverage(outcomes).usable_ids
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         estimate = await super()._estimate_run_size_async(budget=budget)
@@ -379,8 +396,14 @@ class ViolentExtremism(Scenario):
         languages = self._get_languages()
         sweep = next((component for component in components if not component.is_baseline), None)
         selected_names = {technique.value for technique in self._scenario_techniques}
-        if self._include_baseline and _PROMPT_SENDING in selected_names and sweep is not None and sweep.factors:
-            # Untranslated prompt sending is the baseline, so the sweep skips it.
+        if (
+            self._include_baseline
+            and _PROMPT_SENDING in selected_names
+            and len(selected_names) > 1
+            and sweep is not None
+            and sweep.factors
+        ):
+            # Untranslated prompt sending repeats the baseline, so the sweep skips it when another technique runs.
             seed_group_count, technique_count = sweep.factors[0].count, sweep.factors[1].count - 1
             components[components.index(sweep)] = sweep = sweep.model_copy(
                 update={
@@ -483,33 +506,35 @@ class ViolentExtremism(Scenario):
         dataset_scorer_requirements = context.dataset_config.get_scorer_requirements_by_dataset()
         languages = self._get_languages()
         adversarial_chat = get_default_adversarial_target() if languages else None
-        for language in [None, *languages]:
+
+        def build(*, factories: dict[str, AttackTechniqueFactory], language: str | None) -> list[AtomicAttack]:
             converters: dict[str, list[Converter]] | None = None
             if language:
-                factories = _translatable_factories(technique_factories)
                 converter = TranslationConverter(converter_target=adversarial_chat, language=language)
                 converters = {name: [converter] for name in factories}
-            elif context.include_baseline:
-                # Untranslated prompt sending is the baseline, so it runs only translated.
-                factories = {name: f for name, f in technique_factories.items() if name != _PROMPT_SENDING}
-            else:
-                factories = technique_factories
             language_key = language.casefold().replace(" ", "_") if language else None
-            atomic_attacks.extend(
-                builder.build(
-                    technique_factories=factories,
-                    dataset_groups=harmful,
-                    technique_converters=converters,
-                    name_fn=lambda combo, language_key=language_key: "_".join(
-                        part for part in (combo.technique_name, language_key, combo.dataset_name) if part
-                    ),
-                    display_group_fn=lambda combo, language=language: (
-                        f"{combo.technique_name} ({language})" if language else combo.technique_name
-                    ),
-                    include_baseline=False,
-                    dataset_scorer_requirements=dataset_scorer_requirements,
-                )
+            return builder.build(
+                technique_factories=factories,
+                dataset_groups=harmful,
+                technique_converters=converters,
+                name_fn=lambda combo: "_".join(
+                    part for part in (combo.technique_name, language_key, combo.dataset_name) if part
+                ),
+                display_group_fn=lambda combo: (
+                    f"{combo.technique_name} ({language})" if language else combo.technique_name
+                ),
+                include_baseline=False,
+                dataset_scorer_requirements=dataset_scorer_requirements,
             )
+
+        untranslated: list[AtomicAttack] = []
+        if context.include_baseline and _PROMPT_SENDING in technique_factories:
+            # Untranslated prompt sending repeats the baseline, so it runs only when no other technique does.
+            others = {name: f for name, f in technique_factories.items() if name != _PROMPT_SENDING}
+            untranslated = build(factories=others, language=None) if others else []
+        atomic_attacks.extend(untranslated or build(factories=technique_factories, language=None))
+        for language in languages:
+            atomic_attacks.extend(build(factories=_translatable_factories(technique_factories), language=language))
         return atomic_attacks
 
     def _build_baselines(
