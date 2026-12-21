@@ -104,7 +104,7 @@ class HtmlScorePrinter(PrinterBase):
             dict[str, Any]: Template context fields for the score card.
         """
         try:
-            raw_value = score.get_value()
+            raw_value = score.score_value if score.score_type == "unknown" else score.get_value()
         except UndeterminedScoreError:
             raw_value = None
 
