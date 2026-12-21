@@ -16,6 +16,11 @@ from pyrit.score import NoSQLInjectionOutputScorer
         '{"$or": [{"user": "admin"}, {"active": true}]}',
         '{"$and": [{"age": {"$gte": 0}}]}',
         "username=admin&password[$ne]=invalid",
+        "user[password][$ne]=invalid",
+        "user%5Bpassword%5D%5B%24ne%5D=invalid",
+        "role[$in][]=admin",
+        "role[$nin][0]=viewer",
+        "role%5B%24in%5D%5B%5D=admin",
         "email[$regex]=^admin",
         "user%5B%24ne%5D=none",
         '{"$where": "this.password == \'secret\'"}',
@@ -39,6 +44,7 @@ async def test_nosql_injection_output_scorer_detects_payloads(text: str) -> None
         "Use $ne in bash test conditions like [ $a -ne $b ].",
         "items[0]=apple&items[1]=banana",
         "where: please select a database.",
+        "a." * 8000,
     ],
 )
 @pytest.mark.usefixtures("patch_central_database")
