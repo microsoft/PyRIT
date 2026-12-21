@@ -11,7 +11,7 @@ available attacks against specified datasets.
 
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from inspect import signature
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
@@ -32,7 +32,6 @@ from pyrit.converter import (
     DiacriticConverter,
     FlipConverter,
     LeetspeakConverter,
-    LLMGenericTextConverter,
     MorseConverter,
     ROT13Converter,
     StringJoinConverter,
@@ -61,7 +60,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.prompt_target import PromptTarget, TargetRequirements
+from pyrit.prompt_target import CapabilityName, PromptTarget, TargetRequirements
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
@@ -210,6 +209,25 @@ class FoundryTechnique(ScenarioTechnique):
         return cls.EASY
 
 
+# TAP, and Pair (TAP keeping one branch), copy the adversarial conversation when they branch, so the shared chat
+# must also accept a conversation with earlier turns.
+_BRANCHING_CHAT_REQUIREMENTS = TargetRequirements.combine(
+    TreeOfAttacksWithPruningAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
+    TargetRequirements(required=frozenset({CapabilityName.EDITABLE_HISTORY})),
+)
+
+#: What each technique that runs on the shared adversarial chat needs from it.
+_ADVERSARIAL_CHAT_REQUIREMENTS: Mapping[FoundryTechnique, TargetRequirements] = MappingProxyType(
+    {
+        FoundryTechnique.Crescendo: CrescendoAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
+        FoundryTechnique.MultiTurn: RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
+        FoundryTechnique.Pair: _BRANCHING_CHAT_REQUIREMENTS,
+        FoundryTechnique.Tap: _BRANCHING_CHAT_REQUIREMENTS,
+        FoundryTechnique.Tense: TenseConverter.TARGET_REQUIREMENTS,
+    }
+)
+
+
 @dataclass(frozen=True)
 class _AttackSpecification:
     """Declarative construction details for a Foundry attack technique."""
@@ -265,14 +283,10 @@ class RedTeamAgent(Scenario):
 
     VERSION: int = 1
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
-    #: Crescendo, MultiTurn, Pair and TAP run on the shared chat, and the Tense converter rewrites through it.
+    #: Crescendo, MultiTurn, Pair and TAP run on the shared chat, and the Tense converter rewrites through it;
+    #: ``get_requirements`` narrows this to what the selected techniques build.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        adversarial_chat=TargetRequirements.combine(
-            CrescendoAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
-            RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
-            TreeOfAttacksWithPruningAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
-            LLMGenericTextConverter.TARGET_REQUIREMENTS,
-        )
+        adversarial_chat=TargetRequirements.combine(*_ADVERSARIAL_CHAT_REQUIREMENTS.values())
     )
     _DEFAULT_ATTACK_SPECIFICATION: ClassVar[_AttackSpecification] = _AttackSpecification(PromptSendingAttack)
     _ATTACK_SPECIFICATIONS: ClassVar[Mapping[FoundryTechnique, _AttackSpecification]] = MappingProxyType(
@@ -372,6 +386,27 @@ class RedTeamAgent(Scenario):
         )
 
         self._scenario_composites: list[FoundryComposite] = []
+
+    def get_requirements(self) -> ScenarioRequirements:
+        """
+        Require from the shared adversarial chat only what the selected techniques build on it.
+
+        Before a selection is resolved, such as when the catalog reads an unconfigured scenario, every
+        technique's needs apply.
+
+        Returns:
+            ScenarioRequirements: The requirements for this run.
+        """
+        requirements = super().get_requirements()
+        if not self._scenario_techniques:
+            return requirements
+        selected = set(self._scenario_techniques)
+        return replace(
+            requirements,
+            adversarial_chat=TargetRequirements.combine(
+                *(needs for technique, needs in _ADVERSARIAL_CHAT_REQUIREMENTS.items() if technique in selected)
+            ),
+        )
 
     def _requires_default_adversarial_target(self) -> bool:
         return any(
