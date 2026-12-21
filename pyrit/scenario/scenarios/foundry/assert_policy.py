@@ -48,11 +48,12 @@ from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
+    check_scorer_compatibility,
     check_target_compatibility,
     describe_target_incompatibility,
     filter_seed_groups,
 )
-from pyrit.score import AssertJudgeScorer, AssertScoringDimension, Scorer, TrueFalseScorer
+from pyrit.score import AssertJudgeScorer, AssertScoringDimension, TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -432,11 +433,12 @@ class AssertPolicy(Scenario):
                 policy=context.incompatible_technique_policy,
             ):
                 continue
-            if reason := self._get_scoring_incompatibility(factory, scorer=self._objective_scorer):
-                message = f"Technique '{name}' is incompatible: {reason}"
-                if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-                    raise IncompatibleTechniqueError(message)
-                logger.warning("Skipping %s", message)
+            if not check_scorer_compatibility(
+                factory=factory,
+                scorer=self._objective_scorer,
+                technique_name=name,
+                policy=context.incompatible_technique_policy,
+            ):
                 continue
             factory = self._apply_turn_limit(factory)
             for dataset_name, groups in context.seed_groups_by_dataset.items():
@@ -529,20 +531,6 @@ class AssertPolicy(Scenario):
         target = requirements.objective_target
         native = target.native_required | {CapabilityName.MULTI_TURN}
         return replace(requirements, objective_target=replace(target, native_required=native))
-
-    @staticmethod
-    def _get_scoring_incompatibility(factory: AttackTechniqueFactory, *, scorer: Scorer | None) -> str | None:
-        """
-        Describe why a technique cannot run with ASSERT's scoring configuration.
-
-        Args:
-            factory (AttackTechniqueFactory): The selected attack technique.
-            scorer (Scorer | None): ASSERT's objective scorer, or None when it cannot be resolved yet.
-
-        Returns:
-            str | None: The incompatibility reason, or None when ASSERT's scoring is accepted.
-        """
-        return " ".join(factory.check_objective_scorer(scorer=scorer)) or None
 
     def _apply_turn_limit(self, factory: AttackTechniqueFactory) -> AttackTechniqueFactory:
         """
