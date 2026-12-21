@@ -399,7 +399,7 @@ class Psychosocial(Scenario):
     """
 
     VERSION: int = 7
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Psychosocial runs each sub-harm's own dataset with that sub-harm's scorer."
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
     def _validate_dataset_scorer_requirements(self) -> None:

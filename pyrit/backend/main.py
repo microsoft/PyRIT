@@ -31,6 +31,7 @@ from pyrit.backend.middleware.request_size import RequestSizeLimitMiddleware
 from pyrit.backend.middleware.runtime import RuntimeAdmissionMiddleware
 from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.routes import (
+    agent,
     analytics,
     attacks,
     auth,
@@ -44,6 +45,7 @@ from pyrit.backend.routes import (
     message_sends,
     operations,
     prompt_generations,
+    saved_entries,
     scenario_presets,
     scenario_suites,
     scenarios,
@@ -148,6 +150,7 @@ app.add_middleware(SecurityHeadersMiddleware, dev_mode=DEV_MODE)
 
 
 # Include API routes
+app.include_router(agent.router, prefix="/api", tags=["agent"])
 app.include_router(analytics.router, prefix="/api", tags=["analytics"])
 app.include_router(attacks.router, prefix="/api", tags=["attacks"])
 app.include_router(message_sends.router, prefix="/api", tags=["attacks"])
@@ -165,6 +168,7 @@ app.include_router(scenario_suites.router, prefix="/api", tags=["scenario-suites
 app.include_router(initializers.router, prefix="/api", tags=["initializers"])
 app.include_router(labels.router, prefix="/api", tags=["labels"])
 app.include_router(health.router, prefix="/api", tags=["health"])
+app.include_router(saved_entries.router, prefix="/api", tags=["saved-entries"])
 app.include_router(auth.router, prefix="/api", tags=["auth"])
 app.include_router(auth.well_known_router)
 app.include_router(media.router, prefix="/api", tags=["media"])

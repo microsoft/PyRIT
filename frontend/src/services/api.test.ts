@@ -21,6 +21,7 @@ jest.mock("./compatibility", () => {
 
 import {
   apiClient,
+  agentApi,
   authApi,
   healthApi,
   mediaApi,
@@ -31,6 +32,7 @@ import {
   techniquesApi,
   convertersApi,
   scorersApi,
+  savedEntriesApi,
   attacksApi,
   labelsApi,
   scenariosApi,
@@ -251,6 +253,46 @@ describe("api service", () => {
       expect(apiClient.get).toHaveBeenCalledWith("/prompt-generations/from-dataset", {
         params: { selection_key: "dataset:named:x&y" },
         signal: controller.signal,
+      });
+    });
+  });
+
+  describe("agentApi", () => {
+    it("should start turns, read with a bounded wait after a sequence, and stop a turn", async () => {
+      const started = { conversation_id: "c/1", turn_id: "t/1" };
+      const request = { message: "Hello", agent_target_registry_name: "agent", operator: "alice" };
+      const controller = new AbortController();
+      (apiClient.post as jest.Mock).mockResolvedValue({ data: started });
+      (apiClient.get as jest.Mock).mockResolvedValue({ data: { messages: [] } });
+
+      expect(await agentApi.startConversation(request)).toEqual(started);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations", request);
+      expect(await agentApi.startTurn("c/1", request)).toEqual(started);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/turns", request);
+      await agentApi.getConversation("c/1", null, controller.signal);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations/c%2F1", {
+        params: { wait_ms: 1000 }, signal: controller.signal,
+      });
+      await agentApi.getConversation("c/1", 0);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations/c%2F1", {
+        params: { after: 0, wait_ms: 1000 }, signal: undefined,
+      });
+      await agentApi.getConversation("c/1", null, undefined, 0);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations/c%2F1", {
+        params: { wait_ms: 0 }, signal: undefined,
+      });
+      await agentApi.stopTurn("c/1", "t/1");
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/turns/t%2F1/stop");
+    });
+
+    it("should list conversations with one operator parameter per operator", async () => {
+      const response = { items: [], pagination: { limit: 50, has_more: false } };
+      (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: response });
+
+      expect(await agentApi.listConversations({ operators: ["alice", "bob"], limit: 50, cursor: "next" })).toEqual(response);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations", {
+        params: { operator: ["alice", "bob"], limit: 50, cursor: "next" },
+        paramsSerializer: { indexes: null },
       });
     });
   });
@@ -906,12 +948,37 @@ describe("api service", () => {
       expect(apiClient.post).toHaveBeenCalledWith("/converters", request);
     });
 
-    it("should delete an encoded converter registry name", async () => {
+    it("should delete an encoded converter registry name only while it has the identity it showed", async () => {
       (apiClient.delete as jest.Mock).mockResolvedValueOnce({ status: 204 });
 
-      await expect(convertersApi.deleteConverter("custom/name")).resolves.toBeUndefined();
+      await expect(convertersApi.deleteConverter("custom/name", "h1")).resolves.toBeUndefined();
 
-      expect(apiClient.delete).toHaveBeenCalledWith("/converters/custom%2Fname");
+      expect(apiClient.delete).toHaveBeenCalledWith("/converters/custom%2Fname", { params: { expected_hash: "h1" } });
+    });
+  });
+
+  describe("registry deletes", () => {
+    it.each([
+      ["target", () => targetsApi.deleteTarget("custom/name", "h1"), "/targets/custom%2Fname"],
+      ["scorer", () => scorersApi.deleteScorer("custom/name", "h1"), "/scorers/custom%2Fname"],
+      ["technique", () => techniquesApi.deleteTechnique("custom/name", "h1"), "/techniques/custom%2Fname"],
+    ])("should delete an encoded %s name only while it has the identity it showed", async (_kind, remove, path) => {
+      (apiClient.delete as jest.Mock).mockResolvedValueOnce({ status: 204 });
+
+      await expect(remove()).resolves.toBeUndefined();
+
+      expect(apiClient.delete).toHaveBeenCalledWith(path, { params: { expected_hash: "h1" } });
+    });
+
+    it.each([
+      ["the version it was listed with", "v1", { expected_version: "v1" }],
+      ["no version for a file that couldn't be read", null, {}],
+    ])("should delete a saved file that failed to restore with %s", async (_case, version, params) => {
+      (apiClient.delete as jest.Mock).mockResolvedValueOnce({ status: 204 });
+
+      await expect(savedEntriesApi.delete("converters", "custom/name", version)).resolves.toBeUndefined();
+
+      expect(apiClient.delete).toHaveBeenCalledWith("/saved-entries/converters/custom%2Fname", { params });
     });
   });
 

@@ -4,9 +4,10 @@
 
 from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoringExpectation
 from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper
-from pyrit.score.float_scale.float_scale_scorer import MessageFloatScaleScorer
+from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer, MessageFloatScaleScorer
 from pyrit.score.scorer import Scorer
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
+from pyrit.score.wrapped_scorer_validation import _validate_wrapped_scorer
 
 
 class AudioFloatScaleScorer(MessageFloatScaleScorer):
@@ -22,7 +23,7 @@ class AudioFloatScaleScorer(MessageFloatScaleScorer):
     def __init__(
         self,
         *,
-        text_capable_scorer: MessageFloatScaleScorer,
+        text_capable_scorer: FloatScaleScorer,
         validator: ScorerPromptValidator | None = None,
     ) -> None:
         """
@@ -34,8 +35,12 @@ class AudioFloatScaleScorer(MessageFloatScaleScorer):
             validator: Validator for the scorer. Defaults to audio_path data type validator.
 
         Raises:
-            ValueError: If text_capable_scorer does not support text or requires stored conversation history.
+            ValueError: If text_capable_scorer is not a FloatScaleScorer, does not support text,
+                requires stored conversation history, or cannot score loose content.
         """
+        _validate_wrapped_scorer(
+            text_capable_scorer, parameter="text_capable_scorer", expected_type=FloatScaleScorer, data_type="text"
+        )
         super().__init__(validator=validator or self._default_validator)
         self._audio_helper = AudioTranscriptHelper(
             text_capable_scorer=text_capable_scorer,

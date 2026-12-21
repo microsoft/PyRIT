@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         ScenarioPartialFailureException,
         ScenarioRunInProgressException,
         ScorerLLMResponseBlockedException,
+        TargetUnhealthyError,
         get_retry_max_num_attempts,
         handle_bad_request_exception,
         pyrit_custom_result_retry,
@@ -84,6 +85,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ScorerLLMResponseBlockedException": "pyrit.exceptions.exception_classes",
     "set_execution_context": "pyrit.exceptions.exception_context",
     "set_retry_collector": "pyrit.exceptions.retry_collector",
+    "TargetUnhealthyError": "pyrit.exceptions.exception_classes",
     "execution_context": "pyrit.exceptions.exception_context",
 }
 

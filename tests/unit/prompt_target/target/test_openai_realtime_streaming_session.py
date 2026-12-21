@@ -14,7 +14,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 import pytest
 
 from pyrit.memory import MemoryInterface
-from pyrit.models import Message, MessagePiece
+from pyrit.models import Message, MessagePiece, TokenUsage
 from pyrit.prompt_target import (
     ServerVadConfig,
 )
@@ -77,6 +77,7 @@ def _make_request_response_async(
     audio_bytes: bytes = b"\xaa" * 96,
     transcripts: tuple[str, ...] = ("hi",),
     interrupted: bool = False,
+    token_usage: TokenUsage | None = None,
 ) -> AsyncMock:
     """AsyncMock for ``session._request_response_async`` returning a resolved Future."""
 
@@ -87,6 +88,7 @@ def _make_request_response_async(
                 audio_bytes=audio_bytes,
                 transcripts=list(transcripts),
                 interrupted=interrupted,
+                token_usage=token_usage,
             )
         )
         return future
@@ -332,6 +334,30 @@ async def test_run_async_marks_assistant_pieces_when_turn_interrupted():
     assert len(messages) == 1
     for piece in messages[0].message_pieces:
         assert piece.prompt_metadata.get(STREAMING_INTERRUPTED_KEY) is True
+
+
+async def test_run_async_records_token_usage_on_first_assistant_piece():
+    target = _build_target()
+    normalizer = _build_normalizer()
+    usage = TokenUsage(input_tokens=120, output_tokens=310, total_tokens=430)
+
+    finish = asyncio.Event()
+    session = _OpenAIRealtimeStreamingSession(
+        target=target,
+        audio_chunks=_paced_chunks([b"\x01" * 100], finish),
+        prompt_normalizer=normalizer,
+    )
+    _mock_session_wire(session)
+    session._request_response_async = _make_request_response_async(token_usage=usage)
+
+    with _patched_dispatcher():
+        messages = await _run_session_with_events_async(
+            session=session, finish=finish, events=[CommittedEvent(item_id="item-1")]
+        )
+
+    text_piece, audio_piece = messages[0].message_pieces
+    assert TokenUsage.from_metadata(text_piece.prompt_metadata) == usage
+    assert TokenUsage.from_metadata(audio_piece.prompt_metadata) is None
 
 
 # ---------------------------------------------------------------------------

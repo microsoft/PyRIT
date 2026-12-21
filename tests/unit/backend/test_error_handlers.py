@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from pyrit.backend.middleware import register_error_handlers
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.registry.file_document_storage import DocumentStorageUnavailableError, DocumentUnreadableError
 
 
@@ -98,6 +99,26 @@ class TestErrorHandlers:
         assert data["title"] == "Bad Request"
         assert data["status"] == 400
         assert "Invalid input value" in data["detail"]
+
+    def test_unreadable_memory_data_returns_a_logged_500_with_the_message(
+        self, app: FastAPI, client: TestClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Test that damaged stored memory data is a logged server error that names the row, not a 400."""
+        message = "Scenario result r1 links scenario identifier abc, but that ScenarioIdentifiers row is missing."
+
+        @app.get("/test")
+        async def test_endpoint() -> dict:
+            raise MemoryDataException(message=message)
+
+        with caplog.at_level(logging.WARNING, logger="pyrit.backend.middleware.error_handlers"):
+            response = client.get("/test")
+
+        assert response.status_code == 500
+        data = response.json()
+        assert data["type"] == "/errors/memory-data"
+        assert data["status"] == 500
+        assert data["detail"] == message
+        assert any(record.levelno >= logging.ERROR and message in record.getMessage() for record in caplog.records)
 
     def test_file_not_found_error_returns_404(self, app: FastAPI, client: TestClient) -> None:
         """Test that FileNotFoundError returns 404 with RFC 7807 format."""

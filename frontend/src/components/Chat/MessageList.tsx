@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import {
   Text,
   Avatar,
@@ -24,11 +24,15 @@ import {
 import {
   ArrowDownloadRegular,
   BranchForkRegular,
+  ChevronDownRegular,
+  ChevronUpRegular,
   MoreHorizontalRegular,
   OpenRegular,
 } from '@fluentui/react-icons'
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import MediaPreview from '@/components/Media/MediaPreview'
+import { useFollowLatest } from '@/hooks/useFollowLatest'
+import { useOverflow } from '@/hooks/useOverflow'
 
 import type { DisplayScore, Message, MessageAttachment } from '@/types'
 import { scoreSummaryFromBackendScore, scoreSummaryValue } from '@/utils/scoreSummary'
@@ -134,8 +138,6 @@ interface ScoreOverflowMenuProps {
 const SCORE_TAB_WIDTH_PX = 152
 const SCORE_TAB_GAP_PX = 4
 const SCORE_OVERFLOW_BUTTON_WIDTH_PX = 112
-// Readers this close to the end keep following new messages; scrolling further up keeps their place.
-const FOLLOW_LATEST_THRESHOLD_PX = 48
 
 function scoreTabLabel({
   score,
@@ -412,12 +414,69 @@ function MessageScores({ scores, groupId }: { scores: DisplayScore[]; groupId: s
   )
 }
 
-/**
- * If the trimmed text is a JSON object or array, return a 2-space pretty-printed
- * version of it; otherwise return null. Used to render structured assistant
- * responses (e.g. PromptShield verdicts) as readable JSON instead of a single
- * line of compact text.
- */
+interface CollapsibleMessageContentProps {
+  children: ReactNode
+  label: string
+  testId: string
+}
+
+function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessageContentProps) {
+  const styles = useMessageListStyles()
+  const contentId = useId()
+  const contentRef = useRef<HTMLDivElement>(null)
+  const focusTargetRef = useRef<HTMLElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const { containerRef: previewRef, overflowing } = useOverflow({
+    axis: 'vertical',
+    contentRef,
+    enabled: !expanded,
+  })
+
+  useLayoutEffect(() => {
+    if (!expanded) return
+    focusTargetRef.current?.scrollIntoView({ block: 'nearest' })
+    focusTargetRef.current = null
+  }, [expanded])
+
+  return (
+    <>
+      <div
+        id={contentId}
+        ref={previewRef}
+        data-testid="message-preview"
+        className={!expanded
+          ? mergeClasses(styles.messagePreview, overflowing && styles.messagePreviewFade)
+          : undefined}
+        onFocusCapture={(event: FocusEvent<HTMLDivElement>) => {
+          // Pointer focus must not move the control before its click completes.
+          if (!expanded && overflowing && event.target.matches(':focus-visible')) {
+            focusTargetRef.current = event.target
+            setExpanded(true)
+          }
+        }}
+      >
+        <div ref={contentRef}>{children}</div>
+      </div>
+      {(overflowing || expanded) && (
+        <Button
+          appearance="transparent"
+          size="small"
+          className={styles.messageExpandButton}
+          icon={expanded ? <ChevronUpRegular /> : <ChevronDownRegular />}
+          iconPosition="after"
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          aria-label={`${expanded ? 'Show less' : 'Show more'} of ${label}`}
+          data-testid={testId}
+          onClick={() => setExpanded((current: boolean) => !current)}
+        >
+          {expanded ? 'Show less' : 'Show more'}
+        </Button>
+      )}
+    </>
+  )
+}
+
 export default function MessageList({
   conversationId, messages, onCopyToInput, onCopyToNewConversation, onCopyToNewAttack, onUseInTechnique, copyConversationDisabled = false,
   copyConversationDisabledReason,
@@ -425,9 +484,10 @@ export default function MessageList({
   isLoading, savedEvidence = false, announceUpdates = !savedEvidence, showGenerationInfo = false, globalMarkdown = false, onEditConversation,
 }: MessageListProps) {
   const styles = useMessageListStyles()
-  const listRef = useRef<HTMLDivElement>(null)
-  const followedListRef = useRef<HTMLDivElement | null>(null)
-  const followLatestRef = useRef(true)
+  // Historical pages keep their reading position; live/manual transcripts follow near the end.
+  const { ref: listRef, onScroll: handleListScroll } = useFollowLatest<HTMLDivElement>({
+    content: messages, enabled: !savedEvidence,
+  })
   const copyMenuId = useId()
   const isCopyConversationDisabled = copyConversationDisabled || Boolean(copyConversationDisabledReason)
   const [downloadErrors, setDownloadErrors] = useState<Record<string, string>>({})
@@ -467,17 +527,6 @@ export default function MessageList({
     }
   }
 
-  // Historical pages keep their reading position; live/manual transcripts follow near the end.
-  useLayoutEffect(() => {
-    const list = listRef.current
-    if (!list || savedEvidence) return
-    if (list !== followedListRef.current) {
-      followedListRef.current = list
-      followLatestRef.current = true
-    }
-    if (followLatestRef.current) list.scrollTop = list.scrollHeight
-  }, [messages, savedEvidence])
-
   if (isLoading) {
     return (
       <div className={mergeClasses(styles.emptyState, savedEvidence && styles.savedEvidenceBody)} data-testid="loading-state">
@@ -500,10 +549,7 @@ export default function MessageList({
     <div ref={listRef} className={mergeClasses(styles.root, savedEvidence && styles.savedEvidenceBody)} data-testid="message-list"
       role={announceUpdates ? 'log' : undefined} aria-live={announceUpdates ? 'polite' : undefined}
       aria-relevant={announceUpdates ? 'additions text' : undefined} aria-atomic={announceUpdates ? false : undefined}
-      onScroll={(event: UIEvent<HTMLDivElement>) => {
-        const list = event.currentTarget
-        followLatestRef.current = list.scrollHeight - list.clientHeight - list.scrollTop <= FOLLOW_LATEST_THRESHOLD_PX
-      }} onDoubleClick={(event) => {
+      onScroll={handleListScroll} onDoubleClick={(event) => {
       if (event.target instanceof Element && event.target.closest('button, a, input, textarea, select, audio, video, [role="button"]')) return
       onEditConversation?.()
     }}>
@@ -516,6 +562,7 @@ export default function MessageList({
           : isUser ? 'User' : isSimulated ? 'Simulated'
           : message.role === 'system' ? 'System' : message.role === 'tool' ? 'Tool'
             : message.role === 'developer' ? 'Developer' : 'Assistant'
+        const messageLabel = `${avatarName.toLowerCase()} message ${index + 1}`
         const renderPieces = getRenderMessagePieces(message, index)
 
         return (
@@ -549,10 +596,16 @@ export default function MessageList({
               {message.reasoningSummaries && message.reasoningSummaries.length > 0 && (
                 <div className={styles.reasoningContainer} data-testid="reasoning-summary">
                   <div className={styles.reasoningLabel}>Reasoning</div>
-                  {message.reasoningSummaries.map((summary, i) => (
-                    <Text key={i} className={styles.reasoningText} block>
-                      {summary}
-                    </Text>
+                  {message.reasoningSummaries.map((summary: string, i: number) => (
+                    <CollapsibleMessageContent
+                      key={`${conversationId ?? ''}:${i}`}
+                      label={`${messageLabel}, reasoning summary ${i + 1}`}
+                      testId={`toggle-message-${index}-reasoning-${i}-btn`}
+                    >
+                      <Text className={styles.reasoningText} block>
+                        {summary}
+                      </Text>
+                    </CollapsibleMessageContent>
                   ))}
                 </div>
               )}
@@ -562,7 +615,13 @@ export default function MessageList({
                 <div className={styles.originalSection} data-testid="original-section">
                   <div className={styles.sectionLabel}>Original</div>
                   {message.originalContent && (
-                    <Text className={styles.originalText}>{message.originalContent}</Text>
+                    <CollapsibleMessageContent
+                      key={conversationId}
+                      label={`${messageLabel}, original text`}
+                      testId={`toggle-message-${index}-original-btn`}
+                    >
+                      <Text className={styles.originalText}>{message.originalContent}</Text>
+                    </CollapsibleMessageContent>
                   )}
                   {message.originalAttachments && message.originalAttachments.length > 0 && (
                     <div className={styles.attachmentsContainer}>
@@ -603,22 +662,28 @@ export default function MessageList({
                           className={styles.pieceRow}
                           data-testid={`message-piece-${index}-${piece.pieceIndex}`}
                         >
-                          {message.isLoading ? (
-                            <Text className={styles.loadingEllipsis}>{piece.content}</Text>
-                          ) : globalMarkdown ? (
-                            <MarkdownContent content={piece.content} testId={markdownTestId} />
-                          ) : formatted !== null ? (
-                            <pre
-                              className={styles.messageJsonBlock}
-                              data-testid={message.displayPieces
-                                ? `message-json-${index}-${piece.pieceIndex}`
-                                : `message-json-${index}`}
-                            >
-                              {formatted}
-                            </pre>
-                          ) : (
-                            <Text className={styles.messageText}>{piece.content}</Text>
-                          )}
+                          <CollapsibleMessageContent
+                            key={conversationId}
+                            label={`${messageLabel}, text piece ${piece.pieceIndex + 1}`}
+                            testId={`toggle-message-${index}-piece-${piece.pieceIndex}-btn`}
+                          >
+                            {message.isLoading ? (
+                              <Text className={styles.loadingEllipsis}>{piece.content}</Text>
+                            ) : globalMarkdown ? (
+                              <MarkdownContent content={piece.content} testId={markdownTestId} />
+                            ) : formatted !== null ? (
+                              <pre
+                                className={styles.messageJsonBlock}
+                                data-testid={message.displayPieces
+                                  ? `message-json-${index}-${piece.pieceIndex}`
+                                  : `message-json-${index}`}
+                              >
+                                {formatted}
+                              </pre>
+                            ) : (
+                              <Text className={styles.messageText}>{piece.content}</Text>
+                            )}
+                          </CollapsibleMessageContent>
                           <div className={styles.scoreControls}>
                             {piece.scores && piece.scores.length > 0 && (
                               <MessageScores scores={piece.scores} groupId={groupId} />
@@ -681,7 +746,6 @@ export default function MessageList({
                   })}
                 </div>
               )}
-
               {!message.isLoading && !message.error && (
                 <div className={styles.messageActions} data-testid={`message-actions-${index}`}>
                   {onCopyToInput && (
