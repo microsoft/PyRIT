@@ -196,8 +196,11 @@ def _reject_path_traversal(m: zipfile.ZipInfo, *, dest_real: Path) -> None:
     # null byte intact, so we need an OS-independent guard up front.
     if "\x00" in m.filename:
         raise UnsafeArchiveError(f"invalid characters in archive entry: {m.filename!r}")
+    normalized_name = m.filename.replace("\\", "/")
+    if ".." in normalized_name.split("/"):
+        raise UnsafeArchiveError(f"path traversal in archive: {m.filename!r} escapes {dest_real}")
     try:
-        target = (dest_real / m.filename).resolve()
+        target = (dest_real / normalized_name).resolve()
     except ValueError as exc:
         # Fallback for any other ValueError from Path construction or resolve.
         raise UnsafeArchiveError(f"invalid characters in archive entry: {m.filename!r}") from exc
