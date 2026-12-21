@@ -9,12 +9,11 @@ Includes pagination, error handling (RFC 7807), shared base models, and request 
 
 from collections.abc import Mapping
 from typing import Annotated, Any, Self, cast
-from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from pydantic.main import IncEx
 
-from pyrit.models import DatasetExampleSelectionErrorCode
+from pyrit.models import DatasetExampleProblem, DatasetExampleSelectionErrorCode
 from pyrit.models.request_limits import (
     MAX_IDENTIFIER_LENGTH,
     MAX_ITEMS,
@@ -177,8 +176,13 @@ class DatasetExampleSelectionProblemDetail(ProblemDetail):
     """A problem response for an exact dataset example selection that cannot be resolved."""
 
     code: DatasetExampleSelectionErrorCode = Field(..., description="Stable selection error code")
-    selection_key: str | None = Field(None, description="Browse key of the offending reference, when there is one")
-    example_id: UUID | None = Field(None, description="Example id of the offending reference, when there is one")
+    problems: list[DatasetExampleProblem] | None = Field(
+        None,
+        description=(
+            "Every offending entry by its position in example_selection.examples, with the stored row's "
+            "selection_key and example_id, when the error is about entries; code is the first entry's"
+        ),
+    )
 
 
 class NotSaveableProblemDetail(ProblemDetail):
