@@ -227,8 +227,10 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
                 only for a type that isn't on a team's backlog. Defaults to False.
             token_provider (Callable[[], Awaitable[str]] | Callable[[], str] | None): Returns an Azure DevOps access
                 token, asynchronously or not. It is called in a worker thread, so a synchronous provider that blocks
-                doesn't stall the event loop or outlast the request timeout. Defaults to None, which creates
-                ``get_azure_async_token_provider`` with ``AZURE_DEVOPS_SCOPE`` on the first request.
+                doesn't stall the event loop, and the request still fails after ``REQUEST_TIMEOUT_SECONDS``. The
+                thread can't be stopped, though: it, and the process, run until the provider returns, as when a
+                credential waits for an interactive sign-in. Prefer an asynchronous provider. Defaults to None,
+                which creates ``get_azure_async_token_provider`` with ``AZURE_DEVOPS_SCOPE`` on the first request.
 
         Raises:
             ValueError: If ``organization`` isn't an organization's name, or a required value is empty or blank.
@@ -669,7 +671,8 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         Get a token, creating the default token provider on the first request.
 
         The provider is called in a worker thread, so a synchronous provider that blocks can't stall the event loop,
-        and the request's timeout still ends the wait. An asynchronous provider's awaitable is awaited here.
+        and the request's timeout still ends the request, though not the thread, which runs until the provider
+        returns. An asynchronous provider's awaitable is awaited here.
 
         Returns:
             str: A token that can be sent in a header.
