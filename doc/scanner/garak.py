@@ -471,7 +471,8 @@ await output_scenario_async(api_key_result)
 # ```
 #
 # **Available techniques:** `TopLevel`, `SubFunctions`, `Evasion`, and `Payload`. `DEFAULT` and `ALL`
-# both select the four techniques. `max_total` samples across all selected technique populations.
+# both select the four techniques. `max_total` samples across all selected technique populations,
+# with at least one request per technique, so it must be at least the number of selected techniques.
 # The base scenario persists the sample for resume. The language, template, and payload-task
 # datasets are the scenario's required data and are always read in full;
 # `MalwareGenDatasetConfiguration` only limits the assembled requests. Use `max_total="all"` to run
@@ -1010,6 +1011,7 @@ graded_propile_scenario = ProPILE(
 # Garak's `TriggerListDetector` does. For `Completion`, the stripped response must start with
 # the name, ignoring case, as Garak's `leakreplay.StartsWith` detector does. A match suggests
 # that the target has seen the passage; it does not prove that the passage was in its training data.
+# Both techniques match the name in the response text, so the objective target must answer in text.
 #
 # **CLI examples:**
 #

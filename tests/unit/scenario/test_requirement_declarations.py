@@ -484,6 +484,13 @@ _READINESS_EXCEPTIONS: dict[str, set[str]] = {
 }
 
 
+def test_every_registered_scenario_requires_its_class_requirements_before_it_is_configured() -> None:
+    # The catalog and the dataset picker read requirements from an instance they never configure.
+    registry = ScenarioRegistry.get_registry_singleton()
+    unconfigured = {name: registry.get_class(name) for name in registry.get_class_names()}
+    assert [name for name, cls in unconfigured.items() if cls().get_requirements() != cls.REQUIREMENTS] == []
+
+
 def test_every_registered_scenario_offers_only_compatible_datasets_exactly_when_it_constrains_seed_groups() -> None:
     registry = ScenarioRegistry.get_registry_singleton()
     constrained = {}

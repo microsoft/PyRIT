@@ -150,7 +150,11 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker offer
   only compatible datasets.
 - Override `get_requirements()` only when a need depends on the run, such as the selected datasets
-  (see `DeletionResidue`); it may read the resolved run configuration. Builders get the scorer and baseline
+  (see `DeletionResidue`), techniques (see `RedTeamAgent`) or parameters (see `AssertPolicy`); it may read
+  the resolved run configuration. The registry calls it on an instance it never configures, so an override
+  must not raise there and returns the class `REQUIREMENTS` until the configuration it reads resolves: the
+  catalog and the dataset picker describe default settings. Take each need from the constant of the component
+  that has it, such as a converter's or generator's `TARGET_REQUIREMENTS`. Builders get the scorer and baseline
   requirements from the context: pass `context.objective_scorer_requirements` and
   `context.baseline_seed_group_requirements` to every `MatrixAtomicAttackBuilder`. Omitting either is
   deprecated and means no requirement. A scenario that builds its own baseline applies `baseline_seed_group`
