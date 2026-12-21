@@ -5,6 +5,7 @@
 
 from collections.abc import Mapping, Sequence
 
+from pyrit.common.text_helper import escape_control_characters
 from pyrit.models import ScenarioResult, ScenarioSuiteExecutionSummary
 from pyrit.output._markdown_utils import escape_markdown_table_cell, markdown_code_span
 from pyrit.output.scenario_suite_result.base import ScenarioSuiteResultPrinterBase, SuiteReportEntry
@@ -49,10 +50,11 @@ class MarkdownScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
 
     def _render_markdown(self, *, execution: ScenarioSuiteExecutionSummary, rows: list[SuiteReportEntry]) -> str:
         target = self._get_target_info(rows)
+        execution_id = markdown_code_span(escape_control_characters(str(execution.suite_execution_id)))
         lines: list[str] = [
             f"# Scenario Suite Report: {_md_cell(execution.suite_name)}",
             "",
-            f"- **Suite Execution ID:** {markdown_code_span(str(execution.suite_execution_id))}",
+            f"- **Suite Execution ID:** {execution_id}",
             f"- **Status:** {_md_cell(execution.status.value)}",
             "",
             "## Target",
