@@ -333,4 +333,50 @@ describe("MainLayout", () => {
     expect(screen.getByRole("region", { name: "Default Labels" })).toBe(labels);
     expect(screen.getAllByTestId("labels-bar")).toHaveLength(1);
   });
+
+  it("collapses the sidebar into an overlay drawer at tablet widths (<= 900px)", async () => {
+    mockedVersionApi.getVersion.mockResolvedValue({ version: "1.0.0" });
+    const originalMatchMedia = window.matchMedia;
+    const matchMediaMock = jest.fn().mockImplementation((query: string) => ({
+      matches: query === "(max-width: 900px)",
+      media: query,
+      onchange: null,
+      addListener: jest.fn(),
+      removeListener: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: matchMediaMock,
+    });
+
+    try {
+      const user = userEvent.setup();
+      renderWithProvider(
+        <MainLayout {...defaultProps}>
+          <div>Content</div>
+        </MainLayout>
+      );
+
+      const expandButton = screen.getByRole("button", { name: "Expand sidebar" });
+      expect(expandButton).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("dialog", { name: "Navigation" })).not.toBeInTheDocument();
+
+      await user.click(expandButton);
+      expect(await screen.findByRole("dialog", { name: "Navigation" })).toBeInTheDocument();
+
+      await waitFor(() => {
+        expect(mockedVersionApi.getVersion).toHaveBeenCalled();
+      });
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
 });

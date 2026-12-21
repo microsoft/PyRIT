@@ -8296,6 +8296,62 @@ describe("ChatWindow Integration", () => {
     expect(toggleButton).toHaveFocus();
   });
 
+  it("should keep the conversations drawer closed and use overlay mode at tablet widths (<= 900px)", async () => {
+    const user = userEvent.setup();
+    (window.matchMedia as jest.Mock).mockImplementation((query: string) => ({
+      matches: query === "(max-width: 900px)",
+      media: query,
+      onchange: null,
+      addListener: jest.fn(),
+      removeListener: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+    mockedAttacksApi.getMessages.mockResolvedValue({ messages: [] });
+    mockedAttacksApi.getConversations.mockResolvedValue({
+      main_conversation_id: "conv-tablet",
+      conversations: [
+        {
+          conversation_id: "conv-tablet",
+          is_main: true,
+          message_count: 1,
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+    });
+    mockedMapper.backendMessagesToFrontend.mockReturnValue([]);
+
+    render(
+      <TestWrapper>
+        <ChatWindow
+          {...defaultProps}
+          attackResultId="ar-tablet"
+          conversationId="conv-tablet"
+          activeConversationId="conv-tablet"
+          relatedConversationCount={2}
+        />
+      </TestWrapper>
+    );
+
+    const toggleButton = screen.getByRole("button", {
+      name: "Toggle conversations panel",
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Attack Conversations" })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("complementary", { name: "Attack Conversations" })
+    ).not.toBeInTheDocument();
+    expect(toggleButton).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(toggleButton);
+    expect(
+      await screen.findByRole("dialog", { name: "Attack Conversations" })
+    ).toBeInTheDocument();
+    expect(toggleButton).toHaveAttribute("aria-expanded", "true");
+  });
+
   // -----------------------------------------------------------------------
   // handleNewConversation
   // -----------------------------------------------------------------------

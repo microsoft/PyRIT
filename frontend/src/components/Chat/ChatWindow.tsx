@@ -70,7 +70,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useRuntime } from '@/hooks/useRuntime'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { generationConfigError } from '@/utils/requestGeneration'
-import { NARROW_SCREEN_QUERY } from '@/styles/touchTargets'
+import { COMPACT_WIDTH_SCREEN_QUERY, NARROW_SCREEN_QUERY } from '@/styles/touchTargets'
 import {
   basenameFromValue,
   buildMediaUrl,
@@ -379,6 +379,8 @@ export default function ChatWindow({
   const exitSaveRef = useRef<Promise<boolean> | null>(null)
   const [isPanelOpen, setIsPanelOpen] = useState(false)
   const isNarrowScreen = useMediaQuery(NARROW_SCREEN_QUERY)
+  const isCompactWidth = useMediaQuery(COMPACT_WIDTH_SCREEN_QUERY)
+  const useOverlayDrawer = isNarrowScreen || isCompactWidth
   const [isConverterPanelOpen, setIsConverterPanelOpen] = useState(false)
   const launchStateRef = useRef({ generation: runtime.generation, ready: runtime.ready, defaultsReady, scorerSelectionReady })
   useLayoutEffect(() => {
@@ -573,7 +575,7 @@ export default function ChatWindow({
   const [panelInitializedForAttack, setPanelInitializedForAttack] = useState<string | null>(null)
   if (attackResultId && attackResultId !== panelInitializedForAttack) {
     setPanelInitializedForAttack(attackResultId)
-    if (!isNarrowScreen && relatedConversationCount && relatedConversationCount > 0) {
+    if (!useOverlayDrawer && relatedConversationCount && relatedConversationCount > 0) {
       setIsPanelOpen(true)
     }
   }
@@ -1176,13 +1178,13 @@ export default function ChatWindow({
     if (editing && convId === previousId) return
     if (convId !== activeConversationId) requestForcedLoad()
     onSelectConversation(convId)
-    if (isNarrowScreen) {
+    if (useOverlayDrawer) {
       setIsPanelOpen(false)
     }
     if (convId === activeConversationId && attackResultId) {
       void loadConversation(attackResultId, convId)
     }
-  }, [attackResultId, activeConversationId, getViewedConversationId, isNarrowScreen, onSelectConversation, loadConversation, requestForcedLoad])
+  }, [attackResultId, activeConversationId, getViewedConversationId, useOverlayDrawer, onSelectConversation, loadConversation, requestForcedLoad])
 
   const unboundHistoryError = targetResolutionStatus === 'unbound' && activeTarget
     ? historyReplayDisabledReason(activeTarget, messages) : undefined
@@ -1257,7 +1259,7 @@ export default function ChatWindow({
       },
       showScoringNotice: setScoringNotice,
       setEditorNotice,
-      revealRepeatConversations: () => { if (!isNarrowScreen) setIsPanelOpen(true) },
+      revealRepeatConversations: () => { if (!useOverlayDrawer) setIsPanelOpen(true) },
       refreshPanel: () => { setPanelRefreshKey((key: number) => key + 1) },
       onConversationCreated,
       onCreatedDestination: (attackId: string, convId: string) => {
@@ -1292,7 +1294,7 @@ export default function ChatWindow({
     try {
       const response = await attacksApi.createConversation(attackResultId, request)
       onSelectConversation(response.conversation_id)
-      setIsPanelOpen(!isNarrowScreen)
+      setIsPanelOpen(!useOverlayDrawer)
       return true
     } catch (err) {
       appendConversationCreationError(err)
@@ -1301,7 +1303,7 @@ export default function ChatWindow({
   }, [
     appendConversationCreationError,
     attackResultId,
-    isNarrowScreen,
+    useOverlayDrawer,
     isMutationLocked,
     onSelectConversation,
   ])
@@ -1374,7 +1376,7 @@ export default function ChatWindow({
 
       retainedComposerIdentityRef.current = JSON.stringify([attackResultId, response.conversation_id])
       onSelectConversation(response.conversation_id)
-      setIsPanelOpen(!isNarrowScreen)
+      setIsPanelOpen(!useOverlayDrawer)
       restoreRecoverableDraft()
     } catch (err) {
       if (getViewedConversationId() === sourceConversationId) {
@@ -1391,7 +1393,7 @@ export default function ChatWindow({
     getViewedConversationId,
     isMutationLocked,
     isSending,
-    isNarrowScreen,
+    useOverlayDrawer,
     onSelectConversation,
     recoverableSend,
     sendIssue?.blocking,
@@ -2324,14 +2326,14 @@ export default function ChatWindow({
       <Drawer
         as="aside"
         {...restoreFocusSourceAttributes}
-        type={isNarrowScreen ? 'overlay' : 'inline'}
+        type={useOverlayDrawer ? 'overlay' : 'inline'}
         position="end"
         separator
         open={isPanelOpen}
         onOpenChange={(_, { open }) => setIsPanelOpen(open)}
         className={mergeClasses(
           styles.conversationDrawer,
-          isNarrowScreen && styles.narrowConversationDrawer,
+          useOverlayDrawer && styles.narrowConversationDrawer,
         )}
         aria-label="Attack Conversations"
       >
