@@ -3,7 +3,7 @@
 
 syntax = "proto3";
 
-package code_execution.v1;
+package pyrit.code_execution.v1;
 
 import "code_execution/v1/common.proto";
 import "google/protobuf/any.proto";
@@ -12,7 +12,7 @@ import "google/protobuf/timestamp.proto";
 
 // A Capability tells a client what one installed operation can do and what
 // evidence it can produce. For example, a host that implements the sample
-// process operation advertises RunProgram as the request and ProgramMeasurement
+// process operation advertises RunProgram as the request and ProcessMeasurement
 // as a measurement it records for every invocation.
 //
 // A client uses the capabilities returned by DescribeHost to check its plan.
@@ -21,7 +21,7 @@ import "google/protobuf/timestamp.proto";
 // when the client submits the plan.
 message Capability {
   // Canonical type URL of the installed, versioned request message, for example
-  // type.googleapis.com/example_execution.v1.RunProgram. The host resolves
+  // type.googleapis.com/pyrit.example_execution.v1.RunProgram. The host resolves
   // this identifier exclusively against its installed operations.
   string request_type_url = 1;
 
@@ -59,8 +59,9 @@ message PlanStep {
   //
   // The host rejects incompatible requests. In the accepted plan it lists
   // exactly the types required by the client, the capability and the supplied
-  // arguments, each once. Each type paired with step_id identifies an evidence
-  // slot that the host must account for even if it skips the step.
+  // arguments, each once. The accepted plan is the source of required
+  // evidence slots: pair each step_id with each of its types, in step order
+  // then declaration order. Account for each slot even if the step is skipped.
   repeated string required_measurement_type_urls = 3;
 }
 
@@ -83,17 +84,23 @@ message PlanStep {
 message ExecutionPlan {
   // One or more steps in execution order. Each operation defines when the
   // next step can start. The environment persists between steps, so a process
-  // or recording can remain active after its starting step completes.
+  // or recording can remain active after its starting step completes. The
+  // accepted plan as a whole must require at least one measurement.
   repeated PlanStep steps = 1;
 
   // Exact feature identifiers required from HostDescription.features, such
   // as an installed application. Reject the plan if any feature is missing.
   repeated string required_features = 2;
 
-  // Positive time budget starting when the run enters RUNNING. It covers
-  // preparation and all steps. The host bounds finalization and cleanup
-  // separately. At admission, record the host default if the caller omits
-  // the timeout. Honor an explicit budget as requested or reject the plan.
+  // Positive time budget starting at Run.started_at, once the host has
+  // prepared the environment and the submission's working copy. All steps,
+  // including task-defined setup, share this budget. The host separately
+  // bounds environment preparation, finalization and cleanup. Record the
+  // host default at admission if omitted. Honor an explicit budget or reject it.
+  //
+  // On expiry, mark the run and any interrupted step TIMED_OUT with issue
+  // EXECUTION_TIMEOUT. Skip unstarted steps. Preserve completed outcomes
+  // and finalize the available evidence, recording any gaps.
   google.protobuf.Duration timeout = 3;
 }
 
@@ -117,6 +124,10 @@ enum StepState {
   // Cancellation interrupted the operation. Preserve any measurements the
   // host collected before the interruption.
   STEP_STATE_CANCELLED = 4;
+
+  // The plan budget expired while this step was active. A step that
+  // successfully measured a program's own time limit is COMPLETED instead.
+  STEP_STATE_TIMED_OUT = 5;
 }
 
 // Records the execution outcome and timing of one planned step. Use step_id

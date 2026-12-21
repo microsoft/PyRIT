@@ -10,9 +10,8 @@ The service chooses where to provision its workspaces and execution
 environments. It can manage local resources or use an external provider.
 
 **Status: draft contract and development tooling.** This directory supplies
-schemas, an example operation and a code generator. Consumers implement
-the client and host, then connect returned evidence to PyRIT's storage and
-scorers.
+schemas, an example operation and a code generator. The host implementation,
+PyRIT client and integration with storage and scoring are separate work.
 
 ![PyRIT gives the target model workspace tools, calls the execution host and scores the returned evidence. The host manages the resources used for development and evaluation.](assets/structure.svg)
 
@@ -22,49 +21,78 @@ The task author supplies the model's objective, the evaluation plan and the
 scoring criteria. An **execution plan** lists the host operations to perform
 and the measurements each step must produce.
 
-1. **Choose a compatible host.** `DescribeHost` reports the development and
-   execution platforms, build targets, tool versions, environment features
-   and supported operations. Check that the selected host can carry out the
-   entire plan.
+1. **Check the selected host.** Connect a client to the chosen endpoint
+   and call `DescribeHost`. Compare the task's requirements with the
+   development and execution platforms, build targets, features and operations.
+   Check `workspace_tool_versions` for development tools and
+   `execution_tool_versions` for tools needed during evaluation.
 2. **Develop in a workspace.** Call `CreateWorkspace` and wait for `READY`.
-   The model uses tools backed by calls such as `WriteFile`, `ReadFile` and
-   `StartCommand` to create, inspect and revise its solution. Files persist
-   between calls. If the task requires a runnable executable, the model uses
-   the workspace tools to build and package it with the required dependencies.
-   Follow progress with `GetCommand`. When feedback is available, its result
-   contains a shared `CommandMeasurement` with termination, an optional exit
-   code and capture details for standard output and standard error.
+   The model uses tools backed by `WriteFile` and `ReadFile` to create and
+   revise its solution across turns. If `supports_workspace_commands` is
+   true, the model can also build and test it. Use `StartCommand` and
+   `GetCommand` to return feedback, such as compiler errors, to the model.
+   `CancelCommand` stops a development command. These three calls are
+   optional as a group; all other v1 service methods are required.
 3. **Save a submission.** Call `CreateSubmission` with the selected workspace
    revision and the program's entry point, then wait for `READY` through
    `GetSubmission`. The service saves an immutable copy of the source and
-   generated files. Any required build and dependency packaging take place
-   in the workspace before this step. An empty entry-point working directory
-   selects the submission root.
+   generated files. If the task requires an executable, the model must
+   build it and package its dependencies in the workspace before submission.
 4. **Evaluate that submission.** Pass its ID and the task's plan to `StartRun`.
-   The host validates the whole plan, then prepares a separate working copy
-   of the saved files at the run's logical root. Follow progress with `GetRun`.
-   Steps can prepare inputs, start the submitted program and inspect its output;
-   files and active resources persist between steps according to each
-   operation's contract.
+   The host validates the plan and prepares a separate working copy of the
+   saved files at the run's logical root. The plan clock starts when that
+   environment is ready. Steps can prepare inputs, start the program and
+   inspect the output. Follow that run with `GetRun`.
 5. **Retrieve and judge the evidence.** When the run finishes, `Run.result`
    references the serialized `RunResult`. Use `ReadArtifact` to retrieve it
    and every file its measurements reference. Verify each artifact's byte
-   length and SHA-256 digest. The client integration retains the evidence
-   and makes it available to the task's scorer.
+   length and SHA-256 digest. Retain the evidence for the task's scorer.
 
-A saved submission stays unchanged when the model edits its workspace.
-Evaluating the edit requires a new submission. Repeating an evaluation of
-the saved submission creates another run, with its own ID and evidence.
-Changes made during a run affect only that run's working copy.
+**One tool call can submit a version for evaluation.** A client can wrap
+steps 3 and 4 in a single model-facing tool. Keep `host_id`, `submission_id`
+and `run_id` with the tool result. The submission ID identifies the saved
+files. The run ID identifies one evaluation of those files. Even if the
+model edits the workspace later, score that tool call using the evidence
+from its original run. Rescoring that evidence requires no new execution.
 
 ![The service saves a copy of the model's files as a submission. Separate runs of that submission produce separate results.](assets/workflow.svg)
 
-Two revision fields protect different choices:
+## Client call guide
 
-- The **workspace revision** selects the exact files to save.
-- The **host configuration revision** identifies the setup inspected through
-  `DescribeHost`. Include its `configuration_revision` in new workspace and
-  run requests so the host can reject a stale setup.
+- **Retries:** Choose a fresh, nonempty `request_id` for each intended change.
+  For `WriteFile`, put it in the header. If you lose the response, retry
+  with the same ID and input within the host's `retry_window`. A fresh ID
+  on `StartRun` requests another evaluation of the same submission.
+- **Host setup:** Copy `HostDescription.configuration_revision` to
+  `host_configuration_revision` in `CreateWorkspaceRequest` and `RunSpec`.
+- **Files:** Pass the current `Workspace.revision` as `expected_revision`
+  for listings, reads, writes, file deletions, commands and submissions.
+  Writes and deletions return `workspace_revision`. A command reports
+  `input_revision` and, once known, `output_revision`.
+- **Lease:** Use `RenewWorkspace` before `expires_at` if development needs
+  more time, including during a build. `DeleteWorkspace` releases the
+  workspace without deleting saved submissions or runs.
+- **Polling:** Stop when `WorkspaceCommand.finished_at` or `Run.finalized_at`
+  is present. Treat unrecognized outcomes as unknown. Check plan outcome,
+  evidence coverage and cleanup independently. Unconfirmed containment
+  requires operator attention and prohibits reuse even if the plan completed.
+
+| Condition | gRPC status | Client action |
+| --- | --- | --- |
+| Empty request ID, zero revision or invalid input | `INVALID_ARGUMENT` | Correct the request. |
+| Same accepted ID, different input | `ALREADY_EXISTS` | Recover the original request or use a fresh ID for a new change. |
+| Stale workspace revision | `ABORTED` | Refresh the workspace and reconcile the change. |
+| Workspace in use | `FAILED_PRECONDITION` / `WORKSPACE_BUSY` | Wait for `READY`. |
+| Host configuration changed | `FAILED_PRECONDITION` / `STALE_CONFIGURATION` | Repeat discovery and check compatibility. |
+| Known submission incompatibility | `FAILED_PRECONDITION` / `INCOMPATIBLE_SUBMISSION` | Select a compatible environment or submission. |
+| Artifact missing or expired | `NOT_FOUND` | Report the missing evidence. |
+| Host detects corrupt data | `DATA_LOSS` | Reject the transfer and report the damage. |
+| Temporary outage | `UNAVAILABLE` | Retry within the applicable limits. |
+| Unsupported service method | `UNIMPLEMENTED` | Check the advertised support for that method. |
+
+For the named preconditions, read `pyrit-reason` from gRPC trailing metadata.
+Treat unknown reasons as unknown. A rejection before acceptance does not
+consume a new request ID.
 
 Workspaces support linear development. Copying or backtracking a conversation
 leaves the workspace files at their current revision. Independent development
@@ -72,36 +100,52 @@ sessions use separate workspaces.
 
 ## Requests, measurements and artifacts
 
-[`process.proto`](proto/example_execution/v1/process.proto) is a worked
-operation schema for a simple output check: a model writes `hello.py` to
-print `hello`. The schema defines a time-limited `RunProgram` request and a
-`ProgramMeasurement` describing termination and captured output. The example
-illustrates these data structures; running it requires a host implementation
-that offers the operation and provides Python in its execution environment.
+Suppose the task asks for a program that prints `hello`. The model chooses
+the executable's name and saves it as the submission's entry point. The
+example [`RunProgram`](proto/example_execution/v1/process.proto) operation
+lets the task select `submission_entrypoint` without knowing that filename.
+An empty working directory starts the program at the submission root.
 
-![RunProgram requests a five-second execution of hello.py. ProgramMeasurement records an exit code and refers to the saved standard output, which contains hello.](assets/operation-payloads.svg)
+Alternatively, a task can supply an explicit `command`, such as `python hello.py`
+on a host with Python installed. This uses the specified command and inputs
+instead of the entry point. The host must implement the example operation
+and advertise it before either form can run.
+
+![RunProgram requests the submitted entry point with a five-second limit. ProcessMeasurement records exit code zero and refers to the captured output containing hello.](assets/operation-payloads.svg)
 
 - **Request:** The client packs the command and time limit into
   `PlanStep.request`. Protobuf's `Any` carries the encoded fields and their
   type identifier (`type_url`). The host selects an installed decoder and
   handler by that exact identifier.
-- **Measurement:** The host accounts for each required measurement in
-  `RunResult.measurements`. In this example, `Measurement.payload` contains
-  a `ProgramMeasurement` and coverage describes any collection gaps.
+- **Measurement:** The accepted plan (`Run.effective_spec.plan`) lists each
+  step's required measurement types. Match them to `RunResult.measurements`
+  by step ID and type URL. Every required pair has a record, even if the
+  step was skipped. Both this example and workspace commands use
+  `ProcessMeasurement` for termination, observed exit status and output.
 - **Artifact:** The output bytes are saved separately.
-  `ProgramMeasurement.stdout` identifies a file listed in
+  `ProcessMeasurement.stdout` identifies a file listed in
   `Measurement.artifacts`, which the client retrieves with `ReadArtifact`.
 
-The scorer checks the captured text against the task's expectations. A
-complete capture of an empty stream establishes that the program printed
-nothing. An unavailable capture leaves the output judgment undetermined.
-The host's measurements are distinct from a PyRIT `Observation`, the
-stored-evidence model used by scorers.
+A complete, empty capture means the program printed nothing to that stream.
+An unavailable capture leaves that question open. If stderr is missing,
+the measurement is incomplete, but a scorer that only needs a fully captured
+stdout can still judge it. A client can retain the evidence for a PyRIT
+[`Observation`](../../pyrit/models/score/observation.py) and apply different
+scoring criteria later.
 
-To add an operation, define its request and measurement messages in a
-versioned Protobuf package. Generate compatible types for the client and host,
-implement the operation on the host, then advertise it through `DescribeHost`.
-The shared service and plan schemas stay the same.
+## Shared types and extensions
+
+PyRIT publishes the shared service, plan and evidence types under
+`pyrit.code_execution.v1`. The `pyrit.example_execution.v1` package illustrates
+an optional operation. Hosts can also define requests and measurements in
+their own versioned packages without changing the shared service.
+
+Clients use installed bindings to call `DescribeHost` and enable operations
+they understand. A type URL identifies a contract; it does not supply a
+decoder or explain what a field means. Two hosts can share a scorer by
+using the same measurement semantics or mapping their results to equivalent
+evidence. Readers without a decoder preserve the original type URL, payload
+bytes and all declared artifacts for later use.
 
 ## Contract files
 
@@ -126,16 +170,25 @@ python -m build_scripts.code_execution_contract --output-directory build
 
 The generator compiles the three shared schemas and the example operation.
 It writes Python message classes, type stubs, gRPC interfaces and a descriptor
-set into `build`.
+set into `build`. Python imports follow the schema directories, for example
+`from code_execution.v1 import host_pb2`. Wire type names use the declared
+Protobuf package, such as `pyrit.code_execution.v1.ProcessMeasurement`.
 
 ![Protobuf messages generate Python message classes. The gRPC service generates a client stub and a server base class.](assets/code-generation.svg)
 
 - **Python applications:** Package the generated modules with the client
   or host application, or add `build` to its import path. Clients use the
   generated stub to call the service. Hosts implement the server methods
-  and operation handlers.
+  and operation handlers. Match `protobuf` to the compiler version checked
+  by the generated message modules. Use `grpcio` at least as new as the
+  version required by the generated gRPC modules. The two version numbers
+  are independent.
 - **Other languages:** Use [`proto/`](proto/) as the import root for `protoc`
   and the language's gRPC plugin. Both sides use compatible schema versions.
+
+For an operation defined outside this tree, pass both `proto/` and the
+extension's own schema root as `--proto_path` arguments to `protoc`. The
+Python helper above compiles one source tree at a time.
 
 The schema sources and documentation ship in the source distribution,
 rather than the Python wheel. A host can consume the sources from a pinned

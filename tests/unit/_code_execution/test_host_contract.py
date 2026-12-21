@@ -97,21 +97,107 @@ def test_generation_keeps_core_independent_of_example(*, schema_root: Path, bind
     descriptor = descriptor_pb2.FileDescriptorSet.FromString((bindings.directory / "code_execution.pb").read_bytes())
     files = {file.name: file for file in descriptor.file}
     sources = {path.relative_to(schema_root).as_posix() for path in schema_root.rglob("*.proto")}
-    core = {f"code_execution/v1/{name}.proto" for name in ("common", "plan", "host")}
-    well_known = {f"google/protobuf/{name}.proto" for name in ("any", "duration", "timestamp")}
-    assert sources == core | {"example_execution/v1/process.proto"}
-    assert sources <= files.keys() <= sources | well_known
-    assert all(set(files[name].dependency) <= core | well_known for name in core)
-    host_messages = {message.name for message in files["code_execution/v1/host.proto"].message_type}
-    assert not {"BuildProfile", "RuntimeProfile"} & host_messages
-    assert "ProfileRef" not in {message.name for message in files["code_execution/v1/common.proto"].message_type}
-    description = bindings.host.HostDescription.DESCRIPTOR
-    assert description.fields_by_name["capabilities"].message_type.full_name == "code_execution.v1.Capability"
-    assert not {"build_profiles", "runtime_profiles"} & set(description.fields_by_name.keys())
+    assert sources <= files.keys()
     for source in sources:
+        if source.startswith("code_execution/"):
+            assert all(name.startswith(("code_execution/", "google/protobuf/")) for name in files[source].dependency)
         path = Path(source)
         assert (bindings.directory / path.parent / f"{path.stem}_pb2.pyi").is_file()
     assert callable(importlib.import_module("code_execution.v1.host_pb2_grpc").CodeExecutionHostStub)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "CreateWorkspace",
+        "RenewWorkspace",
+        "DeleteWorkspace",
+        "WriteFile",
+        "DeleteFile",
+        "StartCommand",
+        "CancelCommand",
+        "CreateSubmission",
+        "StartRun",
+        "CancelRun",
+    ],
+)
+def test_state_changes_keep_their_retry_key(*, bindings: _Bindings, method: str) -> None:
+    """Protect the RPC and the wire location of its caller-supplied retry key.
+
+    Args:
+        bindings (_Bindings): Compiled service contract.
+        method (str): State-changing v1 method, including streamed writes.
+    """
+    service = bindings.host.DESCRIPTOR.services_by_name["CodeExecutionHost"]
+    request = service.methods_by_name[method].input_type
+    if method == "WriteFile":
+        header = request.fields_by_name["header"]
+        assert header.number == 1
+        request = header.message_type
+    key = request.fields_by_name["request_id"]
+    assert key.number == 1 and key.type == key.TYPE_STRING and not key.is_repeated
+
+
+def test_operation_wire_identity(bindings: _Bindings) -> None:
+    """Protect RPC routing and the typed payload fields used to read saved plans and evidence.
+
+    Args:
+        bindings (_Bindings): Compiled service, plan and measurement types.
+    """
+    service = bindings.host.DESCRIPTOR.services_by_name["CodeExecutionHost"]
+    assert service.full_name == "pyrit.code_execution.v1.CodeExecutionHost"
+    request = bindings.plan.PlanStep.DESCRIPTOR.fields_by_name["request"]
+    payload = bindings.common.Measurement.DESCRIPTOR.fields_by_name["payload"]
+    assert request.number == 2 and payload.number == 4
+    assert request.message_type.full_name == payload.message_type.full_name == "google.protobuf.Any"
+
+
+def test_process_operations_share_the_core_envelope(bindings: _Bindings) -> None:
+    """Keep both launch options distinct and process feedback readable with just the core schemas.
+
+    Args:
+        bindings (_Bindings): Compiled command, operation and evidence definitions.
+    """
+    command = bindings.host.WorkspaceCommand.DESCRIPTOR.fields_by_name["result"]
+    measurements = bindings.host.RunResult.DESCRIPTOR.fields_by_name["measurements"]
+    assert command.message_type == measurements.message_type == bindings.common.Measurement.DESCRIPTOR
+    assert _url(bindings.common.ProcessMeasurement) == "type.googleapis.com/pyrit.code_execution.v1.ProcessMeasurement"
+    launch = bindings.example.RunProgram.DESCRIPTOR.oneofs_by_name["launch"]
+    assert {"command", "submission_entrypoint"} <= {field.name for field in launch.fields}
+
+
+def test_enum_defaults_are_unspecified(bindings: _Bindings) -> None:
+    """Ensure an omitted enum cannot silently imply success or a known outcome.
+
+    Args:
+        bindings (_Bindings): Generated modules for the shared and example schemas.
+    """
+    for module in (bindings.common, bindings.plan, bindings.host, bindings.example):
+        for enum in module.DESCRIPTOR.enum_types_by_name.values():
+            default = enum.values[0]
+            assert default.number == 0 and default.name.endswith("_UNSPECIFIED"), enum.full_name
+
+
+@pytest.mark.parametrize(
+    ("message", "field"),
+    [
+        ("ProcessMeasurement", "exit_code"),
+        ("ArtifactRef", "size_bytes"),
+        ("ArtifactCapture", "artifact_id"),
+        ("RunIdentity", "environment_instance_id"),
+        ("Measurement", "boot_id"),
+    ],
+)
+def test_evidence_distinguishes_absent_scalars_from_defaults(*, bindings: _Bindings, message: str, field: str) -> None:
+    """Require explicit presence where zero or empty values differ from missing evidence.
+
+    Args:
+        bindings (_Bindings): Generated evidence definitions.
+        message (str): Message containing the optional scalar.
+        field (str): Field whose absence the reader must be able to detect.
+    """
+    descriptor = bindings.common.DESCRIPTOR.message_types_by_name[message]
+    assert descriptor.fields_by_name[field].has_presence
 
 
 def test_generation_cli_resolves_source_from_another_directory(tmp_path: Path) -> None:
@@ -135,6 +221,28 @@ def test_generation_cli_resolves_source_from_another_directory(tmp_path: Path) -
     assert (output / "example_execution" / "v1" / "process_pb2.py").is_file()
 
 
+@pytest.mark.parametrize(
+    ("nested_output", "diagnostic"),
+    [(True, "outside the schema source tree"), (False, "No Protobuf schemas found")],
+)
+def test_generation_rejects_invalid_directories(*, tmp_path: Path, nested_output: bool, diagnostic: str) -> None:
+    """Reject unsafe output placement and missing inputs before creating any output.
+
+    Args:
+        tmp_path (Path): Isolated source and output locations.
+        nested_output (bool): Use a valid schema but request output inside its source tree.
+        diagnostic (str): Explanation expected for this invalid directory choice.
+    """
+    root = tmp_path / "schemas"
+    root.mkdir()
+    if nested_output:
+        (root / "example.proto").write_text('syntax = "proto3"; message Example {}\n', encoding="utf-8")
+    output = (root if nested_output else tmp_path) / "output"
+    with pytest.raises(ValueError, match=diagnostic):
+        generate_bindings(schema_root=root, output_directory=output)
+    assert not output.exists()
+
+
 def test_generation_reports_compiler_failure(tmp_path: Path) -> None:
     """Surface actual compiler rejection for invalid input in ``tmp_path`` (Path)."""
     root = tmp_path / "inputs"
@@ -146,122 +254,62 @@ def test_generation_reports_compiler_failure(tmp_path: Path) -> None:
         generate_bindings(schema_root=root, output_directory=tmp_path / "output")
 
 
-@pytest.mark.parametrize("exit_code", [None, 0])
-def test_workspace_command_preserves_shared_feedback(*, bindings: _Bindings, exit_code: int | None) -> None:
-    """Decode command feedback with core bindings while preserving unknown and empty results.
+def test_process_evidence_matches_the_accepted_plan(bindings: _Bindings) -> None:
+    """Distinguish two requests for the same process facts when only the first step ran.
 
     Args:
-        bindings (_Bindings): Generated core and optional example modules.
-        exit_code (int | None): Observed exit status, or None when it is unknown.
+        bindings (_Bindings): Generated core and example operation types.
     """
-    common = bindings.common
-    feedback = common.CommandMeasurement(
-        termination=common.COMMAND_TERMINATION_UNKNOWN if exit_code is None else common.COMMAND_TERMINATION_EXITED,
-        stdout={
-            "artifact_id": "stdout",
-            "coverage": {
-                "acquisition": common.ACQUISITION_STATE_COMPLETE,
-                "observed_from": {"seconds": 1},
-                "observed_until": {"seconds": 2},
-            },
-        },
-        stderr={
-            "coverage": {
-                "acquisition": common.ACQUISITION_STATE_UNAVAILABLE,
-                "issues": [{"reason": "NOT_RECORDED"}],
-            }
-        },
+    common, host = bindings.common, bindings.host
+    measurement_type = _url(common.ProcessMeasurement)
+    request = _pack(bindings.example.RunProgram(submission_entrypoint={}, timeout={"seconds": 5}))
+    run = host.Run(identity={"run_id": "run-1"})
+    for step_id in ("first", "second"):
+        run.effective_spec.plan.steps.add(
+            step_id=step_id, request=request, required_measurement_type_urls=[measurement_type]
+        )
+    complete = common.CaptureCoverage(
+        acquisition=common.ACQUISITION_STATE_COMPLETE, observed_from={"seconds": 1}, observed_until={"seconds": 2}
     )
-    if exit_code is not None:
-        feedback.exit_code = exit_code
-    command = bindings.host.WorkspaceCommand(
-        command_id="build-1",
-        workspace_id="workspace-1",
-        state=common.EXECUTION_STATE_COMPLETED,
-        result={
-            "measurement_id": "command-feedback",
-            "slot": {"step_id": "command", "payload_type_url": _url(common.CommandMeasurement)},
-            "coverage": {
-                "acquisition": common.ACQUISITION_STATE_PARTIAL,
-                "issues": [{"reason": "INCOMPLETE_COMMAND_FEEDBACK"}],
-            },
-            "payload": _pack(feedback),
-            "artifacts": [
-                {
-                    "artifact_id": "stdout",
-                    "size_bytes": 0,
-                    "sha256": sha256(b"").digest(),
-                    "retained_until": {"seconds": 2_000_000_000},
-                }
-            ],
-        },
-    )
-    saved = bindings.host.WorkspaceCommand.FromString(command.SerializeToString())
-    restored = common.CommandMeasurement()
-    assert saved.result.payload.Unpack(restored)
-    assert saved.result.slot.payload_type_url == saved.result.payload.type_url
-    assert restored == feedback
-    assert restored.HasField("exit_code") is (exit_code is not None)
-    assert restored.stdout.HasField("artifact_id") and not restored.stderr.HasField("artifact_id")
-    (artifact,) = saved.result.artifacts
-    assert artifact.artifact_id == restored.stdout.artifact_id
-    assert artifact.HasField("size_bytes") and artifact.size_bytes == 0
-    assert artifact.sha256 == sha256(b"").digest()
-
-
-def test_program_measurements_preserve_coverage_and_presence(bindings: _Bindings) -> None:
-    """Round-trip zero/empty, incomplete and unavailable results without inventing success.
-
-    Args:
-        bindings (_Bindings): Generated core and optional example modules.
-    """
-    common, example = bindings.common, bindings.example
-    output = b""
-    result = example.ProgramMeasurement(
-        termination=example.PROGRAM_TERMINATION_EXITED,
+    process = common.ProcessMeasurement(
+        termination=common.PROCESS_TERMINATION_EXITED,
         exit_code=0,
-        stdout={"artifact_id": "output", "coverage": {"acquisition": common.ACQUISITION_STATE_COMPLETE}},
+        stdout={"artifact_id": "out", "coverage": complete},
+        stderr={"artifact_id": "err", "coverage": complete},
     )
-    measurements = [
-        common.Measurement(
-            measurement_id=f"measurement-{index}",
-            slot={"step_id": f"step-{index}", "payload_type_url": _url(example.ProgramMeasurement)},
-            payload=_pack(result),
-            coverage={"acquisition": common.ACQUISITION_STATE_COMPLETE},
-            artifacts=[
-                {
-                    "artifact_id": "output",
-                    "size_bytes": len(output),
-                    "sha256": sha256(output).digest(),
-                    "retained_until": {"seconds": 2_000_000_000},
-                }
-            ],
+    result = host.RunResult(run_id=run.identity.run_id, acquisition=common.ACQUISITION_STATE_PARTIAL)
+    result.steps.add(step_id="first", state=bindings.plan.STEP_STATE_COMPLETED)
+    result.steps.add(step_id="second", state=bindings.plan.STEP_STATE_SKIPPED)
+    result.measurements.add(
+        measurement_id="missing",
+        slot={"step_id": "second", "payload_type_url": measurement_type},
+        coverage={"acquisition": common.ACQUISITION_STATE_UNAVAILABLE, "issues": [{"reason": "SKIPPED"}]},
+    )
+    recorded = result.measurements.add(
+        measurement_id="recorded",
+        slot={"step_id": "first", "payload_type_url": measurement_type},
+        payload=_pack(process),
+        coverage=complete,
+    )
+    for artifact_id, data in (("out", b"hello"), ("err", b"")):
+        recorded.artifacts.add(
+            artifact_id=artifact_id,
+            size_bytes=len(data),
+            sha256=sha256(data).digest(),
+            retained_until={"seconds": 2_000_000_000},
         )
-        for index in (1, 2)
+
+    saved = host.RunResult.FromString(result.SerializeToString())
+    required = [
+        (step.step_id, url) for step in run.effective_spec.plan.steps for url in step.required_measurement_type_urls
     ]
-    measurements.append(
-        common.Measurement(
-            measurement_id="missing",
-            slot={"step_id": "missing", "payload_type_url": _url(example.ProgramMeasurement)},
-            coverage={"acquisition": common.ACQUISITION_STATE_UNAVAILABLE, "issues": [{"reason": "NOT_RECORDED"}]},
-        )
-    )
-    snapshot = bindings.host.RunResult.FromString(
-        bindings.host.RunResult(
-            run_id="run-1", acquisition=common.ACQUISITION_STATE_PARTIAL, measurements=measurements
-        ).SerializeToString()
-    )
-    restored = example.ProgramMeasurement()
-    assert snapshot.measurements[0].payload.Unpack(restored)
-    assert restored.HasField("exit_code") and restored.exit_code == 0
-    artifact = snapshot.measurements[0].artifacts[0]
-    assert artifact.HasField("size_bytes") and artifact.size_bytes == len(output)
-    assert artifact.sha256 == sha256(output).digest()
-    assert not restored.HasField("stderr") and not example.ProgramMeasurement().HasField("exit_code")
-    assert snapshot.measurements[0].slot.payload_type_url == snapshot.measurements[1].slot.payload_type_url
-    assert snapshot.measurements[0].slot.step_id != snapshot.measurements[1].slot.step_id
-    assert not snapshot.measurements[-1].HasField("payload")
-    assert snapshot.acquisition == common.ACQUISITION_STATE_PARTIAL
+    by_slot = {(item.slot.step_id, item.slot.payload_type_url): item for item in saved.measurements}
+    assert len(saved.measurements) == len(by_slot) == len(required)
+    first, second = (by_slot[slot] for slot in required)
+    restored = common.ProcessMeasurement()
+    assert first.payload.Unpack(restored)
+    assert {restored.stdout.artifact_id, restored.stderr.artifact_id} == {file.artifact_id for file in first.artifacts}
+    assert second.coverage.acquisition == common.ACQUISITION_STATE_UNAVAILABLE and not second.HasField("payload")
 
 
 def _compile_text_extension(tmp_path: Path) -> ModuleType:

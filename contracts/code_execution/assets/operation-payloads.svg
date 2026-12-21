@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="210" viewBox="0 0 880 210" role="img" aria-labelledby="title description">
-  <title id="title">Checking the output of hello.py</title>
-  <desc id="description">The client requests RunProgram with a five-second limit. The host records a ProgramMeasurement with exit code zero. Its stdout reference identifies the saved output file containing hello.</desc>
+  <title id="title">Checking the output of the submitted program</title>
+  <desc id="description">The client requests RunProgram for the submitted entry point with a five-second limit. The host records a ProcessMeasurement with exit code zero. Its stdout reference identifies the saved output file containing hello.</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
       <path d="M0 0 L8 4 L0 8 Z" fill="#526477"/>
@@ -19,13 +19,13 @@
     <text x="140" y="33" class="label">Request</text>
     <rect x="16" y="50" width="248" height="144" rx="10" fill="#f3efff" stroke="#aa94d1"/>
     <text x="140" y="87" class="heading">RunProgram</text>
-    <text x="140" y="129" class="code">python hello.py</text>
+    <text x="140" y="129" class="body">Submitted entry point</text>
     <text x="140" y="165" class="body">Time limit: 5 seconds</text>
     <path d="M264 122H308" class="line"/>
 
     <text x="440" y="33" class="label">Measurement</text>
     <rect x="316" y="50" width="248" height="144" rx="10" fill="#eff8f3" stroke="#78aa8b"/>
-    <text x="440" y="87" class="heading">ProgramMeasurement</text>
+    <text x="440" y="87" class="heading">ProcessMeasurement</text>
     <text x="440" y="129" class="body">Exit code: 0</text>
     <text x="440" y="165" class="body">stdout: artifact ID</text>
     <path d="M564 159H608" class="line"/>

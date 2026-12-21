@@ -3,7 +3,7 @@
 
 syntax = "proto3";
 
-package code_execution.v1;
+package pyrit.code_execution.v1;
 
 import "google/protobuf/any.proto";
 import "google/protobuf/timestamp.proto";
@@ -35,7 +35,8 @@ message ImplementationInfo {
 // Explains a condition that affected an operation, resource or measurement.
 message Issue {
   // Stable code that clients use to decide how to handle the condition.
-  // For example, EXECUTION_TIMEOUT identifies an expired plan budget.
+  // Hosts may add reasons. Preserve unrecognized codes and treat their
+  // meaning as unknown rather than inferring it from the message.
   string reason = 1;
 
   // Human-readable explanation for logs and user interfaces.
@@ -66,18 +67,19 @@ enum AcquisitionState {
 }
 
 // Tracks the progress of a workspace command or run after the host accepts
-// it. A client can poll GetCommand or GetRun until it sees a terminal state:
-// COMPLETED, CANCELLED or FAILED. The measurements describe what the program
-// did, including any exit code the host was able to collect.
+// it. Poll until WorkspaceCommand.finished_at or Run.finalized_at is present,
+// even if the client does not recognize the state. Measurements describe
+// what the program did, including any exit code the host could collect.
 enum ExecutionState {
   // The current execution state is unknown.
   EXECUTION_STATE_UNSPECIFIED = 0;
 
-  // The host accepted the work and is waiting to start it.
+  // The host accepted the work. For a run this includes waiting for and
+  // preparing the isolated environment before the plan clock starts.
   EXECUTION_STATE_QUEUED = 1;
 
-  // Work is in progress. For a run, this includes preparation, execution
-  // of the plan and finalization of the results.
+  // The command or plan is in progress. The host may still be finalizing
+  // its results after execution stops.
   EXECUTION_STATE_RUNNING = 2;
 
   // The host is processing a cancellation request. Continue polling until
@@ -95,6 +97,10 @@ enum ExecutionState {
   // An operational failure ended the work. Inspect the command or run issues
   // and check which measurements the host retained.
   EXECUTION_STATE_FAILED = 6;
+
+  // The plan ran out of time before it finished. A program reaching its
+  // own time limit is a measured outcome and does not set this run state.
+  EXECUTION_STATE_TIMED_OUT = 7;
 }
 
 // Describes what the host was able to observe. A client uses coverage to
@@ -189,7 +195,7 @@ message RunIdentity {
   // Identifies the isolated environment allocated to this attempt. Omit it
   // until allocation. The ID persists across guest reboots and distinguishes
   // successive allocations even when the host reuses a machine name.
-  optional string chamber_instance_id = 5;
+  optional string environment_instance_id = 5;
 }
 
 // Names one measurement the host must account for in a run. The step ID
@@ -201,7 +207,7 @@ message EvidenceSlot {
   string step_id = 1;
 
   // Canonical type URL of the expected versioned payload message, for example
-  // type.googleapis.com/example_execution.v1.ProgramMeasurement.
+  // type.googleapis.com/pyrit.code_execution.v1.ProcessMeasurement.
   string payload_type_url = 2;
 }
 
@@ -221,7 +227,11 @@ message Measurement {
   // Step and payload type that this record accounts for.
   EvidenceSlot slot = 2;
 
-  // Extent of the measurement and any issues that affected collection.
+  // COMPLETE requires every fact and applicable capture required by the
+  // operation and its accepted arguments to be complete. Missing or
+  // incomplete required captures mean PARTIAL if any usable facts remain,
+  // otherwise UNAVAILABLE or ERROR. Optional diagnostics do not lower this
+  // coverage. Check a specific capture before drawing conclusions from it.
   CaptureCoverage coverage = 3;
 
   // The host includes the encoded facts for COMPLETE or PARTIAL coverage
@@ -265,15 +275,17 @@ enum CleanupState {
   // environment isolated and permanently exclude it from reuse.
   CLEANUP_STATE_QUARANTINED = 2;
 
-  // Stopping or containing the work remains unconfirmed. Isolate the
-  // environment, escalate to the operator and fail the run with the issue
-  // CLEANUP_UNCONFIRMED.
+  // Stopping or containing the work remains unconfirmed. Report the
+  // operational failure CLEANUP_UNCONFIRMED in CleanupResult.issues, isolate
+  // the environment, prevent reuse and alert the operator. Preserve the
+  // plan outcome and the evidence collected before cleanup.
   CLEANUP_STATE_UNCONFIRMED = 3;
 }
 
 // Reports the cleanup outcome that accompanies every terminal run.
 message CleanupResult {
-  // Final disposition of the resources allocated to this run.
+  // Final disposition of the resources allocated to this run. Only RELEASED
+  // permits reuse. Missing or unknown status is not proof of containment.
   CleanupState state = 1;
 
   // Explain any cleanup problem. Include at least one issue for every state
@@ -305,39 +317,51 @@ message CommandSpec {
   bytes stdin = 4;
 }
 
-// Describes how a workspace command stopped, independently of the host's
-// execution state and the coverage of the recorded feedback.
-enum CommandTermination {
+// Describes the outcome of one process launch in a workspace or a run.
+// Record the cause that actually stopped the process. A skipped step has
+// no launch attempt and produces no process payload.
+enum ProcessTermination {
   // The producer left the outcome unspecified. Treat it as unknown.
-  COMMAND_TERMINATION_UNSPECIFIED = 0;
+  PROCESS_TERMINATION_UNSPECIFIED = 0;
 
-  // The command exited. Check whether CommandMeasurement.exit_code is present.
-  COMMAND_TERMINATION_EXITED = 1;
+  // The program exited on its own, possibly with a nonzero exit code.
+  PROCESS_TERMINATION_EXITED = 1;
 
-  // The host stopped the command because its effective time limit expired.
-  COMMAND_TERMINATION_TIME_LIMIT = 2;
+  // The process reached its own time limit.
+  PROCESS_TERMINATION_TIME_LIMIT = 2;
 
-  // The host stopped the command in response to cancellation.
-  COMMAND_TERMINATION_CANCELLED = 3;
+  // The host stopped the process on cancellation, lease expiry or deletion.
+  PROCESS_TERMINATION_CANCELLED = 3;
 
-  // The host observed that the command stopped but could not establish why.
-  COMMAND_TERMINATION_UNKNOWN = 4;
+  // The host observed that the process stopped but could not establish why.
+  PROCESS_TERMINATION_UNKNOWN = 4;
+
+  // The host attempted to launch the program but it never started.
+  PROCESS_TERMINATION_START_FAILED = 5;
+
+  // The host stopped the process for exceeding a resource limit, such as memory.
+  PROCESS_TERMINATION_RESOURCE_LIMIT = 6;
+
+  // The plan deadline interrupted this process before its own time limit.
+  PROCESS_TERMINATION_PLAN_TIMEOUT = 7;
+
+  // The environment reported a crash rather than a normal exit.
+  PROCESS_TERMINATION_CRASHED = 8;
 }
 
-// Shared feedback for workspace commands, including builds and development
-// checks. Hosts pack this message into WorkspaceCommand.result.payload, so
-// clients need only the core contract to decode command output and exit status.
-// These are process facts, not a judgment of whether a task succeeded.
+// Shared process facts for workspace commands and plan operations. Pack
+// this message into Measurement.payload. The enclosing Measurement lists
+// the corresponding files in its artifacts field.
 //
-// Both stream fields are required when this payload is present. Their coverage
-// distinguishes an empty capture from an unavailable one. Artifact IDs refer
-// to entries in WorkspaceCommand.result.artifacts.
-message CommandMeasurement {
-  // Observed reason the command stopped. Unknown is never an inferred success.
-  CommandTermination termination = 1;
+// Both stream fields are required when this payload is present. A complete
+// empty stream has a zero-byte artifact. If launch failed, report both
+// streams as UNAVAILABLE with issues rather than inventing empty output.
+message ProcessMeasurement {
+  // What happened to the program, independently of plan completion and cleanup.
+  ProcessTermination termination = 1;
 
-  // Exit status, present only when observed. An explicit zero is a measured
-  // exit code; an absent field leaves it unknown.
+  // Include the exit status only if observed, even for a host-initiated
+  // stop. Omit it for START_FAILED. Never substitute zero for an unknown code.
   optional sint64 exit_code = 2;
 
   // Captured standard output, or coverage and issues explaining its absence.
