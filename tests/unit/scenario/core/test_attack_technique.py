@@ -6,8 +6,15 @@
 from unittest.mock import MagicMock
 
 from pyrit.executor.attack import AttackStrategy
-from pyrit.models import AttackTechniqueSeedGroup, ComponentIdentifier, SeedPrompt
-from pyrit.scenario import AttackTechnique
+from pyrit.models import (
+    AttackSeedGroup,
+    AttackTechniqueSeedGroup,
+    ComponentIdentifier,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
+from pyrit.scenario import AttackTechnique, TechniqueRequirements
 
 
 def _make_technique_seeds() -> AttackTechniqueSeedGroup:
@@ -158,3 +165,28 @@ class TestAttackTechniqueIdentifier:
         first = technique.get_identifier()
         second = technique.get_identifier()
         assert first is second
+
+
+class TestAttackTechniqueSequentialChild:
+    """Tests for AttackTechnique.to_sequential_child()."""
+
+    def test_permitted_adaptation_is_applied_and_recorded(self):
+        mock_attack = MagicMock(spec=AttackStrategy)
+        mock_attack.get_identifier.return_value = ComponentIdentifier(
+            class_name="PromptSendingAttack", class_module="pyrit.executor.attack"
+        )
+        technique = AttackTechnique(
+            attack=mock_attack,
+            seed_technique=AttackTechniqueSeedGroup.from_system_prompt("Answer briefly."),
+            requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)),
+        )
+        source = AttackSeedGroup(
+            seeds=[SeedObjective(value="objective"), SeedPrompt(value="dataset prompt", data_type="text", role="user")]
+        )
+
+        child = technique.to_sequential_child(seed_group=source)
+
+        assert [prompt.value for prompt in child.seed_group.prompts] == ["Answer briefly."]
+        assert child.identity_seed_group is source
+        assert child.result_metadata["seed_group_adaptation"]["source_seed_group_id"] == source.logical_id
+        assert child.result_metadata["seed_group_adaptation"]["adaptation"] == "objective_only"
