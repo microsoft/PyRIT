@@ -400,4 +400,34 @@ describe('MediaPreview', () => {
     expect(screen.queryByTestId('image-refresh-error')).not.toBeInTheDocument()
     expect(screen.queryByAltText('pic')).not.toBeInTheDocument()
   })
+
+  it('should reload the conversation before retrying a chat preview', async () => {
+    const user = userEvent.setup()
+    const expired = '/api/media?path=%2Fdbdata%2Fpic.png&expires=1&signature=old'
+    const fresh = '/api/media?path=%2Fdbdata%2Fpic.png&expires=2&signature=new'
+    function Chat() {
+      const [src, setSrc] = useState(expired)
+      return (
+        <FluentProvider theme={webLightTheme}>
+          <MediaPreview type="image" src={src} alt="pic" onReload={async () => { setSrc(fresh) }} />
+        </FluentProvider>
+      )
+    }
+    render(<Chat />)
+    fireEvent.error(screen.getByAltText('pic'))
+    expect(screen.getByTestId('image-error')).toHaveTextContent('Retry reloads the conversation to get a new link.')
+
+    await user.click(screen.getByRole('button', { name: 'Retry image' }))
+    expect(screen.getByAltText('pic')).toHaveAttribute('src', fresh)
+  })
+
+  it('should report a failed conversation reload and keep the retry', async () => {
+    const user = userEvent.setup()
+    renderPreview({ type: 'audio', src: '/api/media?path=a.wav', onReload: () => Promise.reject(new Error('offline')) })
+    fireEvent.error(screen.getByTestId('audio-player'))
+
+    await user.click(screen.getByRole('button', { name: 'Retry audio' }))
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't reload the conversation.")
+    expect(screen.getByRole('button', { name: 'Retry audio' })).toBeInTheDocument()
+  })
 })

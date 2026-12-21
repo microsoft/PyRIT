@@ -1462,8 +1462,10 @@ API callers are trusted operators, so these are intentional exceptions:
 - Prompt content is not filtered; it is adversarial test data by design.
 - Any file type can be stored as a payload. `GET /api/media` renders only allow-listed image,
   audio, and video file extensions inline; everything else downloads as a file.
-- `GET /api/media` does not require authentication, so the browser can load media. It serves
-  only files from the media folders above.
+- `GET /api/media` serves only files from the media folders above. With Entra ID
+  authentication, it needs a bearer token or a signed media URL, which the API returns for
+  stored files and which expires within two hours, so the browser can load media. A backend
+  restart also invalidates these links; reload the conversation to get fresh URLs.
 - Initializers and custom initializer scripts are trusted Python. Uploading scripts requires
   an administrator and `allow_custom_initializers: true`.
 - `GitHubCopilotTarget.working_directory` and `HuggingFaceChatTarget.model_path` may name local
