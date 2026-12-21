@@ -12,10 +12,11 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.executor.attack import (
     AttackScoringConfig,
+    ConversationManager,
     SequenceCompletionPolicy,
     SequentialAttack,
 )
-from pyrit.executor.attack.component import ConversationManager, get_prepended_turn_count
+from pyrit.executor.attack.component import get_prepended_turn_count
 from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
