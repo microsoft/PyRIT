@@ -294,9 +294,33 @@ async def test_output_score_async_pretty_default(mock_cls):
     mock_printer.write_async.assert_called_once_with(scores)
 
 
+@patch("pyrit.output.helpers.MarkdownScorePrinter")
+async def test_output_score_async_markdown(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_score_async([AsyncMock()], format="markdown")
+
+    mock_cls.assert_called_once()
+    mock_printer.write_async.assert_awaited_once()
+
+
+@patch("pyrit.output.helpers.HtmlScorePrinter")
+async def test_output_score_async_html(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_score_async([AsyncMock()], format="html")
+
+    mock_cls.assert_called_once()
+    mock_printer.write_async.assert_awaited_once()
+
+
 async def test_output_score_async_unsupported_format():
     with pytest.raises(ValueError, match="Unsupported format"):
-        await output_score_async([AsyncMock()], format="markdown")
+        await output_score_async([AsyncMock()], format="csv")  # type: ignore[arg-type]
 
 
 # --- output_finding_report_async tests ---

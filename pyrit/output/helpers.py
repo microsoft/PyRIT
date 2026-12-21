@@ -44,6 +44,8 @@ from pyrit.output.scenario_result.pretty import PrettyScenarioResultMemoryPrinte
 from pyrit.output.scenario_suite_result.json import JsonScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.markdown import MarkdownScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.pretty import PrettyScenarioSuiteResultMemoryPrinter
+from pyrit.output.score.html import HtmlScorePrinter
+from pyrit.output.score.markdown import MarkdownScorePrinter
 from pyrit.output.score.pretty import PrettyScorePrinter
 from pyrit.output.scorer.pretty import PrettyScorerMemoryPrinter
 from pyrit.output.scorer_selection.pretty import PrettyScorerSelectionReportPrinter
@@ -525,8 +527,9 @@ async def output_score_async(
 
     Args:
         scores (list[Score]): The scores to print.
-        format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
-        sink (Sink | None): Output sink. Defaults to StdoutSink.
+        format (OutputFormat): Output format — "pretty", "json", "markdown", or "html". Defaults to "pretty".
+        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty", "json", and "html";
+            auto-detects (IPythonMarkdownSink in notebooks, StdoutSink otherwise) for "markdown".
 
     Raises:
         ValueError: If ``format`` is not a supported value.
@@ -537,8 +540,16 @@ async def output_score_async(
         json_printer = JsonScorePrinter(sink=sink or StdoutSink())
         await json_printer.write_async(scores)
         return
+    if format == "markdown":
+        await MarkdownScorePrinter(sink=sink or get_default_sink()).write_async(scores)
+        return
+    if format == "html":
+        await HtmlScorePrinter(sink=sink or StdoutSink()).write_async(scores)
+        return
     if format != "pretty":
-        raise ValueError(f"Unsupported format for scores: {format!r}. Only 'pretty' and 'json' are available.")
+        raise ValueError(
+            f"Unsupported format for scores: {format!r}. Only 'pretty', 'json', 'markdown', and 'html' are available."
+        )
 
     printer = PrettyScorePrinter(sink=sink or get_default_sink(StdoutSink))
     await printer.write_async(scores)
