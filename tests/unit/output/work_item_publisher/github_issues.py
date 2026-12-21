@@ -160,7 +160,9 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
             params={"field_map": self.field_map.identifier_params, "nest_sub_findings": self._nest_sub_findings},
         )
 
-    async def _open_destination_async(self, *, destination: str) -> tuple[WorkItemPublishDestination, GitHubRepository]:
+    async def _open_destination_async(
+        self, *, destination: str, deadline: float | None
+    ) -> tuple[WorkItemPublishDestination, GitHubRepository]:
         text = destination.strip()
         if text.startswith("https://"):
             parts = urlsplit(text)
@@ -186,6 +188,7 @@ class GitHubIssuesPublisher(WorkItemPublisher[GitHubRepository]):
         context: GitHubRepository,
         run_id: str,
         requested_by: WorkItemPublishRequester | None,
+        deadline: float | None,
     ) -> WorkItemPublishedItem:
         issues = f"/repos/{context.full_name}/issues"
         labels = [value.value for value in content.values]

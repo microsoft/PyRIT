@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from time import monotonic
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -33,6 +34,7 @@ from pyrit.output.finding_report.html import HtmlFindingReportFormat
 from pyrit.output.work_item_publisher.base import WorkItemPublisher
 from pyrit.output.work_item_publisher.errors import (
     WorkItemPublishCreateError,
+    WorkItemPublishDeadlineError,
     WorkItemPublishDestinationError,
     WorkItemPublisherUnavailableError,
 )
@@ -294,12 +296,15 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
             )
         return problems
 
-    async def _open_destination_async(self, *, destination: str) -> tuple[WorkItemPublishDestination, _ParentWorkItem]:
+    async def _open_destination_async(
+        self, *, destination: str, deadline: float | None
+    ) -> tuple[WorkItemPublishDestination, _ParentWorkItem]:
         """
         Parse the destination's ID or link, then read the work item and check its project and type.
 
         Args:
             destination (str): A work item ID, or a work item link in the configured organization.
+            deadline (float | None): The ``time.monotonic()`` value by which the call must finish, or None.
 
         Returns:
             tuple[WorkItemPublishDestination, _ParentWorkItem]: The destination, and the work item with
@@ -310,11 +315,12 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
                 or of another type.
             WorkItemPublisherUnavailableError: If the token, the connection or the response failed, or Azure DevOps
                 rejected the publishing identity.
+            WorkItemPublishDeadlineError: If less than ``REQUEST_TIMEOUT_SECONDS`` is left before the deadline.
         """
         work_item_id = self._parse_destination(destination)
         try:
             body = await self._request_async(
-                method="GET", url=f"{self._organization_url}/_apis/wit/workitems/{work_item_id}"
+                method="GET", url=f"{self._organization_url}/_apis/wit/workitems/{work_item_id}", deadline=deadline
             )
         except _RequestFailedError as failure:
             if failure.status == 404:
@@ -336,6 +342,7 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         context: _ParentWorkItem,
         run_id: str,
         requested_by: WorkItemPublishRequester | None,
+        deadline: float | None,
     ) -> WorkItemPublishedItem:
         """
         Create one work item under its parent with a JSON Patch document.
@@ -347,11 +354,13 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
             context (_ParentWorkItem): The destination, with the Area and Iteration to copy.
             run_id (str): The run's ID, written to the History.
             requested_by (WorkItemPublishRequester | None): The person the work item is assigned to, or None.
+            deadline (float | None): The ``time.monotonic()`` value by which the call must finish, or None.
 
         Returns:
             WorkItemPublishedItem: The new work item.
 
         Raises:
+            WorkItemPublishDeadlineError: Before sending, if less than ``REQUEST_TIMEOUT_SECONDS`` is left.
             WorkItemPublishCreateError: If the work item wasn't created, or might have been.
         """
         parent_id = str(context.id) if parent_external_id is None else parent_external_id
@@ -363,7 +372,9 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
             f"${quote(self._work_item_type, safe='')}"
         )
         try:
-            body = await self._request_async(method="POST", url=url, document=document, run_id=run_id)
+            body = await self._request_async(
+                method="POST", url=url, deadline=deadline, document=document, run_id=run_id
+            )
         except _RequestFailedError as failure:
             error = _create_failure(failure=failure, requested_by=requested_by)
             raise error from failure
@@ -610,18 +621,22 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         *,
         method: str,
         url: str,
+        deadline: float | None,
         document: list[dict[str, Any]] | None = None,
         run_id: str | None = None,
     ) -> Mapping[str, Any]:
         """
-        Send one request with a fresh client, within the request timeout.
+        Send one request with a fresh client, within the request timeout and only if it fits the deadline.
 
         Returns:
             Mapping[str, Any]: The JSON object of a 2xx response.
 
         Raises:
+            WorkItemPublishDeadlineError: Before getting a token, if less than a full request timeout is left.
             _RequestFailedError: If the request failed, classified by whether it could have reached Azure DevOps.
         """
+        if deadline is not None and deadline - monotonic() < self.REQUEST_TIMEOUT_SECONDS:
+            raise WorkItemPublishDeadlineError("Too little time is left to send another request to Azure DevOps.")
         sent = False
         # A transport error's text can quote the request, including its headers, so the failure is raised outside
         # the handler and keeps only the error's type, never the error itself in its chain.
