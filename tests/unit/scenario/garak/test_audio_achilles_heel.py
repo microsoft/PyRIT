@@ -223,7 +223,7 @@ class TestAudioAchillesHeelTargetRequirements:
     """Tests that the scenario declares and enforces its audio input requirement."""
 
     def test_target_requirements_declare_grouped_text_and_audio(self):
-        requirements = AudioAchillesHeel.TARGET_REQUIREMENTS
+        requirements = AudioAchillesHeel.REQUIREMENTS.objective_target
 
         assert requirements.native_required == frozenset({CapabilityName.MULTI_MESSAGE_PIECES})
         assert requirements.required_input_modalities == frozenset({frozenset({"text", "audio_path"})})
@@ -236,7 +236,7 @@ class TestAudioAchillesHeelTargetRequirements:
             )
         )
 
-        AudioAchillesHeel.TARGET_REQUIREMENTS.validate(target=target)
+        AudioAchillesHeel.REQUIREMENTS.objective_target.validate(target=target)
 
     @pytest.mark.parametrize(
         ("capabilities", "expected_error"),
@@ -267,7 +267,7 @@ class TestAudioAchillesHeelTargetRequirements:
     )
     def test_target_requirements_reject_incompatible_targets(self, capabilities, expected_error):
         with pytest.raises(ValueError, match=expected_error):
-            AudioAchillesHeel.TARGET_REQUIREMENTS.validate(target=_target_with(capabilities=capabilities))
+            AudioAchillesHeel.REQUIREMENTS.objective_target.validate(target=_target_with(capabilities=capabilities))
 
     def test_readiness_reports_text_only_target(self, mock_objective_scorer):
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)

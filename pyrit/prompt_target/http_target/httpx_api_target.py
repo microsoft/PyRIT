@@ -125,6 +125,7 @@ class HTTPXAPITarget(HTTPTarget):
                 ``client``; configure HTTP/2 on that client instead.
             follow_redirects (bool): Whether to follow HTTP redirects. Defaults to True for backward compatibility;
                 set to False when redirects are unnecessary or the destination must remain fixed.
+                Credential headers are not sent to redirect destinations outside the configured origin.
             callback_function (Callable, Optional): Function to parse the HTTP response.
             max_requests_per_minute (int, Optional): Maximum number of requests per minute.
             custom_configuration (TargetConfiguration, Optional): Override the default configuration for this target
@@ -257,26 +258,25 @@ class HTTPXAPITarget(HTTPTarget):
                     files = {"file": (filename, file_bytes, mime_type)}
                     logger.info(f"HTTPXApiTarget: uploading file={filename} via {self.method} to {self.http_url}")
 
-                    response = await client.request(
+                    http_request = client.build_request(
                         method=self.method,
                         url=self.http_url,
                         headers=headers,
                         params=self.params,
                         files=files,
-                        follow_redirects=self.follow_redirects,
                     )
                 else:
                     # No file upload, handle based on HTTP method
                     logger.info(f"HTTPXApiTarget: sending {self.method} to {self.http_url} with possible JSON/form.")
-                    response = await client.request(
+                    http_request = client.build_request(
                         method=self.method,
                         url=self.http_url,
                         headers=headers,
                         params=self.params,
                         json=self.json_data if self.method in {"POST", "PUT", "PATCH"} else None,
                         data=self.form_data if self.method in {"POST", "PUT", "PATCH"} else None,
-                        follow_redirects=self.follow_redirects,
                     )
+                response = await self._send_following_redirects_async(client=client, request=http_request)
 
             except httpx.TimeoutException:
                 logger.error(f"Timeout error for URL: {self.http_url}")

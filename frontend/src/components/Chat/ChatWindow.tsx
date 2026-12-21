@@ -67,6 +67,7 @@ import { mergeImportedHistory } from '@/utils/seedImport'
 import { resolveChatScorerReference } from '@/utils/scorerPresentation'
 import { useChatConverters } from '@/hooks/useChatConverters'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useMeasuredElement } from '@/hooks/useMeasuredElement'
 import { useRuntime } from '@/hooks/useRuntime'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { generationConfigError } from '@/utils/requestGeneration'
@@ -119,6 +120,7 @@ const CHAT_NOTICE_VISIBLE_DURATION_MS = 5_000
 const SAVED_MESSAGE_PAGE_SIZE = 100
 const SAVED_REFERENCE_PAGE_SIZE = 50
 const INCOMPLETE_TRANSCRIPT_REASON = 'Load the complete saved transcript before continuing, copying, exporting, or assessing this result.'
+const NARROW_ATTACKS_AREA_MAX_WIDTH_PX = 600
 
 interface ChatInfoNotice {
   readonly id: string
@@ -378,7 +380,27 @@ export default function ChatWindow({
   const [importSystemChoice, setImportSystemChoice] = useState<{ id: string; choice: 'destination' | 'imported' } | null>(null)
   const exitSaveRef = useRef<Promise<boolean> | null>(null)
   const [isPanelOpen, setIsPanelOpen] = useState(false)
+  const attacksAreaRef = useRef<HTMLDivElement>(null)
+  const attacksArea = useMeasuredElement(attacksAreaRef)
   const isNarrowScreen = useMediaQuery(NARROW_SCREEN_QUERY)
+  // The window bounds the Attacks area, so it stands in until the area has a measured width.
+  const isNarrowArea = attacksArea?.width ? attacksArea.width <= NARROW_ATTACKS_AREA_MAX_WIDTH_PX : isNarrowScreen
+  // Close the drawer when the area narrows: reopening it as an overlay would cover the chat and take focus.
+  // Widening brings it back for the same attack, unless the operator has opened it since.
+  const [wasNarrowArea, setWasNarrowArea] = useState(isNarrowArea)
+  const [closedForRoom, setClosedForRoom] = useState<{ attackResultId: string | null } | null>(null)
+  if (isNarrowArea !== wasNarrowArea) {
+    setWasNarrowArea(isNarrowArea)
+    if (isNarrowArea && isPanelOpen) {
+      setIsPanelOpen(false)
+      setClosedForRoom({ attackResultId })
+    } else if (!isNarrowArea && closedForRoom) {
+      setClosedForRoom(null)
+      if (closedForRoom.attackResultId === attackResultId) setIsPanelOpen(true)
+    }
+  } else if (isPanelOpen && closedForRoom) {
+    setClosedForRoom(null)
+  }
   const [isConverterPanelOpen, setIsConverterPanelOpen] = useState(false)
   const launchStateRef = useRef({ generation: runtime.generation, ready: runtime.ready, defaultsReady, scorerSelectionReady })
   useLayoutEffect(() => {
@@ -568,12 +590,12 @@ export default function ChatWindow({
     [activePieceConversions, converters.pipelines, converters.editRevision],
   )
 
-  // Apply the historical attack's drawer default once. Late send refreshes
-  // must not override the operator's open/closed choice.
+  // Apply the historical attack's drawer default once, after the Attacks area
+  // is measured. Late send refreshes must not override the operator's open/closed choice.
   const [panelInitializedForAttack, setPanelInitializedForAttack] = useState<string | null>(null)
-  if (attackResultId && attackResultId !== panelInitializedForAttack) {
+  if (attackResultId && attackResultId !== panelInitializedForAttack && attacksArea !== null) {
     setPanelInitializedForAttack(attackResultId)
-    if (!isNarrowScreen && relatedConversationCount && relatedConversationCount > 0) {
+    if (!isNarrowArea && relatedConversationCount && relatedConversationCount > 0) {
       setIsPanelOpen(true)
     }
   }
@@ -989,7 +1011,7 @@ export default function ChatWindow({
           if (backendMsgs.length === 0) {
             try {
               const res = await attacksApi.getMessages(draftAttackId, draftConversationId)
-              backendMsgs = res?.messages ?? []
+              backendMsgs = res.messages
             } catch (err) {
               importInFlightRef.current = null
               if (!importMountedRef.current || pendingImportRef.current?.id !== snapshotPendingId
@@ -1149,18 +1171,15 @@ export default function ChatWindow({
     }
     // Claiming a handoff synchronizes the imperative input and its parent-owned draft atomically.
     const attachments = restoreComposerDraft(draft)
-    if (restoringPreserved) {
-      if (draft.converters?.generation === runtime.generation) {
-        restoreConverterSnapshot(draft.converters, draft.text, attachments)
-      } else {
-        restoreConversions(draft.text, attachments, {}, Object.fromEntries(
-          Object.entries(draft.converters?.pipelines ?? {}).map(([pieceType, stages]: [string, ConverterPipelineStage[]]) => [
-            pieceType, stages.map((stage: ConverterPipelineStage) => ({ id: stage.id, converterId: stage.converterId })),
-          ]),
-        ))
-      }
+    if (draft.converters?.generation === runtime.generation) {
+      restoreConverterSnapshot(draft.converters, draft.text, attachments)
+    } else {
+      restoreConversions(draft.text, attachments, {}, Object.fromEntries(
+        Object.entries(draft.converters?.pipelines ?? {}).map(([pieceType, stages]: [string, ConverterPipelineStage[]]) => [
+          pieceType, stages.map((stage: ConverterPipelineStage) => ({ id: stage.id, converterId: stage.converterId })),
+        ]),
+      ))
     }
-    if (focus) inputBoxRef.current.focus()
   }, [
     canApplyImportNow, pending, draftHandoff, draftAttackId, draftConversationId, converters,
     isDraftDestinationReady, composerIdentityMatches, matchingPreservedDraft, isActiveDraftDirty, runtime.ready, runtime.generation,
@@ -1179,13 +1198,13 @@ export default function ChatWindow({
     if (editing && convId === previousId) return
     if (convId !== activeConversationId) requestForcedLoad()
     onSelectConversation(convId)
-    if (isNarrowScreen) {
+    if (isNarrowArea) {
       setIsPanelOpen(false)
     }
     if (convId === activeConversationId && attackResultId) {
       void loadConversation(attackResultId, convId)
     }
-  }, [attackResultId, activeConversationId, getViewedConversationId, isNarrowScreen, onSelectConversation, loadConversation, requestForcedLoad])
+  }, [attackResultId, activeConversationId, getViewedConversationId, isNarrowArea, onSelectConversation, loadConversation, requestForcedLoad])
 
   const unboundHistoryError = targetResolutionStatus === 'unbound' && activeTarget
     ? historyReplayDisabledReason(activeTarget, messages) : undefined
@@ -1260,7 +1279,7 @@ export default function ChatWindow({
       },
       showScoringNotice: setScoringNotice,
       setEditorNotice,
-      revealRepeatConversations: () => { if (!isNarrowScreen) setIsPanelOpen(true) },
+      revealRepeatConversations: () => { if (!isNarrowArea) setIsPanelOpen(true) },
       refreshPanel: () => { setPanelRefreshKey((key: number) => key + 1) },
       onConversationCreated,
       onCreatedDestination: (attackId: string, convId: string) => {
@@ -1295,7 +1314,7 @@ export default function ChatWindow({
     try {
       const response = await attacksApi.createConversation(attackResultId, request)
       onSelectConversation(response.conversation_id)
-      setIsPanelOpen(!isNarrowScreen)
+      setIsPanelOpen(!isNarrowArea)
       return true
     } catch (err) {
       appendConversationCreationError(err)
@@ -1304,7 +1323,7 @@ export default function ChatWindow({
   }, [
     appendConversationCreationError,
     attackResultId,
-    isNarrowScreen,
+    isNarrowArea,
     isMutationLocked,
     onSelectConversation,
   ])
@@ -1377,7 +1396,7 @@ export default function ChatWindow({
 
       retainedComposerIdentityRef.current = JSON.stringify([attackResultId, response.conversation_id])
       onSelectConversation(response.conversation_id)
-      setIsPanelOpen(!isNarrowScreen)
+      setIsPanelOpen(!isNarrowArea)
       restoreRecoverableDraft()
     } catch (err) {
       if (getViewedConversationId() === sourceConversationId) {
@@ -1394,7 +1413,7 @@ export default function ChatWindow({
     getViewedConversationId,
     isMutationLocked,
     isSending,
-    isNarrowScreen,
+    isNarrowArea,
     onSelectConversation,
     recoverableSend,
     sendIssue?.blocking,
@@ -1723,7 +1742,8 @@ export default function ChatWindow({
       markConversationLoaded(response.conversation_id)
     },
     refreshPanel: () => { setPanelRefreshKey((key: number) => key + 1) },
-    openPanel: () => { setIsPanelOpen(true) },
+    // A narrow area shows the branched conversation rather than covering it, as after creating one.
+    openPanel: () => { setIsPanelOpen(!isNarrowArea) },
     navigate: (path: string) => { void navigate(path) },
     onSelectConversation,
     onConversationCreated,
@@ -2022,7 +2042,7 @@ export default function ChatWindow({
     ? applyStatus : null
 
   return (
-    <div className={styles.root}>
+    <div className={styles.root} ref={attacksAreaRef}>
       <h2 className={styles.pageHeading}>Chat</h2>
       {incompleteTranscriptReason && <span id={transcriptDisabledReasonId} hidden>{incompleteTranscriptReason}</span>}
       {isConverterPanelOpen && (
@@ -2150,7 +2170,7 @@ export default function ChatWindow({
             } else {
               discardDraftOnUnmountRef.current = false
             }
-            if (editDraft?.unsavedImport) {
+            if (editDraft.unsavedImport) {
               lastTextRef.current = ''
               lastAttachmentsSignatureRef.current = ''
               setChatInputText('')
@@ -2161,7 +2181,7 @@ export default function ChatWindow({
           }}
           saveDestination={attackResultId ? 'same_attack' : 'new_attack'}
           saveLabel="Save"
-          blockNavigation={!editDraft?.unsavedImport}
+          blockNavigation={!editDraft.unsavedImport}
           preserveOnDatasetNavigation
         />}
         {editDraft === null && conversationLoadIssue?.conversationId === viewedConversationId && (
@@ -2300,7 +2320,7 @@ export default function ChatWindow({
           isConverterPanelOpen={isConverterPanelOpen}
           onInputChange={handleComposerInputChange}
           onAttachmentsChange={handleComposerAttachmentsChange}
-          convertedValue={activePieceConversions['text']?.convertedDataType === 'text' ? (activePieceConversions['text']?.convertedValue ?? null) : null}
+          convertedValue={activePieceConversions['text']?.convertedDataType === 'text' ? activePieceConversions['text'].convertedValue : null}
           originalValue={activePieceConversions['text']?.originalValue ?? null}
           onClearConversion={() => converters.clear('text')}
           onClearAllConversions={converters.clearAll}
@@ -2327,14 +2347,16 @@ export default function ChatWindow({
       <Drawer
         as="aside"
         {...restoreFocusSourceAttributes}
-        type={isNarrowScreen ? 'overlay' : 'inline'}
+        type={isNarrowArea ? 'overlay' : 'inline'}
+        // A narrow screen scrolls the page, so an overlay inside the taller Attacks area would run off screen.
+        mountNode={isNarrowScreen ? undefined : attacksArea?.element}
         position="end"
         separator
         open={isPanelOpen}
         onOpenChange={(_, { open }) => setIsPanelOpen(open)}
         className={mergeClasses(
           styles.conversationDrawer,
-          isNarrowScreen && styles.narrowConversationDrawer,
+          isNarrowArea && styles.narrowConversationDrawer,
         )}
         aria-label="Attack Conversations"
       >

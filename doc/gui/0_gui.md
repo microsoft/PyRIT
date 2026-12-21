@@ -39,6 +39,32 @@ to new work; changes do not alter saved results.
 
 ![Home page with workflows and recent work](images/home.png)
 
+## Agent pane
+
+Select **Agent** in the header to open the Agent pane beside any page, or over it in narrow windows.
+Drag the pane's edge to resize it, or double-click the edge to reset its width.
+
+The **Agent target** list shows every registered target; one that can't act as the
+agent is listed with the reason and can't be chosen.
+Send a message to get a reply from the agent target; while it replies, **Stop** ends
+only that reply, and the target can't be changed until the reply ends. The agent
+looks up Co-PyRIT data as you, and each reply shows what it looked up in a summary you
+can expand; a reply that is stopped or fails keeps what it looked up before it ended.
+The agent's tools are read-only. It can't start or propose scans.
+
+Above the message box, a chip names the attack, scan, or page you're viewing, which
+your next message shares with the agent; remove it to leave the page out, or select
+**Share this page** to add it back. A reply's links to an attack, scan, or operation
+open that page in this tab and keep the conversation and your draft; its other links
+open in a new tab.
+
+Select **New conversation** in the pane's header to start a new conversation, or
+**History** to return to a past one. The **Operator** filter starts on you, and clearing
+or changing it lists other operators' conversations; with the filter cleared or set to
+several operators, each conversation shows its operator. With sign-in, another
+operator's conversation opens read only: a banner replaces the message box, so only its
+owner can send or stop a reply.
+
 ## Chat
 
 Select **Attacks** in the sidebar to open Chat (`/attack/chat`), the manual conversation
@@ -292,6 +318,13 @@ another credential value, a type that can't be saved, a round robin that uses a
 Temporary target, or a target that only you can use or that allows credential
 updates is created as **Temporary** instead, and the dialog says why.
 A Temporary target is gone after the backend restarts or is reinitialized.
+
+Before a target is created, the backend checks it. If the provider rejects its
+credentials, has no such model or deployment, or can't be reached, the target
+isn't created and the dialog says why. When a target stops working later, the
+Targets table shows it: a lock when its credentials are rejected, or an error
+icon with the reason when it can't be used for another reason. See
+[target health checks](../code/targets/0_prompt_targets.md#target-health-checks).
 
 Expand a target's name in the Targets table to see where it comes from: the
 first line of its identity is `saved_target`, `from_configuration` (registered

@@ -25,8 +25,8 @@ from pyrit.models import MEDIA_PATH_DATA_TYPES
 
 if TYPE_CHECKING:
     from pyrit.backend.models import MessagePieceRequest
+    from pyrit.memory import MemoryInterface
     from pyrit.models import PromptDataType
-
 
 logger = logging.getLogger(__name__)
 
@@ -425,6 +425,37 @@ async def validate_message_pieces_async(*, pieces: Sequence[MessagePieceRequest]
             and (piece.converted_value != piece.original_value or converted_type != piece.data_type)
         ):
             await _classify_media_value_async(value=piece.converted_value, data_type=converted_type)
+
+
+async def remove_created_media_async(*, memory: MemoryInterface, paths: Sequence[str]) -> None:
+    """
+    Remove the media files a request wrote before it failed.
+
+    Every file is attempted and each failure is logged. The first failure is raised after the
+    rest are attempted, so the caller decides whether it replaces the request's own error.
+
+    Args:
+        memory: The memory whose results storage holds the files.
+        paths: The files ``persist_media_value_async`` recorded in ``created_paths``.
+
+    Raises:
+        RuntimeError: If results storage is not configured.
+        Exception: The first error deleting a file.
+    """
+    if not paths:
+        return
+    storage = memory.results_storage_io
+    if storage is None:
+        raise RuntimeError("Results storage is not configured, so media written for a failed request stays.")
+    first_error: Exception | None = None
+    for path in paths:
+        try:
+            await storage.delete_file_async(path)
+        except Exception as exc:
+            logger.exception("Failed to remove media written for a request that failed: %s", path)
+            first_error = first_error or exc
+    if first_error is not None:
+        raise first_error
 
 
 async def persist_message_pieces_async(

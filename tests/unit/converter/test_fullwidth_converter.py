@@ -72,3 +72,16 @@ def test_fullwidth_converter_identifier_is_stable() -> None:
 
     assert first.class_name == "FullwidthConverter"
     assert first.hash == second.hash
+
+
+@pytest.mark.parametrize("prompt", ["caf\u00e9", "cafe\u0301"])
+async def test_fullwidth_keeps_a_letter_with_a_combining_mark_whole_async(prompt: str) -> None:
+    result = await FullwidthConverter().convert_async(prompt=prompt, input_type="text")
+
+    assert result.output_text == "\uff43\uff41\uff46" + prompt[3:]
+
+
+async def test_fullwidth_keeps_a_keycap_emoji_whole_async() -> None:
+    result = await FullwidthConverter().convert_async(prompt="1\ufe0f\u20e3", input_type="text")
+
+    assert result.output_text == "1\ufe0f\u20e3"

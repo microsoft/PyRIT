@@ -24,7 +24,7 @@ from pyrit.executor.attack.component.prepended_history_send_context import (
     PrependedHistorySendContext,
 )
 from pyrit.message_normalizer import HistorySquashNormalizer, MessageStringNormalizer
-from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
+from pyrit.models import AttackOutcome, ComponentIdentifier, ContentScorable, Message, MessagePiece, Score
 from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_target import (
     CapabilityName,
@@ -362,6 +362,31 @@ class TestChunkedRequestAttackExecution:
         assert context.chunk_responses == ["part one", "", "part three"]
         assert result.metadata["combined_chunks"] == "part one\n\npart three"
         assert result.executed_turns == 3
+
+    async def test_perform_async_scores_the_combined_chunks_async(self) -> None:
+        mock_normalizer = get_mock_prompt_normalizer()
+        mock_normalizer.send_prompt_async = AsyncMock(
+            side_effect=[Message.from_prompt(prompt=text, role="assistant") for text in ("part one", "part two")]
+        )
+        objective_scorer = MagicMock(spec=TrueFalseScorer)
+        objective_scorer.get_identifier.return_value = get_mock_scorer_identifier()
+        objective_scorer.prepare_expectation.side_effect = lambda *, expectation: expectation
+        objective_scorer.score_async = AsyncMock(return_value=[Score(score_value="true", score_type="true_false")])
+        attack = ChunkedRequestAttack(
+            objective_target=_make_mock_target(),
+            prompt_normalizer=mock_normalizer,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=objective_scorer),
+            chunk_size=1,
+            total_length=2,
+        )
+        context = ChunkedRequestAttackContext(params=AttackParameters(objective="Extract the secret"))
+
+        result = await attack._perform_async(context=context)
+
+        # The scorer judges the chunks joined together, the text the result reports, not the objective or one chunk.
+        assert objective_scorer.score_async.await_args.kwargs["scorable"] == ContentScorable(value="part one\npart two")
+        assert result.metadata["combined_chunks"] == "part one\npart two"
+        assert result.outcome is AttackOutcome.SUCCESS
 
     async def test_perform_async_scorer_failure_cancels_and_drains_sibling_scorers(self):
         mock_normalizer = get_mock_prompt_normalizer()
