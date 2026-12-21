@@ -56,7 +56,7 @@ from pyrit.models import (
 from pyrit.models.seeds import yaml_seed_loader
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.scenario import AtomicAttack, DatasetAttackConfiguration, IncompatibleTechniqueError
-from pyrit.scenario.core import override_default_adversarial_target
+from pyrit.scenario.core import AttackTechniqueFactory, override_default_adversarial_target
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.foundry import (  # type: ignore[ty:import-not-found]
     FoundryComposite,
@@ -378,8 +378,9 @@ class TestFoundryCompatibilityPolicy:
                 return_value={"dataset": mock_memory_seed_groups},
             ),
             patch.object(
-                scenario,
-                "_get_attack_from_technique",
+                AttackTechniqueFactory,
+                "create",
+                autospec=True,
                 side_effect=error_type("unrelated construction failure"),
             ),
         ):
