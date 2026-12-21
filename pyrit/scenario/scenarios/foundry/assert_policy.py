@@ -218,7 +218,6 @@ class AssertPolicy(Scenario):
                 scorer, and to none with a supplied one.
             scenario_result_id (str | None): Existing result to resume.
         """
-        self._adversarial_chat = adversarial_chat
         self._supplied_auxiliary_scorers = None if auxiliary_scorers is None else tuple(auxiliary_scorers)
         self._auxiliary_scorers: tuple[TrueFalseScorer, ...] = ()
         self._repeated_ids: set[str] = set()
@@ -598,14 +597,13 @@ class AssertPolicy(Scenario):
         extra = list(context.technique_converters.get(technique_name) or [])
         if technique_name == _ASSERT_PACKAGE_SPANISH:
             # Translate the natural-language request first, like a technique's own converters, then apply the user's.
+            # During the build the default adversarial target is the run's chat, supplied or registered.
             extra.insert(
                 0,
-                TranslationConverter(
-                    converter_target=self._adversarial_chat or get_default_adversarial_target(), language="Spanish"
-                ),
+                TranslationConverter(converter_target=get_default_adversarial_target(), language="Spanish"),
             )
         adversarial_chat = (
-            self._adversarial_chat if factory.uses_adversarial and factory.adversarial_chat is None else None
+            self._supplied_adversarial_target if factory.uses_adversarial and factory.adversarial_chat is None else None
         )
         create_kwargs: dict[str, Any] = {
             "objective_target": context.objective_target,
