@@ -1913,15 +1913,21 @@ class Scenario(ABC):
         if self._has_seed_group_requirements():
             validate_scenario_groups(population=population, requirements=self.get_requirements().seed_group)
 
-    def _sample_dataset_population(
-        self,
-        *,
-        population: dict[str, list[AttackSeedGroup]],
-        selection: "_ResolvedAttackGroups",
-    ) -> dict[str, list[AttackSeedGroup]]:
-        coverage = self._check_dataset_population(population)
-        if all(id(group) in coverage.usable_ids for groups in population.values() for group in groups):
-            return selection.select(apply_sampling=True)
+    async def _read_checked_selection_async(self) -> tuple["_ResolvedAttackGroups", PopulationCoverage]:
+        """
+        Read the whole selection and check it, as ``_check_dataset_population`` describes, before sampling.
+
+        Every sample leaves out the groups that no selected technique or the baseline can use, so this
+        warns once per dataset that has some, with the reasons.
+
+        Returns:
+            tuple[_ResolvedAttackGroups, PopulationCoverage]: The selection, and which of its groups a
+                selected technique or the baseline can use.
+        """
+        selection = await self._dataset_config._resolve_attack_groups_async()
+        population = selection.select(apply_sampling=False)
+        # The checks run every technique's rules on every group; keep that work off the event loop.
+        coverage = await asyncio.to_thread(self._check_dataset_population, population)
         for name, groups in population.items():
             excluded = sum(id(group) not in coverage.eligible_ids for group in groups)
             if excluded:
@@ -1932,6 +1938,20 @@ class Scenario(ABC):
                     excluded,
                     " ".join(coverage.exclusion_reasons.get(name, [])),
                 )
+        return selection, coverage
+
+    def _sample_dataset_population(
+        self,
+        *,
+        selection: "_ResolvedAttackGroups",
+        coverage: PopulationCoverage,
+    ) -> dict[str, list[AttackSeedGroup]]:
+        if all(
+            id(group) in coverage.usable_ids
+            for groups in selection.select(apply_sampling=False).values()
+            for group in groups
+        ):
+            return selection.select(apply_sampling=True)
 
         def select(
             *, groups: dict[str, list[AttackSeedGroup]], cap: ResolvedDatasetLimit
@@ -1948,10 +1968,7 @@ class Scenario(ABC):
         def sample(
             *, configuration: DatasetAttackConfiguration, groups: dict[str, list[AttackSeedGroup]]
         ) -> dict[str, list[AttackSeedGroup]]:
-            groups = {
-                name: [group for group in values if id(group) in coverage.eligible_ids]
-                for name, values in groups.items()
-            }
+            groups = coverage.keep_eligible(groups)
             source_limits = {source.name: configuration.source_limit(source.name) for source in configuration.sources}
             limited = {
                 name: select(groups={name: values}, cap=source_limits.get(name, "all"))[name]
@@ -3363,10 +3380,12 @@ class Scenario(ABC):
         or to filter the resolved groups before attacks are built.
 
         It checks the whole selection first, as ``_check_dataset_population`` describes, so a selection
-        that fails the incompatible technique policy fails before anything is sampled. Sampling then
-        leaves out groups no selected technique or the baseline can use, and keeps a group a selected
+        that fails the incompatible technique policy fails before anything is sampled. It then leaves
+        out groups no selected technique or the baseline can use, and a sample keeps a group a selected
         technique can use. An override that samples its own way calls this with ``apply_sampling=False``
-        and samples the result.
+        and samples the result. Without a baseline, every group it gets is one a selected technique can
+        use, so any sample keeps one; an override that keeps a baseline reads the selection with
+        ``_read_checked_selection_async`` to keep one (see ``Psychosocial``).
 
         Args:
             apply_sampling (bool): When True (default), apply ``max_dataset_size`` sampling.
@@ -3377,13 +3396,10 @@ class Scenario(ABC):
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
         """
-        selection = await self._dataset_config._resolve_attack_groups_async()
-        population = selection.select(apply_sampling=False)
-        # The checks run every technique's rules on every group; keep that work off the event loop.
+        selection, coverage = await self._read_checked_selection_async()
         if not apply_sampling:
-            await asyncio.to_thread(self._check_dataset_population, population)
-            return population
-        return await asyncio.to_thread(self._sample_dataset_population, population=population, selection=selection)
+            return coverage.keep_eligible(selection.select(apply_sampling=False))
+        return await asyncio.to_thread(self._sample_dataset_population, selection=selection, coverage=coverage)
 
     def _build_scenario_context(
         self,

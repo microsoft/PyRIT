@@ -43,6 +43,17 @@ class PopulationCoverage:
     failure: str | None = None
     exclusion_reasons: dict[str, list[str]] = field(default_factory=dict)
 
+    def keep_eligible(self, population: dict[str, list[AttackSeedGroup]]) -> dict[str, list[AttackSeedGroup]]:
+        """
+        Leave out the groups that no selected technique or the baseline can use.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: The remaining groups, keeping every dataset's key.
+        """
+        return {
+            name: [group for group in groups if id(group) in self.eligible_ids] for name, groups in population.items()
+        }
+
 
 @dataclass(frozen=True)
 class GroupOutcome:

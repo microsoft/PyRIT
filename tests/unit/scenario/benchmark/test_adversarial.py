@@ -168,6 +168,40 @@ async def test_named_source_limits_keep_benchmark_selection_stable() -> None:
     assert read.await_count == 3
 
 
+@pytest.mark.usefixtures("patch_central_database")
+async def test_capped_launch_samples_only_groups_a_selected_technique_can_use_async() -> None:
+    """The stable sample can't leave launch with only groups the selected technique skips."""
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="mixed_adversarial")
+    prompted = [
+        AttackSeedGroup(seeds=[SeedObjective(value=f"prompted {index}"), SeedPrompt(value="Hi.", role="user")])
+        for index in range(20)
+    ]
+    # Ranked 15th of the 21 groups, so a sample of all of them leaves it out.
+    lone = AttackSeedGroup(seeds=[SeedObjective(value="lone objective")])
+    scorer = MagicMock(spec=TrueFalseScorer)
+    scorer.get_identifier.return_value = ComponentIdentifier(class_name="MockScorer", class_module="test")
+    bench = AdversarialBenchmark(objective_scorer=scorer, use_cached=False)
+    bench.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "adversarial_targets": ["mixed_adversarial"],
+            # Takes only an objective, so it skips every group with a user prompt.
+            "scenario_techniques": [bench._technique_class("role_play_video_game")],
+            "dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name="mixed")], max_total=8),
+        }
+    )
+
+    with (
+        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch_resolved_attack_groups({"mixed": [*prompted, lone]}),
+    ):
+        await bench.initialize_async()
+
+    assert [group.objective.value for attack in bench._atomic_attacks for group in attack.seed_groups] == [
+        "lone objective"
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------

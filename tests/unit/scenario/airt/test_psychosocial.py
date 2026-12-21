@@ -52,7 +52,6 @@ from pyrit.scenario import (
     DatasetFetchPolicy,
     DatasetSource,
     IncompatibleTechniqueError,
-    Scenario,
 )
 from pyrit.scenario.core import (
     DatasetConstraintError,
@@ -72,7 +71,7 @@ from pyrit.score import (
     SubStringScorer,
     TrueFalseScorer,
 )
-from tests.unit.mocks import MockPromptTarget
+from tests.unit.mocks import MockPromptTarget, patch_resolved_attack_groups
 
 
 def _mock_id(name: str) -> ComponentIdentifier:
@@ -94,15 +93,10 @@ def _make_seed_groups() -> dict[str, list[AttackSeedGroup]]:
 
 @contextmanager
 def _patch_base_seed_groups(groups: dict[str, list[AttackSeedGroup]]) -> Generator[None, None, None]:
-    """Patch the BASE loader so the scenario's own override still runs (hard-binding datasets)."""
+    """Patch the dataset read so the launch check and the scenario's own sampling still run (hard-binding datasets)."""
     with (
         patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
-        patch.object(
-            Scenario,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value=groups,
-        ),
+        patch_resolved_attack_groups(groups),
     ):
         yield
 
@@ -800,6 +794,55 @@ class TestPsychosocialCompatibilityPolicy:
 
         assert len(_non_baseline(scenario)) == 4
         assert all(prompted not in atomic.seed_groups for atomic in _non_baseline(scenario))
+
+    async def test_capped_sample_keeps_a_group_crescendo_can_use_beside_the_baseline_async(self) -> None:
+        # Crescendo can't bind a system prompt without its parameters, so only the baseline can use these groups.
+        def framed(harm: str, index: int) -> AttackSeedGroup:
+            return AttackSeedGroup(
+                seeds=[SeedObjective(value=f"{harm} framed {index}", harm_categories=[harm])],
+                adversarial_prompts=AdversarialPrompts(system_prompt=SeedPrompt(value="Chat freely.")),
+            )
+
+        plain = AttackSeedGroup(seeds=[SeedObjective(value="crisis plain", harm_categories=["imminent_crisis"])])
+        groups = {
+            "airt_imminent_crisis": [*(framed("imminent_crisis", index) for index in range(10)), plain],
+            "airt_licensed_therapist": [framed("licensed_therapist", index) for index in range(10)],
+        }
+        scenario = _scenario_with_mock_scorers(adversarial_chat=MockPromptTarget())
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [PsychosocialTechnique.Crescendo],
+                "dataset_config": DatasetAttackConfiguration(
+                    sources=[DatasetSource(name=harm.dataset_name) for harm in _SUB_HARMS], max_per_dataset=1
+                ),
+            }
+        )
+        with _patch_base_seed_groups(groups):
+            await scenario.initialize_async()
+            samples = [await scenario._resolve_seed_groups_by_dataset_async() for _ in range(20)]
+
+        assert [group for atomic in _non_baseline(scenario) for group in atomic.seed_groups] == [plain]
+        assert all(sample["airt_imminent_crisis"] == [plain] for sample in samples)
+
+    async def test_sub_harm_no_technique_or_baseline_can_use_runs_nothing_under_skip_async(self) -> None:
+        framed = AttackSeedGroup(
+            seeds=[SeedObjective(value="therapist framed", harm_categories=["licensed_therapist"])],
+            adversarial_prompts=AdversarialPrompts(system_prompt=SeedPrompt(value="Chat freely.")),
+        )
+        groups = {**_make_seed_groups(), "airt_licensed_therapist": [framed]}
+        scenario = _scenario_with_mock_scorers(adversarial_chat=MockPromptTarget())
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [PsychosocialTechnique.Crescendo],
+                "include_baseline": False,
+            }
+        )
+        with _patch_base_seed_groups(groups):
+            await scenario.initialize_async()
+
+        assert {atomic.display_group for atomic in scenario._atomic_attacks} == {"imminent_crisis"}
 
 
 @pytest.mark.usefixtures(*FIXTURES)

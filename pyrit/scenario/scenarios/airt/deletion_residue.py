@@ -264,11 +264,13 @@ class DeletionResidue(Scenario):
         Resolve seed groups, applying ``max_total`` so every selected bundled dataset keeps a group.
 
         The default resolver applies ``max_total`` to the union of datasets, so a small cap could drop
-        the targets or a control. This applies the per-source limits first, then samples the total
-        with one group reserved per dataset.
+        the targets or a control. This checks the whole selection as the default resolver does, applies
+        the per-source limits, then samples the total with one group reserved per dataset. The baseline
+        is forbidden, so every group the check keeps is one a selected technique can use. A dataset
+        whose groups it left out keeps none.
 
         Args:
-            apply_sampling (bool): When False, return the full resolved population.
+            apply_sampling (bool): When False, return the checked population without sampling.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
@@ -276,12 +278,19 @@ class DeletionResidue(Scenario):
         cap = self._dataset_config.max_total
         if not apply_sampling or cap == "all":
             return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
-        uncapped = self._dataset_config.with_overrides(max_total="all")
-        groups_by_dataset = await uncapped.get_attack_groups_by_dataset_async(apply_sampling=True)
+        populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+        groups_by_dataset = {
+            name: self._dataset_config._sample_source_groups(name=name, groups=groups)
+            for name, groups in populations.items()
+        }
         return sample_with_coverage(
             groups_by_dataset=groups_by_dataset,
             cap=cap,
-            required_keys=self._get_required_objective_keys(),
+            required_keys=[
+                name
+                for name in self._get_required_objective_keys()
+                if groups_by_dataset.get(name) or name not in groups_by_dataset
+            ],
             key=lambda name, _: name,
         )
 

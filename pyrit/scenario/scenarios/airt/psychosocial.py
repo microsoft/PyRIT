@@ -721,23 +721,41 @@ class Psychosocial(Scenario):
         """
         Apply source caps, then sample the total while keeping every selected sub-harm.
 
+        The check leaves out groups that no selected technique or baseline can use. The baseline can
+        keep a group no selected technique can use, so each sample also keeps a group a technique can
+        use, when the sub-harm has one. A sub-harm whose groups were all left out runs nothing, as when
+        every technique skips them.
+
         Returns:
             dict[str, list[AttackSeedGroup]]: Selected groups keyed by sub-harm dataset.
         """
-        populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+        selection, coverage = await self._read_checked_selection_async()
+        populations = coverage.keep_eligible(selection.select(apply_sampling=False))
         if not apply_sampling:
             return populations
-        selected = {
-            harm.dataset_name: self._dataset_config._sample_source_groups(
-                name=harm.dataset_name, groups=populations.get(harm.dataset_name, [])
-            )
-            for harm in self._effective_sub_harms()
-        }
+
+        def usable(group: AttackSeedGroup) -> bool:
+            return id(group) in coverage.usable_ids
+
+        selected: dict[str, list[AttackSeedGroup]] = {}
+        for harm in self._effective_sub_harms():
+            groups = populations.get(harm.dataset_name, [])
+            selected[harm.dataset_name] = sample_with_coverage(
+                groups_by_dataset={harm.dataset_name: groups},
+                cap=self._dataset_config.source_limit(harm.dataset_name),
+                required_keys=[True] if any(map(usable, groups)) else [],
+                key=lambda _, group: usable(group),
+            )[harm.dataset_name]
+        # A sub-harm that was never loaded has no key and still fails here.
         return sample_with_coverage(
             groups_by_dataset=selected,
             cap=self._dataset_config.max_total,
-            required_keys=list(selected),
-            key=lambda name, _: name,
+            required_keys=[
+                (name, any(map(usable, groups)))
+                for name, groups in selected.items()
+                if groups or name not in populations
+            ],
+            key=lambda name, group: (name, usable(group)),
         )
 
     def _get_run_size_budget(self) -> ScenarioDatasetSizeEstimate:
@@ -802,7 +820,8 @@ class Psychosocial(Scenario):
             per-sub-harm baselines prepended when enabled.
 
         Raises:
-            ValueError: If a selected sub-harm has no seed groups, or no scorer can judge its
+            ValueError: If a selected sub-harm has no seed groups, other than one whose groups launch left
+                out because no selected technique or baseline can use them, or no scorer can judge its
                 objectives, whatever the incompatible technique policy.
         """
         # Resolved lazily so a no-arg ``Psychosocial()`` works for registry metadata introspection.
@@ -839,6 +858,9 @@ class Psychosocial(Scenario):
         for harm in run_harms:
             seed_groups = seed_groups_by_dataset.get(harm.dataset_name)
             if not seed_groups:
+                if context.stored_run_plan is None and harm.dataset_name in seed_groups_by_dataset:
+                    # Launch left out every group of this sub-harm, and warned why.
+                    continue
                 raise ValueError(f"No seed groups loaded for selected sub-harm dataset '{harm.dataset_name}'.")
 
             # Building the factories reads the sub-harm's escalation prompt from disk, so keep it off the
