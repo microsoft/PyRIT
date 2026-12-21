@@ -2065,7 +2065,7 @@ class TestPreviewConversion:
         )
 
         assert result.steps[0].output_value_url is None
-        assert result.steps[1].output_value_url == f"/api/media?path={quote(result.steps[1].output_value)}"
+        assert result.steps[1].output_value_url.startswith(f"/api/media?path={quote(result.steps[1].output_value)}&")
         assert result.converted_value_url == result.steps[1].output_value_url
         response = await asyncio.to_thread(TestClient(app).get, result.converted_value_url)
         assert response.status_code == 200
@@ -2075,7 +2075,7 @@ class TestPreviewConversion:
                 original_value=result.converted_value, original_value_data_type="image_path", converter_ids=[]
             )
         )
-        assert unconverted.converted_value_url == f"/api/media?path={quote(unconverted.converted_value)}"
+        assert unconverted.converted_value_url.startswith(f"/api/media?path={quote(unconverted.converted_value)}&")
 
     @staticmethod
     def _media_output_service(*, output: str) -> ConverterService:
