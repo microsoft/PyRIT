@@ -37,6 +37,7 @@ from pyrit.models import (
     SCENARIO_CONVERSATIONS_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AllAvailableDatasetSize,
+    AttackOutcome,
     AttackResult,
     AttackResultMetadata,
     AttackResultSelection,
@@ -172,16 +173,6 @@ _RESERVED_SCENARIO_PARAM_NAMES: frozenset[str] = frozenset({"version"})
 
 class ObjectiveScorerRequirementError(ValueError):
     """The configured objective scorer cannot serve an evaluation the scenario or a dataset requires."""
-
-
-def _is_pending_result(result: AttackResult) -> bool:
-    """
-    Return whether a returned result leaves its objective pending for resume.
-
-    Returns:
-        bool: True for an ERROR result or one that never reached the objective target.
-    """
-    return not is_measured_result(result=result)
 
 
 class BaselineAttackPolicy(Enum):
@@ -3316,9 +3307,8 @@ class Scenario(ABC):
         calling run_async again will skip already-completed objectives.
 
         ``max_retries`` is the run's budget of unplanned failures. Each objective that ends
-        incomplete because of an unexpected exception, or whose attack returns an ERROR result
-        or one that never reached the target instead of raising, uses one retry (each trial of
-        an objective counts separately), and so does a pass that
+        incomplete because of an unexpected exception or a returned ERROR result uses one retry
+        (each trial of an objective counts separately), and so does a pass that
         stops because an atomic attack, or the scenario itself, raised. While the budget lasts,
         a pass keeps starting atomic attacks past incomplete objectives, and the next pass
         reruns only the unfinished work: finished objectives are skipped, and a compound attack
@@ -3596,12 +3586,11 @@ class Scenario(ABC):
             ScenarioPartialFailureException | None: An error to raise when the atomic attack
                 has incomplete objectives, otherwise ``None``.
         """
-        # Some attacks (e.g. TAP, PAIR) return an ERROR result instead of raising. Resume keeps
-        # those objectives pending, so they are incomplete here too and go through the retries.
+        # Returned errors leave objectives unfinished just like raised errors.
         returned_failures = [
             (result.objective, RuntimeError(result.outcome_reason or f"Attack returned {result.outcome.value}"))
             for result in atomic_results.completed_results
-            if _is_pending_result(result)
+            if result.outcome == AttackOutcome.ERROR
         ]
         incomplete_objectives = [*atomic_results.incomplete_objectives, *returned_failures]
         if not incomplete_objectives:
@@ -3737,11 +3726,10 @@ class Scenario(ABC):
                         operation_id=self._operation_id,
                     )
                     outcomes.append((atomic_attack, result))
-                    # Each incomplete objective, including one whose attack returned a pending result,
-                    # uses one retry; keep starting atomic attacks while the budget lasts so the next
-                    # pass only reruns unfinished work.
+                    # Each incomplete objective uses one retry, including returned errors.
+                    # Keep starting atomic attacks while the budget lasts.
                     self._unplanned_failures += len(result.incomplete_objectives) + sum(
-                        1 for r in result.completed_results if _is_pending_result(r)
+                        r.outcome == AttackOutcome.ERROR for r in result.completed_results
                     )
                     if self._unplanned_failures > self._max_retries:
                         stop_event.set()
