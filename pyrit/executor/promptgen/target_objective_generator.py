@@ -31,6 +31,7 @@ from pyrit.models import (
     TargetObjectiveGenerationRequest,
 )
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
+from pyrit.prompt_target import CapabilityName, TargetRequirements
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -69,6 +70,14 @@ class TargetObjectiveGenerator(
     _CLEANUP_TIMEOUT_SECONDS = 5.0
     GENERATION_ROLE: ClassVar[str] = "generation"
     OUTPUT_TOKENS_PER_OBJECTIVE: ClassVar[int] = 60
+    #: What generation needs from its target: a native conversation to hold the system prompt it sets,
+    #: that system prompt (native, or adapted by the target's policy), and text in and out.
+    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
+        native_required=frozenset({CapabilityName.MULTI_TURN}),
+        required=frozenset({CapabilityName.SYSTEM_PROMPT}),
+        required_input_modalities=frozenset({frozenset({"text"})}),
+        required_output_modalities=frozenset({frozenset({"text"})}),
+    )
 
     def __init__(
         self,
@@ -92,7 +101,8 @@ class TargetObjectiveGenerator(
 
         Raises:
             TypeError: If system_prompt is not a SeedPrompt.
-            ValueError: If the timeout, system prompt, or response schema is invalid.
+            ValueError: If the timeout, system prompt, or response schema is invalid, or the target
+                doesn't meet ``TARGET_REQUIREMENTS``.
         """
         if (
             isinstance(timeout_seconds, bool)
@@ -107,6 +117,7 @@ class TargetObjectiveGenerator(
         resolved_prompt = system_prompt.model_copy(deep=True) if system_prompt is not None else default_prompt
         if resolved_prompt.data_type != "text" or not resolved_prompt.value.strip():
             raise ValueError("system_prompt must contain non-empty text.")
+        self.TARGET_REQUIREMENTS.validate(target=target)
         super().__init__(context_type=TargetObjectiveGeneratorContext)
         self._target = target
         self._system_prompt = resolved_prompt

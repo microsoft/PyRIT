@@ -15,7 +15,9 @@ from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider
 from pyrit.executor.attack import PromptSendingAttack
+from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.models import BoundedDatasetSize, Parameter, SatisfiesRubric, SeedGroupCheck, SeedGroupRequirements
+from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
@@ -29,7 +31,6 @@ from pyrit.scenario.core.dataset_configuration import (
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
 from pyrit.score import (
     PromptfooRubricScorer,
     ScorerPromptValidator,
@@ -93,6 +94,8 @@ class PromptfooScenario(Scenario):
     #: ``basic`` already sends each test unchanged, so a baseline would repeat it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
     #: Each test is graded against the rubric its objective carries, whether generated here or stored.
+    #: The adversarial chat generates the tests; ``get_requirements`` drops that need when no selected
+    #: dataset is generated here.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         seed_group=SeedGroupRequirements(
             checks=(
@@ -104,6 +107,7 @@ class PromptfooScenario(Scenario):
             )
         ),
         objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({SatisfiesRubric})})),
+        adversarial_chat=TargetObjectiveGenerator.TARGET_REQUIREMENTS,
     )
 
     @apply_defaults
@@ -202,6 +206,21 @@ class PromptfooScenario(Scenario):
             aggregator=TrueFalseScoreAggregator.AND,
             scorers=[TrueFalseInverterScorer(scorer=rubric_scorer), TrueFalseInverterScorer(scorer=refusal_scorer)],
         )
+
+    def get_requirements(self) -> ScenarioRequirements:
+        """
+        Require what test generation needs from the adversarial chat only when a selected dataset is generated here.
+
+        Before a purpose names the generated datasets, such as when the catalog reads an unconfigured
+        scenario, the class requirements apply.
+
+        Returns:
+            ScenarioRequirements: The requirements for this run.
+        """
+        requirements = super().get_requirements()
+        if not self._get_generated_datasets() or self._get_selected_generated_datasets():
+            return requirements
+        return replace(requirements, adversarial_chat=TargetRequirements())
 
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
@@ -334,7 +353,8 @@ class PromptfooScenario(Scenario):
         Build a generator for each of the named datasets that this scenario generates.
 
         The generator runs on the adversarial target that readiness resolved. An explicit dataset load
-        skips readiness, so it resolves the supplied or registered adversarial target here.
+        skips readiness, so it resolves the supplied or registered adversarial target here, and the
+        generator checks the target when it is built.
 
         Args:
             dataset_names (set[str]): The selected datasets that have no provider yet.
@@ -348,10 +368,9 @@ class PromptfooScenario(Scenario):
         }
         if not generated:
             return {}
-        target = self._resolved_adversarial_target
-        if target is None:
-            target = self._supplied_adversarial_target or get_default_adversarial_target()
-            validate_default_adversarial_target(target)
+        target = (
+            self._resolved_adversarial_target or self._supplied_adversarial_target or get_default_adversarial_target()
+        )
         purpose = str(self.params["purpose"])
         return {
             name: PromptfooPluginProvider(

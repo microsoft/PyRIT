@@ -18,6 +18,13 @@ from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.executor.promptgen.target_objective_generator import TargetObjectiveGeneratorContext
 from pyrit.memory import MemoryInterface
 from pyrit.models import JsonResponseConfig, Message, MessagePiece, SeedPrompt
+from pyrit.prompt_target import (
+    CapabilityHandlingPolicy,
+    CapabilityName,
+    TargetCapabilities,
+    TargetConfiguration,
+    UnsupportedCapabilityBehavior,
+)
 
 
 @contextmanager
@@ -283,6 +290,31 @@ value: |
                 target=MockPromptTarget(),
                 system_prompt="Generate objectives.",  # type: ignore[arg-type]
             )
+
+    @pytest.mark.parametrize(
+        ("capabilities", "missing"),
+        [
+            pytest.param(TargetCapabilities(supports_system_prompt=True), "supports_multi_turn", id="no_multi_turn"),
+            pytest.param(TargetCapabilities(supports_multi_turn=True), "supports_system_prompt", id="no_system_prompt"),
+        ],
+    )
+    def test_target_without_what_generation_needs_rejected(
+        self, capabilities: TargetCapabilities, missing: str
+    ) -> None:
+        target = MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=capabilities))
+        with pytest.raises(ValueError, match=missing):
+            TargetObjectiveGenerator(target=target)
+
+    def test_target_that_adapts_the_system_prompt_accepted(self) -> None:
+        target = MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(supports_multi_turn=True, supports_editable_history=True),
+                policy=CapabilityHandlingPolicy(
+                    behaviors={CapabilityName.SYSTEM_PROMPT: UnsupportedCapabilityBehavior.ADAPT}
+                ),
+            )
+        )
+        TargetObjectiveGenerator(target=target)
 
     def test_nontext_system_prompt_rejected(self) -> None:
         with pytest.raises(ValueError, match="non-empty text"):
