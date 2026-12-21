@@ -231,6 +231,8 @@ filterwarnings = [
     "error:GET /operations/finding-options:DeprecationWarning",
     # TAP and PAIR take a plain AttackScoringConfig; compatibility tests capture the warning.
     "error:TAPAttackScoringConfig:DeprecationWarning",
+    # Built-in scenarios pass both requirements to MatrixAtomicAttackBuilder; compatibility tests capture the warning.
+    "error:MatrixAtomicAttackBuilder without:DeprecationWarning",
     # Chat and completion targets drop n in 1.5.0; tests of the deprecated argument capture the warning.
     "error:The n argument of \\w+ is deprecated:DeprecationWarning",
     # VariationConverter uses the {"variation": ...} object contract; shim tests capture the warnings.

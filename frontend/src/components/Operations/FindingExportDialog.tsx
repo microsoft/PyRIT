@@ -204,11 +204,13 @@ export default function FindingExportDialog({ operation, fields, fieldsRevision 
         format,
         dashboard_origin: window.location.origin,
       }, controller.signal)
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- abort() can flip this during the await; TS keeps the narrowing from the earlier check
       if (controller.signal.aborted) return
       // The user's local time; a cross-origin deployment may not expose the server's attachment name.
       downloadFile(file, findingExportFilename(operation, FORMATS[format].extension, new Date()))
       setOpen(false)
     } catch (cause: unknown) {
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- abort() can flip this during the await; TS keeps the narrowing from the earlier check
       if (controller.signal.aborted) return
       const error = toApiError(cause)
       if (error.status === NOT_FOUND) {
@@ -224,6 +226,7 @@ export default function FindingExportDialog({ operation, fields, fieldsRevision 
         setExportError(error.detail)
       }
     } finally {
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- abort() can flip this during the await; TS keeps the narrowing from the earlier check
       if (!controller.signal.aborted) {
         submitting.current = false
         setExporting(false)

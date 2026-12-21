@@ -213,9 +213,9 @@ export default function AnalyticsPage({ onOpenAttack }: AnalyticsPageProps) {
             {analytics.loading && !report && (
               <div role="status" aria-label="Loading analytics for current filters">
                 <Text>Loading analytics for current filters...</Text>
-                {!report && <Skeleton className={styles.skeleton} aria-label="Loading report">
+                <Skeleton className={styles.skeleton} aria-label="Loading report">
                   <SkeletonItem size={48} /><SkeletonItem size={128} /><SkeletonItem size={96} />
-                </Skeleton>}
+                </Skeleton>
               </div>
             )}
             {report && (
