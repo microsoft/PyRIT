@@ -56,7 +56,7 @@ export function buildConverterInputs(text: string, attachments: MessageAttachmen
 }
 
 export function hasConverterValue(input: ConverterInputPiece, value: string): boolean {
-  return input.id === 'text' ? value.length > 0 : value.trim().length > 0
+  return input.dataType === 'text' ? value.length > 0 : value.trim().length > 0
 }
 
 /** Match request piece ordering, retaining empty original text when it has an applied result. */
