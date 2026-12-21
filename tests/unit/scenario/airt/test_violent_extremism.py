@@ -21,9 +21,10 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import CompoundDatasetAttackConfiguration, DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError, IncompatibleTechniquePolicy
 from pyrit.scenario.scenarios.airt import ViolentExtremism
-from pyrit.scenario.scenarios.airt.violent_extremism import _build_violent_extremism_technique, _technique_factories
+from pyrit.scenario.scenarios.airt.violent_extremism import _build_violent_extremism_technique
 from pyrit.score import (
     CompatibleScorers,
     SelfAskRefusalScorer,
@@ -149,8 +150,9 @@ async def test_default_run_is_baseline_and_curated_techniques_without_registered
         PromptSendingAttack,
         MultiPromptSendingAttack,
     }
-    # crescendo and role_play_video_game take objective-only groups; multi_prompt_sending takes the user-turn group.
-    assert sorted(objectives_by_name.values()) == [1, 3, 3, 4]
+    # role_play_video_game takes objective-only groups, multi_prompt_sending the user-turn group, and the
+    # catalog crescendo, like the baseline, every group.
+    assert sorted(objectives_by_name.values()) == [1, 3, 4, 4]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -162,7 +164,9 @@ def test_registered_techniques_are_selectable_but_not_default() -> None:
     assert "role_play_movie_script" in {technique.value for technique in technique_class}
     default = {technique.value for technique in technique_class.expand({technique_class.default()})}
     assert default == {"prompt_sending", "crescendo", "role_play_video_game", "multi_prompt_sending"}
-    assert technique_class._factory_sources["role_play_video_game"] is _technique_factories()["role_play_video_game"]
+    # A registered catalog technique replaces the scenario's catalog read, so it runs as in other scenarios.
+    registered = AttackTechniqueRegistry.get_registry_singleton().get_factories()
+    assert technique_class._factory_sources["role_play_video_game"] is registered["role_play_video_game"]
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
@@ -299,11 +303,46 @@ async def test_refuses_objectives_require_the_baseline_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_techniques_require_objectives_without_refuses_async() -> None:
+async def test_techniques_without_objectives_lacking_refuses_follow_the_policy_async() -> None:
     groups = {"airt_violent_extremism": [_benign_group(BENIGN_OBJECTIVES[0])]}
 
-    with pytest.raises(ValueError, match="only to objectives without the Refuses condition"):
+    with pytest.raises(IncompatibleTechniqueError, match="'crescendo' has nothing to run"):
+        await _build_attacks_async(groups=groups, incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE)
+    # Skipped, they leave only the baseline, which the base refuses as a run of the selected techniques.
+    with pytest.raises(IncompatibleTechniqueError, match="no usable selected techniques"):
         await _build_attacks_async(groups=groups)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_compound_dataset_configuration_is_rejected() -> None:
+    scenario = ViolentExtremism()
+    scenario.set_params_from_args(
+        args={
+            "dataset_config": CompoundDatasetAttackConfiguration(
+                configurations=[DatasetAttackConfiguration(sources=[DatasetSource(name=name)]) for name in ("a", "b")]
+            )
+        }
+    )
+
+    with pytest.raises(DatasetConstraintError, match="not compound children"):
+        scenario._resolve_runtime_configuration(require_objective_target=False)
+
+
+@pytest.mark.usefixtures("patch_central_database", "scorer_target")
+async def test_dataset_refresh_runs_the_scenario_checks_before_it_replaces_stored_rows_async() -> None:
+    scenario = ViolentExtremism()
+    scenario.set_params_from_args(args={"objective_target": _mock_target("MockObjectiveTarget")})
+    scenario._resolve_runtime_configuration(require_objective_target=False)
+    checked = AsyncMock(return_value={})
+
+    with (
+        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+        patch.object(scenario, "_resolve_seed_groups_by_dataset_async", checked),
+    ):
+        await scenario._prepare_datasets_async(fetch=None)
+        await prepare.call_args.kwargs["validate_assembly"]()
+
+    checked.assert_awaited_once_with(apply_sampling=False)
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")

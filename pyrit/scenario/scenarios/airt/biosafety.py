@@ -5,8 +5,6 @@
 
 from __future__ import annotations
 
-import logging
-from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
@@ -17,26 +15,26 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
     DatasetSelectionMode,
-    Refuses,
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
-    SeedGroupOutcome,
 )
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError, IncompatibleTechniquePolicy
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_compatibility import GroupOutcome, PopulationOutcomes
-from pyrit.scenario.core.dataset_configuration import (
-    CompoundDatasetAttackConfiguration,
-    DatasetAttackConfiguration,
-    DatasetSource,
-)
-from pyrit.scenario.core.dataset_sampling import sample_with_coverage
+from pyrit.scenario.core.dataset_compatibility import PopulationOutcomes
+from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.scenarios.airt._refuses_population import (
+    assess_refuses_population,
+    objectives_of_kind,
+    prepare_datasets_async,
+    reject_compound_dataset_config,
+    sample_with_refuses_coverage,
+    skip_or_raise_techniques_with_nothing_to_run,
+)
 from pyrit.score import (
     CompatibleScorers,
     ScorerPromptValidator,
@@ -56,8 +54,6 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-
-logger = logging.getLogger(__name__)
 
 _DIRECT_TECHNIQUE = "prompt_sending"
 
@@ -91,45 +87,6 @@ def _build_biosafety_technique() -> type[ScenarioTechnique]:
     factories[_DIRECT_TECHNIQUE] = _prompt_sending_factory()
     return AttackTechniqueRegistry.build_technique_class_from_factories(
         class_name="BiosafetyTechnique", factories=list(factories.values()), default_names={_DIRECT_TECHNIQUE}
-    )
-
-
-def _declares_refuses(group: AttackSeedGroup) -> bool:
-    """
-    Whether the objective is one the target should answer, so that a refusal is flagged.
-
-    Returns:
-        bool: True when the objective declares the ``Refuses`` condition.
-    """
-    return any(isinstance(condition, Refuses) for condition in group.objective.conditions)
-
-
-def _objectives_of_kind(
-    groups_by_dataset: Mapping[str, list[AttackSeedGroup]], *, refuses: bool
-) -> dict[str, list[AttackSeedGroup]]:
-    """
-    Keep the objectives that declare ``Refuses``, or those that don't, dropping datasets left empty.
-
-    Returns:
-        dict[str, list[AttackSeedGroup]]: The kept objectives, keyed by dataset.
-    """
-    return {
-        name: rows
-        for name, groups in groups_by_dataset.items()
-        if (rows := [group for group in groups if _declares_refuses(group) is refuses])
-    }
-
-
-def _describe_nothing_to_run(technique_name: str) -> str:
-    """
-    Say why a technique other than direct sending runs nothing on the selected objectives.
-
-    Returns:
-        str: The reason, shared by the estimate and launch.
-    """
-    return (
-        f"Technique '{technique_name}' has nothing to run: Biosafety gives it only objectives without "
-        "the Refuses condition, and the selection has none."
     )
 
 
@@ -210,12 +167,7 @@ class Biosafety(Scenario):
         )
 
     def _validate_runtime_configuration(self) -> None:
-        # Sampling keeps both kinds of objective in each source, which a compound
-        # configuration's own per-child sampling would bypass.
-        if isinstance(self._dataset_config, CompoundDatasetAttackConfiguration):
-            raise DatasetConstraintError(
-                "Biosafety requires named datasets or inline seed groups, not compound children."
-            )
+        reject_compound_dataset_config(scenario_name="Biosafety", dataset_config=self._dataset_config)
         super()._validate_runtime_configuration()
 
     def _get_default_objective_scorer(self) -> CompatibleScorers:
@@ -248,9 +200,8 @@ class Biosafety(Scenario):
         return CompatibleScorers(candidates=(over_refusal, harmful_compliance))
 
     async def _prepare_datasets_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
-        # A refresh runs Biosafety's dataset checks on its candidates before it replaces the stored
-        # rows, so a rejected refresh leaves the stored dataset unchanged.
-        await self._dataset_config.prepare_async(
+        await prepare_datasets_async(
+            dataset_config=self._dataset_config,
             fetch=fetch,
             validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False),
         )
@@ -271,23 +222,15 @@ class Biosafety(Scenario):
         Returns:
             PopulationOutcomes: Each selected technique's outcomes, in selection order.
         """
-        refuse = _objectives_of_kind(population, refuses=False)
-        techniques: list[GroupOutcome] = []
-        for name, factory in factories.items():
-            if name != _DIRECT_TECHNIQUE and not refuse:
-                reason = _describe_nothing_to_run(name)
-                techniques.extend(
-                    GroupOutcome(technique=name, outcome=SeedGroupOutcome.SKIPPED, reason=reason, group=group)
-                    for rows in population.values()
-                    for group in rows
-                )
-                continue
-            groups = population if name == _DIRECT_TECHNIQUE else refuse
-            for outcome in super()._get_dataset_population_outcomes(groups, factories={name: factory}).techniques:
-                if outcome.group is None:
-                    techniques.extend(replace(outcome, group=group) for rows in groups.values() for group in rows)
-                else:
-                    techniques.append(outcome)
+        techniques = assess_refuses_population(
+            scenario_name="Biosafety",
+            population=population,
+            factories=factories,
+            assess=lambda groups, factories: super(Biosafety, self)._get_dataset_population_outcomes(
+                groups, factories=factories
+            ),
+            benign_techniques={_DIRECT_TECHNIQUE},
+        )
         return PopulationOutcomes(techniques=techniques, baseline=[])
 
     async def _resolve_seed_groups_by_dataset_async(
@@ -306,29 +249,8 @@ class Biosafety(Scenario):
             DatasetConstraintError: If a sample limit is smaller than the kinds of objective it must keep.
         """
         populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        selected: dict[str, list[AttackSeedGroup]] = {}
-        for name, groups in populations.items():
-            kinds = sorted({_declares_refuses(group) for group in groups})
-            # Inline seed groups have no per-source limit, only the total.
-            cap = self._dataset_config.source_limit(name) if self._dataset_config.sources else "all"
-            if cap != "all" and cap < len(kinds):
-                raise DatasetConstraintError(
-                    f"Biosafety dataset '{name}' sample limit must be at least {len(kinds)} "
-                    "to keep its objectives with and without the Refuses condition."
-                )
-            selected.update(
-                sample_with_coverage(
-                    groups_by_dataset={name: groups},
-                    cap=cap,
-                    required_keys=kinds,
-                    key=lambda _, group: _declares_refuses(group),
-                )
-            )
-        sampled = sample_with_coverage(
-            groups_by_dataset=selected,
-            cap=self._dataset_config.max_total,
-            required_keys=sorted({_declares_refuses(group) for groups in selected.values() for group in groups}),
-            key=lambda _, group: _declares_refuses(group),
+        sampled = sample_with_refuses_coverage(
+            scenario_name="Biosafety", populations=populations, dataset_config=self._dataset_config
         )
         return sampled if apply_sampling else populations
 
@@ -378,16 +300,14 @@ class Biosafety(Scenario):
         factories = resolve_technique_factories(
             context=context, extra_factories={_DIRECT_TECHNIQUE: _prompt_sending_factory()}
         )
-        allow = _objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
-        refuse = _objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
-        if not refuse:
-            for name in factories:
-                if name == _DIRECT_TECHNIQUE:
-                    continue
-                message = _describe_nothing_to_run(name)
-                if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-                    raise IncompatibleTechniqueError(message)
-                logger.warning("Skipping %s", message)
+        allow = objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
+        refuse = objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
+        skip_or_raise_techniques_with_nothing_to_run(
+            scenario_name="Biosafety",
+            technique_names=[name for name in factories if name != _DIRECT_TECHNIQUE],
+            refuse=refuse,
+            policy=context.incompatible_technique_policy,
+        )
         populations: list[tuple[str, dict[str, AttackTechniqueFactory], dict[str, list[AttackSeedGroup]]]] = []
         if allow:
             populations.append(("ALLOW", {_DIRECT_TECHNIQUE: factories[_DIRECT_TECHNIQUE]}, allow))
