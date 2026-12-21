@@ -113,6 +113,7 @@ class _FakePublisher(WorkItemPublisher[str]):
         super().__init__(field_map=field_map)
         self.calls: list[str] = []
         self.contents: list[WorkItemContent] = []
+        self.checked: list[WorkItemContent] = []
         self.received: list[tuple[str, str | None, str, WorkItemPublishRequester | None, float | None]] = []
         self._nest = nest
         self._invalid_returns = invalid_returns or {}
@@ -148,7 +149,10 @@ class _FakePublisher(WorkItemPublisher[str]):
             raise self._open_error
         return DESTINATION, "context"
 
-    def _check_plan(self, *, plan: WorkItemPublishPlan, fields: FindingFields) -> list[WorkItemPublishProblem]:
+    def _check_plan(
+        self, *, plan: WorkItemPublishPlan, contents: tuple[WorkItemContent, ...], fields: FindingFields
+    ) -> list[WorkItemPublishProblem]:
+        self.checked.extend(contents)
         return [
             WorkItemPublishProblem(finding_id=item.finding.id, title=item.finding.title, message=message)
             for item in plan.items
@@ -643,6 +647,15 @@ async def test_problems_are_listed_in_plan_order() -> None:
         ("First", "Title is too long."),
         ("Second", "Severity has no option 'unknown'."),
     ]
+
+
+async def test_check_plan_gets_the_content_that_each_create_sends() -> None:
+    publisher = _FakePublisher()
+
+    await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345")
+
+    assert len(publisher.contents) == len(PLAN_ORDER)
+    assert publisher.checked == publisher.contents
 
 
 async def test_publish_summarizes_a_completed_run_without_an_item_in_flight(caplog: pytest.LogCaptureFixture) -> None:

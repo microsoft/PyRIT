@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any
 
 from pyrit.models import FindingField, FindingFields, FindingFieldType
+from pyrit.models.finding_fields import FindingFieldOption
 
 
 class WorkItemFieldKind(StrEnum):
@@ -130,7 +131,7 @@ class WorkItemFieldMap:
         Returns:
             list[str]: One sentence per problem, or none.
         """
-        sources = dict(_field_sources(fields))
+        sources = {key: source for key, source, _ in _field_sources(fields)}
         mapped = set(self.fields)
         unmapped = set(self.unmapped_keys)
         errors = [f"'{key}' is both mapped and in unmapped_keys." for key in sorted(mapped & unmapped)]
@@ -162,17 +163,32 @@ def _kind_error(*, key: str, target: WorkItemField, source: FindingField) -> str
     return None
 
 
-def _field_sources(fields: FindingFields) -> Iterator[tuple[str, FindingField]]:
+def _field_sources(fields: FindingFields) -> Iterator[tuple[str, FindingField, int]]:
     """
-    Pair every field and level key, including ``severity``, with the field it belongs to.
+    Pair every field and level key, including ``severity``, with the field it belongs to and its depth.
+
+    The depth is 0 for the field's own key, then 1 for its first level, 2 for the next, and so on.
 
     Yields:
-        tuple[str, FindingField]: Each key and its field, in dialog order.
+        tuple[str, FindingField, int]: Each key, its field and its depth, in dialog order.
     """
     for finding_field in (fields.severity, *fields.fields):
-        yield finding_field.key, finding_field
-        for level_key, _ in finding_field.levels:
-            yield level_key, finding_field
+        yield finding_field.key, finding_field, 0
+        for depth, (level_key, _) in enumerate(finding_field.levels, start=1):
+            yield level_key, finding_field, depth
+
+
+def _options_at(*, options: list[FindingFieldOption], depth: int) -> list[FindingFieldOption]:
+    """
+    List every option a choice field offers at one depth of its cascade, whatever the option above it.
+
+    Returns:
+        list[FindingFieldOption]: The options at that depth: the top-level options at depth 0.
+    """
+    level: list[FindingFieldOption] = options
+    for _ in range(depth):
+        level = [child for option in level for child in option.children]
+    return level
 
 
 def _field_params(target: WorkItemField) -> dict[str, str]:

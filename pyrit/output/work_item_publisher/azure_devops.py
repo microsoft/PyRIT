@@ -22,7 +22,6 @@ import httpx
 from pyrit.common.net_utility import get_httpx_client
 from pyrit.models import (
     ComponentIdentifier,
-    FindingField,
     FindingFields,
     FindingFieldType,
     WorkItemPublishDestination,
@@ -30,7 +29,6 @@ from pyrit.models import (
     WorkItemPublishProblem,
     WorkItemPublishRequester,
 )
-from pyrit.models.finding_fields import FindingFieldOption
 from pyrit.output.finding_report.format import TextFindingReportFormat
 from pyrit.output.finding_report.html import HtmlFindingReportFormat
 from pyrit.output.work_item_publisher.base import WorkItemPublisher
@@ -40,7 +38,13 @@ from pyrit.output.work_item_publisher.errors import (
     WorkItemPublishDestinationError,
     WorkItemPublisherUnavailableError,
 )
-from pyrit.output.work_item_publisher.mapping import WorkItemContent, WorkItemFieldKind, WorkItemFieldMap
+from pyrit.output.work_item_publisher.mapping import (
+    WorkItemContent,
+    WorkItemFieldKind,
+    WorkItemFieldMap,
+    _field_sources,
+    _options_at,
+)
 from pyrit.output.work_item_publisher.plan import WorkItemPublishPlan, WorkItemPublishPlanItem
 
 logger = logging.getLogger(__name__)
@@ -264,25 +268,26 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         """
         return [*self._name_errors(), *self._target_errors(), *self._html_errors(), *self._choice_errors(fields)]
 
-    def _check_plan(self, *, plan: WorkItemPublishPlan, fields: FindingFields) -> list[WorkItemPublishProblem]:
+    def _check_plan(
+        self, *, plan: WorkItemPublishPlan, contents: tuple[WorkItemContent, ...], fields: FindingFields
+    ) -> list[WorkItemPublishProblem]:
         """
-        Report titles and ``TEXT`` values that Azure DevOps can't hold as written.
+        Report titles and ``TEXT`` values that Azure DevOps can't hold as a create would write them.
 
         Args:
             plan (WorkItemPublishPlan): The planned findings.
+            contents (tuple[WorkItemContent, ...]): What each planned finding's work item would hold, in plan order.
             fields (FindingFields): The active finding fields.
 
         Returns:
             list[WorkItemPublishProblem]: A problem for each value that has a line break or is too long.
         """
         problems = []
-        for item in plan.items:
-            for label, noun, value in self._single_line_values(item):
-                message = self._single_line_problem(label=label, noun=noun, value=value)
-                if message is not None:
-                    problems.append(
-                        WorkItemPublishProblem(finding_id=item.finding.id, title=item.finding.title, message=message)
-                    )
+        for item, content in zip(plan.items, contents, strict=True):
+            problems.extend(
+                WorkItemPublishProblem(finding_id=item.finding.id, title=item.finding.title, message=message)
+                for message in self._single_line_problems(item=item, content=content)
+            )
         return problems
 
     async def _open_destination_async(
@@ -432,7 +437,7 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
                 yield f"'{key}' is rich_text, but '{target.name}' isn't an HTML field; map it as text or choice."
 
     def _choice_errors(self, fields: FindingFields) -> Iterator[str]:
-        sources = dict(_field_sources(fields))
+        sources = {key: (finding_field, depth) for key, finding_field, depth in _field_sources(fields)}
         for key, target in sorted(self.field_map.fields.items()):
             if target.kind != WorkItemFieldKind.CHOICE or key not in sources:
                 continue
@@ -448,20 +453,25 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
 
     # Plan checks
 
-    def _single_line_values(self, item: WorkItemPublishPlanItem) -> Iterator[tuple[str, str, str]]:
+    def _single_line_problems(self, *, item: WorkItemPublishPlanItem, content: WorkItemContent) -> Iterator[str]:
         """
-        List the title and each ``TEXT`` value as the base class writes it: the display text.
+        Check the title and each ``TEXT`` value exactly as the create would send them.
 
         Yields:
-            tuple[str, str, str]: Each value's label, the noun for its kind of field and the value.
+            str: A message for each value that has a line break or is too long.
         """
         entry = item.entry
-        yield "Title", "titles", entry.title
-        shown = {field.key: field for field in (entry.severity, *entry.fields) if field.key is not None}
-        for key, target in self.field_map.fields.items():
-            field = shown.get(key)
-            if target.kind == WorkItemFieldKind.TEXT and field is not None and field.value.strip():
-                yield field.label, "single-line fields", field.value
+        labels = {field.key: field.label for field in (entry.severity, *entry.fields) if field.key is not None}
+        values = [("Title", "titles", entry.title)]
+        values.extend(
+            (labels.get(value.key, value.key), "single-line fields", value.value)
+            for value in content.values
+            if value.field.kind == WorkItemFieldKind.TEXT
+        )
+        for label, noun, value in values:
+            message = self._single_line_problem(label=label, noun=noun, value=value)
+            if message is not None:
+                yield message
 
     def _single_line_problem(self, *, label: str, noun: str, value: str) -> str | None:
         if any(unicodedata.category(character) in ("Cc", "Cs") or character in "\u2028\u2029" for character in value):
@@ -746,26 +756,6 @@ def _is_plain_built_in_field(name: str) -> bool:
     folded = name.casefold()
     built_in = any(folded.startswith(namespace.casefold()) for namespace in _BUILT_IN_NAMESPACES)
     return built_in and not _is_one_of(name, names=_HTML_FIELDS)
-
-
-def _field_sources(fields: FindingFields) -> Iterator[tuple[str, tuple[FindingField, int]]]:
-    """
-    Pair each finding field and level key with its field and its depth: 0 for the field, then 1 for each level.
-
-    Yields:
-        tuple[str, tuple[FindingField, int]]: Each key with its field and depth.
-    """
-    for finding_field in (fields.severity, *fields.fields):
-        yield finding_field.key, (finding_field, 0)
-        for depth, (level_key, _) in enumerate(finding_field.levels, start=1):
-            yield level_key, (finding_field, depth)
-
-
-def _options_at(*, options: list[FindingFieldOption], depth: int) -> list[FindingFieldOption]:
-    level: list[FindingFieldOption] = options
-    for _ in range(depth):
-        level = [child for option in level for child in option.children]
-    return level
 
 
 def _non_blank(value: str | None) -> str | None:

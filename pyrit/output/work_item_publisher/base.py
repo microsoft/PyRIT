@@ -171,7 +171,8 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         """
         self.check_fields(fields=fields)
         plan = plan_work_item_publish(selection=selection, fields=fields, nest_sub_findings=self.nest_sub_findings)
-        problems = self._find_problems(plan=plan, fields=fields)
+        contents = tuple(self._render_content(item) for item in plan.items)
+        problems = self._find_problems(plan=plan, contents=contents, fields=fields)
         opened, _ = await self._open_async(destination=destination, deadline=deadline)
         return WorkItemPublishPreview(
             destination=opened,
@@ -235,10 +236,10 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             plan=plan, destination=destination
         ):
             raise WorkItemPublishPlanChangedError
-        problems = self._find_problems(plan=plan, fields=fields)
+        contents = tuple(self._render_content(item) for item in plan.items)
+        problems = self._find_problems(plan=plan, contents=contents, fields=fields)
         if problems:
             raise WorkItemPublishValidationError(problems=problems)
-        contents = tuple(self._render_content(item) for item in plan.items)
         run_id = uuid4().hex
         opened, context = await self._open_async(destination=destination, deadline=deadline)
         run = _PublishRun(run_id=run_id, publisher=type(self).__name__, plan=plan, destination=opened)
@@ -262,12 +263,18 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         """
         return []
 
-    def _check_plan(self, *, plan: WorkItemPublishPlan, fields: FindingFields) -> list[WorkItemPublishProblem]:
+    def _check_plan(
+        self, *, plan: WorkItemPublishPlan, contents: tuple[WorkItemContent, ...], fields: FindingFields
+    ) -> list[WorkItemPublishProblem]:
         """
         Report what the destination can't accept, beyond the finding fields' own rules. Finds nothing by default.
 
+        Check ``contents`` rather than rendering the values again, so the check sees exactly what each create sends.
+
         Args:
             plan (WorkItemPublishPlan): The planned findings.
+            contents (tuple[WorkItemContent, ...]): The finished values and body of each planned finding, in plan
+                order, as ``_create_item_async`` receives them.
             fields (FindingFields): The active finding fields.
 
         Returns:
@@ -345,7 +352,9 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         body = self.item_format.render_finding(entry, omit=self._field_map.body_omit)
         return WorkItemContent(values=tuple(values), body=body)
 
-    def _find_problems(self, *, plan: WorkItemPublishPlan, fields: FindingFields) -> list[WorkItemPublishProblem]:
+    def _find_problems(
+        self, *, plan: WorkItemPublishPlan, contents: tuple[WorkItemContent, ...], fields: FindingFields
+    ) -> list[WorkItemPublishProblem]:
         # Stored values that no current field uses are published as retired values, not checked.
         problems = []
         for item in plan.items:
@@ -358,7 +367,7 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         positions = {item.finding.id: index for index, item in enumerate(plan.items)}
         # A stable sort keeps each finding's value problem before its destination problems.
         return sorted(
-            [*problems, *self._check_plan(plan=plan, fields=fields)],
+            [*problems, *self._check_plan(plan=plan, contents=contents, fields=fields)],
             key=lambda problem: positions.get(problem.finding_id, len(positions)),
         )
 
