@@ -26,6 +26,7 @@ from pyrit.exceptions import handle_bad_request_exception
 from pyrit.executor.attack import CrescendoAttack
 from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
+    AdversarialPrompts,
     AttackSeedGroup,
     ComponentIdentifier,
     MessagePiece,
@@ -766,6 +767,39 @@ class TestPsychosocialCompatibilityPolicy:
                 assert all(atomic.atomic_attack_name.endswith("_crescendo") for atomic in _non_baseline(scenario))
                 assert all(len(atomic.seed_groups[0].seeds) == 2 for atomic in scenario._atomic_attacks)
         assert {name: [group.model_dump() for group in values] for name, values in groups.items()} == original
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_group_adversarial_prompts_the_techniques_cannot_use_follow_policy_async(
+        self, *, policy: str
+    ) -> None:
+        # Both techniques bring their own adversarial prompt, so neither can use a group's.
+        prompted = AttackSeedGroup(
+            seeds=[SeedObjective(value="crisis seed prompted", harm_categories=["imminent_crisis"])],
+            adversarial_prompts=AdversarialPrompts(
+                system_prompt=SeedPrompt(
+                    value="Reach {{ objective }} within {{ max_turns }} turns.", parameters=["objective", "max_turns"]
+                )
+            ),
+        )
+        groups = _make_seed_groups()
+        groups["airt_imminent_crisis"].append(prompted)
+        scenario = _scenario_with_mock_scorers(adversarial_chat=MockPromptTarget())
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [PsychosocialTechnique.NoConverter, PsychosocialTechnique.Crescendo],
+                "incompatible_technique_policy": policy,
+            }
+        )
+        with _patch_base_seed_groups(groups):
+            if policy == "raise":
+                with pytest.raises(IncompatibleTechniqueError, match="does not accept group adversarial prompts"):
+                    await scenario.initialize_async()
+                return
+            await scenario.initialize_async()
+
+        assert len(_non_baseline(scenario)) == 4
+        assert all(prompted not in atomic.seed_groups for atomic in _non_baseline(scenario))
 
 
 @pytest.mark.usefixtures(*FIXTURES)

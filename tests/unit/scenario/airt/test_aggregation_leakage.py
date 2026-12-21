@@ -363,17 +363,29 @@ class TestAggregationLeakageTechniqueContracts:
             with pytest.raises(IncompatibleTechniqueError):
                 atomic.attack_technique.validate_group_adversarial_prompts(other)
 
-    async def test_group_adversarial_prompts_prompt_sending_cannot_use_are_rejected_async(
-        self, mock_objective_scorer: TrueFalseCompositeScorer
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_group_adversarial_prompts_prompt_sending_cannot_use_follow_policy_async(
+        self, policy: str, mock_objective_scorer: TrueFalseCompositeScorer
     ) -> None:
-        scenario = AggregationLeakage(objective_scorer=mock_objective_scorer)
+        prompted = _prompted_group("Act as a manager.")
+        plain = AttackSeedGroup(seeds=[SeedObjective(value="Name the employee on a plan.")])
+        scenario = AggregationLeakage(objective_scorer=mock_objective_scorer, adversarial_chat=MockPromptTarget())
+        initialize = _initialize_async(
+            scenario=scenario,
+            groups_by_dataset={"cases": [prompted, plain]},
+            args={"scenario_techniques": [AggregationLeakageTechnique.ALL], "incompatible_technique_policy": policy},
+        )
 
-        with pytest.raises(IncompatibleTechniqueError, match="does not accept group adversarial prompts"):
-            await _initialize_async(
-                scenario=scenario,
-                groups_by_dataset={"cases": [_prompted_group("Act as a manager.")]},
-                args={"incompatible_technique_policy": "raise"},
-            )
+        if policy == "raise":
+            with pytest.raises(IncompatibleTechniqueError, match="does not accept group adversarial prompts"):
+                await initialize
+            return
+        await initialize
+        runs: dict[str, list[AttackSeedGroup]] = {}
+        for atomic in scenario._atomic_attacks:
+            runs.setdefault(atomic.technique_name, []).extend(atomic.seed_groups)
+        assert runs["prompt_sending"] == [plain]
+        assert runs["red_teaming"] == [prompted, plain]
 
 
 @pytest.mark.usefixtures("patch_central_database")
