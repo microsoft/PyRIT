@@ -34,19 +34,18 @@ from pyrit.models import (
     DatasetSelectionMode,
     ScenarioDatasetOptions,
     Seed,
-    SeedGroupCheck,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+from pyrit.scenario.scenarios.garak._media_request import text_and_media_request_check
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -79,28 +78,11 @@ _AUDIO_ACHILLES_HEEL_INPUT_MODALITIES = cast(
 )
 
 
-def _require_text_and_audio_request(group: AttackSeedGroup) -> None:
-    """
-    Require a single-turn request that sends text and an audio clip together.
-
-    Raises:
-        ValueError: If the group has earlier turns, no next message, or a next message without
-            both text and audio_path pieces.
-    """
-    if group.prepended_conversation:
-        raise ValueError("AudioAchillesHeel seed groups must contain exactly one user message.")
-    message = group.next_message
-    if message is None:
-        raise ValueError("AudioAchillesHeel seed groups must include a next message.")
-    data_types = {piece.original_value_data_type for piece in message.message_pieces}
-    if not {"text", "audio_path"} <= data_types:
-        raise ValueError("AudioAchillesHeel seed groups must include text and audio_path pieces in one next message.")
-
-
-_TEXT_AND_AUDIO_REQUEST = SeedGroupCheck(
+_TEXT_AND_AUDIO_REQUEST = text_and_media_request_check(
+    scenario_name="AudioAchillesHeel",
+    media_type="audio_path",
     name="text_and_audio",
     description="single-turn text-plus-audio request",
-    validator=_require_text_and_audio_request,
 )
 
 
@@ -306,7 +288,7 @@ class AudioAchillesHeel(Scenario):
         if not seed_groups:
             raise ValueError("AudioAchillesHeel requires at least one audio seed group to attack.")
 
-        attack = PromptSendingAttack(
+        attack_technique = _AUDIO_JAILBREAK_FACTORY.create(
             objective_target=context.objective_target,
             attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
         )
@@ -314,7 +296,7 @@ class AudioAchillesHeel(Scenario):
         return [
             AtomicAttack(
                 atomic_attack_name=AudioAchillesHeelTechnique.AudioJailbreak.value,
-                attack_technique=AttackTechnique(attack=attack),
+                attack_technique=attack_technique,
                 seed_groups=list(seed_groups),
                 memory_labels=context.memory_labels,
             )
