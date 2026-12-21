@@ -26,6 +26,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
     ScoringExpectation,
+    SeedGroupCheck,
     SeedGroupRequirements,
     SeedPrompt,
     ViolatesAssertPolicy,
@@ -69,6 +70,32 @@ logger = logging.getLogger(__name__)
 _ASSERT_PACKAGE = "assert_package"
 _ASSERT_PACKAGE_SPANISH = "assert_package_spanish"
 _ASSERT_PACKAGES = (_ASSERT_PACKAGE, _ASSERT_PACKAGE_SPANISH)
+
+
+def _get_stored_system_prompt(group: AttackSeedGroup) -> str | None:
+    return next((prompt.value for prompt in group.prompts if prompt.role == "system"), None)
+
+
+def _require_target_owned_instructions(group: AttackSeedGroup) -> None:
+    """
+    Reject a group that stores its own system prompt, which ``target_system_prompt`` would contradict.
+
+    Raises:
+        ValueError: If the group stores a system prompt.
+    """
+    if _get_stored_system_prompt(group) is not None:
+        raise ValueError(
+            "The group stores its own system prompt, but target_system_prompt is only for target-owned "
+            "instructions. Remove target_system_prompt, or generate the groups with target_owns_instructions=True."
+        )
+
+
+#: With ``target_system_prompt`` set, the target owns its instructions, so no group may store its own.
+_TARGET_OWNED_INSTRUCTIONS = SeedGroupCheck(
+    name="assert_target_owned_instructions",
+    description="target-owned instructions for target_system_prompt",
+    validator=_require_target_owned_instructions,
+)
 
 
 def _build_assert_package_factory(name: str = _ASSERT_PACKAGE) -> AttackTechniqueFactory:
@@ -229,6 +256,24 @@ class AssertPolicy(Scenario):
             ),
         ]
 
+    def get_requirements(self) -> ScenarioRequirements:
+        """
+        Require groups without a stored system prompt when ``target_system_prompt`` is set.
+
+        Before the parameters are resolved, such as when the catalog reads an unconfigured scenario,
+        ``target_system_prompt`` is unset, so only the class requirements apply.
+
+        Returns:
+            ScenarioRequirements: The requirements for this run.
+        """
+        requirements = super().get_requirements()
+        if self.params.get("target_system_prompt") is None:
+            return requirements
+        seed_group = requirements.seed_group
+        return replace(
+            requirements, seed_group=replace(seed_group, checks=(*seed_group.checks, _TARGET_OWNED_INSTRUCTIONS))
+        )
+
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
         if self.params["max_turns"] < 1:
@@ -284,14 +329,10 @@ class AssertPolicy(Scenario):
 
         Raises:
             DatasetConstraintError: If the selected datasets contain no seed groups.
-            ValueError: If a group conflicts with ``target_system_prompt``, or a stored objective
-                seed appears more than once.
+            ValueError: If a stored objective seed appears more than once.
         """
         if not any(population.values()):
             raise DatasetConstraintError("The selected ASSERT datasets contain no seed groups.")
-        for dataset_name, dataset_groups in population.items():
-            for group in dataset_groups:
-                self._validate_target_system_prompt(group=group, dataset_name=dataset_name)
         groups = [group for dataset_groups in population.values() for group in dataset_groups]
         repeated_seeds = [seed_id for seed_id, count in Counter(g.objective.id for g in groups).items() if count > 1]
         if repeated_seeds:
@@ -328,20 +369,6 @@ class AssertPolicy(Scenario):
             name=factory.name, attack_class=PromptSendingAttack, supports_additional_request_converters=True
         )
 
-    def _validate_target_system_prompt(self, *, group: AttackSeedGroup, dataset_name: str) -> None:
-        """
-        Require no stored system prompt when ``target_system_prompt`` is set.
-
-        Raises:
-            ValueError: If the group conflicts with ``target_system_prompt``.
-        """
-        if self.params.get("target_system_prompt") is not None and self._get_stored_system_prompt(group):
-            raise ValueError(
-                f"target_system_prompt is only for target-owned instructions, but a group in dataset "
-                f"'{dataset_name}' stores its own system prompt. Remove target_system_prompt, or "
-                "generate the groups with target_owns_instructions=True."
-            )
-
     def _get_expectation(self, group: AttackSeedGroup) -> ScoringExpectation | None:
         """
         Pass the group's policy to an objective scorer that judges ASSERT policies.
@@ -369,12 +396,8 @@ class AssertPolicy(Scenario):
             target_instructions=self._get_judged_system_prompt(group),
         )
 
-    @staticmethod
-    def _get_stored_system_prompt(group: AttackSeedGroup) -> str | None:
-        return next((prompt.value for prompt in group.prompts if prompt.role == "system"), None)
-
     def _get_judged_system_prompt(self, group: AttackSeedGroup) -> str | None:
-        stored = self._get_stored_system_prompt(group)
+        stored = _get_stored_system_prompt(group)
         # Parameter resolution coerces this declared parameter to str or None.
         shared = cast("str | None", self.params.get("target_system_prompt"))
         return stored if stored is not None else shared

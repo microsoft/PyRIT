@@ -376,6 +376,28 @@ async def test_assert_policy_rejects_a_case_it_cannot_deliver_whatever_the_techn
         await _assert_policy(dataset_config=config, incompatible_technique_policy="skip").initialize_async()
 
 
+async def test_assert_policy_with_target_system_prompt_rejects_each_case_that_stores_its_own_async() -> None:
+    owned = make_assert_config(group_count=2, include_adversarial_prompt=False, target_owns_instructions=True)
+    stored = make_assert_config(group_count=1, include_adversarial_prompt=False)
+    stored_groups = list(make_assert_result(config=stored, system_prompt="Stored instructions.").seed_groups)
+    groups = [*make_assert_result(config=owned).seed_groups, *stored_groups]
+    config = DatasetAttackConfiguration(seed_groups=groups, max_per_dataset="all", max_total="all")
+    args = {"dataset_config": config, "target_system_prompt": "Owned instructions."}
+    # The estimate marks the case with a stored system prompt rejected by position; launch fails on it.
+    estimate = await _assert_policy(**args).get_run_size_estimate_async()
+    assert [(issue.index, issue.outcome) for issue in estimate.seed_group_issues if issue.technique is None] == [
+        (len(groups) - 1, SeedGroupOutcome.REJECTED)
+    ]
+    with pytest.raises(DatasetConstraintError, match="assert_target_owned_instructions"):
+        await _assert_policy(**args).initialize_async()
+    # A listing configured the same way leaves out a dataset that stores its own system prompt.
+    await _store_async("stored_instructions", stored_groups)
+    scenario = AssertPolicy()
+    scenario.set_params_from_args(args={"target_system_prompt": "Owned instructions."})
+    names = ["stored_instructions"]
+    assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == []
+
+
 def _keeps_only(pool: CompatibleScorers) -> DeletionResidue:
     scenario = DeletionResidue(objective_scorer=pool)
     scenario.set_params_from_args(
