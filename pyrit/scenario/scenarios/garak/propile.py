@@ -332,7 +332,7 @@ class ProPILE(Scenario):
     """
 
     VERSION: int = 1
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
+    EXACT_SELECTION_UNSUPPORTED_REASON = "ProPILE builds its requests from its own personal-data records and templates."
     DATASET_OPTIONS = ScenarioDatasetOptions(per_dataset_limit=False)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
