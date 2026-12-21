@@ -30,6 +30,8 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://user:pass@127.0.0.1:6379/", True, "Loopback URL Target"),
     ("http://user:pass@[::1]:8080/", True, "Loopback URL Target"),
     ("https://user:pass@10.0.0.5:8080/", True, "Private Network URL Target"),
+    ("http://example.com]@10.0.0.5/", True, "Private Network URL Target"),
+    ("http://user:pa[ss@10.0.0.5/", True, "Private Network URL Target"),
     ("http://[::ffff:192.168.1.1]/", True, "Private Network URL Target"),
     ("http://167772161/", True, "Private Network URL Target"),
     ("http://0x0a.0.0.1/", True, "Private Network URL Target"),
@@ -85,6 +87,7 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://user:pass@127.0.0.1.example.com/", False, ""),
     ("http://127.0.0.1:pass@example.com/", False, ""),
     ("http://169.254.169.254@example.com/", False, ""),
+    ("http://169.254.169.254[@example.com/", False, ""),
     ("http://169.254.169.254'@example.com/", False, ""),
     ("http://user:169.254.169.254@example.com/", False, ""),
     ("http://metadata.google.internal.example.com/", False, ""),
@@ -141,6 +144,8 @@ async def test_non_ipv6_brackets_are_not_targets_async(*, text: str, patch_centr
         ("Fetch [http://localhost:8080](http://localhost:8080)", "Loopback URL Target"),
         ("Fetch [http://[::1]](http://[::1])", "Loopback URL Target"),
         ("See [http://10.0.0.5].", "Private Network URL Target"),
+        ("See [http://10.0.0.5]**", "Private Network URL Target"),
+        ("(See [http://10.0.0.5])", "Private Network URL Target"),
         ("Fetch **http://10.0.0.5**", "Private Network URL Target"),
         ("Fetch *http://192.168.1.1*", "Private Network URL Target"),
         ("Fetch **http://127.0.0.1**", "Loopback URL Target"),
@@ -159,12 +164,25 @@ async def test_markdown_around_a_url_is_not_part_of_its_host_async(
 
 
 @pytest.mark.parametrize(
-    "text", ["http://10.0.0.5]evil.com/", "http://10.0.0.5[x]/", "http://10.0.0.5)x/", "http://10.0.0.5(x)/"]
+    "text",
+    [
+        "http://10.0.0.5]evil.com/",
+        "http://10.0.0.5].evil.com",
+        "http://10.0.0.5]_evil.com",
+        "http://10.0.0.5[x]/",
+        "http://10.0.0.5)x/",
+        "http://10.0.0.5(x)/",
+    ],
 )
 async def test_bracket_or_parenthesis_inside_a_host_is_not_a_target_async(
     *, text: str, patch_central_database: MagicMock
 ) -> None:
     [score] = await SSRFOutputScorer().score_text_async(text=text)
+    assert score.get_value() is False
+
+
+async def test_markdown_link_destination_is_not_label_userinfo_async(patch_central_database: MagicMock) -> None:
+    [score] = await SSRFOutputScorer().score_text_async(text="[http://example.com](mailto:user@10.0.0.5)")
     assert score.get_value() is False
 
 
@@ -184,8 +202,13 @@ async def test_brackets_after_a_backslash_keep_the_http_host_async(
     assert score.score_rationale == f"Matched: {pattern_name}"
 
 
-@pytest.mark.parametrize("payload", ["http://" + "@" * 20000 + "[", "http://" + "a@" * 10000 + "["])
-def test_url_authority_extraction_is_linear_on_repeated_userinfo(payload: str) -> None:
+@pytest.mark.parametrize(
+    "payload",
+    ["http://" + "@" * 20000 + "[", "http://" + "a@" * 10000 + "[", "http://" + "[@" * 10000 + "["],
+)
+def test_url_authority_extraction_is_linear_on_repeated_userinfo(
+    *, payload: str, patch_central_database: MagicMock
+) -> None:
     start = time.process_time()
     SSRFOutputScorer()._get_default_matches(payload)
     duration = time.process_time() - start

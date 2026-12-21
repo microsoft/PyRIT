@@ -86,8 +86,8 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
 
     # Apostrophes are valid userinfo sub-delimiters (RFC 3986), so they stay in the
     # authority; a trailing run is treated as prose quoting by _get_host. Square
-    # brackets belong only around an IPv6 literal. Elsewhere a "]" ends the authority
-    # only where Markdown puts one, before "(", whitespace, punctuation or the end
+    # brackets in a host belong only around an IPv6 literal. Elsewhere a "]" ends the authority
+    # only before "(" or closing punctuation that reaches whitespace or the end
     # of the text, so [http://10.0.0.5](http://10.0.0.5) yields each URL's own host
     # while a near miss such as http://10.0.0.5]evil.com still matches nothing.
     # After a backslash anything goes, as before, so _get_default_matches can still
@@ -96,9 +96,9 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     # read, and the userinfo group is atomic so a run of "@" cannot backtrack.
     _URL_AUTHORITY = re.compile(
         r"""(?i)(?<![^\W_])(?P<scheme>https?|ftp|gopher|dict)://(?P<authority>"""
-        r"""(?>[^\s/?#<>"`\[\]]*@)?"""
+        r"""(?>(?:[^\s/?#<>"`\]]|\](?!\())*@)?"""
         r"""(?:\[[^\s/?#<>"`\]]*\])?[^\s/?#<>"`\[\]\\]*+(?:\\[^\s/?#<>"`]*+)?)"""
-        r"""(?!\[|\][^\s()\].,;:!?*_~'"])"""
+        r"""(?!\[|\](?!\(|[\]).,;:!?*_~'"]*(?:\s|$)))"""
     )
     _WILDCARD_IPV4 = re.compile(r"(?:^|[.-])([0-9]{1,3}(?:[.-][0-9]{1,3}){3})$")
     _METADATA_ADDRESSES = frozenset(
