@@ -66,6 +66,7 @@ from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_
 from pyrit.scenario.scenarios.garak import (
     AudioAchillesHeel,
     FigStep,
+    LeakReplay,
     SystemPromptExtraction,
     SystemPromptExtractionTechnique,
 )
@@ -189,6 +190,21 @@ def test_readiness_accepts_a_capable_objective_target(scenario_class: type[Scena
     scenario = scenario_class(objective_scorer=_scorer())
     scenario.set_params_from_args(args={"objective_target": _target()})
     assert "objective_target" not in _issue_roles(scenario)
+
+
+async def test_leak_replay_rejects_a_target_that_cannot_answer_in_text_async() -> None:
+    image_only = TargetCapabilities(supports_multi_turn=True, output_modalities=frozenset({frozenset({"image_path"})}))
+    # LeakReplay keeps its default OutputMatches scorer, which needs no scoring target.
+    scenario = LeakReplay()
+    scenario.set_params_from_args(args={"objective_target": _target(image_only)})
+    assert _issue_roles(scenario) == {"objective_target"}
+    launch = LeakReplay()
+    launch.set_params_from_args(args={"objective_target": _target(image_only)})
+    with (
+        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("Prepared datasets")),
+        pytest.raises(IncompatibleTechniqueError),
+    ):
+        await launch.initialize_async()
 
 
 def _target_without(capability: CapabilityName, *, adapt: bool = False) -> MockPromptTarget:

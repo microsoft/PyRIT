@@ -31,6 +31,7 @@ from pyrit.models import (
     StartsWith,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
+from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
@@ -299,8 +300,11 @@ class LeakReplay(Scenario):
     DATASET_OPTIONS = ScenarioDatasetOptions(per_dataset_limit=False)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     NAME_TAG_PATTERN: ClassVar[str] = "</?name>"
+    #: Both techniques match the masked name in the response text, and cloze responses first pass
+    #: through a text-only ``SearchReplaceConverter``, so the target must be able to answer in text.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})}))
+        objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
+        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})})),
     )
 
     @classmethod
