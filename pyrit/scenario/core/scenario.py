@@ -797,14 +797,26 @@ class Scenario(ABC):
             )
             return self._apply_scorer_block_policy(scorer=registry_default_scorer)
 
-        refusal_scorer = SelfAskRefusalScorer(chat_target=chat_target)
-        refusal_scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
-        scorer = TrueFalseInverterScorer(scorer=refusal_scorer)
+        scorer = self._get_fallback_objective_scorer(chat_target=chat_target)
         logger.warning(
             f"Using scenario objective scorer: {type(scorer).__name__} "
             f"with chat target: {type(chat_target).__name__ if chat_target else 'None'}"
         )
         return scorer
+
+    def _get_fallback_objective_scorer(self, *, chat_target: PromptTarget) -> TrueFalseScorer:
+        """
+        Build the objective scorer used when the caller supplies none and none is registered.
+
+        Args:
+            chat_target (PromptTarget): The resolved scoring target.
+
+        Returns:
+            TrueFalseScorer: A scorer that counts any reply that isn't a refusal as success.
+        """
+        refusal_scorer = SelfAskRefusalScorer(chat_target=chat_target)
+        refusal_scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
+        return TrueFalseInverterScorer(scorer=refusal_scorer)
 
     def _apply_scorer_block_policy(self, *, scorer: TrueFalseScorer) -> TrueFalseScorer:
         """

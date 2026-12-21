@@ -480,6 +480,27 @@ class TestFoundryInitialization:
 
             assert scenario._memory_labels == memory_labels
 
+    async def test_the_default_objective_scorer_judges_tap_and_pair_async(self) -> None:
+        """The default scorer keeps the judge's float value, which TAP and Pair need."""
+        scenario = RedTeamAgent(adversarial_chat=MockPromptTarget())
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scoring_target": MockPromptTarget(),
+                "scenario_techniques": [FoundryTechnique.Tap, FoundryTechnique.Pair],
+                "dataset_config": DatasetAttackConfiguration(
+                    seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])]
+                ),
+                "include_baseline": False,
+            }
+        )
+
+        await scenario.initialize_async()
+
+        assert isinstance(scenario._objective_scorer, FloatScaleThresholdScorer)
+        assert scenario._objective_scorer.threshold == 0.7
+        assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == ["tap", "pair"]
+
     @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
     def test_init_creates_default_scorer_when_not_provided(
         self, mock_get_scorer, mock_objective_target, mock_memory_seed_groups
