@@ -246,7 +246,8 @@ class Execute(Scenario):
         The group holds the objective, then the stored conversation when ``prepended_conversation_id`` is
         set and the separate prompt when ``prompt`` is set. Readiness classifies it with the checks the
         estimate and the build apply, so a technique that can't take it can't run under either
-        incompatible-technique policy. Readiness reads no conversation: a user turn stands in for it, so
+        incompatible-technique policy. Nor can a technique that would adapt it to its objective, since that
+        drops the stored conversation. Readiness reads no conversation: a user turn stands in for it, so
         the validators of the technique's seed checks, which read the group's content, are left to the
         build, which checks the real conversation. A technique that can't send a separate prompt is
         reported on its own, and classified without the prompt.
@@ -284,7 +285,19 @@ class Execute(Scenario):
                 seed_technique=factory.seed_technique,
                 validate_group=factory.validate_group_adversarial_prompts,
             )
-            if classification is not None and classification.outcome is SeedGroupOutcome.SKIPPED:
+            if classification is None:
+                continue
+            if classification.outcome is SeedGroupOutcome.ADAPTED:
+                # A technique that adapts can't send a prompt, so the stored conversation is what it would drop.
+                readiness.issues.append(
+                    ScenarioConfigurationIssue(
+                        role="configuration",
+                        component=name,
+                        reason=f"Technique '{name}' accepts only an objective and would drop the stored conversation.",
+                        remediation="Remove the stored conversation, or select a technique that keeps it.",
+                    )
+                )
+            else:
                 readiness.issues.append(
                     ScenarioConfigurationIssue(
                         role="configuration",

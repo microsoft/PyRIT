@@ -150,12 +150,11 @@ await output_scenario_async(demo_result)  # type: ignore
 # ```
 #
 # The selected technique must accept the target and source history. An objective-only
-# technique rejects history unless it declares `try_adapt=True`. With that permission,
-# each attempt uses an objective-only copy, then adds the technique's own seeds.
-# The original history is not changed. Without permission, readiness reports the technique
-# under either policy, before anything runs, as it does for a `prompt` the technique can't
-# send. `Execute` raises an error if its one selected technique cannot run, even when a
-# baseline is enabled.
+# technique can't continue a stored conversation, including one that declares
+# `try_adapt=True`: it would keep only the objective and drop the history. Readiness
+# reports such a technique under either policy, before anything runs, as it does for a
+# `prompt` the technique can't send. `Execute` raises an error if its one selected technique
+# cannot run, even when a baseline is enabled.
 #
 # When history is accepted, the scenario copies it. It keeps roles, message order, data types,
 # converted values, and message metadata. Each attempt gets a new conversation ID.
