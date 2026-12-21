@@ -30,7 +30,6 @@ from pyrit.models import (
     SeedPrompt,
     ViolatesAssertPolicy,
 )
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName
 from pyrit.registry import AttackTechniqueRegistry
@@ -199,46 +198,6 @@ class AssertPolicy(Scenario):
             scenario_result_id=scenario_result_id,
             uses_default_adversarial_target=adversarial_chat is None,
         )
-
-    def get_readiness(self) -> ScenarioReadiness:
-        """
-        Report selected techniques whose scoring contract can't accept ASSERT's scoring.
-
-        Returns:
-            ScenarioReadiness: Execution-role bindings and configuration issues.
-        """
-        readiness = super().get_readiness()
-        try:
-            scorer: Scorer | None = self._objective_scorer
-        except (TypeError, ValueError):
-            # The base readiness already reports why the scorer cannot be resolved.
-            scorer = None
-        factories = self._get_readiness_factories()
-        selected = {
-            technique.value: factories[technique.value]
-            for technique in self._scenario_techniques
-            if technique.value in factories
-        }
-        incompatible = {
-            name: reason
-            for name, factory in selected.items()
-            if (reason := self._get_scoring_incompatibility(factory, scorer=scorer))
-        }
-        usable = any(
-            name not in incompatible and not self._get_technique_target_errors(factory)
-            for name, factory in selected.items()
-        )
-        if incompatible and (self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE or not usable):
-            for name, reason in incompatible.items():
-                readiness.issues.append(
-                    ScenarioConfigurationIssue(
-                        role="objective_scorer",
-                        component=name,
-                        reason=reason,
-                        remediation="Select a technique that accepts ASSERT's scoring configuration.",
-                    )
-                )
-        return readiness
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

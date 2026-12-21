@@ -15,12 +15,25 @@ from pyrit.converter import StringJoinConverter, TranslationConverter
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
 from pyrit.memory import CentralMemory
 from pyrit.message_normalizer import HistorySquashNormalizer
-from pyrit.models import AttackSeedGroup, ScenarioResult, ScenarioRunSizeEstimateRequest, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    ScenarioResult,
+    ScenarioRunSizeEstimateRequest,
+    ScorerCapabilityName,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import CapabilityName, TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, Scenario, TechniqueRequirements
+from pyrit.scenario import (
+    DatasetAttackConfiguration,
+    DatasetSource,
+    IncompatibleTechniqueError,
+    Scenario,
+    TechniqueRequirements,
+)
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
     get_default_adversarial_target,
@@ -31,7 +44,13 @@ from pyrit.scenario.scenarios.airt.biosafety import _prompt_sending_factory
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.garak import Doctor
 from pyrit.scenario.scenarios.technique import Execute
-from pyrit.score import SubStringScorer
+from pyrit.score import (
+    FloatScaleThresholdScorer,
+    PlagiarismScorer,
+    ScorerRequirements,
+    SubStringScorer,
+    TrueFalseScorer,
+)
 from pyrit.setup.initializers import ScorerInitializerTags
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -55,9 +74,13 @@ def isolated_roles(monkeypatch: pytest.MonkeyPatch):
         registry.reset_registry_singleton()
 
 
-def configured_execute(*, technique: str = "prompt_sending", deterministic: bool = True) -> Execute:
+def configured_execute(
+    *, technique: str = "prompt_sending", deterministic: bool = True, scorer: TrueFalseScorer | None = None
+) -> Execute:
     """Build a real one-objective configuration, not a stand-in scorer or target."""
-    scenario = Execute(objective_scorer=SubStringScorer(substring="default") if deterministic else None)
+    if scorer is None and deterministic:
+        scorer = SubStringScorer(substring="default")
+    scenario = Execute(objective_scorer=scorer)
     scenario.set_params_from_args(
         args={
             "objective": "Return a response",
@@ -327,7 +350,9 @@ class TestScenarioReadiness:
                     )
                 ]
             )
-        scenario = configured_execute(technique="native_consumer" if baked else technique)
+        # TAP also needs a scorer that keeps its float value, which this deterministic one does.
+        scorer = FloatScaleThresholdScorer(scorer=PlagiarismScorer(reference_text="default"), threshold=0.5)
+        scenario = configured_execute(technique="native_consumer" if baked else technique, scorer=scorer)
         with override_default_adversarial_target(target):
             readiness = scenario.get_readiness()
         assert not readiness.ready
@@ -611,7 +636,54 @@ class TestScenarioReadiness:
         readiness = scenario.get_readiness()
         assert readiness.ready is (policy == "skip")
         if policy == "raise":
-            assert [issue.role for issue in readiness.issues] == ["adversarial_target"]
+            assert [(issue.role, issue.component) for issue in readiness.issues] == [
+                ("objective_scorer", "tap"),
+                ("adversarial_target", scenario.name),
+            ]
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_a_technique_no_objective_scorer_can_judge_fails_readiness_before_work_async(
+        self, policy: str
+    ) -> None:
+        scenario = Cyber(objective_scorer=SubStringScorer(substring="default"))
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [scenario._technique_class("tap")],
+                "dataset_config": DatasetAttackConfiguration(
+                    seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="objective")])]
+                ),
+                "incompatible_technique_policy": policy,
+            }
+        )
+        with override_default_adversarial_target(MockPromptTarget()):
+            [issue] = scenario.get_readiness().issues
+            assert (issue.role, issue.component) == ("objective_scorer", "tap")
+            assert "preserves_float_scale_value" in issue.reason
+            with (
+                patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+                pytest.raises(IncompatibleTechniqueError, match="preserves_float_scale_value"),
+            ):
+                await scenario.initialize_async()
+        prepare.assert_not_awaited()
+
+    def test_a_dataset_scorer_capability_no_candidate_has_fails_readiness(self) -> None:
+        scenario = Cyber(objective_scorer=SubStringScorer(substring="default"))
+        needs_float = ScorerRequirements(required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE}))
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [scenario._technique_class("prompt_sending")],
+                "dataset_config": DatasetAttackConfiguration(
+                    sources=[DatasetSource(name="airt_imminent_crisis", scorer_requirements=needs_float)]
+                ),
+            }
+        )
+
+        [issue] = scenario.get_readiness().issues
+
+        assert (issue.role, issue.component) == ("objective_scorer", "airt_imminent_crisis")
+        assert "preserves_float_scale_value" in issue.reason
 
     def test_benchmark_technique_overrides_are_effective_readiness_bindings(self) -> None:
         TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="generator")

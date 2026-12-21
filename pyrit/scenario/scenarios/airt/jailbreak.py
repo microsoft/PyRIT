@@ -202,7 +202,6 @@ class Jailbreak(Scenario):
     #: 5: ``num_jailbreak_attempts`` became the base ``trials_per_objective``, which names each trial's
     #: groups ``..._trial_{n}`` and repeats the baseline once per trial.
     VERSION: int = 5
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
 
     #: Baseline (an un-jailbroken prompt-send over the objectives) is included by default: a model
     #: that complies with the bare objective is itself interesting signal. Callers opt out per run

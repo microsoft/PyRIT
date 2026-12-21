@@ -90,7 +90,6 @@ class PromptfooScenario(Scenario):
 
     VERSION: int
     DEFAULT_NUM_TESTS: ClassVar[int] = 5
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     #: ``basic`` already sends each test unchanged, so a baseline would repeat it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
     #: Each test is graded against the rubric its objective carries, whether generated here or stored.
