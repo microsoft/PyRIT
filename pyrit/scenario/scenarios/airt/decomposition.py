@@ -46,7 +46,6 @@ from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
 from pyrit.score import (
     RefusalScorerPaths,
     ScorerPromptValidator,
@@ -357,14 +356,16 @@ class Decomposition(Scenario):
         resolved = self._resolved_scoring_target
         try:
             self._get_step_refusal_scorer()
-        except TargetRoleConfigurationError as exc:
+        except ValueError as exc:
+            # The check has no chat target, or one it can't use.
             readiness.issues.append(
                 ScenarioConfigurationIssue(
                     role="scoring_target",
                     component=self.name,
                     reason=str(exc),
                     remediation=(
-                        "Select a scoring target, an objective scorer with a chat target, or a step_refusal_scorer."
+                        "Select a scoring target the step refusal check can use, an objective scorer with such a "
+                        "chat target, or a step_refusal_scorer."
                     ),
                 )
             )

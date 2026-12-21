@@ -17,6 +17,7 @@ from pyrit.executor.promptgen import (
 )
 from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, DecompositionPath, DecompositionSnapshot, SeedObjective, SeedPrompt
+from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.scenario import DatasetSource
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.airt import Decomposition, DecompositionDatasetConfiguration, DecompositionTechnique
@@ -110,6 +111,26 @@ def test_readiness_resolves_the_step_refusal_checks_chat_target(scoring_target: 
     else:
         assert [(issue.role, issue.component) for issue in readiness.issues] == [("scoring_target", "Decomposition")]
         assert "objective_scorer_chat" in readiness.issues[0].reason
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_readiness_reports_a_scoring_target_the_step_refusal_check_cannot_use() -> None:
+    single_turn = MockPromptTarget(
+        custom_configuration=TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=False))
+    )
+    scenario = Decomposition(objective_scorer=SubStringScorer(substring="yes"), adversarial_chat=MockPromptTarget())
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_overrides": {"sources": [{"name": "airt_hate"}]},
+            "scoring_target": single_turn,
+        }
+    )
+
+    [issue] = scenario.get_readiness().issues
+
+    assert (issue.role, issue.component) == ("scoring_target", "Decomposition")
+    assert "multi_turn" in issue.reason
 
 
 def test_the_only_technique_is_decomposition() -> None:
