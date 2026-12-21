@@ -7,6 +7,7 @@ import {
   MessageBar,
   MessageBarBody,
   Spinner,
+  useRestoreFocusTarget,
 } from '@fluentui/react-components'
 import { AddRegular } from '@fluentui/react-icons'
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
@@ -16,6 +17,7 @@ import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { toApiError } from '@/services/errors'
 import { listRegisteredTargets } from '@/services/targetRegistry'
 import type { TargetInstance } from '@/types'
+import { fluentRef } from '@/utils/fluentRef'
 import { sameTarget } from '@/utils/targetIdentity'
 import CreateTargetDialog from './CreateTargetDialog'
 import TargetTable from './TargetTable'
@@ -62,6 +64,9 @@ export default function TargetConfig({
   useEffect(() => { detectionRef.current = detection }, [detection])
   const pending = useRef(false)
   const [refetchCount, setRefetchCount] = useState(0)
+  const restoreFocusTarget = useRestoreFocusTarget()
+  const newTargetButton = useRef<HTMLButtonElement>(null)
+  const [focusRestore, setFocusRestore] = useState(0)
 
   // Retry fetching targets a few times with backoff. The Vite dev proxy
   // returns 502 while the backend is still starting, so a single failed
@@ -89,6 +94,7 @@ export default function TargetConfig({
         if (cancelled) return
         if (n < maxRetries) {
           await new Promise(r => setTimeout(r, (n + 1) * 1000))
+          // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets cancelled during the await; TS narrowing cannot see assignments from other closures
           if (cancelled) return
           return attempt(n + 1)
         }
@@ -110,6 +116,16 @@ export default function TargetConfig({
   }, [])
   useAutoRefresh(() => { if (!pending.current) fetchTargets() }, ready && !loading && !detecting)
 
+  useEffect(() => {
+    if (focusRestore) newTargetButton.current?.focus()
+  }, [focusRestore])
+
+  const handleTargetDeleted = useCallback(() => {
+    // The deleted target's row is about to unmount, so focus goes to New Target.
+    setFocusRestore((current) => current + 1)
+    fetchTargets()
+  }, [fetchTargets])
+
   const handleTargetCreated = useCallback(() => {
     setDialogOpen(false)
     fetchTargets()
@@ -130,6 +146,8 @@ export default function TargetConfig({
         </div>
         <div className={styles.headerActions}>
           <Button
+            {...restoreFocusTarget}
+            ref={fluentRef(newTargetButton)}
             className={styles.headerAction}
             appearance="primary"
             icon={<AddRegular />}
@@ -186,6 +204,7 @@ export default function TargetConfig({
           targets={targets}
           defaultAdversarialTarget={defaultAdversarialTarget}
           onSetDefaultAdversarialTarget={onSetDefaultAdversarialTarget}
+          onTargetDeleted={handleTargetDeleted}
           detection={detection}
         />
       )}

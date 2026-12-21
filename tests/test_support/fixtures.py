@@ -58,7 +58,12 @@ def authentication_policy() -> Iterator[AuthenticationPolicy]:
     from pyrit.backend.main import app
 
     policy = AuthenticationPolicy(mode="local")
-    with patch.object(app.state, "authentication_policy", policy, create=True):
+    # Local mode admits only loopback or configured hosts. These are the hosts test clients send.
+    test_client_origins = app.state.cors_origins | {"http://testserver", "http://test"}
+    with (
+        patch.object(app.state, "authentication_policy", policy, create=True),
+        patch.object(app.state, "cors_origins", test_client_origins),
+    ):
         yield policy
 
 

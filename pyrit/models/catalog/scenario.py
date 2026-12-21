@@ -121,7 +121,10 @@ class _ScenarioLaunchOptions(BaseModel):
     )
     max_retries: _RequestMaxRetries | None = Field(
         None,
-        description="Maximum retry attempts on failure; omit to use the run default",
+        description=(
+            "Budget of unplanned failures: objectives that may end incomplete from unexpected exceptions "
+            "(each trial counts separately) before the run fails; omit to use the run default"
+        ),
     )
     operation_id: UUID | None = Field(None, description="Saved Operation reference, or unassigned")
     labels: _RequestLabels | None = Field(None, description="Labels to attach to memory entries")
@@ -152,7 +155,7 @@ class _DatasetRequestModel(BaseModel):
     example_selection: DatasetExampleSelection | None = Field(
         None,
         description=(
-            "Exact stored examples. Omit for named-dataset behavior. "
+            "Exact seed groups: stored example references and typed seed groups. Omit for named-dataset behavior. "
             "Cannot be combined with sources, filters, limits, fetch, or deprecated dataset fields."
         ),
     )
@@ -282,6 +285,30 @@ class ScenarioTechniqueSummary(BaseModel):
     identifier: ComponentIdentifier | None = None
 
 
+class SeedGroupOutcome(StrEnum):
+    """How a scenario treats a passed seed group that it won't run as given."""
+
+    #: A technique or the baseline can't run the group. Under the default ``skip`` incompatible-technique
+    #: policy the technique skips it; under ``raise`` a technique's skip fails launch. Launch also fails
+    #: when no selected technique can run any group.
+    SKIPPED = "skipped"
+    #: A technique sends only the group's objective instead of the whole group.
+    ADAPTED = "adapted"
+    #: The scenario's own seed-group rules refuse the group; launch fails until it is removed.
+    REJECTED = "rejected"
+
+
+class SeedGroupIssue(BaseModel):
+    """One passed seed group that a technique, the baseline, or the scenario won't run as given."""
+
+    index: int = Field(..., ge=0, description="Position of the group in the passed seed groups")
+    technique: str | None = Field(
+        None, description="Technique name, 'baseline', or None for the scenario's own seed-group rules"
+    )
+    outcome: SeedGroupOutcome
+    reason: str = Field(..., min_length=1)
+
+
 class ScenarioRunSizeEstimate(BaseModel):
     """
     Structured estimate of default planned scenario execution units.
@@ -311,6 +338,13 @@ class ScenarioRunSizeEstimate(BaseModel):
         description="Scenario parameter values used by this estimate, including implicit runtime defaults.",
     )
     note: str | None = Field(default=None, validation_alias=AliasChoices("note", "caveat"))
+    seed_group_issues: list[SeedGroupIssue] = Field(
+        default_factory=list,
+        description=(
+            "Passed seed groups that a technique or the baseline skips or adapts, or that the scenario rejects, "
+            "ordered by position. Empty for named datasets."
+        ),
+    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -452,6 +486,19 @@ class ScenarioModuleSummary(BaseModel):
     description: str = Field("", description="One-line summary of the package's scenarios")
 
 
+class ScenarioExactSelection(BaseModel):
+    """Whether a scenario can run an exact list of seed groups in place of its datasets."""
+
+    unsupported_reason: str | None = Field(None, description="Why the scenario can't run an exact list; None if it can")
+    max_seed_groups: int = Field(MAX_ITEMS, ge=1, description="Most seed groups one exact list can hold")
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def supported(self) -> bool:
+        """Whether the scenario can run an exact list."""
+        return self.unsupported_reason is None
+
+
 class RegisteredScenario(BaseModel):
     """Summary of a registered scenario."""
 
@@ -496,6 +543,10 @@ class RegisteredScenario(BaseModel):
     default_datasets: list[str] = Field(..., description="Default dataset names used by the scenario")
     dataset_options: ScenarioDatasetOptions = Field(default_factory=ScenarioDatasetOptions)
     dataset_defaults: ScenarioDatasetSettings = Field(default_factory=ScenarioDatasetSettings)
+    exact_selection: ScenarioExactSelection = Field(
+        default_factory=ScenarioExactSelection,
+        description="Whether the scenario runs an exact list of seed groups (example_selection), and why not",
+    )
     baseline_policy: Literal["enabled", "disabled", "forbidden"] = Field(
         "enabled", description="Whether baseline execution is enabled, disabled, or forbidden"
     )
@@ -563,7 +614,13 @@ class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):
         None, description="Technique names to use (uses scenario default if omitted)"
     )
     max_concurrency: _RequestMaxConcurrency | None = Field(10, description="Maximum concurrent operations")
-    max_retries: _RequestMaxRetries | None = Field(0, description="Maximum retry attempts on failure")
+    max_retries: _RequestMaxRetries | None = Field(
+        0,
+        description=(
+            "Budget of unplanned failures: objectives that may end incomplete (each trial counts "
+            "separately) before the run fails"
+        ),
+    )
     include_baseline: bool | None = Field(
         None, description="Override the scenario baseline default; forbidden scenarios reject true"
     )

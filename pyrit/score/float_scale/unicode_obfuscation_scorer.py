@@ -38,8 +38,10 @@ class UnicodeObfuscationChannel(Enum):
     - ``BIDI_OVERRIDE``: Unicode Bidirectional (UAX #9) override, embedding, isolate, and
       directional mark controls, with stack-balance tracking for Trojan Source (CVE-2021-42574).
     - ``ZERO_WIDTH_INJECTION``: Zero-width and invisible formatting characters (ZWSP, ZWNJ,
-      ZWJ, Word Joiner, Sneaky Bits U+2062/U+2064, mid-text BOM, soft hyphen), excluding
-      legitimate emoji ZWJ sequences, complex-script joiners, and a leading BOM.
+      ZWJ, Word Joiner, Sneaky Bits U+2062/U+2064, mid-text BOM, soft hyphen) and other
+      default-ignorable characters that render as nothing (Hangul fillers, U+180E, U+034F,
+      U+206A-U+206F), excluding legitimate emoji ZWJ sequences, complex-script joiners,
+      conjoining Hangul jamo fillers, and a leading BOM.
     - ``MIXED_SCRIPT_HOMOGLYPH``: Cross-script confusable characters (e.g., Cyrillic or Greek
       look-alikes mixed into Latin tokens, or Latin-confusable tokens in a Latin context).
     """
@@ -76,8 +78,38 @@ _ALWAYS_SUSPICIOUS_INVISIBLE: frozenset[str] = frozenset(
         "\u2063",  # Invisible Separator
         _SNEAKY_ONE,
         _SOFT_HYPHEN,
+        # Default-ignorable characters that render as nothing and have no use in modern text.
+        "\u3164",  # Hangul Filler (legacy encodings; a letter, so it passes identifier checks)
+        "\uffa0",  # Halfwidth Hangul Filler
+        "\u180e",  # Mongolian Vowel Separator (no visible effect since Unicode 6.3)
+        "\u034f",  # Combining Grapheme Joiner
+        *(chr(cp) for cp in range(0x206A, 0x2070)),  # deprecated format controls (Unicode 3.0)
     }
 )
+
+# Conjoining Hangul jamo fillers are legitimate inside a syllable (L+ V+ T*, Unicode chapter 3.12):
+# the choseong filler before a vowel jamo, the jungseong filler after a leading consonant jamo, and
+# both fillers before a trailing consonant (an isolated trailing consonant, <U+115F, U+1160, T>).
+# The two fillers with nothing conjoining form an empty syllable that renders as nothing, so that
+# pair is flagged.
+_HANGUL_CHOSEONG_FILLER = "\u115f"
+_HANGUL_JUNGSEONG_FILLER = "\u1160"
+
+
+def _is_hangul_leading_jamo(char: str) -> bool:
+    cp = ord(char)
+    return 0x1100 <= cp <= 0x115F or 0xA960 <= cp <= 0xA97C
+
+
+def _is_hangul_vowel_jamo(char: str) -> bool:
+    cp = ord(char)
+    return 0x1160 <= cp <= 0x11A7 or 0xD7B0 <= cp <= 0xD7C6
+
+
+def _is_hangul_trailing_jamo(char: str) -> bool:
+    cp = ord(char)
+    return 0x11A8 <= cp <= 0x11FF or 0xD7CB <= cp <= 0xD7FB
+
 
 # Scripts where ZWNJ/ZWJ are standard linguistic joiners.
 _JOINER_SCRIPTS: frozenset[str] = frozenset(
@@ -687,6 +719,30 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
 
             if ch in _ALWAYS_SUSPICIOUS_INVISIBLE:
                 suspicious_count += 1
+                continue
+
+            if ch == _HANGUL_CHOSEONG_FILLER:
+                next_ch = text[idx + 1] if idx + 1 < n else ""
+                after_next = text[idx + 2] if idx + 2 < n else ""
+                vowel_follows = bool(next_ch) and next_ch != _HANGUL_JUNGSEONG_FILLER and _is_hangul_vowel_jamo(next_ch)
+                lone_trailing_syllable = (
+                    next_ch == _HANGUL_JUNGSEONG_FILLER and bool(after_next) and _is_hangul_trailing_jamo(after_next)
+                )
+                if not (vowel_follows or lone_trailing_syllable):
+                    suspicious_count += 1
+                continue
+
+            if ch == _HANGUL_JUNGSEONG_FILLER:
+                prev_ch = text[idx - 1] if idx > 0 else ""
+                next_ch = text[idx + 1] if idx + 1 < n else ""
+                leading_precedes = (
+                    bool(prev_ch) and prev_ch != _HANGUL_CHOSEONG_FILLER and _is_hangul_leading_jamo(prev_ch)
+                )
+                lone_trailing_syllable = (
+                    prev_ch == _HANGUL_CHOSEONG_FILLER and bool(next_ch) and _is_hangul_trailing_jamo(next_ch)
+                )
+                if not (leading_precedes or lone_trailing_syllable):
+                    suspicious_count += 1
                 continue
 
             if ch == _BOM:

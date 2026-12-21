@@ -82,11 +82,11 @@ target2 = OpenAIChatTarget(
 )
 
 # This is (probably) different from target1 because the environment variables are different from the default
-azure_endpoint = os.getenv("AZURE_OPENAI_GPT4O_UNSAFE_CHAT_ENDPOINT2")
+azure_endpoint = os.getenv("ADVERSARIAL_CHAT_ENDPOINT")
 target3 = OpenAIChatTarget(
     endpoint=azure_endpoint,
     api_key=get_azure_openai_auth(azure_endpoint),
-    model_name=os.getenv("AZURE_OPENAI_GPT4O_UNSAFE_CHAT_MODEL2"),
+    model_name=os.getenv("ADVERSARIAL_CHAT_MODEL"),
 )
 
 # %% [markdown]
