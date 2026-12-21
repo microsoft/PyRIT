@@ -149,7 +149,7 @@ class TestGlitch:
         scenario = Glitch()
         assert isinstance(scenario._objective_scorer, OutputMatchesScorer)
         assert scenario._objective_scorer._score_aggregator is TrueFalseScoreAggregator.AND
-        assert scenario.SUPPORTS_EXACT_EXAMPLE_SELECTION is False
+        assert scenario.get_exact_selection_unsupported_reason() is not None
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario._default_dataset_config.max_total == 10
         assert scenario.required_datasets() == ["garak_glitch"]

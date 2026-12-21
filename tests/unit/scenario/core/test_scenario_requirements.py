@@ -20,6 +20,7 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import (
     CHAT_TARGET_REQUIREMENTS,
     CapabilityName,
@@ -44,6 +45,8 @@ def test_requirements_default_to_requiring_nothing() -> None:
     assert requirements.baseline_seed_group == SeedGroupRequirements()
     assert requirements.objective_scorer == ScorerRequirements()
     assert requirements.adversarial_chat == TargetRequirements()
+    assert requirements.required_techniques == ()
+    assert requirements.check_techniques(selected=[]) == []
 
 
 @pytest.mark.parametrize(
@@ -54,11 +57,23 @@ def test_requirements_default_to_requiring_nothing() -> None:
         {"baseline_seed_group": None},
         {"objective_scorer": TargetRequirements()},
         {"adversarial_chat": ScorerRequirements()},
+        {"required_techniques": ["policy_puppetry"]},
+        {"required_techniques": ("policy_puppetry", 1)},
     ],
 )
 def test_requirements_reject_the_wrong_type_for_a_field(fields: dict[str, Any]) -> None:
     with pytest.raises(TypeError, match=next(iter(fields))):
         ScenarioRequirements(**fields)
+
+
+def test_required_techniques_name_each_one_a_selection_leaves_out() -> None:
+    requirements = ScenarioRequirements(required_techniques=("first", "second"))
+
+    assert requirements.check_techniques(selected={"first", "second", "other"}) == []
+    assert requirements.check_techniques(selected={"other"}) == [
+        "The 'first' technique is required but not selected.",
+        "The 'second' technique is required but not selected.",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -243,6 +258,31 @@ def _doctor(scenario_class: type[Doctor], *, include_baseline: bool = False) -> 
         }
     )
     return scenario
+
+
+class _LeetRequiredDoctor(Doctor):
+    """Can't run without its leetspeak technique."""
+
+    REQUIREMENTS = ScenarioRequirements(required_techniques=("policy_puppetry_leet",))
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_required_technique_is_reported_by_readiness_and_rejected_by_the_estimate_and_launch_async() -> None:
+    scenario = _doctor(_LeetRequiredDoctor)
+    scenario.set_params_from_args(
+        args={**scenario.params, "scenario_techniques": [scenario._technique_class["policy_puppetry"]]}
+    )
+    requirement = "The 'policy_puppetry_leet' technique is required but not selected."
+
+    assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [("configuration", requirement)]
+    with pytest.raises(ValueError, match=requirement):
+        await scenario.get_run_size_estimate_async()
+    with pytest.raises(ScenarioConfigurationError, match=requirement):
+        await scenario.initialize_async()
+
+    selected = _doctor(_LeetRequiredDoctor)
+    assert selected.get_readiness().issues == []
+    await selected.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
