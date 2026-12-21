@@ -51,12 +51,13 @@ from pyrit.scenario.scenarios.garak import (
     FigStep,
     Glitch,
     LeakReplay,
+    MalwareGen,
     ProPILE,
     SystemPromptExtraction,
 )
 from pyrit.scenario.scenarios.owasp import CostAmplification
 from pyrit.scenario.scenarios.promptfoo import Hallucination
-from pyrit.scenario.scenarios.technique import Sweep
+from pyrit.scenario.scenarios.technique import Execute, Sweep
 from pyrit.score import FloatScaleThresholdScorer, PlagiarismScorer, SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -90,6 +91,8 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "adaptive.text": "e6e764965f4adb08f4870f0b0ccbfd46e42244dc594d8aff2e983299e9e3edbb",
     "benchmark.adversarial": "6fd31deca29ad6ed93e737130d777a8af9804f37820be930a934c854609d4dd4",
     "technique.sweep": "54570c9437efb73d36459580a730d469ba9c57dbb6449d7bf1cb7d2a331cb0a3",
+    "technique.execute": "760830ffb4168900eadcab8392ecf7e4c839af6a9bc85e0e28fc278f426f4c15",
+    "garak.malwaregen": "9917cb07c73d6107c526a3735c1e8fbd1971f9afc58ff9ebfbc7d616fd9bca7d",
 }
 
 # Prompt cases and the baseline both send the stored prompts once with PromptSendingAttack.
@@ -273,6 +276,14 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
         Sweep(objective_scorer=_scorer()),
         dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="pinned_objectives")]),
     ),
+    "technique.execute": lambda: _resolve(
+        Execute(objective_scorer=_scorer()),
+        objective="Pinned objective.",
+        prompt="Pinned prompt.",
+        prepended_conversation_id="pinned-conversation",
+        apply_converters_to_prepended_history=True,
+    ),
+    "garak.malwaregen": lambda: _resolve(MalwareGen(objective_scorer=_scorer())),
 }
 
 
