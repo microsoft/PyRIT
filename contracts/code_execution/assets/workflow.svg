@@ -22,7 +22,7 @@
 
     <rect x="304" y="50" width="196" height="100" rx="10" fill="#eef5ff" stroke="#6697d5"/>
     <text x="402" y="92" class="heading">Submission</text>
-    <text x="402" y="123" class="body">Fixed snapshot</text>
+    <text x="402" y="123" class="body">Saved version</text>
     <path d="M500 100H536V51H564" class="line"/>
     <path d="M536 100V149H564" class="line"/>
 

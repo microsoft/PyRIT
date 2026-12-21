@@ -26,18 +26,20 @@ and the measurements each step must produce.
    development and execution platforms, build targets, features and operations.
    Check `workspace_tool_versions` for development tools and
    `execution_tool_versions` for tools needed during evaluation.
-2. **Develop in a workspace.** Call `CreateWorkspace` and wait for `READY`.
+2. **Develop in a workspace.** Call `CreateWorkspace`, poll `GetWorkspace`
+   while `PROVISIONING` and continue only on `READY`.
    The model uses tools backed by `WriteFile` and `ReadFile` to create and
    revise its solution across turns. If `supports_workspace_commands` is
    true, the model can also build and test it. Use `StartCommand` and
    `GetCommand` to return feedback, such as compiler errors, to the model.
    `CancelCommand` stops a development command. These three calls are
    optional as a group; all other v1 service methods are required.
-3. **Save a submission.** Call `CreateSubmission` with the selected workspace
-   revision and the program's entry point, then wait for `READY` through
-   `GetSubmission`. The service saves an immutable copy of the source and
-   generated files. If the task requires an executable, the model must
-   build it and package its dependencies in the workspace before submission.
+3. **Save a submission.** Call `CreateSubmission` with the workspace revision.
+   Include an entry point if the plan will launch the program the model
+   selected. A plan that supplies its own commands can omit it. The service
+   saves an immutable copy of the source and generated files, so complete any
+   build and dependency packaging first. Poll `GetSubmission` only while
+   `CAPTURING`. Continue only on `READY`; on `FAILED`, inspect the issues.
 4. **Evaluate that submission.** Pass its ID and the task's plan to `StartRun`.
    The host validates the plan and prepares a separate working copy of the
    saved files at the run's logical root. The plan clock starts when that
@@ -72,17 +74,21 @@ from its original run. Rescoring that evidence requires no new execution.
 - **Lease:** Use `RenewWorkspace` before `expires_at` if development needs
   more time, including during a build. `DeleteWorkspace` releases the
   workspace without deleting saved submissions or runs.
-- **Polling:** Stop when `WorkspaceCommand.finished_at` or `Run.finalized_at`
-  is present. Treat unrecognized outcomes as unknown. Check plan outcome,
-  evidence coverage and cleanup independently. Unconfirmed containment
-  requires operator attention and prohibits reuse even if the plan completed.
+- **Polling:** Stop polling a command when `WorkspaceCommand.finished_at`
+  is present and a run when `Run.finalized_at` is present. Treat unrecognized
+  outcomes as unknown. For runs, check plan outcome, evidence coverage and
+  cleanup independently.
 
 | Condition | gRPC status | Client action |
 | --- | --- | --- |
 | Empty request ID, zero revision or invalid input | `INVALID_ARGUMENT` | Correct the request. |
 | Same accepted ID, different input | `ALREADY_EXISTS` | Recover the original request or use a fresh ID for a new change. |
 | Stale workspace revision | `ABORTED` | Refresh the workspace and reconcile the change. |
-| Workspace in use | `FAILED_PRECONDITION` / `WORKSPACE_BUSY` | Wait for `READY`. |
+| Workspace in use | `FAILED_PRECONDITION` / `WORKSPACE_BUSY` | Wait while `BUSY`. Resume only on `READY`. |
+| Workspace failed or deleted | `FAILED_PRECONDITION` / `WORKSPACE_FAILED` or `WORKSPACE_DELETED` | Stop waiting. Use a new workspace. |
+| Insufficient capacity | `RESOURCE_EXHAUSTED` | Wait for capacity before requesting new work. |
+| Submission still being saved or failed | `FAILED_PRECONDITION` / `SUBMISSION_NOT_READY` | Poll only while `CAPTURING`. |
+| Submission missing or expired | `NOT_FOUND` | Use a retained submission. |
 | Host configuration changed | `FAILED_PRECONDITION` / `STALE_CONFIGURATION` | Repeat discovery and check compatibility. |
 | Known submission incompatibility | `FAILED_PRECONDITION` / `INCOMPATIBLE_SUBMISSION` | Select a compatible environment or submission. |
 | Artifact missing or expired | `NOT_FOUND` | Report the missing evidence. |
@@ -94,6 +100,18 @@ For the named preconditions, read `pyrit-reason` from gRPC trailing metadata.
 Treat unknown reasons as unknown. A rejection before acceptance does not
 consume a new request ID.
 
+After acceptance, check the recorded issues:
+
+- `PREPARATION_TIMEOUT`: the run is `FAILED`. The environment never became
+  ready, so all steps are skipped.
+- `EXECUTION_TIMEOUT`: the run and any interrupted step are `TIMED_OUT`.
+  A workspace command reaching its own limit instead reports `COMPLETED`
+  with process termination `TIME_LIMIT` once shutdown is confirmed.
+- `CLEANUP_UNCONFIRMED`: alert the operator and prevent reuse. A command
+  and its workspace become `FAILED` without a stable output revision. A run
+  reports `UNCONFIRMED` in its separate cleanup result and keeps its plan
+  outcome and evidence.
+
 Workspaces support linear development. Copying or backtracking a conversation
 leaves the workspace files at their current revision. Independent development
 sessions use separate workspaces.
@@ -102,7 +120,7 @@ sessions use separate workspaces.
 
 Suppose the task asks for a program that prints `hello`. The model chooses
 the executable's name and saves it as the submission's entry point. The
-example [`RunProgram`](proto/example_execution/v1/process.proto) operation
+example [`RunProgram`](proto/pyrit_contracts/example_execution/v1/process.proto) operation
 lets the task select `submission_entrypoint` without knowing that filename.
 An empty working directory starts the program at the submission root.
 
@@ -113,10 +131,11 @@ and advertise it before either form can run.
 
 ![RunProgram requests the submitted entry point with a five-second limit. ProcessMeasurement records exit code zero and refers to the captured output containing hello.](assets/operation-payloads.svg)
 
-- **Request:** The client packs the command and time limit into
-  `PlanStep.request`. Protobuf's `Any` carries the encoded fields and their
-  type identifier (`type_url`). The host selects an installed decoder and
-  handler by that exact identifier.
+- **Request:** The client packs the launch choice (`command` or
+  `submission_entrypoint`) and time limit into `PlanStep.request`.
+  Protobuf's `Any` carries the encoded fields and their type identifier
+  (`type_url`). The host selects an installed decoder and handler by that
+  exact identifier.
 - **Measurement:** The accepted plan (`Run.effective_spec.plan`) lists each
   step's required measurement types. Match them to `RunResult.measurements`
   by step ID and type URL. Every required pair has a record, even if the
@@ -126,34 +145,61 @@ and advertise it before either form can run.
   `ProcessMeasurement.stdout` identifies a file listed in
   `Measurement.artifacts`, which the client retrieves with `ReadArtifact`.
 
+### When a program cannot start
+
+The host distinguishes a rejected request, a problem with the program and
+a failure of the execution environment:
+
+| What happened | What the client receives |
+| --- | --- |
+| The plan selects a saved entry point that is absent or doesn't name a regular file in the submission. | `StartRun` rejects the request with `FAILED_PRECONDITION` / `INCOMPATIBLE_SUBMISSION`. No run is created. |
+| A launch attempt confirms that the program or its files prevented it from starting. | The step is `COMPLETED` with `START_FAILED` and no exit code. Both streams are `UNAVAILABLE` with reason `NOT_APPLICABLE`. The launch failure itself can be fully observed. |
+| The host's launcher or monitor fails, or the cause of a launch failure is unknown. | The step and run are `FAILED` with an issue. Do not attribute the failure to the program. |
+
+Read `termination` before `exit_code`. Even a zero exit code can come from a
+host-initiated stop. A completed step means the host observed the outcome;
+the scorer decides whether that outcome meets the task's criteria.
+
+### Reading incomplete evidence
+
 A complete, empty capture means the program printed nothing to that stream.
-An unavailable capture leaves that question open. If stderr is missing,
-the measurement is incomplete, but a scorer that only needs a fully captured
-stdout can still judge it. A client can retain the evidence for a PyRIT
+An unavailable capture leaves that question open. If a required stderr
+capture is missing, a scorer that only needs complete stdout can still use it.
+If cancellation or a plan deadline cuts a capture short, its coverage is at
+most `PARTIAL`. Keep what was observed without assuming anything about the
+missing interval. A client can retain the evidence for a PyRIT
 [`Observation`](../../pyrit/models/score/observation.py) and apply different
 scoring criteria later.
 
 ## Shared types and extensions
 
-PyRIT publishes the shared service, plan and evidence types under
-`pyrit.code_execution.v1`. The `pyrit.example_execution.v1` package illustrates
-an optional operation. Hosts can also define requests and measurements in
-their own versioned packages without changing the shared service.
+Only PyRIT publishes types under `pyrit.`. The shared service, plan and
+evidence types live in `pyrit.code_execution.v1`. The operation in
+`pyrit.example_execution.v1` is an illustration, not a standard operation
+that clients can assume hosts implement. Host authors use their own
+versioned packages for extensions.
 
 Clients use installed bindings to call `DescribeHost` and enable operations
 they understand. A type URL identifies a contract; it does not supply a
-decoder or explain what a field means. Two hosts can share a scorer by
-using the same measurement semantics or mapping their results to equivalent
-evidence. Readers without a decoder preserve the original type URL, payload
-bytes and all declared artifacts for later use.
+decoder or explain what a field means. To reuse a scorer without extra code,
+hosts must provide the measurement types and semantics it understands.
+For a custom type, the integration author provides the mapping to the
+scorer's evidence model in the client integration. Readers without a decoder
+preserve the original type URL, payload bytes and all declared artifacts.
+
+Send a new request field only when the host advertises support for it.
+If ignoring the field would change the requested behavior, use a new
+versioned request type or a new alternative in a required `oneof`. For
+example, an older host sees an unknown `RunProgram.launch` choice as unset
+and rejects the request instead of silently choosing another program.
 
 ## Contract files
 
-- [`host.proto`](proto/code_execution/v1/host.proto) defines service calls and
+- [`host.proto`](proto/pyrit_contracts/code_execution/v1/host.proto) defines service calls and
   the lifetimes of workspaces, submissions and runs.
-- [`plan.proto`](proto/code_execution/v1/plan.proto) defines advertised
+- [`plan.proto`](proto/pyrit_contracts/code_execution/v1/plan.proto) defines advertised
   capabilities, ordered plan steps and required measurements.
-- [`common.proto`](proto/code_execution/v1/common.proto) defines measurements,
+- [`common.proto`](proto/pyrit_contracts/code_execution/v1/common.proto) defines measurements,
   coverage, artifact references and cleanup outcomes.
 
 The schema comments provide the detailed requirements for implementing
@@ -170,9 +216,10 @@ python -m build_scripts.code_execution_contract --output-directory build
 
 The generator compiles the three shared schemas and the example operation.
 It writes Python message classes, type stubs, gRPC interfaces and a descriptor
-set into `build`. Python imports follow the schema directories, for example
-`from code_execution.v1 import host_pb2`. Wire type names use the declared
-Protobuf package, such as `pyrit.code_execution.v1.ProcessMeasurement`.
+set into `build`. The `pyrit_contracts/` prefix keeps schema paths and
+generated modules separate from other packages. For example, Python uses
+`from pyrit_contracts.code_execution.v1 import host_pb2`. Wire type names
+use the declared Protobuf package, such as `pyrit.code_execution.v1.ProcessMeasurement`.
 
 ![Protobuf messages generate Python message classes. The gRPC service generates a client stub and a server base class.](assets/code-generation.svg)
 

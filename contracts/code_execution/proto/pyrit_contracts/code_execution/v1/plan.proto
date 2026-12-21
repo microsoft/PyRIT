@@ -5,7 +5,7 @@ syntax = "proto3";
 
 package pyrit.code_execution.v1;
 
-import "code_execution/v1/common.proto";
+import "pyrit_contracts/code_execution/v1/common.proto";
 import "google/protobuf/any.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
@@ -81,6 +81,8 @@ message PlanStep {
 // determines that a measurement is inapplicable. The client decides how to
 // interpret those facts. If the operation itself fails, the host skips later
 // steps, stops the work it started and finalizes the available evidence.
+// A host failure that prevents launch or monitoring fails the step and
+// run with an issue. A measured program outcome alone does not fail either.
 message ExecutionPlan {
   // One or more steps in execution order. Each operation defines when the
   // next step can start. The environment persists between steps, so a process
@@ -100,12 +102,19 @@ message ExecutionPlan {
   //
   // On expiry, mark the run and any interrupted step TIMED_OUT with issue
   // EXECUTION_TIMEOUT. Skip unstarted steps. Preserve completed outcomes
-  // and finalize the available evidence, recording any gaps.
+  // and apply the same coverage rules as for cancellation below.
   google.protobuf.Duration timeout = 3;
 }
 
 // Describes the outcome of an individual step. A terminal RunResult contains
 // one outcome for every step, including steps the host skipped.
+//
+// For CANCELLED and TIMED_OUT steps, evaluate each measurement against
+// its original scope. A capture cut short is at most PARTIAL. Record an
+// issue and the actual end of observation in observed_until when known.
+// If nothing usable was collected, report UNAVAILABLE or ERROR. Preserve
+// earlier facts and independently completed measurements; never infer
+// absence from the unobserved part of an interval.
 enum StepState {
   // The outcome is unknown. A terminal step result requires an explicit outcome.
   STEP_STATE_UNSPECIFIED = 0;
@@ -121,8 +130,8 @@ enum StepState {
   // slots UNAVAILABLE. Finalization may finish only work already in progress.
   STEP_STATE_SKIPPED = 3;
 
-  // Cancellation interrupted the operation. Preserve any measurements the
-  // host collected before the interruption.
+  // Cancellation interrupted the operation. Account for incomplete
+  // measurements as described above.
   STEP_STATE_CANCELLED = 4;
 
   // The plan budget expired while this step was active. A step that

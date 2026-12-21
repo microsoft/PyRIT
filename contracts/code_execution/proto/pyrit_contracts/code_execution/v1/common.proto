@@ -98,8 +98,9 @@ enum ExecutionState {
   // and check which measurements the host retained.
   EXECUTION_STATE_FAILED = 6;
 
-  // The plan ran out of time before it finished. A program reaching its
-  // own time limit is a measured outcome and does not set this run state.
+  // Runs only. The plan ran out of time before it finished. A program
+  // reaching its own time limit is a measured outcome, including when
+  // the program runs as a workspace command.
   EXECUTION_STATE_TIMED_OUT = 7;
 }
 
@@ -185,7 +186,7 @@ message RunIdentity {
   // Workspace from which the host captured the submission.
   string workspace_id = 2;
 
-  // Immutable snapshot used as input to this run.
+  // Immutable submission used as input to this run.
   string submission_id = 3;
 
   // Identifier for this attempt. Separate runs of the same submission have
@@ -309,7 +310,7 @@ message CommandSpec {
   string working_directory = 2;
 
   // Environment variable overrides for this process. Reject reserved bootstrap
-  // keys and prevent inheritance of management host and service credentials.
+  // keys. The service's credential isolation rules apply to every launch.
   map<string, string> environment = 3;
 
   // Bounded standard input. Deliver these bytes and then close the input
@@ -336,7 +337,9 @@ enum ProcessTermination {
   // The host observed that the process stopped but could not establish why.
   PROCESS_TERMINATION_UNKNOWN = 4;
 
-  // The host attempted to launch the program but it never started.
+  // A launch was attempted and a confirmed problem with the requested
+  // program or its files prevented it from starting. Excludes failures of
+  // the host, its launcher or its monitoring infrastructure.
   PROCESS_TERMINATION_START_FAILED = 5;
 
   // The host stopped the process for exceeding a resource limit, such as memory.
@@ -345,7 +348,8 @@ enum ProcessTermination {
   // The plan deadline interrupted this process before its own time limit.
   PROCESS_TERMINATION_PLAN_TIMEOUT = 7;
 
-  // The environment reported a crash rather than a normal exit.
+  // The program itself crashed. A failure of the environment is an
+  // operational error, not a program crash.
   PROCESS_TERMINATION_CRASHED = 8;
 }
 
@@ -353,15 +357,23 @@ enum ProcessTermination {
 // this message into Measurement.payload. The enclosing Measurement lists
 // the corresponding files in its artifacts field.
 //
+// EXITED, TIME_LIMIT, RESOURCE_LIMIT, CRASHED and START_FAILED are measured
+// outcomes. A command or step that successfully observes one is COMPLETED.
+// A failure of the host's launcher or monitor is an operational failure.
+// Report FAILED with an issue, including when the cause of a launch failure
+// is uncertain. Keep any facts already observed; never invent a program outcome.
+//
 // Both stream fields are required when this payload is present. A complete
-// empty stream has a zero-byte artifact. If launch failed, report both
-// streams as UNAVAILABLE with issues rather than inventing empty output.
+// empty stream has a zero-byte artifact. For START_FAILED neither stream
+// applies: mark each UNAVAILABLE with issue NOT_APPLICABLE and no artifact.
+// These streams do not lower coverage of the confirmed launch failure.
 message ProcessMeasurement {
   // What happened to the program, independently of plan completion and cleanup.
   ProcessTermination termination = 1;
 
-  // Include the exit status only if observed, even for a host-initiated
-  // stop. Omit it for START_FAILED. Never substitute zero for an unknown code.
+  // Interpret termination first. For a host-initiated stop even a zero code
+  // can come from the host rather than the program. Include only an observed
+  // code; omit it for START_FAILED. Never substitute zero for an unknown code.
   optional sint64 exit_code = 2;
 
   // Captured standard output, or coverage and issues explaining its absence.

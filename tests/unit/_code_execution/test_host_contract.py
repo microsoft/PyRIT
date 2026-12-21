@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Check the generic wire contract without depending on an evaluator catalog."""
+"""Check the execution-host wire contract and generated bindings."""
 
 from __future__ import annotations
 
@@ -62,15 +62,15 @@ def bindings(*, schema_root: Path, tmp_path_factory: pytest.TempPathFactory) -> 
     try:
         yield _Bindings(
             directory=directory,
-            common=importlib.import_module("code_execution.v1.common_pb2"),
-            plan=importlib.import_module("code_execution.v1.plan_pb2"),
-            host=importlib.import_module("code_execution.v1.host_pb2"),
-            example=importlib.import_module("example_execution.v1.process_pb2"),
+            common=importlib.import_module("pyrit_contracts.code_execution.v1.common_pb2"),
+            plan=importlib.import_module("pyrit_contracts.code_execution.v1.plan_pb2"),
+            host=importlib.import_module("pyrit_contracts.code_execution.v1.host_pb2"),
+            example=importlib.import_module("pyrit_contracts.example_execution.v1.process_pb2"),
         )
     finally:
         sys.path.remove(str(directory))
         for name in set(sys.modules) - original_modules:
-            if name.split(".")[0] in {"code_execution", "example_execution"}:
+            if name.split(".")[0] == "pyrit_contracts":
                 del sys.modules[name]
 
 
@@ -99,43 +99,45 @@ def test_generation_keeps_core_independent_of_example(*, schema_root: Path, bind
     sources = {path.relative_to(schema_root).as_posix() for path in schema_root.rglob("*.proto")}
     assert sources <= files.keys()
     for source in sources:
-        if source.startswith("code_execution/"):
-            assert all(name.startswith(("code_execution/", "google/protobuf/")) for name in files[source].dependency)
+        assert source.startswith("pyrit_contracts/")
+        if source.startswith("pyrit_contracts/code_execution/"):
+            assert all(
+                name.startswith(("pyrit_contracts/code_execution/", "google/protobuf/"))
+                for name in files[source].dependency
+            )
         path = Path(source)
         assert (bindings.directory / path.parent / f"{path.stem}_pb2.pyi").is_file()
-    assert callable(importlib.import_module("code_execution.v1.host_pb2_grpc").CodeExecutionHostStub)
+    assert callable(importlib.import_module("pyrit_contracts.code_execution.v1.host_pb2_grpc").CodeExecutionHostStub)
 
 
-@pytest.mark.parametrize(
-    "method",
-    [
-        "CreateWorkspace",
-        "RenewWorkspace",
-        "DeleteWorkspace",
-        "WriteFile",
-        "DeleteFile",
-        "StartCommand",
-        "CancelCommand",
-        "CreateSubmission",
-        "StartRun",
-        "CancelRun",
-    ],
-)
-def test_state_changes_keep_their_retry_key(*, bindings: _Bindings, method: str) -> None:
-    """Protect the RPC and the wire location of its caller-supplied retry key.
+def test_state_changes_keep_their_retry_key(bindings: _Bindings) -> None:
+    """Require a retry key on every method unless explicitly classified as read-only.
 
     Args:
         bindings (_Bindings): Compiled service contract.
-        method (str): State-changing v1 method, including streamed writes.
     """
+    read_only = {
+        "DescribeHost",
+        "GetWorkspace",
+        "ListFiles",
+        "ReadFile",
+        "GetCommand",
+        "GetSubmission",
+        "GetRun",
+        "ReadArtifact",
+    }
     service = bindings.host.DESCRIPTOR.services_by_name["CodeExecutionHost"]
-    request = service.methods_by_name[method].input_type
-    if method == "WriteFile":
-        header = request.fields_by_name["header"]
-        assert header.number == 1
-        request = header.message_type
-    key = request.fields_by_name["request_id"]
-    assert key.number == 1 and key.type == key.TYPE_STRING and not key.is_repeated
+    for method in service.methods:
+        if method.name in read_only:
+            continue
+        request = method.input_type
+        if method.name == "WriteFile":
+            header = request.fields_by_name["header"]
+            assert header.number == 1
+            request = header.message_type
+        key = request.fields_by_name.get("request_id")
+        assert key is not None, method.full_name
+        assert key.number == 1 and key.type == key.TYPE_STRING and not key.is_repeated, method.full_name
 
 
 def test_operation_wire_identity(bindings: _Bindings) -> None:
@@ -146,6 +148,18 @@ def test_operation_wire_identity(bindings: _Bindings) -> None:
     """
     service = bindings.host.DESCRIPTOR.services_by_name["CodeExecutionHost"]
     assert service.full_name == "pyrit.code_execution.v1.CodeExecutionHost"
+    assert {
+        "CreateWorkspace",
+        "RenewWorkspace",
+        "DeleteWorkspace",
+        "WriteFile",
+        "DeleteFile",
+        "StartCommand",
+        "CancelCommand",
+        "CreateSubmission",
+        "StartRun",
+        "CancelRun",
+    } <= set(service.methods_by_name)
     request = bindings.plan.PlanStep.DESCRIPTOR.fields_by_name["request"]
     payload = bindings.common.Measurement.DESCRIPTOR.fields_by_name["payload"]
     assert request.number == 2 and payload.number == 4
@@ -186,6 +200,8 @@ def test_enum_defaults_are_unspecified(bindings: _Bindings) -> None:
         ("ArtifactCapture", "artifact_id"),
         ("RunIdentity", "environment_instance_id"),
         ("Measurement", "boot_id"),
+        ("WorkspaceCommand", "output_revision"),
+        ("FileMetadata", "size_bytes"),
     ],
 )
 def test_evidence_distinguishes_absent_scalars_from_defaults(*, bindings: _Bindings, message: str, field: str) -> None:
@@ -196,8 +212,36 @@ def test_evidence_distinguishes_absent_scalars_from_defaults(*, bindings: _Bindi
         message (str): Message containing the optional scalar.
         field (str): Field whose absence the reader must be able to detect.
     """
-    descriptor = bindings.common.DESCRIPTOR.message_types_by_name[message]
+    descriptor = bindings.host.DESCRIPTOR.pool.FindMessageTypeByName(f"pyrit.code_execution.v1.{message}")
     assert descriptor.fields_by_name[field].has_presence
+
+
+@pytest.mark.parametrize(
+    ("message", "number", "name"),
+    [
+        ("HostDescription", 4, None),
+        ("HostDescription", 5, None),
+        ("Workspace", 3, None),
+        ("CreateWorkspaceRequest", 2, None),
+        ("Submission", 11, None),
+        ("RunSpec", 1, None),
+        ("Run", 13, "required_evidence"),
+    ],
+)
+def test_retired_fields_stay_reserved(*, bindings: _Bindings, message: str, number: int, name: str | None) -> None:
+    """Prevent an old field number or reserved name from acquiring a new meaning.
+
+    Args:
+        bindings (_Bindings): Compiled host definitions.
+        message (str): Message that retired the field.
+        number (int): Retired wire tag.
+        name (str | None): Retired field name when reserved for text formats.
+    """
+    descriptor = descriptor_pb2.DescriptorProto()
+    bindings.host.DESCRIPTOR.message_types_by_name[message].CopyToProto(descriptor)
+    assert any(span.start <= number < span.end for span in descriptor.reserved_range)
+    if name is not None:
+        assert name in descriptor.reserved_name
 
 
 def test_generation_cli_resolves_source_from_another_directory(tmp_path: Path) -> None:
@@ -217,8 +261,8 @@ def test_generation_cli_resolves_source_from_another_directory(tmp_path: Path) -
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
-    assert (output / "code_execution" / "v1" / "host_pb2.py").is_file()
-    assert (output / "example_execution" / "v1" / "process_pb2.py").is_file()
+    assert (output / "pyrit_contracts" / "code_execution" / "v1" / "host_pb2.py").is_file()
+    assert (output / "pyrit_contracts" / "example_execution" / "v1" / "process_pb2.py").is_file()
 
 
 @pytest.mark.parametrize(
@@ -431,7 +475,7 @@ def _copy_with_core_only(*, bindings: _Bindings, inputs: Path, outputs: Path) ->
         from pathlib import Path
         sys.path.insert(0, sys.argv[1])
         from google.protobuf import descriptor_pool
-        from code_execution.v1 import host_pb2
+        from pyrit_contracts.code_execution.v1 import host_pb2
         for name in ("CountText", "TextCount"):
             try:
                 descriptor_pool.Default().FindMessageTypeByName(f"example_statistics.v2.{name}")
@@ -452,7 +496,7 @@ def _copy_with_core_only(*, bindings: _Bindings, inputs: Path, outputs: Path) ->
         (destination / "request.pb").write_bytes(request.SerializeToString())
         (destination / "result.pb").write_bytes(result.SerializeToString())
         assert not any(name.startswith("example_statistics") for name in sys.modules)
-        assert not any(name.startswith("example_execution") for name in sys.modules)
+        assert not any(name.startswith("pyrit_contracts.example_execution") for name in sys.modules)
         """)
     completed = subprocess.run(
         [sys.executable, "-I", "-c", reader, str(bindings.directory), str(inputs), str(outputs)],

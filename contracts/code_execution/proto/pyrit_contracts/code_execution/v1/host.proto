@@ -5,8 +5,8 @@ syntax = "proto3";
 
 package pyrit.code_execution.v1;
 
-import "code_execution/v1/common.proto";
-import "code_execution/v1/plan.proto";
+import "pyrit_contracts/code_execution/v1/common.proto";
+import "pyrit_contracts/code_execution/v1/plan.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -24,13 +24,16 @@ import "google/protobuf/timestamp.proto";
 // to every referenced resource, including individual artifacts. Run programs
 // only in their assigned workspace or run environment, isolated from the
 // management service. Only the operator installs service code and configuration.
+// Never expose management host or service credentials to launched programs
+// or their descendants. This applies to workspace commands, submission entry
+// points and every host-defined operation, regardless of the launch mechanism.
 //
 // Retries and rejections
 //
 // Every state-changing RPC requires a nonempty request_id, supplied in the
 // header for WriteFile. A new intended change needs a fresh ID. Reject missing
-// or invalid input with INVALID_ARGUMENT. Pre-admission rejections do not
-// consume a new key.
+// or invalid input with INVALID_ARGUMENT and insufficient capacity with
+// RESOURCE_EXHAUSTED. Pre-admission rejections do not consume a new key.
 //
 // Before acknowledging acceptance, durably record the key scoped to the
 // authenticated caller and method. Check it before current revisions or other
@@ -93,7 +96,7 @@ service CodeExecutionHost {
   // the terminal state and the resulting workspace revision.
   rpc CancelCommand(CancelCommandRequest) returns (WorkspaceCommand);
 
-  // Saves the requested workspace revision together with its entry point.
+  // Saves the requested workspace revision and any supplied entry point.
   // Hold exclusive access during capture so every file comes from that revision.
   rpc CreateSubmission(CreateSubmissionRequest) returns (Submission);
 
@@ -104,10 +107,16 @@ service CodeExecutionHost {
   // environment. A successful call returns a Run that the client can track
   // while the host carries out the plan.
   //
-  // Before acceptance, check the submission and plan against the current
-  // execution platform and tools. Reject known incompatibilities with
-  // FAILED_PRECONDITION (INCOMPATIBLE_SUBMISSION). A different build
-  // configuration revision alone does not establish incompatibility.
+  // Reject a missing or expired submission with NOT_FOUND and one still
+  // being captured or marked FAILED with FAILED_PRECONDITION
+  // (SUBMISSION_NOT_READY). Only poll the submission while CAPTURING.
+  //
+  // Reject incompatible declared platform or tool requirements with
+  // FAILED_PRECONDITION (INCOMPATIBLE_SUBMISSION). Use the same rejection
+  // if a step selects the saved entry point and it is absent or does not
+  // name a regular file in the submission manifest. A different build
+  // revision alone does not establish incompatibility. Do not attempt a
+  // launch to validate a request. A rejection creates no run.
   // Extend input retention to cover the run's retention period or reject it.
   rpc StartRun(StartRunRequest) returns (Run);
 
@@ -214,11 +223,12 @@ enum WorkspaceState {
   // The host is allocating and preparing the workspace.
   WORKSPACE_STATE_PROVISIONING = 1;
 
-  // The workspace is available for file operations, commands and snapshots.
+  // The workspace is available for file operations, commands and submissions.
   WORKSPACE_STATE_READY = 2;
 
-  // An operation holds the workspace for exclusive use. Wait for READY
-  // before starting conflicting work. Lease renewal remains available.
+  // An operation holds the workspace for exclusive use. Wait only while
+  // BUSY and resume conflicting work only if READY. Lease renewal remains
+  // available.
   WORKSPACE_STATE_BUSY = 3;
 
   // The host is stopping workspace activity and releasing its resources.
@@ -246,9 +256,11 @@ enum WorkspaceState {
 // to evaluate an earlier version of the files.
 //
 // The host serializes changes. While a command or submission capture holds
-// the workspace, reject file access, new commands and snapshots with
-// FAILED_PRECONDITION (WORKSPACE_BUSY). A revision cannot refer to different
-// file contents on two successful reads.
+// the workspace, reject file access, new commands and new submissions with
+// FAILED_PRECONDITION (WORKSPACE_BUSY). For FAILED or DELETED workspaces
+// reject the same requests with FAILED_PRECONDITION (WORKSPACE_FAILED or
+// WORKSPACE_DELETED, respectively). Use a new workspace in either case.
+// A revision cannot refer to different file contents on two successful reads.
 //
 // The lease controls how long the working copy remains available. Renewal
 // and deletion depend on the workspace's lifecycle state, so a client can
@@ -257,7 +269,7 @@ enum WorkspaceState {
 message Workspace {
   reserved 3;
 
-  // Host-issued ID used for workspace operations and snapshot requests.
+  // Host-issued ID used for workspace operations and submission requests.
   string workspace_id = 1;
 
   // Execution host service that manages the workspace.
@@ -268,7 +280,7 @@ message Workspace {
 
   // Identifies the current version of the files, starting at 1. Clients
   // supply this nonzero value as expected_revision for listings, file reads,
-  // writes, file deletions, commands and snapshots. Reject zero with
+  // writes, file deletions, commands and submissions. Reject zero with
   // INVALID_ARGUMENT and a stale revision with ABORTED. Once the file tree
   // is stable, advance the revision for any command that could have written
   // files, even if the program failed.
@@ -495,7 +507,9 @@ message WorkspaceCommand {
   // Workspace in which the command executes.
   string workspace_id = 2;
 
-  // Progress or terminal outcome of the command.
+  // Progress or terminal outcome of the command. Reaching the command's
+  // own time limit is COMPLETED with process termination TIME_LIMIT if
+  // shutdown is confirmed. TIMED_OUT is reserved for the plan budget.
   ExecutionState state = 3;
 
   // Command arguments and input accepted by the host.
@@ -533,7 +547,7 @@ message WorkspaceCommand {
 }
 
 // Requests a command against a known workspace revision. The host prevents
-// concurrent file access and snapshots until the command finishes.
+// concurrent file access and submissions until the command finishes.
 message StartCommandRequest {
   // Caller-chosen key for retrying this command launch.
   string request_id = 1;
@@ -567,7 +581,7 @@ message CancelCommandRequest {
   string command_id = 2;
 }
 
-// Tracks capture of the immutable files and entry point used by a run.
+// Tracks capture of the immutable files and optional entry point used by a run.
 enum SubmissionState {
   // The capture state is unknown. Confirm READY before requesting a run.
   SUBMISSION_STATE_UNSPECIFIED = 0;
@@ -604,14 +618,14 @@ message EntryPoint {
 
 // One file or directory in the captured workspace tree.
 message SubmissionFile {
-  // Logical path relative to the root of the snapshot.
+  // Logical path relative to the root of the submission.
   string path = 1;
 
   // Required for a regular file. Identifies the original file bytes before
   // packaging or encryption. Omit this field for a directory.
   ArtifactRef content = 2;
 
-  // Kind of entry at this path in the snapshot.
+  // Kind of entry at this path in the submission.
   FileKind kind = 3;
 
   // Whether the saved file carries the executable flag.
@@ -619,17 +633,17 @@ message SubmissionFile {
 }
 
 // Lists the files and directories saved in a submission. Each file's digest
-// lets a client verify that the downloaded bytes match the snapshot. Verifying
+// lets a client verify that the downloaded bytes match the submission. Verifying
 // how a build produced those bytes requires separate evidence about the build.
 message SubmissionManifest {
   // Complete tree of regular files and directories, sorted by unique logical
-  // path. Exclude links and access control lists from the snapshot.
+  // path. Exclude links and access control lists from the submission.
   repeated SubmissionFile files = 1;
 }
 
 // A Submission saves the model's solution for evaluation. It captures
 // the complete file tree at one workspace revision, including source files
-// and any build outputs, together with the program's entry point.
+// and any build outputs, together with the entry point if supplied.
 //
 // Once the submission is READY, its contents are immutable. A client can
 // keep running it throughout its retention period, even after the original
@@ -653,7 +667,7 @@ message Submission {
   // Revision of the workspace selected for capture.
   uint64 workspace_revision = 5;
 
-  // Program and launch inputs saved with the snapshot.
+  // Program and launch inputs, present only if supplied at submission time.
   EntryPoint entrypoint = 6;
 
   // Reference to the binary SubmissionManifest. Required in the READY state.
@@ -663,10 +677,10 @@ message Submission {
   // Time the host created the submission record.
   google.protobuf.Timestamp created_at = 8;
 
-  // Earliest time the host may discard the snapshot and its files.
+  // Earliest time the host may discard the submission and its files.
   google.protobuf.Timestamp retained_until = 9;
 
-  // Conditions that affected capture or storage of the snapshot.
+  // Conditions that affected capture or storage of the submission.
   repeated Issue issues = 10;
 
   // Configuration revision used to create the source workspace and build
@@ -674,18 +688,20 @@ message Submission {
   string host_configuration_revision = 12;
 }
 
-// Selects the workspace contents and launch instructions to preserve together.
+// Selects the workspace contents and optional launch instructions to preserve.
 message CreateSubmissionRequest {
-  // Caller-chosen key for retrying this snapshot request.
+  // Caller-chosen key for retrying this submission request.
   string request_id = 1;
 
   // ID of the workspace whose files the host will capture.
   string workspace_id = 2;
 
-  // Nonzero revision that must match when the host takes the snapshot.
+  // Nonzero revision that must match when the host saves the submission.
   uint64 expected_revision = 3;
 
-  // Program and launch inputs to associate with the captured files.
+  // Optional. Omit when the plan supplies its own commands. If present,
+  // require a nonempty logical program path. StartRun checks the saved
+  // entry point against the manifest only when an operation selects it.
   EntryPoint entrypoint = 4;
 }
 

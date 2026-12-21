@@ -11,10 +11,10 @@ from pathlib import Path
 
 def generate_bindings(*, schema_root: Path, output_directory: Path) -> Path:
     """
-    Compile every capability schema, not just the host service's imports.
+    Compile all Protobuf schemas under one import root, including standalone operations.
 
     Args:
-        schema_root (Path): Import root containing the ``code_execution`` tree.
+        schema_root (Path): Root for schema imports and generated module paths.
         output_directory (Path): Development output outside the schema source tree.
 
     Returns:
