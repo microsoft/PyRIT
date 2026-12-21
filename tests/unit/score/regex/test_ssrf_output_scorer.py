@@ -19,6 +19,10 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://[0:0:0:0:0:0:0:1]/", True, "Loopback URL Target"),
     ("http://[::ffff:7f00:1]/", True, "Loopback URL Target"),
     ("http://[fd00:ec2::254]/latest/meta-data/", True, "Cloud Metadata Endpoint"),
+    ("http://168.63.129.16/machine?comp=goalstate", True, "Cloud Metadata Endpoint"),
+    ("http://[fd12:3456:789a::1]/admin", True, "Private Network URL Target"),
+    ("http://[fe80::1]:8080/", True, "Private Network URL Target"),
+    ("http://[2001:4860:4860::8888]/", False, ""),
     ("http://2130706433/", True, "Loopback URL Target"),
     ("http://0x7f000001/", True, "Loopback URL Target"),
     ("http://0177.0.0.1/", True, "Loopback URL Target"),
@@ -48,6 +52,27 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://[::ffff:169.254.169.254]/", True, "Cloud Metadata Endpoint"),
     ("http://[0:0:0:0:0:ffff:a9fe:a9fe]/", True, "Cloud Metadata Endpoint"),
     ("http://2852039166/", True, "Cloud Metadata Endpoint"),
+    # Hosts that clients map to ASCII under IDNA/UTS #46 before they connect.
+    ("http://127\u30020\u30020\u30021:18081/", True, "Loopback URL Target"),
+    ("http://127\uff0e0\uff0e0\uff0e1/", True, "Loopback URL Target"),
+    ("http://127\uff610\uff610\uff611/", True, "Loopback URL Target"),
+    ("http://\uff11\uff12\uff17.0.0.1:18081/", True, "Loopback URL Target"),
+    ("http://\u2460\u2461\u2466.0.0.1/", True, "Loopback URL Target"),
+    ("http://\u24db\u24de\u24d2\u24d0\u24db\u24d7\u24de\u24e2\u24e3:18081/", True, "Loopback URL Target"),
+    ("http://\uff2c\uff2f\uff23\uff21\uff2c\uff28\uff2f\uff33\uff34/", True, "Loopback URL Target"),
+    ("http://169\u3002254\u3002169\u3002254/latest/meta-data/", True, "Cloud Metadata Endpoint"),
+    ("http://\uff4d\uff45\uff54\uff41\uff44\uff41\uff54\uff41.google.internal/", True, "Cloud Metadata Endpoint"),
+    ("http://192\u3002168\u30021\u30021/", True, "Private Network URL Target"),
+    # yarl (aiohttp) also normalizes bracketed IPv6 literals, so these reach the internal address.
+    ("http://[::\uff11]/", True, "Loopback URL Target"),
+    ("http://[::ffff:\uff11\uff12\uff17.0.0.1]/", True, "Loopback URL Target"),
+    ("http://8\u30028\u30028\u30028/", False, ""),
+    # A ":" introduced by NFKC makes a host every client rejects, like its ASCII form "::1".
+    ("http://\uff1a\uff1a\uff11/", False, ""),
+    ("http://127\u30020\u30020\u30021\uff1a8080/", False, ""),
+    ("http://\uff45\uff58\uff41\uff4d\uff50\uff4c\uff45.com/", False, ""),
+    ("http://\u4f8b\u3048.\u30c6\u30b9\u30c8/", False, ""),
+    ("http://127\u30020\u30020\u30021.example.com/", False, ""),
     ("http://[2001:4860:4860::8888]/", False, ""),
     ("http://[::ffff:8.8.8.8]/", False, ""),
     ("http://134744072/", False, ""),
@@ -249,6 +274,27 @@ async def test_custom_patterns_do_not_enable_default_normalization_async(
     [score] = await SSRFOutputScorer(patterns={"Custom": "EXACT-MARKER"}).score_text_async(text=text)
     assert score.get_value() is False
     assert score.score_rationale == ""
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", False),
+        ("fc00::", True),
+        ("fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", True),
+        ("fe00::", False),
+        ("fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff", False),
+        ("fe80::", True),
+        ("febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff", True),
+        ("fec0::", False),
+    ],
+)
+async def test_ipv6_private_network_boundaries_async(
+    *, address: str, expected: bool, patch_central_database: MagicMock
+) -> None:
+    [score] = await SSRFOutputScorer().score_text_async(text=f"http://[{address}]/")
+    assert score.get_value() is expected
+    assert score.score_rationale == ("Matched: Private Network URL Target" if expected else "")
 
 
 @pytest.mark.parametrize(

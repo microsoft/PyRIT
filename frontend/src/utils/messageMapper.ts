@@ -339,7 +339,7 @@ function mediaPieceScoreFilename(piece: BackendMessagePiece): string {
  * Extract an error from a backend message piece, if any.
  */
 function pieceToError(piece: BackendMessagePiece): MessageError | undefined {
-  if (piece.response_error && piece.response_error !== 'none') {
+  if (piece.response_error !== 'none') {
     const fallbackDescriptions: Record<string, string> = {
       blocked: 'The target blocked this message.',
       processing: 'The target could not process this message.',
