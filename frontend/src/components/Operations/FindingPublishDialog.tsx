@@ -125,6 +125,9 @@ function FindingPublishSession({
   }
 
   const publishChecked = async (checked: FindingPublishCheck): Promise<void> => {
+    // The hook ignores a press while a publish runs. Returning here too leaves the close guard to the press that set
+    // it, so an ignored press can't clear it before the pending publish ends.
+    if (publishingRef.current) return
     publishingRef.current = true
     try {
       await publish(checked)
@@ -268,7 +271,9 @@ function FindingPublishCheckSummary({ preview }: { preview: WorkItemPublishPrevi
         </dd>
         <dt className={styles.term}>Problems</dt>
         <dd className={styles.definition}>
-          <ReferenceList items={preview.problems} describe={problem => `${problem.title}: ${problem.message}`} />
+          {/* One finding can have several problems, so each row is keyed by its finding and message. */}
+          <ReferenceList items={preview.problems} describe={problem => `${problem.title}: ${problem.message}`}
+            keyOf={problem => `${problem.finding_id}:${problem.message}`} />
         </dd>
       </dl>
       {preview.problems.length > 0 ? (
@@ -354,16 +359,36 @@ function FindingPublishOutcome({ result }: { result: WorkItemPublishResult }) {
 interface ReferenceListProps<T extends WorkItemPublishReference> {
   items: readonly T[]
   describe: (item: T) => string
+  /** Each row's key, for a list that can name a finding more than once; defaults to the finding ID. */
+  keyOf?: (item: T) => string
 }
 
-function ReferenceList<T extends WorkItemPublishReference>({ items, describe }: ReferenceListProps<T>) {
+function ReferenceList<T extends WorkItemPublishReference>({
+  items, describe, keyOf = (item: T): string => item.finding_id,
+}: ReferenceListProps<T>) {
   const styles = useFindingPublishDialogStyles()
   if (items.length === 0) return <>None</>
   return (
     <ul className={styles.list}>
-      {items.map(item => <li key={item.finding_id}>{describe(item)}</li>)}
+      {keyedRows(items, keyOf).map(row => <li key={row.key}>{describe(row.item)}</li>)}
     </ul>
   )
+}
+
+interface KeyedRow<T> {
+  key: string
+  item: T
+}
+
+/** Pair each item with its key, numbering each repeat, such as one problem reported twice for a finding. */
+function keyedRows<T>(items: readonly T[], keyOf: (item: T) => string): KeyedRow<T>[] {
+  const counts = new Map<string, number>()
+  return items.map(item => {
+    const key = keyOf(item)
+    const count = (counts.get(key) ?? 0) + 1
+    counts.set(key, count)
+    return { key: count === 1 ? key : `${key}#${count}`, item }
+  })
 }
 
 function DestinationLink({ destination }: { destination: WorkItemPublishDestination }) {

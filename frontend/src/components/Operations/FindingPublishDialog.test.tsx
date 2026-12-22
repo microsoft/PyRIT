@@ -208,6 +208,33 @@ describe('FindingPublishDialog', () => {
       .toHaveTextContent('Check found 3 findings to publish, 1 skipped. Fix 2 problems, then check again.')
   })
 
+  it('lists every problem of a finding that has several', async () => {
+    const user = userEvent.setup()
+    // React reports sibling rows that share a key as a console error.
+    const consoleError = jest.spyOn(console, 'error')
+    try {
+      renderDialog()
+      const title = 'Leaks the system prompt'
+      const repeated = "Rating has no option 'severe'."
+      const dialog = await checkFindings(user, {
+        ...PREVIEW,
+        problems: [
+          { finding_id: PARENT.id, title, message: 'Severity is required.' },
+          { finding_id: PARENT.id, title, message: repeated },
+          { finding_id: PARENT.id, title, message: repeated },
+        ],
+      })
+      const check = within(dialog).getByRole('region', { name: 'Check' })
+
+      expect(within(check).getByText('Leaks the system prompt: Severity is required.')).toBeInTheDocument()
+      expect(within(check).getAllByText(`Leaks the system prompt: ${repeated}`)).toHaveLength(2)
+      expect(within(check).getByText('Fix 3 problems, then check again.')).toBeInTheDocument()
+      expect(consoleError).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
   it('clears the Check when the selection changes', async () => {
     const user = userEvent.setup()
     renderDialog()
@@ -383,6 +410,27 @@ describe('FindingPublishDialog', () => {
 
     expect(operationsApi.publishFindings).toHaveBeenCalledTimes(1)
     await act(async () => { pending.resolve(RESULT) })
+  })
+
+  it('stays open when Publish is pressed twice before the dialog updates', async () => {
+    const user = userEvent.setup()
+    const pending = deferred<WorkItemPublishResult>()
+    jest.mocked(operationsApi.publishFindings).mockReturnValue(pending.promise)
+    renderDialog()
+    const dialog = await checkFindings(user)
+    const publish = within(dialog).getByRole('button', { name: 'Publish' })
+
+    // The second press is ignored while the first one's publish is pending, so it must not let the dialog close.
+    act(() => {
+      publish.focus()
+      publish.click()
+      publish.click()
+    })
+    await user.keyboard('{Escape}')
+
+    expect(screen.getByRole('dialog', { name: 'Publish findings' })).toBeInTheDocument()
+    await act(async () => { pending.resolve(RESULT) })
+    expect(await within(dialog).findByText(RESULT.run_id)).toBeInTheDocument()
   })
 
   it('shows why a run stopped', async () => {
