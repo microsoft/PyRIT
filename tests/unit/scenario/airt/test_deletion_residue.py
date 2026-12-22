@@ -553,6 +553,22 @@ async def test_compound_children_keep_their_limits_under_a_small_cap_async(
     assert sum(counts.values()) == 4
 
 
+async def test_child_total_that_empties_a_dataset_raises_async(sqlite_instance) -> None:
+    # The child keeps one group for two datasets, so one of them always has none to cover.
+    names = [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_ABSENTS_DATASET]
+    dataset_config = CompoundDatasetAttackConfiguration(
+        configurations=[
+            DatasetAttackConfiguration(
+                sources=[DatasetSource(name=name) for name in names], max_per_dataset="all", max_total=1
+            )
+        ],
+        max_total=4,
+    )
+
+    with pytest.raises(DatasetConstraintError, match="No attack groups for required coverage keys"):
+        await _initialize_from_memory_async(sqlite_instance, dataset_config=dataset_config)
+
+
 async def test_cap_below_selected_datasets_raises_async(sqlite_instance) -> None:
     with pytest.raises(DatasetConstraintError, match=r"max_total \(2\) must cover every selected dataset \(3"):
         await _initialize_from_memory_async(sqlite_instance, dataset_config=_named(list(DATASET_FILES), max_total=2))

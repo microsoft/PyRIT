@@ -288,13 +288,13 @@ class DeletionResidue(Scenario):
         # The total is sampled below, keeping a group per dataset; a compound's children keep their own limits.
         uncapped = replace(selection, configuration=selection.configuration.with_overrides(max_total="all"))
         groups_by_dataset = uncapped.select(apply_sampling=True, sampler=sample)
+        # Only the check exempts a dataset: one a child's own limit emptied still fails, as on main.
+        eligible = coverage.keep_eligible(selection.select(apply_sampling=False))
         return sample_with_coverage(
             groups_by_dataset=groups_by_dataset,
             cap=cap,
             required_keys=[
-                name
-                for name in self._get_required_objective_keys()
-                if groups_by_dataset.get(name) or name not in groups_by_dataset
+                name for name in self._get_required_objective_keys() if eligible.get(name) or name not in eligible
             ],
             key=lambda name, _: name,
         )
