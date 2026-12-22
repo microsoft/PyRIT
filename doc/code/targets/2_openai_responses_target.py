@@ -105,9 +105,12 @@ await output_attack_async(result)
 #
 # When a server rejects a call's arguments, in its result or with the JSON-RPC
 # error `-32602` (Invalid params), the message goes back to the model so it can
-# correct the call. Any other JSON-RPC error, a connection that closes during
-# the call, or a result that breaks the tool's output schema ends the turn with
-# an error response, and the results of earlier calls are kept.
+# correct the call. Some servers also send `-32602` when a tool ran and returned
+# invalid output, so the call is still recorded as invoked. Any other JSON-RPC
+# error, a connection that closes during the call, or a result that the MCP
+# client rejects (malformed, or against the tool's output schema) ends the turn
+# with an error response, and the results of earlier calls are kept. An HTTP
+# server that can't be reached when a call goes out still fails the whole send.
 
 # %%
 import os

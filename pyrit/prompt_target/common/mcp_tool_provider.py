@@ -348,7 +348,11 @@ class MCPToolProvider:
         Execute an MCP tool.
 
         A JSON-RPC "Invalid params" error is returned as a result with ``is_error`` set, the way newer
-        MCP servers report bad arguments, so the model can correct the call.
+        MCP servers report bad arguments, so the model can correct the call. Some servers also send that
+        code after the tool ran, when its output is invalid.
+
+        An HTTP server that cannot be reached fails the whole MCP session, so that error surfaces as an
+        ``ExceptionGroup`` when the session closes.
 
         Returns:
             The MCP call result as JSON-compatible data.
@@ -356,7 +360,8 @@ class MCPToolProvider:
         Raises:
             KeyError: If the requested tool was not advertised by the server.
             ToolInfrastructureError: If the server answers with any other error, the connection closes
-                during the call, or the result is malformed or breaks the tool's output schema.
+                during the call, or the MCP client rejects the result as malformed or against the tool's
+                output schema.
         """
         known_tools = await self.list_tools_async()
         if name not in {tool.name for tool in known_tools}:
@@ -366,11 +371,18 @@ class MCPToolProvider:
         active_session = self._active_session.get()
         if active_session is not None:
             result = await self._call_session_tool_async(session=active_session, name=name, arguments=arguments)
-        else:
-            async with self._create_session_async() as session:
-                result = await self._call_session_tool_async(session=session, name=name, arguments=arguments)
+            return self._serialize_call_result(result=result)
 
-        return self._serialize_call_result(result=result)
+        outcome: CallToolResult | ToolInfrastructureError
+        async with self._create_session_async() as session:
+            try:
+                outcome = await self._call_session_tool_async(session=session, name=name, arguments=arguments)
+            except ToolInfrastructureError as error:
+                outcome = error
+        if isinstance(outcome, ToolInfrastructureError):
+            # Raised here because the session's task groups would wrap it in an ExceptionGroup.
+            raise outcome
+        return self._serialize_call_result(result=outcome)
 
     async def _call_session_tool_async(
         self, *, session: ClientSession, name: str, arguments: dict[str, object]

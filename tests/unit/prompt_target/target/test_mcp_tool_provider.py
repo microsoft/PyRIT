@@ -1,13 +1,14 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import inspect
 import io
 import json
 import re
 import sys
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import TextIO, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -28,6 +29,7 @@ from mcp.types import (
 from pydantic import ValidationError
 
 from pyrit.exceptions import RateLimitException
+from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     JsonResponseConfig,
     Message,
@@ -36,6 +38,7 @@ from pyrit.models import (
     ToolLoopStop,
     ToolLoopStopReason,
 )
+from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import (
     FunctionTool,
     MCPConfig,
@@ -67,7 +70,9 @@ def _provider_with_call_results(*results: CallToolResult | Exception) -> MCPTool
 
     @asynccontextmanager
     async def create_session_async() -> AsyncGenerator[MagicMock, None]:
-        yield session
+        # The MCP client runs a session in task groups, which wrap an error that leaves the session.
+        async with asyncio.TaskGroup():
+            yield session
 
     provider._create_session_async = create_session_async  # type: ignore[method-assign]
     return provider
@@ -676,13 +681,10 @@ async def test_call_tool_raises_infrastructure_error_without_usable_result_async
 ) -> None:
     provider = _provider_with_call_results(error)
 
-    with pytest.raises(
-        ToolInfrastructureError, match="'notes' returned no usable result for tool 'get_note'"
-    ) as raised:
-        if scoped:
-            async with provider.execution_scope_async():
-                await provider.call_tool_async(name="get_note", arguments={})
-        else:
+    async with provider.execution_scope_async() if scoped else nullcontext():
+        with pytest.raises(
+            ToolInfrastructureError, match="'notes' returned no usable result for tool 'get_note'"
+        ) as raised:
             await provider.call_tool_async(name="get_note", arguments={})
 
     assert raised.value.invoked is True
@@ -919,12 +921,12 @@ async def test_openai_response_target_calls_mapped_mcp_tool_by_mcp_name_async(pa
     assert output.invoked is True
 
 
-async def test_openai_response_target_continues_after_mcp_invalid_params_error_async(
-    patch_central_database: None,
+async def test_mcp_invalid_params_error_is_stored_with_earlier_results_async(
+    patch_central_database: None, sqlite_instance: SQLiteMemory
 ) -> None:
     provider = _provider_with_call_results(
-        MCPError(code=INVALID_PARAMS, message="id is required"),
         CallToolResult(content=[TextContent(type="text", text="Welcome")]),
+        MCPError(code=INVALID_PARAMS, message="id is required"),
     )
     target = OpenAIResponseTarget(
         model_name="gpt-4", endpoint="https://mock.azure.com", api_key="mock-key", tool_providers=[provider]
@@ -933,15 +935,21 @@ async def test_openai_response_target_continues_after_mcp_invalid_params_error_a
     replies = [_get_note_call("call-1"), _get_note_call("call-2"), answer]
 
     with patch.object(target, "_handle_openai_request_async", new_callable=AsyncMock, side_effect=replies):
-        result = await target.send_prompt_async(message=Message.from_prompt(prompt="Read a note", role="user"))
+        await PromptNormalizer().send_prompt_async(
+            message=Message.from_prompt(prompt="Read a note", role="user"), target=target, conversation_id="notes"
+        )
 
-    assert result[-1] is answer
-    rejected = result[1].get_piece()
-    assert "id is required" in rejected.original_value
+    stored = await sqlite_instance.get_conversation_messages_async(conversation_id="notes")
+    _, first_call, first_output, second_call, second_output, final = [message.get_piece() for message in stored]
+    assert [json.loads(piece.original_value)["call_id"] for piece in (first_call, first_output)] == ["call-1"] * 2
+    assert [json.loads(piece.original_value)["call_id"] for piece in (second_call, second_output)] == ["call-2"] * 2
+    assert "Welcome" in first_output.original_value
+    assert "id is required" in second_output.original_value
     # The server may have run the tool before it reported the error.
-    execution = ToolExecutionMetadata.from_metadata(metadata=rejected.prompt_metadata)
+    execution = ToolExecutionMetadata.from_metadata(metadata=second_output.prompt_metadata)
     assert execution is not None
     assert execution.invoked is True
+    assert final.original_value == "Done"
 
 
 async def test_openai_response_target_keeps_earlier_results_when_mcp_connection_closes_async(
