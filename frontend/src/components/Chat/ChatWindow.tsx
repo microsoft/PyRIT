@@ -2329,14 +2329,15 @@ export default function ChatWindow({
       <Drawer
         as="aside"
         {...restoreFocusSourceAttributes}
-        type={useOverlayDrawer ? 'overlay' : 'inline'}
+        type={isNarrowScreen ? 'overlay' : 'inline'}
         position="end"
         separator
         open={isPanelOpen}
         onOpenChange={(_, { open }) => setIsPanelOpen(open)}
         className={mergeClasses(
           styles.conversationDrawer,
-          useOverlayDrawer && styles.narrowConversationDrawer,
+          isNarrowScreen && styles.narrowConversationDrawer,
+          !isNarrowScreen && isCompactWidth && styles.compactConversationDrawer,
         )}
         aria-label="Attack Conversations"
       >

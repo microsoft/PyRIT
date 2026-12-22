@@ -46,6 +46,8 @@ export const useChatWindowStyles = makeStyles({
   },
   root: {
     display: 'flex',
+    // Anchors the compact conversations flyout to the chat section.
+    position: 'relative',
     height: '100%',
     width: '100%',
     overflow: 'hidden',
@@ -106,6 +108,17 @@ export const useChatWindowStyles = makeStyles({
     width: '320px',
     minWidth: 0,
     maxWidth: '100vw',
+  },
+  // Compact widths: flyout stays within the chat section instead of a
+  // viewport-height modal, matching the converter panel's extent.
+  compactConversationDrawer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    height: '100%',
+    maxWidth: '100%',
+    zIndex: 10,
+    boxShadow: tokens.shadow16,
   },
   ribbon: {
     minHeight: '48px',

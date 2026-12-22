@@ -8296,7 +8296,7 @@ describe("ChatWindow Integration", () => {
     expect(toggleButton).toHaveFocus();
   });
 
-  it("should keep the conversations drawer closed and use overlay mode at tablet widths (<= 900px)", async () => {
+  it("should keep the conversations drawer closed and fly out within the chat section at tablet widths (<= 900px)", async () => {
     const user = userEvent.setup();
     (window.matchMedia as jest.Mock).mockImplementation((query: string) => ({
       matches: query === "(max-width: 900px)",
@@ -8346,9 +8346,14 @@ describe("ChatWindow Integration", () => {
     expect(toggleButton).toHaveAttribute("aria-expanded", "false");
 
     await user.click(toggleButton);
+    // At compact (non-phone) widths the panel is a flyout contained within
+    // the chat section (an aside), not a viewport-height modal dialog.
     expect(
-      await screen.findByRole("dialog", { name: "Attack Conversations" })
+      await screen.findByRole("complementary", { name: "Attack Conversations" })
     ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("dialog", { name: "Attack Conversations" })
+    ).not.toBeInTheDocument();
     expect(toggleButton).toHaveAttribute("aria-expanded", "true");
   });
 
