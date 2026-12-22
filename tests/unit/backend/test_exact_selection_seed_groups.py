@@ -6,6 +6,7 @@
 import json
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -67,7 +68,6 @@ SECOND = "seed-groups-second"
 SCENARIO_NAME = "test.exact_seed_groups"
 OWN_DATA_SCENARIO_NAME = "test.own_data_seed_groups"
 OWN_DATA_REASON = "Runs only the prompts it builds from its own corpus."
-OTHER_SCENARIO_NAME = "test.other_seed_groups"
 FIRST_DATASET_SCENARIO_NAME = "test.first_dataset_seed_groups"
 SCAN_SETTINGS_SCENARIO_NAME = "test.scan_settings_seed_groups"
 BIOSAFETY_SCENARIO_NAME = "test.biosafety_seed_groups"
@@ -159,7 +159,6 @@ async def client(
     scenarios = {
         SCENARIO_NAME: _SeedGroupScenario,
         OWN_DATA_SCENARIO_NAME: _OwnDataScenario,
-        OTHER_SCENARIO_NAME: _SeedGroupScenario,
         FIRST_DATASET_SCENARIO_NAME: _FirstDatasetScenario,
         SCAN_SETTINGS_SCENARIO_NAME: _ScanSettingsScenario,
     }
@@ -774,7 +773,7 @@ async def test_search_rows_are_the_rows_the_dataset_listing_returns(
     # One seed-group page: the same rows and total, plus only the scenario's fields.
     assert searched["items"] == browsed["items"]
     assert searched["total"] == browsed["total"] == 2
-    assert set(searched) == set(browsed) | {"dataset_names", "seed_group_issues", "note"}
+    assert set(searched) == set(browsed) | {"dataset_names", "seed_group_issues", "unresolved_techniques"}
     assert {item["dataset_name"] for item in searched["items"]} == {SECOND}
 
 
@@ -854,13 +853,12 @@ async def test_search_marks_rows_exactly_as_the_estimate_of_those_rows(
         (found["items"][issue["index"]]["preview"], issue["technique"], issue["outcome"])
         for issue in found["seed_group_issues"]
     ) == [("first goal", None, "rejected"), ("second goal", None, "rejected")]
-    # Launch fails on a list holding the rejected rows, but the page's note covers only the marks, which leave
-    # out no selected technique.
+    # Launch fails on a list holding the rejected rows; the marks leave out no selected technique.
     assert estimate.json()["status"] == "unavailable"
-    assert found["note"] is None
+    assert found["unresolved_techniques"] == []
 
 
-async def test_search_note_names_only_the_techniques_the_marks_leave_out(
+async def test_search_names_the_techniques_the_marks_leave_out(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     await _store_two_datasets(sqlite_instance)
@@ -878,9 +876,8 @@ async def test_search_note_names_only_the_techniques_the_marks_leave_out(
         (found["items"][issue["index"]]["preview"], issue["technique"], issue["outcome"])
         for issue in found["seed_group_issues"]
     ) == [("first conversation", "direct", "adapted"), ("second conversation", "direct", "adapted")]
-    assert estimate["unresolved_techniques"] == ["plain"]
-    # The estimate's counts and caveats describe a list, not the page's marks, so the note leaves them out.
-    assert found["note"] == "The marks leave out plain, which can't be resolved before the run starts."
+    assert "Seed-group issues leave out plain" in estimate["note"]
+    assert found["unresolved_techniques"] == ["plain"]
 
 
 async def test_search_marks_what_the_target_skips_only_when_the_target_is_named(
@@ -1121,29 +1118,97 @@ async def test_search_without_matches_returns_an_empty_page(
 
 
 @pytest.mark.parametrize(
-    ("scenario_name", "changed"),
+    "changed",
     [
-        (SCENARIO_NAME, {"dataset_names": [FIRST]}),
-        (SCENARIO_NAME, {"search": "goal"}),
-        (SCENARIO_NAME, {"harm_categories": ["fraud"]}),
-        (SCENARIO_NAME, {"seed_types": ["objective"]}),
-        (SCENARIO_NAME, {"data_types": ["text"]}),
-        (OTHER_SCENARIO_NAME, {}),
+        {"dataset_names": [FIRST]},
+        {"search": "goal"},
+        {"harm_categories": ["fraud"]},
+        {"seed_types": ["objective"]},
+        {"data_types": ["text"]},
     ],
-    ids=["dataset_names", "search", "harm_categories", "seed_types", "data_types", "other_scenario"],
+    ids=["dataset_names", "search", "harm_categories", "seed_types", "data_types"],
 )
-async def test_search_cursor_is_valid_only_for_its_scenario_and_filters(
-    client: AsyncClient, sqlite_instance: MemoryInterface, scenario_name: str, changed: dict[str, Any]
+async def test_search_cursor_is_valid_only_for_its_datasets_and_filters(
+    client: AsyncClient, sqlite_instance: MemoryInterface, changed: dict[str, Any]
 ) -> None:
     await _store_two_datasets(sqlite_instance)
     first = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 1})).json()
     cursor = first["pagination"]["next_cursor"]
     assert cursor is not None
 
-    response = await client.post(
-        f"/api/scenarios/catalog/{scenario_name}/seed-groups/search",
-        json={"target_name": TARGET_NAME, "limit": 1, "cursor": cursor, **changed},
-    )
+    response = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 1, "cursor": cursor, **changed})
 
     assert response.status_code == 400
     assert response.json()["detail"] == "The cursor is not valid for these datasets and filters"
+
+
+async def test_search_builds_the_scenario_once_per_request(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    registry = ScenarioRegistry.get_registry_singleton()
+
+    with (
+        patch.object(registry, "create_instance", wraps=registry.create_instance) as build,
+        patch.object(registry, "create_and_estimate_async", new_callable=AsyncMock) as estimate,
+    ):
+        first = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 2})
+        builds_for_first = build.call_count
+        cursor = first.json()["pagination"]["next_cursor"]
+        second = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 2, "cursor": cursor})
+
+    assert first.status_code == second.status_code == 200
+    # One configured scenario picks the default datasets and assesses the page's seed groups.
+    assert (builds_for_first, build.call_count) == (1, 2)
+    estimate.assert_not_awaited()
+    assert sorted(_found(first.json()) + _found(second.json())) == [
+        (FIRST, "first conversation"),
+        (FIRST, "first goal"),
+        (SECOND, "second conversation"),
+        (SECOND, "second goal"),
+    ]
+
+
+async def test_search_refuses_a_field_it_does_not_define(client: AsyncClient, sqlite_instance: MemoryInterface) -> None:
+    await _store_two_datasets(sqlite_instance)
+
+    # A misspelled filter fails instead of searching without it.
+    response = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "harm_category": ["fraud"]})
+
+    assert response.status_code == 422
+    assert "harm_category" in response.text
+
+
+async def test_search_pages_datasets_with_the_longest_names(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    # 128 characters outside the BMP are the 256 UTF-16 units a dataset name may hold; a cursor holds no name.
+    names = ["\U0001f600" * 127 + ending for ending in ("\U0001f601", "\U0001f602")]
+    shared = uuid4()
+    added = datetime(2026, 1, 1, tzinfo=UTC)
+    await _store(
+        sqlite_instance,
+        # One group ID stored in both datasets ties on time and group ID, so the smallest seed ID orders them.
+        *(
+            SeedObjective(
+                value=f"goal {index}", dataset_name=name, prompt_group_id=shared, date_added=added, added_by="test"
+            )
+            for index, name in enumerate(names)
+        ),
+        SeedObjective(value="other goal", dataset_name=names[0], date_added=added, added_by="test"),
+    )
+
+    previews: list[str] = []
+    cursor = None
+    for _ in range(3):
+        response = await client.post(
+            SEARCH_URL, json={"target_name": TARGET_NAME, "dataset_names": names, "limit": 1, "cursor": cursor}
+        )
+        assert response.status_code == 200, response.text
+        previews.extend(preview for _, preview in _found(response.json()))
+        cursor = response.json()["pagination"]["next_cursor"]
+        if cursor is None:
+            break
+
+    assert cursor is None
+    assert sorted(previews) == ["goal 0", "goal 1", "other goal"]

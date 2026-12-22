@@ -190,6 +190,15 @@ class DatasetService:
             items = [item for item in items if item.selection_key == selection_key]
         return DatasetListResponse(items=items)
 
+    async def list_loaded_dataset_names_async(self) -> list[str]:
+        """
+        List the names of the named datasets whose seeds are stored, without summarizing them.
+
+        Returns:
+            list[str]: The names, sorted as ``list_datasets_async`` lists them.
+        """
+        return sorted(await self._memory.get_seed_dataset_names_async())
+
     async def load_dataset_async(self, *, selection_key: str) -> DatasetInfo:
         """
         Load a named dataset from its registered provider unless memory already stores it.
@@ -225,7 +234,6 @@ class DatasetService:
         dataset_names: Sequence[str | None],
         limit: int = 20,
         cursor: str | None = None,
-        cursor_scope: str | None = None,
         search: str | None = None,
         value_pattern: str | None = None,
         data_types: Sequence[PromptDataType] | None = None,
@@ -240,15 +248,14 @@ class DatasetService:
         must be matched within one row's dataset. Each row names its dataset; the seeds without a dataset
         name have a null dataset name.
 
-        The cursor is bound to the datasets, the cursor scope, and the filters. A cursor that is not valid
-        for the request causes an error. It does not restart at the first page.
+        The cursor is bound to the datasets and the filters. A cursor that is not valid for the request
+        causes an error. It does not restart at the first page.
 
         Args:
             dataset_names (Sequence[str | None]): The datasets to list. None or an empty name lists the seeds
                 without a dataset name. An empty list lists nothing.
             limit (int): The maximum number of seed groups to return.
             cursor (str | None): The ``next_cursor`` of the previous page.
-            cursor_scope (str | None): What else a cursor is valid only for, such as the scenario searched for.
             search (str | None): Literal text that the value of a text prompt or objective must contain,
                 ignoring case. Simulated-conversation configurations are not searched.
             value_pattern (str | None): A full case-insensitive LIKE pattern instead of search.
@@ -271,7 +278,6 @@ class DatasetService:
         validate_text_search(value=search, pattern=value_pattern)
         fingerprint = fingerprint_filters(
             filters={
-                "scope": cursor_scope,
                 "dataset_names": sorted(name or "" for name in dataset_names),
                 "data_types": data_types or None,
                 "harm_categories": [category.lower() for category in harm_categories] if harm_categories else None,

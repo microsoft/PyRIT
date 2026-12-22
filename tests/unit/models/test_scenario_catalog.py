@@ -117,7 +117,6 @@ def test_run_size_estimate_preserves_legacy_total_and_serializes_additively() ->
         },
         "note": "Retries are excluded.",
         "seed_group_issues": [],
-        "unresolved_techniques": [],
         "estimated_attack_count": 6,
     }
 

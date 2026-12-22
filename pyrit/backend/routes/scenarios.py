@@ -322,8 +322,8 @@ async def search_scenario_seed_groups_async(
     them reports under the same scan settings. Read a row's members with GET /api/datasets/seeds/{example_id}.
 
     Returns:
-        ScenarioSeedGroupSearchResponse: The page, its pagination data, the number of matches, and the rows' issues
-            with a note naming the techniques they leave out.
+        ScenarioSeedGroupSearchResponse: The page, its pagination data, the number of matches, the rows'
+            issues, and the techniques they leave out.
     """
     try:
         result = await get_scenario_service().search_seed_groups_async(scenario_name=scenario_name, request=request)

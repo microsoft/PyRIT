@@ -495,7 +495,6 @@ async def test_estimate_names_a_technique_it_cannot_resolve_before_initializatio
         estimate = await scenario.get_run_size_estimate_async()
 
     assert [(issue.index, issue.technique) for issue in estimate.seed_group_issues] == [(1, "direct")]
-    assert estimate.unresolved_techniques == ["unknown"]
     assert estimate.note is not None
     assert (
         "Seed-group issues leave out unknown, which the estimate can't resolve before the run is initialized."
@@ -523,6 +522,44 @@ async def test_estimate_names_the_techniques_an_empty_registry_leaves_unresolved
     # A technique the scenario offers itself is still assessed.
     assert [(issue.index, issue.technique) for issue in local_estimate.seed_group_issues] == [(1, "local")]
     assert "Seed-group issues leave out direct" in (local_estimate.note or "")
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("techniques", [("direct", "local"), ("direct", "unknown")])
+async def test_assessing_passed_seed_groups_reports_what_the_estimate_of_them_lists(
+    techniques: tuple[str, ...],
+) -> None:
+    estimated = _local_technique_scenario(*techniques)
+    # Configured without the groups, as a search builds the scenario before it reads them.
+    assessing = _LocalTechniqueScenario()
+    assessing.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [_LocalTechnique(name) for name in techniques],
+            "include_baseline": False,
+        }
+    )
+    groups = DatasetAttackConfiguration(seed_groups=[_objective("goal"), _conversation("conversation goal")])
+
+    with _registered(_OBJECTIVE_ONLY):
+        estimate = await estimated.get_run_size_estimate_async()
+        await assessing.validate_exact_selection_settings_async()
+        report = await assessing.assess_seed_groups_async(dataset_config=groups)
+
+    assert report.issues == estimate.seed_group_issues
+    # The conversation is the second group, and the objective-only technique skips it.
+    assert (report.issues[0].index, report.issues[0].technique) == (1, "direct")
+    assert report.unresolved_techniques == [name for name in techniques if name == "unknown"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_assessing_seed_groups_needs_a_configuration_that_passes_them() -> None:
+    scenario = _local_technique_scenario("direct")
+
+    with pytest.raises(ValueError, match="Only a dataset configuration of passed seed_groups can be assessed"):
+        await scenario.assess_seed_groups_async(
+            dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="stored")])
+        )
 
 
 class _RequiredDataScenario(_LocalTechniqueScenario):
@@ -573,10 +610,8 @@ async def test_exact_lists_search_loaded_permitted_datasets_other_than_required_
     scenario = _IngredientScenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
 
-    names = await scenario.get_exact_selection_dataset_names_async(
-        dataset_names=["stored", "ingredients", "unloaded", "other"],
-        loaded_dataset_names={"ingredients", "stored", "other"},
-    )
+    await scenario.validate_exact_selection_settings_async()
+    names = scenario.get_default_exact_selection_dataset_names(loaded_dataset_names=["ingredients", "other", "stored"])
 
     # "other" is loaded, but the scenario's dataset options don't permit it.
     assert names == ["stored"]
@@ -603,9 +638,8 @@ async def test_exact_lists_draw_from_a_loaded_dataset_holding_rows_the_scenario_
     with patch.object(
         DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", side_effect=AssertionError("not read")
     ):
-        names = await scenario.get_exact_selection_dataset_names_async(
-            dataset_names=["instructed", "unloaded"], loaded_dataset_names={"instructed"}
-        )
+        await scenario.validate_exact_selection_settings_async()
+        names = scenario.get_default_exact_selection_dataset_names(loaded_dataset_names=["instructed"])
 
     # A named run can't use the dataset; an exact list can still pick its other rows, and the rejected row is marked.
     assert compatible == []
@@ -613,14 +647,12 @@ async def test_exact_lists_draw_from_a_loaded_dataset_holding_rows_the_scenario_
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_scenario_without_exact_lists_names_no_datasets_and_gives_its_reason() -> None:
+async def test_a_scenario_without_exact_lists_refuses_their_settings_with_its_reason() -> None:
     scenario = _OwnDataScenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
 
     with pytest.raises(DatasetExampleSelectionError, match="Builds its prompts from its own corpus.") as caught:
-        await scenario.get_exact_selection_dataset_names_async(
-            dataset_names=["stored"], loaded_dataset_names={"stored"}
-        )
+        await scenario.validate_exact_selection_settings_async()
 
     assert caught.value.code == "unsupported"
 

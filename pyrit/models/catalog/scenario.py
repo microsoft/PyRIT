@@ -22,6 +22,7 @@ from uuid import UUID
 from pydantic import (
     AliasChoices,
     BaseModel,
+    ConfigDict,
     Field,
     computed_field,
     field_validator,
@@ -352,13 +353,6 @@ class ScenarioRunSizeEstimate(BaseModel):
             "ordered by position. Empty for named datasets."
         ),
     )
-    unresolved_techniques: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Selected techniques that seed_group_issues leave out, since they can't be resolved before the run "
-            "is initialized."
-        ),
-    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -620,8 +614,11 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
     Find stored seed groups for an exact list for a scenario, across several datasets.
 
     The scan settings are the estimate's, so each found row is marked with the issues an exact
-    list of the page's rows would report.
+    list of the page's rows would report. Unknown keys are refused, so a misspelled filter doesn't
+    run a different search.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     dataset_names: _RequestNames | None = Field(
         None,
@@ -646,16 +643,6 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
         max_length=MAX_CURSOR_LENGTH,
         description="The next_cursor of the previous page, valid only with the same datasets and filters",
     )
-
-    def to_estimate_request(self) -> ScenarioRunSizeEstimateRequest:
-        """
-        Build the estimate request with these scan settings, for the found rows' seed groups.
-
-        Returns:
-            ScenarioRunSizeEstimateRequest: The scan settings, without a population.
-        """
-        scan = self.model_dump(include=set(_ScenarioScanRequest.model_fields), exclude_unset=True)
-        return ScenarioRunSizeEstimateRequest.model_validate(scan)
 
 
 class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):

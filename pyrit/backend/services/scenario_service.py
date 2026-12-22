@@ -12,16 +12,19 @@ import logging
 from collections import OrderedDict
 from functools import lru_cache
 from time import monotonic
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, cast
 
 from pyrit.backend.models import (
-    DatasetInfo,
     DatasetListResponse,
     ListRegisteredScenariosResponse,
     ListScenarioModulesResponse,
     PaginationInfo,
 )
-from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse, ScenarioSeedGroupSearchResponse
+from pyrit.backend.models.datasets import (
+    ScenarioDatasetLoadResponse,
+    ScenarioSeedGroupSearchResponse,
+    SeedGroupSummary,
+)
 from pyrit.backend.services.dataset_example_selection import (
     ResolvedDatasetExample,
     build_selected_seed_groups,
@@ -32,7 +35,6 @@ from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfi
 from pyrit.models import (
     DatasetExampleReference,
     DatasetExampleSelection,
-    DatasetExampleSelectionError,
     ScenarioDatasetRequest,
     ScenarioExactSelection,
     ScenarioRunSizeEstimate,
@@ -40,6 +42,7 @@ from pyrit.models import (
     ScenarioSeedGroupSearchRequest,
     SeedGroupIssue,
     SeedGroupOutcome,
+    SeedRecord,
 )
 from pyrit.models.catalog import (
     RegisteredScenario,
@@ -56,9 +59,7 @@ from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario.core import Scenario, override_default_adversarial_target
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Collection, Sequence
-
-    from pyrit.scenario import DatasetAttackConfiguration
+    from collections.abc import AsyncGenerator, Sequence
 
 logger = logging.getLogger(__name__)
 _ESTIMATE_CACHE_SIZE = 128
@@ -72,14 +73,6 @@ _EstimateCacheKey = tuple[str, int, tuple[object, int, str | None], _RegistryVie
 _EstimateCacheValue = tuple[ScenarioRunSizeEstimate, float | None]
 _EstimateTask = asyncio.Task[ScenarioRunSizeEstimate]
 _ConfiguredEstimateKey = tuple[str, type[Scenario], str, tuple[object, int, str | None], _RegistryView]
-
-
-class _DatasetChooser(Protocol):
-    """A scenario method that picks dataset names from the named catalog datasets and the loaded ones."""
-
-    def __call__(
-        self, *, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]
-    ) -> Awaitable[list[str]]: ...
 
 
 def _registry_view() -> _RegistryView:
@@ -357,14 +350,25 @@ class ScenarioService:
             DatasetListResponse | None: The runnable catalog entries, or None for an unknown scenario.
         """
         try:
-            self._registry.get_class(scenario_name)
+            scenario_class = self._registry.get_class(scenario_name)
         except KeyError:
             return None
-        async with self._configured_scenario_async(
-            scenario_name=scenario_name, request=ScenarioRunSizeEstimateRequest()
-        ) as scenario:
-            items = await self._list_chosen_datasets_async(choose=scenario.get_compatible_dataset_names_async)
-        return DatasetListResponse(items=items)
+        resolver = ScenarioConfigurationResolver()
+        kwargs = await asyncio.to_thread(
+            resolver.resolve_configuration, scenario_name=scenario_name, scenario_class=scenario_class
+        )
+        scenario = await asyncio.to_thread(self._registry.create_instance, scenario_name)
+        scenario.set_params_from_args(args=kwargs)
+        metadata = await get_dataset_service().list_datasets_async()
+        named = [item for item in metadata.items if item.selection_key != "dataset:unnamed"]
+        async with self._configured_estimate_semaphore:
+            compatible = set(
+                await scenario.get_compatible_dataset_names_async(
+                    dataset_names=[item.name for item in named],
+                    loaded_dataset_names={item.name for item in named if item.loaded},
+                )
+            )
+        return DatasetListResponse(items=[item for item in named if item.name in compatible])
 
     async def search_seed_groups_async(
         self, *, scenario_name: str, request: ScenarioSeedGroupSearchRequest
@@ -372,21 +376,23 @@ class ScenarioService:
         """
         Find stored seed groups for an exact list for the scenario, marked with their issues.
 
-        The page is the dataset service's seed-group listing; only the default scope and the marks are the
-        scenario's. By default the search reads the loaded datasets the scenario draws from under the
-        request's scan settings; requested ``dataset_names`` may name any loaded named dataset instead. The
-        response names the datasets in catalog order. Each row is marked with the issues the estimate of an
-        exact list of the page's rows reports, under the same settings, and the note names the selected
-        techniques the marks leave out. A row that can't be built into a seed group is marked
-        ``rejected``. Rows are built from the members the page read, so the search reads them once. Rows
-        with issues stay listed, so ``total`` and paging stay exact. Scan settings the scenario's
-        requirements reject as a whole fail the search before any row is read, as they fail the estimate.
+        The scenario is built once with the request's scan settings and checks them before any row is
+        read, so settings its requirements reject as a whole fail the search, as they fail the estimate.
+        By default the search reads the loaded datasets the scenario draws from under those settings;
+        requested ``dataset_names`` may name any loaded named dataset instead. The response names the
+        datasets in catalog order. The page is the dataset service's seed-group listing, and its rows are
+        built into seed groups from the members the page read, so the search reads them once. The
+        scenario assesses those seed groups, so each row is marked with the issues an exact list of the
+        page's rows reports, and ``unresolved_techniques`` names the selected techniques the marks leave
+        out. A row that can't form one seed group is marked ``rejected``. Rows with issues stay listed, so
+        ``total`` and paging stay exact.
 
         Returns:
             ScenarioSeedGroupSearchResponse | None: The marked page, or None for an unknown scenario.
 
         Raises:
             DatasetExampleSelectionError: ``unsupported`` if the scenario doesn't run exact seed-group lists.
+            MemoryDataException: If a row's stored seeds are damaged.
             ValueError: If the technique selection or objective target fails the scenario's requirements, a
                 requested dataset isn't loaded, the search would read more datasets than one read covers, or
                 the cursor is invalid.
@@ -395,28 +401,44 @@ class ScenarioService:
             scenario_class = self._registry.get_class(scenario_name)
         except KeyError:
             return None
-        unsupported_reason = scenario_class.get_exact_selection_unsupported_reason()
-        if unsupported_reason is not None:
-            raise DatasetExampleSelectionError(code="unsupported", detail=unsupported_reason)
         reject_non_external_params(
             params=request.scenario_params or {}, declared=scenario_class.supported_parameters(), owner=scenario_name
         )
-        dataset_names = await self._get_search_datasets_async(scenario_name=scenario_name, request=request)
-        page, members = await get_dataset_service().list_seed_groups_async(
+        async with self._configured_scenario_async(scenario_name=scenario_name, request=request) as scenario:
+            await scenario.validate_exact_selection_settings_async()
+            dataset_names = await self._get_search_datasets_async(scenario=scenario, requested=request.dataset_names)
+            page, members = await get_dataset_service().list_seed_groups_async(
+                dataset_names=dataset_names,
+                limit=request.limit,
+                cursor=request.cursor,
+                search=request.search,
+                data_types=request.data_types,
+                harm_categories=request.harm_categories,
+                seed_types=request.seed_types,
+            )
+            issues, unresolved = await self._mark_rows_async(scenario=scenario, items=page.items, members=members)
+        return ScenarioSeedGroupSearchResponse(
+            items=page.items,
+            pagination=page.pagination,
+            total=page.total,
             dataset_names=dataset_names,
-            cursor_scope=scenario_name,
-            limit=request.limit,
-            cursor=request.cursor,
-            search=request.search,
-            data_types=request.data_types,
-            harm_categories=request.harm_categories,
-            seed_types=request.seed_types,
+            seed_group_issues=issues,
+            unresolved_techniques=unresolved,
         )
-        found = ScenarioSeedGroupSearchResponse(
-            items=page.items, pagination=page.pagination, total=page.total, dataset_names=dataset_names
-        )
-        if not page.items:
-            return found
+
+    async def _mark_rows_async(
+        self, *, scenario: Scenario, items: Sequence[SeedGroupSummary], members: Sequence[Sequence[SeedRecord]]
+    ) -> tuple[list[SeedGroupIssue], list[str]]:
+        """
+        Build the found rows into seed groups and have the scenario assess them, by row position.
+
+        A row that can't form one seed group is marked ``rejected`` with its reason, as an exact list
+        holding it is refused, and the other rows are assessed without it.
+
+        Returns:
+            tuple[list[SeedGroupIssue], list[str]]: The rows' issues, in row order, and the selected
+                techniques they leave out.
+        """
         rows = [
             ResolvedDatasetExample(
                 # An exact-list reference still names its dataset by selection key.
@@ -427,63 +449,32 @@ class ScenarioService:
                 ),
                 members=tuple(seeds),
             )
-            for item, seeds in zip(page.items, members, strict=True)
+            for item, seeds in zip(items, members, strict=True)
         ]
-        issues, note = await self._get_row_issues_async(scenario_name=scenario_name, request=request, rows=rows)
-        return found.model_copy(update={"seed_group_issues": issues, "note": note})
-
-    async def _get_row_issues_async(
-        self,
-        *,
-        scenario_name: str,
-        request: ScenarioSeedGroupSearchRequest,
-        rows: list[ResolvedDatasetExample],
-    ) -> tuple[list[SeedGroupIssue], str | None]:
-        """
-        Estimate an exact list of found rows and return its issues by row position, with what they leave out.
-
-        Each row is built once from the members the page read. A row that can't be built into a
-        seed group is marked ``rejected`` with its reason, as an exact list holding it is refused,
-        and the other rows are estimated without it, so one malformed row doesn't fail the page.
-        The note covers only the marks: the estimate's counts and launch verdicts are about a list
-        nobody has picked yet.
-
-        Returns:
-            tuple[list[SeedGroupIssue], str | None]: The rows' issues, in row order, and a note naming
-                the selected techniques the issues leave out, or None when they leave none out.
-        """
         groups, failures = await asyncio.to_thread(build_selected_seed_groups, rows, inspect_only=True)
-        rejected = [
+        issues = [
             SeedGroupIssue(index=problem.index, outcome=SeedGroupOutcome.REJECTED, reason=problem.detail)
             for failure in failures
             for problem in failure.problems
         ]
         if not groups:
-            return rejected, None
-        positions = list(groups)
-        estimate = await self._run_configured_estimate_with_capacity_async(
-            scenario_name=scenario_name,
-            request=request.to_estimate_request(),
-            dataset_config=selected_groups_dataset_configuration(list(groups.values())),
-        )
-        estimated = [issue.model_copy(update={"index": positions[issue.index]}) for issue in estimate.seed_group_issues]
-        left_out = estimate.unresolved_techniques
-        note = (
-            f"The marks leave out {', '.join(left_out)}, which can't be resolved before the run starts."
-            if left_out
-            else None
-        )
-        return sorted([*rejected, *estimated], key=lambda issue: issue.index), note
+            return issues, []
+        async with self._configured_estimate_semaphore:
+            report = await scenario.assess_seed_groups_async(
+                dataset_config=selected_groups_dataset_configuration(list(groups.values()))
+            )
+        # The report counts positions among the rows that formed seed groups.
+        rows_with_groups = list(groups)
+        issues.extend(issue.model_copy(update={"index": rows_with_groups[issue.index]}) for issue in report.issues)
+        return sorted(issues, key=lambda issue: issue.index), report.unresolved_techniques
 
-    async def _get_search_datasets_async(
-        self, *, scenario_name: str, request: ScenarioSeedGroupSearchRequest
-    ) -> list[str]:
+    @staticmethod
+    async def _get_search_datasets_async(*, scenario: Scenario, requested: Sequence[str] | None) -> list[str]:
         """
-        Find the loaded datasets a search reads under the request's scan settings.
+        Find the loaded datasets a search reads: the scenario's default scope, or the requested ones.
 
-        The scenario checks the scan settings and picks the default scope. Requested names replace that
-        scope and may name any loaded named dataset: an exact list takes rows from any of them, and its
-        estimate marks the rows the scenario can't run.
+        Requested names replace the default scope and may name any loaded named dataset: an exact list
+        takes rows from any of them, and the rows the scenario can't run are marked.
 
         Returns:
             list[str]: The datasets' names, in catalog order.
@@ -491,23 +482,13 @@ class ScenarioService:
         Raises:
             ValueError: If a requested name isn't a loaded named dataset.
         """
-        requested = request.dataset_names
-        async with self._configured_scenario_async(scenario_name=scenario_name, request=request) as scenario:
-
-            async def choose_async(*, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]) -> list[str]:
-                # Picking the default scope also checks the scan settings, so it runs even when names replace it.
-                default_scope = await scenario.get_exact_selection_dataset_names_async(
-                    dataset_names=dataset_names, loaded_dataset_names=loaded_dataset_names
-                )
-                if requested is None:
-                    return default_scope
-                unloaded = [name for name in requested if name not in loaded_dataset_names]
-                if unloaded:
-                    raise ValueError(f"These datasets aren't loaded: {', '.join(unloaded)}.")
-                return list(requested)
-
-            items = await self._list_chosen_datasets_async(choose=choose_async)
-        return [item.name for item in items]
+        loaded = await get_dataset_service().list_loaded_dataset_names_async()
+        if requested is None:
+            return scenario.get_default_exact_selection_dataset_names(loaded_dataset_names=loaded)
+        unloaded = [name for name in requested if name not in loaded]
+        if unloaded:
+            raise ValueError(f"These datasets aren't loaded: {', '.join(unloaded)}.")
+        return [name for name in loaded if name in requested]
 
     @contextlib.asynccontextmanager
     async def _configured_scenario_async(
@@ -556,27 +537,6 @@ class ScenarioService:
             scenario = await asyncio.to_thread(self._registry.create_instance, scenario_name, **constructor_kwargs)
             scenario.set_params_from_args(args={**(request.scenario_params or {}), **kwargs})
             yield scenario
-
-    async def _list_chosen_datasets_async(self, *, choose: _DatasetChooser) -> list[DatasetInfo]:
-        """
-        List the named catalog datasets a scenario chooses, in catalog order.
-
-        Args:
-            choose: The scenario's chooser, given every named dataset and the loaded ones.
-
-        Returns:
-            list[DatasetInfo]: The chosen catalog entries.
-        """
-        metadata = await get_dataset_service().list_datasets_async()
-        named = [item for item in metadata.items if item.selection_key != "dataset:unnamed"]
-        async with self._configured_estimate_semaphore:
-            chosen = set(
-                await choose(
-                    dataset_names=[item.name for item in named],
-                    loaded_dataset_names={item.name for item in named if item.loaded},
-                )
-            )
-        return [item for item in named if item.name in chosen]
 
     async def _get_default_run_size_estimate_async(self, *, metadata: ScenarioMetadata) -> ScenarioRunSizeEstimate:
         """Return a cached, cancellation-safe scenario-owned estimate for the requesting caller."""
@@ -796,16 +756,9 @@ class ScenarioService:
         *,
         scenario_name: str,
         request: ScenarioRunSizeEstimateRequest,
-        dataset_config: DatasetAttackConfiguration | None = None,
     ) -> ScenarioRunSizeEstimate:
         """
         Run one configured estimate within its independent capacity bound.
-
-        Args:
-            scenario_name: Registered scenario name.
-            request: The scan settings and population to estimate.
-            dataset_config: A population already built, such as a search page's rows, to estimate
-                instead of the request's.
 
         Returns:
             ScenarioRunSizeEstimate: The configured scenario estimate.
@@ -818,7 +771,6 @@ class ScenarioService:
             return await self._estimate_configured_run_size_async(
                 scenario_name=scenario_name,
                 request=request,
-                dataset_config=dataset_config,
             )
 
     def _clear_configured_estimate_task(
@@ -839,15 +791,9 @@ class ScenarioService:
         *,
         scenario_name: str,
         request: ScenarioRunSizeEstimateRequest,
-        dataset_config: DatasetAttackConfiguration | None = None,
     ) -> ScenarioRunSizeEstimate:
         """
         Resolve and estimate one request on the owning event loop.
-
-        Args:
-            scenario_name: Registered scenario name.
-            request: The scan settings and population to estimate.
-            dataset_config: A population already built to estimate instead of the request's.
 
         Returns:
             ScenarioRunSizeEstimate: Request-specific scenario estimate.
@@ -870,8 +816,6 @@ class ScenarioService:
                 scenario_params=request.scenario_params,
                 inspect_exact_selection=True,
             )
-            if dataset_config is not None:
-                estimate_kwargs["dataset_config"] = dataset_config
             return await self._registry.create_and_estimate_async(
                 name=scenario_name,
                 scenario_params=request.scenario_params or {},

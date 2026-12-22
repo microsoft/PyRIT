@@ -1008,9 +1008,8 @@ class Scenario(ABC):
         ``get_requirements().seed_group``, is listed in ``seed_group_issues`` by position. When launch
         would fail on the passed groups, the estimate is unavailable and its note says why; the scenario's
         checks of the selection as a whole still raise, as they do at launch, and so does a selection that
-        leaves out a technique in ``get_requirements().required_techniques``. ``unresolved_techniques`` and
-        the note name any selected technique the estimate can't resolve before the run is initialized, since
-        the issues leave it out.
+        leaves out a technique in ``get_requirements().required_techniques``. The note names any selected
+        technique the estimate can't resolve before the run is initialized, since the issues leave it out.
 
         Returns:
             ScenarioRunSizeEstimate: Estimate with dataset defaults, effective settings, and seed-group issues.
@@ -1038,7 +1037,6 @@ class Scenario(ABC):
             update["seed_group_issues"] = report.issues
             notes.append(self._SEED_GROUP_ISSUES_NOTE)
         if report is not None and report.unresolved_techniques:
-            update["unresolved_techniques"] = report.unresolved_techniques
             notes.append(
                 f"Seed-group issues leave out {', '.join(report.unresolved_techniques)}, "
                 "which the estimate can't resolve before the run is initialized."
@@ -1526,13 +1524,46 @@ class Scenario(ABC):
             target=self._objective_target, attack_class=factory.attack_class
         )
 
+    async def assess_seed_groups_async(self, *, dataset_config: DatasetAttackConfiguration) -> SeedGroupIssueReport:
+        """
+        Report what this scenario does with each seed group a dataset configuration passes, without running it.
+
+        A passed group that fails ``get_requirements().seed_group``, or that a selected technique or the
+        baseline skips or adapts, is reported by its position, not rejected: see ``_get_seed_group_issues``.
+        A scenario that reads required data may assemble its population from it, so its passed groups aren't
+        assessed: the report names every selected technique as unresolved instead. The estimate reports its
+        own passed seed groups this way. Resolve the scan settings first, as an estimate or
+        ``validate_exact_selection_settings_async`` does.
+
+        Args:
+            dataset_config (DatasetAttackConfiguration): A configuration of passed ``seed_groups``, which keys
+                them by dataset as a run does.
+
+        Returns:
+            SeedGroupIssueReport: The groups' issues by position, the selected techniques they leave out, and
+                why launch fails on these groups.
+
+        Raises:
+            ValueError: If the configuration doesn't pass ``seed_groups``, or the scenario's checks of the
+                groups as a whole fail, as they do at launch.
+        """
+        passed = dataset_config._passed_seed_groups()
+        if passed is None:
+            raise ValueError("Only a dataset configuration of passed seed_groups can be assessed.")
+        if not passed:
+            return SeedGroupIssueReport(issues=[])
+        if self._required_data is not None:
+            names = list(dict.fromkeys(technique.value for technique in self._scenario_techniques))
+            return SeedGroupIssueReport(issues=[], unresolved_techniques=names)
+        # The population holds the same group objects, so each issue finds its group's position.
+        population = await dataset_config.get_attack_groups_by_dataset_async(apply_sampling=False)
+        return await asyncio.to_thread(self._get_seed_group_issues, passed=passed, population=population)
+
     async def _check_selected_stored_datasets_async(self) -> SeedGroupIssueReport | None:
         """
         Check selected contents for an estimate, without fetching providers or calling a model.
 
-        Passed seed groups are reported, not rejected: see ``_get_seed_group_issues``. A scenario that
-        reads required data may assemble its population from it, so its passed groups aren't assessed
-        here: the report names every selected technique as unresolved instead. Stored named datasets
+        Passed seed groups are assessed by ``assess_seed_groups_async``. Stored named datasets
         are checked as at launch. A selection assembled from required ingredients or not stored yet is
         checked when the run is initialized instead.
 
@@ -1542,14 +1573,7 @@ class Scenario(ABC):
         config = self._dataset_config
         passed = config._passed_seed_groups()
         if passed is not None:
-            if not passed:
-                return SeedGroupIssueReport(issues=[])
-            if self._required_data is not None:
-                names = list(dict.fromkeys(technique.value for technique in self._scenario_techniques))
-                return SeedGroupIssueReport(issues=[], unresolved_techniques=names)
-            # The population holds the same group objects, so each issue finds its group's position.
-            population = await config.get_attack_groups_by_dataset_async(apply_sampling=False)
-            return await asyncio.to_thread(self._get_seed_group_issues, passed=passed, population=population)
+            return await self.assess_seed_groups_async(dataset_config=config)
         if self._required_data is not None:
             return None
         if not self._has_seed_group_requirements():
@@ -1728,30 +1752,19 @@ class Scenario(ABC):
             compatible.append(name)
         return compatible
 
-    async def get_exact_selection_dataset_names_async(
-        self, *, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]
-    ) -> list[str]:
+    async def validate_exact_selection_settings_async(self) -> None:
         """
-        Return the stored datasets to search by default for an exact seed-group list for this scenario.
+        Check that this scenario runs an exact seed-group list under its scan settings, and resolve them.
 
-        These are the loaded datasets the scenario's dataset options permit, without the ingredient
-        datasets it reads in full as required data. Their contents aren't read: an exact list is
-        judged row by row, so a row the scenario can't run is marked when its list is estimated
-        rather than hidden by leaving out its dataset. An exact list may also hold rows from other
-        datasets; this is only the default scope.
-
-        Args:
-            dataset_names (Sequence[str]): Named catalog datasets, in the order to return them.
-            loaded_dataset_names (Collection[str]): The catalog datasets whose seeds are stored.
-
-        Returns:
-            list[str]: The dataset names, in input order.
+        The settings are checked as the estimate and launch check them, before any seed group is read.
+        ``get_default_exact_selection_dataset_names`` and ``assess_seed_groups_async`` read the resolved
+        settings.
 
         Raises:
             DatasetExampleSelectionError: ``unsupported``, with the scenario's reason, if it doesn't
                 run exact seed-group lists.
             ValueError: If the scenario's parameters are invalid, or the technique selection or objective
-                target fails the scenario's requirements, as the estimate and launch check them.
+                target fails the scenario's requirements.
         """
         unsupported_reason = self.get_exact_selection_unsupported_reason()
         if unsupported_reason is not None:
@@ -1759,13 +1772,27 @@ class Scenario(ABC):
         await asyncio.to_thread(
             self._resolve_runtime_configuration, require_objective_target=False, require_minimum_selection=False
         )
+
+    def get_default_exact_selection_dataset_names(self, *, loaded_dataset_names: Sequence[str]) -> list[str]:
+        """
+        Return the stored datasets to search by default for an exact seed-group list for this scenario.
+
+        These are the loaded datasets the scenario's dataset options permit, without the ingredient
+        datasets it reads in full as required data. Their contents aren't read: an exact list is
+        judged row by row, so a row the scenario can't run is marked when its list is assessed
+        rather than hidden by leaving out its dataset. An exact list may also hold rows from other
+        datasets; this is only the default scope. Call ``validate_exact_selection_settings_async`` first.
+
+        Args:
+            loaded_dataset_names (Sequence[str]): The catalog datasets whose seeds are stored, in the order to
+                return them.
+
+        Returns:
+            list[str]: The dataset names, in input order.
+        """
         allowed = self._get_permitted_dataset_names()
         required = set(self._required_data.dataset_names) if self._required_data is not None else set()
-        return [
-            name
-            for name in dataset_names
-            if (allowed is None or name in allowed) and name in loaded_dataset_names and name not in required
-        ]
+        return [name for name in loaded_dataset_names if (allowed is None or name in allowed) and name not in required]
 
     def _get_permitted_dataset_names(self) -> set[str] | None:
         """Return source restrictions including required ingredients, or None for a general catalog."""

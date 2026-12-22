@@ -285,14 +285,16 @@ The request takes the estimate's scan settings (`techniques`, `technique_overrid
 Rows come newest first.
 
 The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
-`dataset_names`, `seed_group_issues`, and `note`. Each row is one stored seed group with its
-`dataset_name`, `example_id`, and `fingerprint`. `total` counts every match, and
-`dataset_names` lists the datasets searched, in catalog order. Rows are marked, not hidden:
-`seed_group_issues` gives the issues the estimate of an exact list of the page's rows reports
-under the same settings, by position in `items`, and a row that can't be a seed group at all,
-such as one without an objective, is marked `rejected` with its reason. `note` names the
-selected techniques the issues leave out, such as one that can't be resolved before the run
-starts, and is null when they leave none out.
+`dataset_names`, `seed_group_issues`, and `unresolved_techniques`. Each row is one stored
+seed group with its `dataset_name`, `example_id`, and `fingerprint`. `total` counts every
+match, and `dataset_names` lists the datasets searched, in catalog order. Rows are marked,
+not hidden: `seed_group_issues` gives the issues the estimate of an exact list of the page's
+rows reports under the same settings, by position in `items`, and a row that can't be a seed
+group at all, such as one without an objective, is marked `rejected` with its reason. Marks
+that depend on the objective target appear when `target_name` is sent or a default objective
+target is set, as at launch. `unresolved_techniques` lists the selected techniques the issues
+leave out, such as one that can't be resolved before the run starts, and is empty when they
+leave none out.
 
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Scan
 settings that fail the scenario's requirements as a whole, such as a technique selection
@@ -343,8 +345,7 @@ the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
 `rejected`), and a `reason`. When launch would fail on the list, the estimate's `status` is
 `unavailable` and its `note` says why. A technique selection that leaves out one the scenario
 requires, such as Biosafety without `prompt_sending`, returns 400 from the estimate as it
-does from launch. `unresolved_techniques` names any selected technique the issues leave out
-because it can't be resolved before the run starts. Estimates build
+does from launch. Estimates build
 the groups from stored records without loading legacy prompt templates or reading uploads,
 and count every entry, so the estimate is approximate when a technique skips some. Launch
 preserves objective conditions and decomposition relationships, prompt fields, and

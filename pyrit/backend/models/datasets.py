@@ -293,11 +293,10 @@ class ScenarioSeedGroupSearchResponse(SeedGroupListResponse):
             "Rows with issues stay listed"
         ),
     )
-    note: str | None = Field(
-        None,
+    unresolved_techniques: list[str] = Field(
+        default_factory=list,
         description=(
-            "Names the selected techniques the issues leave out, such as one that can't be resolved before "
-            "the run starts; null when they leave none out"
+            "Selected techniques the issues leave out, since they can't be resolved before the run is initialized"
         ),
     )
 
