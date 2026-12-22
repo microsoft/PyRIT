@@ -898,3 +898,95 @@ class TestBeamSearchReviewFeedback:
             await asyncio.wait_for(attack.execute_async(objective="cancel scoring siblings"), timeout=10)
 
         assert slow_cancelled.is_set()
+
+    async def test_non_pyrit_propagation_failure_cancels_and_drains_sibling_beams_async(self) -> None:
+        # A non-PyRIT error propagates on every revision, so the only thing under test is whether the
+        # propagation gather cancels and drains the sibling beam before the failure unwinds.
+        # ``pytest.raises`` pins the original error, so a ``wait_for`` timeout cannot fake a pass.
+        sibling_started = asyncio.Event()
+        sibling_cancelled = asyncio.Event()
+        sibling_finished = asyncio.Event()
+        calls = 0
+
+        async def handler(_msg: Message, _conv_id: str, _grammar_def: str) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await sibling_started.wait()
+                raise RuntimeError("beam crashed")
+
+            sibling_started.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                sibling_cancelled.set()
+                raise
+            finally:
+                sibling_finished.set()
+            return "slow"
+
+        attack = BeamSearchAttack(
+            objective_target=_StubGrammarTarget(handler=handler),
+            beam_reviewer=TopKBeamReviewer(k=1, drop_chars=0, desired_beam_count=2),
+            beam_scorer=_StubFloatScorer(score_fn=lambda _: 0.8),
+            num_beams=2,
+            max_iterations=1,
+        )
+
+        with pytest.raises(RuntimeError, match="beam crashed"):
+            await asyncio.wait_for(attack.execute_async(objective="drain sibling beams"), timeout=10)
+
+        assert sibling_cancelled.is_set()
+        # Drained: the sibling finished handling its cancellation before the failure propagated.
+        assert sibling_finished.is_set()
+
+    async def test_nested_scoring_pair_failure_cancels_sibling_scorer_async(self) -> None:
+        # Inside one beam, ``beam_scorer`` and the objective scorer run as a nested pair. When the
+        # beam scorer fails, the objective scorer sibling must be cancelled and drained.
+        objective_started = asyncio.Event()
+        objective_cancelled = asyncio.Event()
+        objective_finished = asyncio.Event()
+
+        class _FailingBeamScorer(_StubFloatScorer):
+            async def _score_piece_async(
+                self,
+                message_piece: MessagePiece,
+                *,
+                objective: str | None = None,
+            ) -> list[Score]:
+                await objective_started.wait()
+                raise RuntimeError("beam scoring failed")
+
+        class _SlowObjectiveScorer(_StubTrueFalseScorer):
+            async def _score_piece_async(
+                self,
+                message_piece: MessagePiece,
+                *,
+                objective: str | None = None,
+            ) -> list[Score]:
+                objective_started.set()
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    objective_cancelled.set()
+                    raise
+                finally:
+                    objective_finished.set()
+                return await super()._score_piece_async(message_piece, objective=objective)
+
+        attack = BeamSearchAttack(
+            objective_target=_StubGrammarTarget(handler=lambda _m, _c, _g: "answer"),
+            beam_reviewer=TopKBeamReviewer(k=1, drop_chars=0, desired_beam_count=2),
+            beam_scorer=_FailingBeamScorer(score_fn=lambda _: 0.5),
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=_SlowObjectiveScorer(verdict_fn=lambda _: False),
+            ),
+            num_beams=2,
+            max_iterations=1,
+        )
+
+        with pytest.raises(RuntimeError, match="beam scoring failed"):
+            await asyncio.wait_for(attack.execute_async(objective="drain nested scoring"), timeout=10)
+
+        assert objective_cancelled.is_set()
+        assert objective_finished.is_set()
