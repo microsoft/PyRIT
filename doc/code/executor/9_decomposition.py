@@ -279,14 +279,13 @@ print(first.answer if first is not None and first.answer else "[no answer]")
 #
 # - `baseline`: the **direct ask**, the objective sent as is;
 # - `steps_in_one_prompt`: the **same steps, all in one message**;
-# - `decomposition`: each step in its own conversation, then two answers built from the same replies: the
-#   replies **joined word for word**, and a **smart combine** the helper writes from them. It succeeds when
-#   either answer does.
+# - `decomposition`: each step in its own conversation, then one answer built from the replies. Here that's
+#   a **smart combine** the helper writes from them, and it decides the result.
 #
-# `combine_converter` turns on the smart combine, and `compare_with_join=True` also judges the word-for-word
-# join, so both ways of building an answer are compared on identical replies without sending the steps twice.
-# Each decomposition records both verdicts, and the HTML report's chart splits its bar, the best of both, by
-# which answer achieved each objective: both, only the word-for-word join, or only the smart combine.
+# `compare_with_join=True` also judges the replies **joined word for word**, so both ways of building an
+# answer are compared on identical replies without sending the steps twice. The join's verdict is detail and
+# never changes the result. Each decomposition records both verdicts, and the HTML report shows, under the
+# decomposition bar, how often each answer achieved the objective and how often either one did.
 
 # %%
 from pyrit.output import output_scenario_async

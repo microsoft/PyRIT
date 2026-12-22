@@ -8,12 +8,24 @@ from datetime import timedelta
 import pytest
 from unit.mocks import make_judged_scenario_result, make_scenario_result, make_sequential_attack_results
 
-from pyrit.models import AttackOutcome, AttackResult, ComponentIdentifier, ScenarioResult
+from pyrit.common.utils import to_sha256
+from pyrit.models import (
+    SCENARIO_RUN_PLAN_METADATA_KEY,
+    AttackOutcome,
+    AttackResult,
+    ComponentIdentifier,
+    DecompositionResultMetadata,
+    ScenarioResult,
+    ScenarioRunPlan,
+    ScenarioRunPlanAtomicGroup,
+    ScenarioRunPlanSeedGroup,
+)
 from pyrit.output.scenario_result.json import (
     JsonScenarioResultMemoryPrinter,
     JsonScenarioResultPrinter,
     build_scenario_conversations_document,
     build_scenario_full_document,
+    build_scenario_full_payload,
 )
 
 
@@ -263,11 +275,152 @@ async def test_overview_separates_units_from_attempts(printer):
             "success_rate": 100,
             "outcomes": payload["stats"]["outcomes"],
             "producer_counts": payload["stats"]["producer_counts"],
+            "is_baseline": False,
         }
     ]
     assert payload["stats"]["outcomes"]["success_rate"] == 1.0
     assert payload["stats"]["outcomes"]["success_rate_all"] == 1.0
     assert payload["stats"]["outcomes"]["errors"] == 0
+
+
+async def test_overview_marks_groups_made_only_of_baselines(printer):
+    result = make_judged_scenario_result(
+        groups=[("tech", None, None, [AttackOutcome.SUCCESS]), ("control", None, None, [AttackOutcome.FAILURE])],
+        baseline_groups={"control"},
+    )
+
+    payload = json.loads(await printer.render_async(result))
+
+    assert {group["name"]: group["is_baseline"] for group in payload["groups"]} == {"tech": False, "control": True}
+
+
+async def test_overview_reports_the_answer_comparison_of_groups_that_compared_answers(printer):
+    success, failure = AttackOutcome.SUCCESS.value, AttackOutcome.FAILURE.value
+    result = make_judged_scenario_result(
+        groups=[
+            ("decomposition", None, None, [AttackOutcome.SUCCESS, AttackOutcome.FAILURE]),
+            ("plain", None, None, [AttackOutcome.SUCCESS]),
+        ]
+    )
+    for attack, (joined, combined) in zip(
+        result.attack_results["decomposition"], [(success, success), (success, failure)], strict=True
+    ):
+        attack.metadata = DecompositionResultMetadata(
+            answer="combined", joined_answer="joined", joined_answer_check=joined, combined_answer_check=combined
+        ).to_metadata()
+
+    payload = json.loads(await printer.render_async(result))
+
+    groups = {group["name"]: group for group in payload["groups"]}
+    assert groups["decomposition"]["answer_comparison"] == {
+        "compared": 2,
+        "word_for_word_successes": 2,
+        "smart_combine_successes": 1,
+        "both_successes": 1,
+        "best_of_successes": 2,
+        "word_for_word_percentage": 100,
+        "smart_combine_percentage": 50,
+        "best_of_percentage": 100,
+    }
+    assert "answer_comparison" not in groups["plain"]
+
+
+async def test_overview_objectives_count_errored_and_pending_techniques_as_unfinished(printer):
+    success, failure, error = AttackOutcome.SUCCESS, AttackOutcome.FAILURE, AttackOutcome.ERROR
+    result = make_judged_scenario_result(
+        groups=[
+            ("a", None, None, [success, failure]),
+            ("b", None, None, [error, failure]),
+            # Only objective-0 has a result; objective-1 is still pending.
+            ("c", None, None, [failure]),
+            ("control", None, None, [success, success]),
+        ],
+        baseline_groups={"control"},
+    )
+
+    payload = json.loads(await printer.render_async(result))
+
+    assert payload["objectives"] == [
+        {
+            "seed_group_id": "seed-0",
+            "objective": "objective-0",
+            "techniques": 3,
+            "measured": 2,
+            "succeeded": 1,
+            "unfinished": 1,
+        },
+        {
+            "seed_group_id": "seed-1",
+            "objective": "objective-1",
+            "techniques": 3,
+            "measured": 2,
+            "succeeded": 0,
+            "unfinished": 1,
+        },
+    ]
+
+
+async def test_overview_objectives_count_a_sequence_as_one_technique(printer):
+    envelope, children = make_sequential_attack_results(
+        atomic_attack_name="adaptive",
+        envelope_outcome=AttackOutcome.SUCCESS,
+        child_outcomes=[AttackOutcome.FAILURE, AttackOutcome.SUCCESS],
+    )
+    plan = ScenarioRunPlan(
+        atomic_groups=[
+            ScenarioRunPlanAtomicGroup(
+                id="group-adaptive",
+                atomic_attack_name="adaptive",
+                display_group="adaptive",
+                technique_eval_hash="eval",
+                seed_group_ids=["seed-obj"],
+            )
+        ],
+        seed_groups=[ScenarioRunPlanSeedGroup(id="seed-obj", objective_sha256=to_sha256("obj"), objective="obj")],
+    )
+    result = make_scenario_result(
+        attack_results={"adaptive": [*children, envelope]},
+        metadata={SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json")},
+    )
+
+    payload = json.loads(await printer.render_async(result))
+
+    assert payload["objectives"] == [
+        {
+            "seed_group_id": "seed-obj",
+            "objective": "obj",
+            "techniques": 1,
+            "measured": 1,
+            "succeeded": 1,
+            "unfinished": 0,
+        }
+    ]
+
+
+def test_build_full_payload_attributes_each_conversation_to_its_objective_and_baseline_flag():
+    result = make_judged_scenario_result(
+        groups=[("tech", None, None, [AttackOutcome.SUCCESS]), ("control", None, None, [AttackOutcome.FAILURE])],
+        baseline_groups={"control"},
+    )
+    result.attack_results["tech"].append(_attack_result(objective="unplanned"))
+    entries = [(name, attack, []) for name, attacks in result.attack_results.items() for attack in attacks]
+
+    payload = build_scenario_full_payload(result=result, overview={}, entries=entries)
+
+    assert [(entry["seed_group_id"], entry["is_baseline"]) for entry in payload["conversations"]] == [
+        ("seed-0", False),
+        (None, False),
+        ("seed-0", True),
+    ]
+
+
+def test_build_full_payload_names_the_result_with_malformed_decomposition_metadata():
+    attack = _attack_result()
+    attack.metadata = {DecompositionResultMetadata.METADATA_KEY: {"not_a_field": True}}
+    result = _scenario_result(attack_results={"decomposition": [attack]})
+
+    with pytest.raises(ValueError, match=f"Attack result {attack.attack_result_id} has invalid decomposition metadata"):
+        build_scenario_full_payload(result=result, overview={}, entries=[("decomposition", attack, [])])
 
 
 # --- objective_scorers ---

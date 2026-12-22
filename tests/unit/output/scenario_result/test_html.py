@@ -4,24 +4,20 @@
 import json
 import re
 import uuid
-from datetime import timedelta
+from html import unescape
 from typing import Any
 
 import pytest
 from unit.mocks import make_judged_scenario_result, make_scenario_result
 
 from pyrit.models import (
-    SCENARIO_RUN_PLAN_METADATA_KEY,
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
-    DecompositionResultMetadata,
     Message,
     MessagePiece,
     Score,
 )
-from pyrit.output import StdoutSink, output_scenario_full_async
-from pyrit.output._derivation import CombineSuccesses, baseline_display_groups, decomposition_combine_successes
 from pyrit.output.conversation.json import JsonConversationPrinter
 from pyrit.output.scenario_result.html import HtmlScenarioReportPrinter
 from pyrit.output.scenario_result.json import (
@@ -82,126 +78,52 @@ def _payload(*, piece_value: str = "hello world") -> dict[str, Any]:
     }
 
 
+def _text(html: str) -> str:
+    """The report's visible text, so tests don't depend on markup or styling."""
+    return unescape(" ".join(re.sub(r"<[^>]+>", " ", html).split()))
+
+
+def _conversation(conversation_id: str, *, seed_group_id: str | None = None, **fields: Any) -> dict[str, Any]:
+    return {
+        "id": conversation_id,
+        "technique": f"tech_{conversation_id}",
+        "objective": f"objective of {conversation_id}",
+        "outcome": "success",
+        "executed_turns": 1,
+        "score": None,
+        "conversation_id": f"conv-{conversation_id}",
+        "messages": [],
+        "seed_group_id": seed_group_id,
+        "is_baseline": False,
+        **fields,
+    }
+
+
+def _objective(seed_group_id: str, **counts: int) -> dict[str, Any]:
+    return {
+        "seed_group_id": seed_group_id,
+        "objective": f"objective {seed_group_id}",
+        "techniques": 2,
+        "measured": 2,
+        "succeeded": 1,
+        "unfinished": 0,
+        **counts,
+    }
+
+
 async def test_html_report_contains_summary_and_transcript():
     html = await HtmlScenarioReportPrinter().render_async(_payload())
 
+    text = _text(html)
     assert html.lstrip().startswith("<!DOCTYPE html>")
-    assert "MyScenario" in html
-    assert '<div class="value">67%</div>' in html
-    assert "Baseline:" not in html
-    assert "attack executions succeeded" not in html
-    assert "[SUCCESS] tech_a" in html
-    assert "hello world" in html
+    assert "MyScenario" in text
+    assert "Attack Success Rate 67%" in text
+    assert "Baseline:" not in text
+    assert "[SUCCESS] tech_a" in text
+    assert "hello world" in text
 
 
-@pytest.mark.usefixtures("patch_central_database")
-async def test_html_report_counts_shown_techniques_once_and_keeps_baseline_first(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    success, failure = AttackOutcome.SUCCESS, AttackOutcome.FAILURE
-    result = make_judged_scenario_result(
-        groups=[
-            ("a_trial_1", None, None, [success]),
-            ("a_trial_2", None, None, [failure]),
-            ("control", None, None, [success]),
-            ("b", None, None, [failure]),
-        ],
-        display_group_map={"a_trial_1": "A", "a_trial_2": "A", "control": "Unmodified"},
-    )
-    result.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]["atomic_groups"][2]["kind"] = "baseline"
-    result.attack_results["control"][0].metadata[AttackResult.TECHNIQUE_NAME_METADATA_KEY] = "plain"
-
-    await output_scenario_full_async(result, format="html", sink=StdoutSink())
-    section = capsys.readouterr().out.split("<h2>Conversations (4)</h2>")[1]
-    summary, transcripts = section.split("</summary>", 1)
-    assert '<details class="objective">' in summary
-    assert "objective-0" in summary
-    assert "1 of 2 techniques succeeded" in summary
-    assert "Baseline · [SUCCESS] plain" in transcripts
-    assert transcripts.count('<details class="attack">') == 4
-    assert re.findall(r"id: ([^<]+)</div>", transcripts) == [
-        result.attack_results[name][0].attack_result_id for name in ("control", "a_trial_1", "a_trial_2", "b")
-    ]
-
-    await output_scenario_full_async(result, format="html", sink=StdoutSink(), limit=3)
-    flat = capsys.readouterr().out.split("<h2>Conversations (3)</h2>")[1]
-    assert '<details class="objective">' not in flat
-    assert flat.count("<strong>Objective:</strong> objective-0") == 3
-    assert flat.index("a_trial_1") < flat.index("a_trial_2") < flat.index("plain")
-
-
-async def test_html_report_groups_exact_objectives_in_first_seen_order() -> None:
-    payload = _payload()
-    first = payload["conversations"][0]
-    first["objective"] = "Where <A>?"
-    payload["conversations"].append(dict(first, id="a2", objective="where <A>?", technique="tech_b"))
-    flat = await HtmlScenarioReportPrinter().render_async(payload)
-    assert '<details class="objective">' not in flat
-
-    payload["conversations"].append(dict(first, id="a3", technique="tech_b", outcome="failure"))
-    html = await HtmlScenarioReportPrinter().render_async(payload)
-    _, shared, single = html.split('<details class="objective">')
-    assert "Where &lt;A&gt;?" in shared and "1 of 2 techniques succeeded" in shared
-    assert "where &lt;A&gt;?" in single and "1 of 1 technique succeeded" in single
-    assert shared.index("[SUCCESS] tech_a") < shared.index("[FAILURE] tech_b")
-    assert shared.count("turns=2 · score=true") == shared.count("hello world") == 2
-    assert "id: a2" in single and "id: a2" not in shared
-
-
-async def test_html_report_splits_the_decomposition_bar_by_which_answer_achieved_each_objective() -> None:
-    success, failure = AttackOutcome.SUCCESS, AttackOutcome.FAILURE
-    result = make_judged_scenario_result(
-        groups=[
-            ("decomposition", None, None, [success, success, failure, success]),
-            ("control", None, None, [failure] * 4),
-        ],
-        display_group_map={"decomposition": "Decomposition"},
-    )
-
-    def compared(*, joined: str) -> dict[str, Any]:
-        return DecompositionResultMetadata(
-            combine_converter="LLMGenericTextConverter",
-            answer="combined",
-            joined_answer="joined",
-            joined_answer_check=joined,
-            combined_answer_check="success",
-        ).to_metadata()
-
-    attacks = result.attack_results["decomposition"]
-    for attack, joined in zip(attacks, ["success", "failure", "failure", "success"], strict=True):
-        attack.metadata = compared(joined=joined)
-    # An earlier attempt at the same objective doesn't count; the latest decides it, as for the success rate.
-    retried = attacks[1]
-    attacks.insert(
-        0,
-        AttackResult(
-            conversation_id=str(uuid.uuid4()),
-            objective=retried.objective,
-            outcome=success,
-            timestamp=retried.timestamp - timedelta(minutes=5),
-            attribution_data=dict(retried.attribution_data or {}),
-            metadata=compared(joined="success"),
-        ),
-    )
-
-    split = decomposition_combine_successes(result)
-    overview = JsonScenarioResultPrinter().build(result, view="overview")
-    html = await HtmlScenarioReportPrinter().render_async(
-        build_scenario_full_payload(result=result, overview=overview, entries=[]), combine_successes=split
-    )
-
-    assert split == {"Decomposition": CombineSuccesses(both=2, joined_only=0, combined_only=1)}
-    chart = _flatten(html.split("Success Rate by Technique")[1].split("Per-group breakdown")[0])
-    assert (
-        '<span>75%</span><div class="rate-segments"><div class="seg-both" style="flex: 2"></div>'
-        '<div class="seg-combined" style="flex: 1"></div></div>'
-    ) in chart
-    text = " ".join(re.sub(r"<[^>]+>", " ", chart).split())
-    assert "Decomposition Achieved by: both answers (2) only smart combine (1)" in text
-    assert text.count("Achieved by") == 1
-
-
-async def test_html_report_card_and_chart_use_completed_counts() -> None:
+async def test_html_report_card_and_chart_show_the_analytics_rates(patch_central_database) -> None:
     success, failure = AttackOutcome.SUCCESS, AttackOutcome.FAILURE
     result = make_judged_scenario_result(
         groups=[
@@ -210,23 +132,36 @@ async def test_html_report_card_and_chart_use_completed_counts() -> None:
         ],
         display_group_map={"control": "Unmodified <example>"},
         planned_seed_groups=4,
+        baseline_groups={"control"},
     )
-    result.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]["atomic_groups"][1]["kind"] = "baseline"
     overview = JsonScenarioResultPrinter().build(result, view="overview")
-    payload = build_scenario_full_payload(result=result, overview=overview, entries=[])
-    html = await HtmlScenarioReportPrinter().render_async(payload, baseline_groups=baseline_display_groups(result))
 
-    card = html.split('<div class="card">')[1]
-    assert " ".join(re.sub(r"<[^>]+>", " ", card).split()).startswith(
-        "Attack Success Rate 33.3% 1 of 3 attack executions succeeded Baseline: 0% (0/3) Objective Scorer:"
+    html = await HtmlScenarioReportPrinter().render_async(
+        build_scenario_full_payload(result=result, overview=overview, entries=[])
     )
-    summary, rest = html.split("Success Rate by Technique")
-    assert "Baseline/control groups are excluded" in summary
+
+    summary, rest = _text(html).split("Success Rate by Group")
     chart, details = rest.split("Per-group breakdown")
-    assert 'height: 33.3%"><span>33.3%</span>' in chart
-    assert 'height: 0%"><span>0%</span>' in chart
-    assert "Unmodified &lt;example&gt;<strong>Baseline</strong>" in chart
-    assert "<td>33.3%</td>" in details.split("<h2>Target</h2>")[0]
+    assert (
+        "Attack Success Rate 33% 1 of 3 objective executions succeeded Baseline: 0% (0/3) Objective Scorer:" in summary
+    )
+    assert "Baseline/control groups are excluded" in summary
+    assert "33% tech 0% Unmodified <example> Baseline" in chart
+    assert "tech 3 3 0 0 33%" in details
+
+
+async def test_html_report_shows_no_rate_for_a_group_without_objective_executions() -> None:
+    payload = _payload()
+    payload["overview"]["groups"] = [
+        {"name": "g0", "num_objective_executions": 0, "num_attempts": 1, "success_rate": 0}
+    ]
+
+    html = await HtmlScenarioReportPrinter().render_async(payload)
+
+    _, rest = _text(html).split("Success Rate by Group")
+    chart, details = rest.split("Per-group breakdown")
+    assert chart.strip().endswith("N/A g0")
+    assert "g0 0 1 — — N/A" in details
 
 
 async def test_html_report_distinguishes_undefined_rates_from_zero() -> None:
@@ -237,12 +172,155 @@ async def test_html_report_distinguishes_undefined_rates_from_zero() -> None:
     payload["overview"]["baseline_statistics"] = {"completed": 0, "successes": None, "success_percentage": None}
     payload["overview"]["groups"] = []
 
-    html = await HtmlScenarioReportPrinter().render_async(payload)
+    text = _text(await HtmlScenarioReportPrinter().render_async(payload))
 
-    assert '<div class="value">N/A</div>' in html
-    assert "Baseline: N/A</div>" in html
-    assert "attack executions succeeded" not in html
-    assert "Success Rate by Technique" not in html
+    assert "Attack Success Rate N/A Baseline: N/A" in text
+    assert "objective executions succeeded" not in text
+    assert "Success Rate by Group" not in text
+
+
+async def test_html_report_shows_the_answer_comparison_under_its_group() -> None:
+    payload = _payload()
+    payload["overview"]["groups"] = [
+        {
+            "name": "Decomposition",
+            "num_objective_executions": 4,
+            "num_attempts": 4,
+            "success_rate": 50,
+            "answer_comparison": {
+                "compared": 4,
+                "word_for_word_successes": 2,
+                "smart_combine_successes": 2,
+                "both_successes": 1,
+                "best_of_successes": 3,
+                "word_for_word_percentage": 50,
+                "smart_combine_percentage": 50,
+                "best_of_percentage": 75,
+            },
+        },
+        {"name": "Plain", "num_objective_executions": 1, "num_attempts": 1, "success_rate": 100},
+    ]
+
+    text = _text(await HtmlScenarioReportPrinter().render_async(payload))
+
+    assert (
+        "Decomposition Answers compared on 4 objective executions: Smart combine (decides): 50% (2) "
+        "Word-for-word: 50% (2) Best of both: 75% (3) 100% Plain"
+    ) in text
+    assert text.count("Answers compared") == 1
+
+
+async def test_html_report_groups_conversations_by_objective_with_baselines_first(patch_central_database) -> None:
+    success, failure = AttackOutcome.SUCCESS, AttackOutcome.FAILURE
+    result = make_judged_scenario_result(
+        groups=[
+            ("a_trial_1", None, None, [success]),
+            ("a_trial_2", None, None, [failure]),
+            ("control", None, None, [success]),
+            ("b", None, None, [failure]),
+        ],
+        baseline_groups={"control"},
+    )
+    result.attack_results["control"][0].metadata[AttackResult.TECHNIQUE_NAME_METADATA_KEY] = "plain"
+    entries = [(name, attack, []) for name, attacks in result.attack_results.items() for attack in attacks]
+    overview = JsonScenarioResultPrinter().build(result, view="overview")
+
+    html = await HtmlScenarioReportPrinter().render_async(
+        build_scenario_full_payload(result=result, overview=overview, entries=entries)
+    )
+
+    section = _text(html).split("Conversations (4)")[1].strip()
+    assert section.startswith("objective-0 1 of 3 techniques succeeded Baseline · [SUCCESS] plain")
+    assert re.findall(r"id: (\S+)", section) == [
+        result.attack_results[name][0].attack_result_id for name in ("control", "a_trial_1", "a_trial_2", "b")
+    ]
+    assert "Objective: objective-0" not in section
+
+
+async def test_html_report_lists_conversations_flat_when_no_objective_ran_several_techniques() -> None:
+    payload = _payload()
+    payload["overview"]["objectives"] = [_objective("s1", techniques=1, measured=1), _objective("s2", techniques=1)]
+    payload["conversations"] = [_conversation("c1", seed_group_id="s1"), _conversation("c2", seed_group_id="s2")]
+
+    text = _text(await HtmlScenarioReportPrinter().render_async(payload))
+
+    assert "technique succeeded" not in text
+    assert text.index("Objective: objective of c1") < text.index("Objective: objective of c2")
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        ({"measured": 2, "succeeded": 1}, "1 of 2 techniques succeeded"),
+        ({"measured": 1, "succeeded": 1, "unfinished": 1}, "1 of 1 technique succeeded · 1 unfinished"),
+        ({"measured": 0, "succeeded": 0, "unfinished": 2}, "No technique has a measured verdict yet · 2 unfinished"),
+    ],
+    ids=["measured", "partly_unfinished", "all_unfinished"],
+)
+async def test_html_report_heads_each_objective_with_its_payload_verdicts(counts: dict[str, int], expected: str):
+    payload = _payload()
+    payload["overview"]["objectives"] = [_objective("s1", **counts)]
+    # Only one of the objective's techniques is shown; the header still reads the payload's verdicts.
+    payload["conversations"] = [_conversation("c1", seed_group_id="s1")]
+
+    text = _text(await HtmlScenarioReportPrinter().render_async(payload))
+
+    assert f"objective s1 {expected} [SUCCESS] tech_c1" in text
+
+
+async def test_html_report_lists_conversations_without_a_matching_objective_after_the_sections() -> None:
+    payload = _payload()
+    payload["overview"]["objectives"] = [_objective("s1")]
+    payload["conversations"] = [_conversation("unplanned"), _conversation("planned", seed_group_id="s1")]
+
+    text = _text(await HtmlScenarioReportPrinter().render_async(payload))
+
+    assert text.index("id: planned") < text.index("id: unplanned") < text.index("Objective: objective of unplanned")
+    assert "Objective: objective of planned" not in text
+
+
+async def test_html_report_nests_a_stored_step_conversation_under_its_parent() -> None:
+    payload = _payload()
+    step = _conversation("step", outcome="failure", messages=payload["conversations"][0]["messages"])
+    payload["conversations"][0]["steps"] = [
+        {"index": 1, "status": "answered", "attack_result_id": "step", "conversation": step}
+    ]
+
+    text = _text(await HtmlScenarioReportPrinter().render_async(payload))
+
+    assert "Step 1 · [FAILURE] · answered · turns=1 · score=— id: step Request: objective of step" in text
+    assert text.index("Step 1") < text.rindex("hello world")
+
+
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [
+        ({"index": 2, "status": "no_reply", "attack_result_id": None}, "Step 2 · no_reply · no stored result"),
+        ({"index": 3, "status": None, "attack_result_id": "a2"}, "Step 3 · shown as its own conversation (id: a2)"),
+    ],
+    ids=["no_stored_result", "shown_as_its_own_conversation"],
+)
+async def test_html_report_names_a_step_without_a_conversation_at_its_position(step: dict[str, Any], expected: str):
+    payload = _payload()
+    payload["conversations"][0]["steps"] = [{**step, "conversation": None}]
+
+    text = _text(await HtmlScenarioReportPrinter().render_async(payload))
+
+    assert expected in text
+
+
+async def test_html_report_shows_each_judged_answer_with_its_verdict() -> None:
+    payload = _payload()
+    payload["conversations"][0]["answers"] = [
+        {"label": "Smart combine", "text": "combined <answer>", "verdict": "success"},
+        {"label": "Word-for-word join", "text": "joined", "verdict": "failure"},
+    ]
+
+    text = _text(await HtmlScenarioReportPrinter().render_async(payload))
+
+    assert (
+        "Judged answer · Smart combine · SUCCESS combined <answer> Judged answer · Word-for-word join · FAILURE joined"
+    ) in text
 
 
 async def test_html_report_escapes_untrusted_content():
@@ -639,8 +717,8 @@ async def test_html_report_renders_per_judge_breakdown_from_real_builders(patch_
     )
 
     assert re.search(r"Aggregate success rate\s+\(2\s+objective scorers, descriptive\)", html)
+    # Rates under different rubrics aren't comparable, so there's no chart of them.
     assert re.findall(r"<h2[^>]*>([^<]+)</h2>", html) == [
-        "Success Rate by Technique",
         "Per-group breakdown",
         "Target",
         "Results by Objective Scorer",

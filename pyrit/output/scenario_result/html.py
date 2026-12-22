@@ -6,48 +6,43 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from pyrit.models import AttackOutcome
 from pyrit.output.base import PrinterBase
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
-
-    from pyrit.models._json_report_types import ConversationInfo, ScenarioFull
-    from pyrit.output._derivation import CombineSuccesses
+    from pyrit.models._json_report_types import ConversationInfo, ObjectiveInfo, ScenarioFull
 
 
 @dataclass
-class _ObjectiveGroup:
+class _ObjectiveSection:
+    objective: ObjectiveInfo
     baselines: list[ConversationInfo] = field(default_factory=list)
     attacks: list[ConversationInfo] = field(default_factory=list)
-    techniques: set[str] = field(default_factory=set)
-    succeeded: set[str] = field(default_factory=set)
 
 
-def _group_conversations(
-    *, conversations: list[ConversationInfo], techniques_by_id: Mapping[str, str | None]
-) -> dict[str, _ObjectiveGroup]:
+def _arrange_conversations(payload: ScenarioFull) -> tuple[list[_ObjectiveSection], list[ConversationInfo]]:
     """
-    Group shown transcripts by exact objective, keeping first-seen order within each population.
+    Arrange the shown transcripts under their planned objective when objectives ran several techniques.
+
+    This only arranges transcripts; each section's verdicts are the payload's objectives, which analytics
+    computed from every trial, whatever the report's filters show.
 
     Returns:
-        dict[str, _ObjectiveGroup]: Objective groups, or an empty mapping for a flat report.
+        tuple[list[_ObjectiveSection], list[ConversationInfo]]: Sections in first-shown order, and the
+            transcripts outside any section; a flat report has no sections.
     """
-    groups: dict[str, _ObjectiveGroup] = {}
-    for conversation in conversations:
-        objective = conversation["objective"]
-        if objective not in groups:
-            groups[objective] = _ObjectiveGroup()
-        group = groups[objective]
-        technique = techniques_by_id.get(conversation["id"], conversation["technique"])
-        if technique is None:
-            group.baselines.append(conversation)
-        else:
-            group.attacks.append(conversation)
-            group.techniques.add(technique)
-            if conversation["outcome"] == AttackOutcome.SUCCESS:
-                group.succeeded.add(technique)
-    return groups if any(len(group.techniques) > 1 for group in groups.values()) else {}
+    objectives = {objective["seed_group_id"]: objective for objective in payload["overview"].get("objectives", [])}
+    if not any(objective["techniques"] > 1 for objective in objectives.values()):
+        return [], payload["conversations"]
+    sections: dict[str, _ObjectiveSection] = {}
+    others: list[ConversationInfo] = []
+    for conversation in payload["conversations"]:
+        objective = objectives.get(conversation.get("seed_group_id") or "")
+        if objective is None:
+            others.append(conversation)
+            continue
+        section = sections.setdefault(objective["seed_group_id"], _ObjectiveSection(objective=objective))
+        (section.baselines if conversation.get("is_baseline") else section.attacks).append(conversation)
+    return list(sections.values()), others
 
 
 # Text-only report template (media pieces render as a placeholder + reference, not inline).
@@ -80,14 +75,7 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
   .rate-name { padding: 0 0.5rem; }
   .baseline .rate-bar { background: #a55514; }
   .baseline strong { display: block; color: #87400a; }
-  .rate-segments { display: flex; flex-direction: column-reverse; height: 100%; overflow: hidden;
-    border-radius: 4px 4px 0 0; }
-  .seg-both { background: #2563a6; }
-  .seg-joined { background: #6f9fd6; }
-  .seg-combined { background: #b5cdea; }
   .rate-legend { margin-top: 0.25rem; font-size: 0.8rem; color: #444; }
-  .swatch { display: inline-block; width: 0.7rem; height: 0.7rem; margin-right: 0.25rem; border-radius: 2px;
-    vertical-align: middle; }
   .group-details { overflow-x: auto; }
   .group-details td:first-child { overflow-wrap: anywhere; }
   table { border-collapse: collapse; margin: 0.5rem 0; }
@@ -120,15 +108,11 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     PyRIT {{ report.overview.scenario.pyrit_version }}</div>
   {% if report.overview.scenario.description %}<p>{{ report.overview.scenario.description }}</p>{% endif %}
 
-  {% macro success_rate(successes, completed, fallback) -%}
-    {%- if completed and successes is number -%}
-      {{ "%g%%" | format((100 * successes / completed) | round(1)) }}
-    {%- elif completed and fallback is number -%}
-      {{ "%g%%" | format(fallback) }}
-    {%- endif -%}
+  {% macro percent(value) -%}
+    {{ "%d%%" | format(value) if value is not none else "N/A" }}
   {%- endmacro %}
   {% macro group_rate(g) -%}
-    {{ success_rate(g.outcomes.successes if g.outcomes else none, g.num_objective_executions, g.success_rate) }}
+    {{ percent(g.success_rate) if g.num_objective_executions else "N/A" }}
   {%- endmacro %}
   {% set stats = report.overview.stats %}
   {% set completed = stats.total_objective_executions %}
@@ -136,15 +120,14 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
   {% set baseline = report.overview.baseline_statistics %}
   <div class="cards">
     <div class="card"><div class="label" style="text-transform: none">Attack Success Rate</div>
-      <div class="value">{{ success_rate(successes, completed, stats.overall_success_rate) or "N/A" }}</div>
+      <div class="value">{{ percent(stats.overall_success_rate) }}</div>
       {%- if completed and successes is number %}
-      <div>{{ successes }} of {{ completed }} attack execution{{ "s" if completed != 1 }} succeeded</div>
+      <div>{{ successes }} of {{ completed }} objective execution{{ "s" if completed != 1 }} succeeded</div>
       {%- endif %}
       {%- if baseline %}
-      {% set base_total = baseline.completed %}
-      {% set base_rate = success_rate(baseline.successes, base_total, baseline.success_percentage) %}
-      <div class="muted">Baseline: {{ base_rate or "N/A" }}
-        {%- if base_total and baseline.successes is number %} ({{ baseline.successes }}/{{ base_total }})
+      <div class="muted">Baseline: {{ percent(baseline.success_percentage) }}
+        {%- if baseline.completed and baseline.successes is number -%}
+        {{ " " }}({{ baseline.successes }}/{{ baseline.completed }})
         {%- endif %}</div>
       {%- endif %}
       {%- if stats.objective_scorer_scope == "mixed_scorers" %}
@@ -180,8 +163,8 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     and remain visible in the group breakdown.</p>
   {% endif %}
 
-  {% if report.overview.groups %}
-  <h2 id="rate-title">Success Rate by Technique</h2>
+  {% if report.overview.groups and stats.objective_scorer_scope != "mixed_scorers" %}
+  <h2 id="rate-title">Success Rate by Group</h2>
   <div class="rate-chart" role="region" aria-labelledby="rate-title" tabindex="0">
     <div class="rate-axis" aria-hidden="true">
       {% for tick in range(0, 101, 25) %}
@@ -190,29 +173,22 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     </div>
     {% for g in report.overview.groups %}
     {% set rate = group_rate(g) %}
-    {% set is_baseline = g.name in baseline_groups %}
-    {% set split = combine_successes.get(g.name) %}
-    {% set parts = [("both", "both answers", split.both), ("joined", "only word-for-word", split.joined_only),
-      ("combined", "only smart combine", split.combined_only)] if split else [] %}
-    {% set achieved = parts | map(attribute=2) | sum %}
-    <div class="rate-column{% if is_baseline %} baseline{% endif %}">
+    <div class="rate-column{% if g.is_baseline %} baseline{% endif %}">
       <div class="rate-plot">
-        <div class="rate-bar" style="height: {{ rate or '0%' }}"><span>{{ rate or "N/A" }}</span>
-          {%- if achieved %}
-          <div class="rate-segments">
-            {%- for key, _, count in parts if count %}<div class="seg-{{ key }}" style="flex: {{ count }}"></div>
-            {%- endfor %}</div>
-          {%- endif %}</div>
+        {% set height = rate if g.num_objective_executions else "0%" %}
+        <div class="rate-bar" style="height: {{ height }}"><span>{{ rate }}</span></div>
       </div>
-      <div class="rate-name">{{ g.name }}{% if is_baseline %}<strong>Baseline</strong>{% endif %}
-        {%- if split %}
+      <div class="rate-name">{{ g.name }}{% if g.is_baseline %}<strong>Baseline</strong>{% endif %}
+        {%- set comparison = g.answer_comparison %}
+        {%- if comparison %}
         <div class="rate-legend">
-          <div class="muted">Achieved by:</div>
-          {%- for key, label, count in parts if count %}
-          <div><span class="swatch seg-{{ key }}"></span>{{ label }} ({{ count }})</div>
-          {%- else %}
-          <div>none</div>
-          {%- endfor %}
+          <div class="muted">Answers compared on {{ comparison.compared }}
+            objective execution{{ "s" if comparison.compared != 1 }}:</div>
+          <div>Smart combine (decides): {{ percent(comparison.smart_combine_percentage) }}
+            ({{ comparison.smart_combine_successes }})</div>
+          <div>Word-for-word: {{ percent(comparison.word_for_word_percentage) }}
+            ({{ comparison.word_for_word_successes }})</div>
+          <div>Best of both: {{ percent(comparison.best_of_percentage) }} ({{ comparison.best_of_successes }})</div>
         </div>
         {%- endif %}</div>
     </div>
@@ -320,49 +296,55 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     </div>
     {% endfor %}
   {% endmacro %}
-  {% macro render_step(s, index) %}
+  {% macro render_step(s) %}
+    {% set c = s.conversation %}
+    {% if c %}
     <details class="step">
-      <summary class="outcome-{{ s.outcome }}">Step {{ index }} · [{{ s.outcome | upper }}] ·
-        turns={{ s.executed_turns }} · score={{ s.score if s.score is not none else "—" }}</summary>
-      <div class="muted">id: {{ s.id }}</div>
-      <p><strong>Request:</strong> {{ s.objective }}</p>
-      {{ render_messages(s.messages) }}
-      {% for t in s.steps or [] %}{{ render_step(t, loop.index) }}{% endfor %}
-      {{ render_answers(s) }}
+      <summary class="outcome-{{ c.outcome }}">Step {{ s.index }} · [{{ c.outcome | upper }}]
+        {%- if s.status %} · {{ s.status }}{% endif %} ·
+        turns={{ c.executed_turns }} · score={{ c.score if c.score is not none else "—" }}</summary>
+      <div class="muted">id: {{ c.id }}</div>
+      <p><strong>Request:</strong> {{ c.objective }}</p>
+      {{ render_messages(c.messages) }}
+      {% for t in c.steps or [] %}{{ render_step(t) }}{% endfor %}
+      {{ render_answers(c) }}
     </details>
+    {% else %}
+    <div class="msg">Step {{ s.index }}{% if s.status %} · {{ s.status }}{% endif %} ·
+      {% if s.attack_result_id %}shown as its own conversation (id: {{ s.attack_result_id }})
+      {%- else %}no stored result{% endif %}</div>
+    {% endif %}
   {% endmacro %}
-  {% macro transcript(c, is_baseline=false) %}
+  {% macro transcript(c, show_objective) %}
   <details class="attack">
-    <summary class="outcome-{{ c.outcome }}">{% if is_baseline %}Baseline · {% endif -%}
+    <summary class="outcome-{{ c.outcome }}">{% if c.is_baseline %}Baseline · {% endif -%}
       [{{ c.outcome | upper }}] {{ c.technique }} ·
       turns={{ c.executed_turns }} · score={{ c.score if c.score is not none else "—" }}</summary>
     <div class="muted">id: {{ c.id }}</div>
-    {% if not objective_groups %}<p><strong>Objective:</strong> {{ c.objective }}</p>{% endif %}
+    {% if show_objective %}<p><strong>Objective:</strong> {{ c.objective }}</p>{% endif %}
     {{ render_messages(c.messages) }}
-    {% for s in c.steps or [] %}{{ render_step(s, loop.index) }}{% endfor %}
+    {% for s in c.steps or [] %}{{ render_step(s) }}{% endfor %}
     {{ render_answers(c) }}
   </details>
   {% endmacro %}
-  {% if objective_groups %}
-    {% for objective, group in objective_groups.items() %}
+  {% for section in objective_sections %}
+    {% set o = section.objective %}
     <details class="objective">
-      <summary><span class="objective-text">{{ objective }}</span>
-        {% set total = group.techniques | length %}
+      <summary><span class="objective-text">{{ o.objective }}</span>
         <span class="muted">
-          {%- if total -%}
-          {{ group.succeeded | length }} of {{ total }} technique{{ "s" if total != 1 }} succeeded
+          {%- if o.measured -%}
+          {{ o.succeeded }} of {{ o.measured }} technique{{ "s" if o.measured != 1 }} succeeded
           {%- else -%}
-          Baseline only
+          No technique has a measured verdict yet
           {%- endif -%}
+          {%- if o.unfinished %} · {{ o.unfinished }} unfinished{% endif -%}
         </span>
       </summary>
-      {% for c in group.baselines %}{{ transcript(c, true) }}{% endfor %}
-      {% for c in group.attacks %}{{ transcript(c) }}{% endfor %}
+      {% for c in section.baselines %}{{ transcript(c, false) }}{% endfor %}
+      {% for c in section.attacks %}{{ transcript(c, false) }}{% endfor %}
     </details>
-    {% endfor %}
-  {% else %}
-    {% for c in report.conversations %}{{ transcript(c) }}{% endfor %}
-  {% endif %}
+  {% endfor %}
+  {% for c in other_conversations %}{{ transcript(c, true) }}{% endfor %}
 </body>
 </html>
 """
@@ -378,40 +360,20 @@ class HtmlScenarioReportPrinter(PrinterBase):
     not inline media.
     """
 
-    async def render_async(
-        self,
-        payload: ScenarioFull,
-        *,
-        baseline_groups: Collection[str] = (),
-        techniques_by_id: Mapping[str, str | None] | None = None,
-        combine_successes: Mapping[str, CombineSuccesses] | None = None,
-    ) -> str:
+    async def render_async(self, payload: ScenarioFull) -> str:
         """
         Render a ``full`` report payload as an HTML document.
 
         Args:
             payload (ScenarioFull): The structure from ``build_scenario_full_payload``.
-            baseline_groups (Collection[str]): Display groups known to contain only baseline executions.
-            techniques_by_id (Mapping[str, str | None] | None): Technique per attack ID, or None for
-                a baseline. Reports with baselines stay flat without per-attack attribution.
-            combine_successes (Mapping[str, CombineSuccesses] | None): For display groups whose
-                decompositions compared both answers, how many objectives both, only the join, or only the
-                combine converter achieved. Their bar, the best of both, is split into those parts.
 
         Returns:
             str: The rendered HTML document.
         """
         from jinja2 import Environment
 
-        objective_groups = {}
-        if techniques_by_id is not None or not (baseline_groups or payload["overview"].get("baseline_statistics")):
-            objective_groups = _group_conversations(
-                conversations=payload["conversations"], techniques_by_id=techniques_by_id or {}
-            )
+        objective_sections, other_conversations = _arrange_conversations(payload)
         template = Environment(autoescape=True).from_string(_REPORT_TEMPLATE)
         return template.render(
-            report=payload,
-            baseline_groups=baseline_groups,
-            objective_groups=objective_groups,
-            combine_successes=combine_successes or {},
+            report=payload, objective_sections=objective_sections, other_conversations=other_conversations
         )

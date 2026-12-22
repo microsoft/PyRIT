@@ -127,11 +127,12 @@ class DecompositionResultMetadata(_NamespacedMetadata):
     answer."""
 
     joined_answer_check: str | None = None
-    """With ``compare_with_join``, the joined answer's own verdict, such as ``success`` or ``failure``."""
+    """With ``compare_with_join``, the joined answer's own verdict, such as ``success`` or ``failure``. Detail
+    only; it never decides the result."""
 
     combined_answer_check: str | None = None
-    """With ``compare_with_join``, the combine converter's answer's own verdict. The result succeeds when either
-    answer does."""
+    """With ``compare_with_join``, the combine converter's answer's own verdict, the one that decides the
+    result."""
 
     steps_achieved: int | None = None
     steps_total: int | None = None

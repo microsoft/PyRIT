@@ -33,10 +33,9 @@ from pathlib import Path
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
 from pyrit.scenario.foundry import FoundryTechnique, RedTeamAgent
-from pyrit.setup import ConfigurationLoader
+from pyrit.setup import initialize_from_config_async
 
-config = ConfigurationLoader.load_with_overrides(config_file=Path("../../scanner/pyrit_conf.yaml"), strict=True)
-await config.initialize_pyrit_async()  # type: ignore
+await initialize_from_config_async(config_path=Path("../../scanner/pyrit_conf.yaml"))  # type: ignore
 
 objective_target = TargetRegistry.get_registry_singleton().instances.get("openai_chat")
 # %% [markdown]
@@ -187,8 +186,8 @@ scenario_techniques = [
 # - **Establishing comparison points** — compare baseline refusal rates against attack-enhanced runs
 # - **Calculating attack lift** — how much does each technique improve over the baseline?
 #
-# This example and Custom Scorers reuse `selected_techniques`. Base64 and ROT13 run as separate
-# techniques on the same objectives, so one report compares them side by side.
+# This example runs the `selected_techniques` above: Base64 and ROT13 run as separate techniques on the
+# same objectives, so one report compares them side by side.
 # Set `scenario_techniques` to `None` to use all default techniques instead.
 
 # %%
@@ -312,7 +311,7 @@ custom_scenario = RedTeamAgent(
 custom_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": selected_techniques,
+        "scenario_techniques": [FoundryTechnique.Base64],
         "dataset_config": dataset_config,
     }
 )

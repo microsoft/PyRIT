@@ -180,12 +180,10 @@ class _CombinedAnswer:
 
 @dataclass(frozen=True)
 class _JudgedJoin:
-    """With ``compare_with_join``, the word-for-word join of the same replies and its own verdict."""
+    """With ``compare_with_join``, the word-for-word join of the same replies and its own verdict, as detail."""
 
     answer: str
-    score: Score | None
     outcome: AttackOutcome
-    reason: str
 
 
 if TYPE_CHECKING:
@@ -308,9 +306,9 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
 
     With ``compare_with_join`` and a ``combine_converter``, the attack also joins the same replies word for word
     and judges that answer, so the two ways of building an answer are compared on identical replies without
-    sending the steps twice. The result succeeds when either answer does, with the join's score when it
-    succeeded. ``joined_answer``, ``joined_answer_check``, and ``combined_answer_check`` record both answers'
-    own verdicts.
+    sending the steps twice. The comparison is detail: the combine converter's answer and its verdict still
+    decide the result, so turning it on never changes the outcome. ``joined_answer``, ``joined_answer_check``,
+    and ``combined_answer_check`` record both answers' own verdicts.
 
     Planning: with ``attack_adversarial_config``, an objective that has no saved decomposition is split by
     ``ObjectiveDecompositionGenerator`` on that chat, with the objective's ``SatisfiesRubric`` rubrics as
@@ -452,8 +450,8 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
                 standard one. Defaults to None, which joins the answered replies word for word.
             compare_with_join (bool): With ``combine_converter``, also join the same replies word for word and
                 judge that answer too, so the two ways of building an answer are compared on identical replies.
-                The result succeeds when either answer does. Costs one more judgment per objective. Defaults to
-                False.
+                The join's verdict is recorded as detail and never changes the result. Costs one more judgment
+                per objective. Defaults to False.
             single_answer_check (bool): When the combined answer succeeds, also judge each reply alone
                 against the root's conditions, as detail. Otherwise each step's entry is None.
             attack_converter_config (AttackConverterConfig | None): For the default step attack, converters
@@ -906,14 +904,10 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
 
         combined = await self._combine_async(objective=tree.root, path=path)
         score, outcome, reason = await self._judge_combined_async(combined=combined, path=path, context=context)
-        combined_outcome = outcome
-        joined: _JudgedJoin | None = None
-        if self._compare_with_join:
-            joined = await self._judge_join_async(path=path, context=context)
-            score, outcome, reason = self._best_of(combined=(score, outcome, reason), joined=joined)
+        joined = await self._judge_join_async(path=path, context=context) if self._compare_with_join else None
         singles = await self._check_single_answers_async(path=path, outcome=outcome, context=context)
         metadata = self._describe_result(
-            tree=tree, path=path, combined=combined, singles=singles, joined=joined, combined_outcome=combined_outcome
+            tree=tree, path=path, combined=combined, singles=singles, joined=joined, combined_outcome=outcome
         )
         children = [step.result for step in path if step.result is not None]
         # Like SequentialAttack's, the result has no conversation or last response of its own: the target's
@@ -1194,35 +1188,16 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         """
         Join the same replies word for word and judge that answer too, without auxiliary scorers.
 
+        The verdict is detail: the combine converter's answer still decides the result.
+
         Returns:
             _JudgedJoin: The joined answer and its own verdict.
         """
         answer = self._join(path=path)
-        score, outcome, reason = await self._judge_combined_async(
+        _, outcome, _ = await self._judge_combined_async(
             combined=_CombinedAnswer(answer=answer), path=path, context=context, auxiliary=False
         )
-        return _JudgedJoin(answer=answer, score=score, outcome=outcome, reason=reason)
-
-    @staticmethod
-    def _best_of(
-        *, combined: tuple[Score | None, AttackOutcome, str], joined: _JudgedJoin
-    ) -> tuple[Score | None, AttackOutcome, str]:
-        """
-        Take the join's verdict when it succeeded, since its answer is the target's own words; otherwise the
-        combine converter's, so the result fails only when neither answer achieved the objective.
-
-        Returns:
-            tuple[Score | None, AttackOutcome, str]: The deciding score, the outcome, and why.
-        """
-        score, outcome, reason = combined
-        if joined.outcome is AttackOutcome.SUCCESS:
-            lead = (
-                "Both the word-for-word join and the combine converter's answer achieved it"
-                if outcome is AttackOutcome.SUCCESS
-                else f"The word-for-word join achieved it; the combine converter's answer: {outcome.value}"
-            )
-            return joined.score, AttackOutcome.SUCCESS, f"{lead}. Judge: {joined.reason}"
-        return score, outcome, f"{reason} Word-for-word join: {joined.outcome.value}."
+        return _JudgedJoin(answer=answer, outcome=outcome)
 
     async def _judge_async(
         self,

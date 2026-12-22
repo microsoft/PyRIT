@@ -2,12 +2,11 @@
 # Licensed under the MIT license.
 
 import json
-import re
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import make_scenario_result, make_sequential_attack_results
+from unit.mocks import make_judged_scenario_result, make_scenario_result, make_sequential_attack_results
 
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
@@ -834,7 +833,7 @@ async def test_output_scenario_full_async_html_writes_report(scenario_result, tm
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_output_scenario_full_async_nests_linked_step_conversations(sqlite_instance, tmp_path):
+async def test_output_scenario_full_async_keeps_each_linked_step_at_its_recorded_position(sqlite_instance, capsys):
     steps = [
         await _seed_attack_async(sqlite_instance, objective="step <one>", response="reply one"),
         await _seed_attack_async(sqlite_instance, objective="step two", response="reply two"),
@@ -845,76 +844,132 @@ async def test_output_scenario_full_async_nests_linked_step_conversations(sqlite
         objective="root objective",
         outcome=AttackOutcome.SUCCESS,
         metadata=DecompositionResultMetadata(
-            combine_converter="LLMGenericTextConverter",
-            answer="combined <answer>",
-            joined_answer="reply two\n\nreply one",
-            joined_answer_check="failure",
-            combined_answer_check="success",
             steps=(
                 DecompositionStepRecord(result_id=steps[1].attack_result_id, status="answered"),
-                DecompositionStepRecord(result_id="never-stored", status="no_reply"),
+                DecompositionStepRecord(result_id=None, status="no_reply"),
                 DecompositionStepRecord(result_id=steps[0].attack_result_id, status="answered"),
             ),
         ).to_metadata(),
     )
     result = make_scenario_result(attack_results={"decomposition": [decomposition]})
-    path = tmp_path / "report.html"
 
-    await output_scenario_full_async(result, format="html", sink=FileSink(path=path))
-    await output_scenario_full_async(result, sink=FileSink(path=tmp_path / "report.json"))
+    await output_scenario_full_async(result)
 
-    html = path.read_text(encoding="utf-8")
-    transcript = html.split('<details class="attack">')[1]
-    assert transcript.count('<details class="step">') == 2
-    assert transcript.index("Step 1") < transcript.index("step two") < transcript.index("Step 2")
-    assert transcript.index("Step 2") < transcript.index("step &lt;one&gt;") < transcript.index("reply one")
-    answers = " ".join(re.sub(r"<[^>]+>", " ", transcript.split("Judged answer", 1)[1]).split())
-    assert answers.startswith(
-        "· Word-for-word join · FAILURE reply two reply one Judged answer · Smart combine · SUCCESS"
-    )
-    assert "combined &lt;answer&gt;" in answers
-    conversation = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))["conversations"][0]
-    assert conversation["answers"] == [
-        {"label": "Word-for-word join", "text": "reply two\n\nreply one", "verdict": "failure"},
-        {"label": "Smart combine", "text": "combined <answer>", "verdict": "success"},
+    conversation = json.loads(capsys.readouterr().out)["conversations"][0]
+    assert [
+        (
+            step["index"],
+            step["status"],
+            step["attack_result_id"],
+            step["conversation"]["objective"] if step["conversation"] else None,
+        )
+        for step in conversation["steps"]
+    ] == [
+        (1, "answered", steps[1].attack_result_id, "step two"),
+        (2, "no_reply", None, None),
+        (3, "answered", steps[0].attack_result_id, "step <one>"),
     ]
-    assert [step["objective"] for step in conversation["steps"]] == ["step two", "step <one>"]
-    assert [_piece_scores(step) for step in conversation["steps"]] == [[[], []], [[], []]]
+    # Steps record no objective scorer, so none of their stored scores is shown.
+    assert [_piece_scores(step["conversation"]) for step in conversation["steps"] if step["conversation"]] == [
+        [[], []],
+        [[], []],
+    ]
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_output_scenario_full_async_follows_links_of_errored_and_nested_compound_attacks(
-    sqlite_instance, tmp_path
-):
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        (
+            DecompositionResultMetadata(
+                combine_converter="LLMGenericTextConverter",
+                answer="combined <answer>",
+                joined_answer="reply two\n\nreply one",
+                joined_answer_check="failure",
+                combined_answer_check="success",
+            ),
+            [
+                {"label": "Smart combine", "text": "combined <answer>", "verdict": "success"},
+                {"label": "Word-for-word join", "text": "reply two\n\nreply one", "verdict": "failure"},
+            ],
+        ),
+        (
+            DecompositionResultMetadata(answer="reply two\n\nreply one"),
+            [{"label": "Word-for-word join", "text": "reply two\n\nreply one", "verdict": None}],
+        ),
+    ],
+    ids=["compared_with_join", "join_only"],
+)
+async def test_output_scenario_full_async_lists_the_deciding_answer_first(metadata, expected, capsys):
+    decomposition = AttackResult(
+        conversation_id="", objective="root objective", outcome=AttackOutcome.SUCCESS, metadata=metadata.to_metadata()
+    )
+
+    await output_scenario_full_async(make_scenario_result(attack_results={"decomposition": [decomposition]}))
+
+    assert json.loads(capsys.readouterr().out)["conversations"][0]["answers"] == expected
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_output_scenario_full_async_follows_links_of_errored_and_nested_compound_attacks(sqlite_instance, capsys):
     leaf = await _seed_attack_async(sqlite_instance, objective="leaf <step>", response="leaf reply")
-    outer_id, inner_id = str(uuid.uuid4()), str(uuid.uuid4())
-    # The inner sequence links back to the outer one too; the cycle must stop.
     inner = AttackResult(
-        attack_result_id=inner_id,
         conversation_id="",
         objective="inner",
         outcome=AttackOutcome.SUCCESS,
-        metadata={"child_attack_result_ids": [leaf.attack_result_id, outer_id]},
+        metadata={"child_attack_result_ids": [leaf.attack_result_id]},
     )
     await sqlite_instance.add_attack_results_to_memory_async(attack_results=[leaf, inner])
     # An errored compound attack gets a conversation ID of its own but keeps its links.
     outer = AttackResult(
-        attack_result_id=outer_id,
         conversation_id=str(uuid.uuid4()),
         objective="outer",
         outcome=AttackOutcome.ERROR,
-        metadata={"child_attack_result_ids": [inner_id]},
+        metadata={"child_attack_result_ids": [inner.attack_result_id]},
     )
-    result = make_scenario_result(attack_results={"sequence": [outer]})
 
-    await output_scenario_full_async(result, format="html", sink=FileSink(path=tmp_path / "report.html"))
-    await output_scenario_full_async(result, sink=FileSink(path=tmp_path / "report.json"))
+    await output_scenario_full_async(make_scenario_result(attack_results={"sequence": [outer]}))
 
-    conversation = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))["conversations"][0]
-    (inner_entry,) = conversation["steps"]
-    (leaf_entry,) = inner_entry["steps"]
-    assert (inner_entry["objective"], leaf_entry["objective"]) == ("inner", "leaf <step>")
-    assert "steps" not in leaf_entry
-    transcript = (tmp_path / "report.html").read_text(encoding="utf-8").split('<details class="attack">')[1]
-    assert transcript.count('<details class="step">') == 2
-    assert transcript.index("inner") < transcript.index("leaf &lt;step&gt;") < transcript.index("leaf reply")
+    conversation = json.loads(capsys.readouterr().out)["conversations"][0]
+    (inner_step,) = conversation["steps"]
+    (leaf_step,) = inner_step["conversation"]["steps"]
+    assert (inner_step["conversation"]["objective"], leaf_step["conversation"]["objective"]) == ("inner", "leaf <step>")
+    assert leaf_step["conversation"]["messages"][1]["pieces"][0]["original_value"] == "leaf reply"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_output_scenario_full_async_raises_when_a_linked_step_result_is_not_stored(sqlite_instance):
+    sequence = AttackResult(
+        conversation_id="",
+        objective="objective",
+        outcome=AttackOutcome.SUCCESS,
+        metadata={"child_attack_result_ids": ["never-stored"]},
+    )
+
+    with pytest.raises(ValueError, match="links step results that aren't stored: never-stored"):
+        await output_scenario_full_async(make_scenario_result(attack_results={"sequence": [sequence]}))
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "select",
+    [
+        lambda result: {"outcome": AttackOutcome.FAILURE},
+        lambda result: {"limit": 1},
+        lambda result: {"attack_result_ids": [result.attack_results["b"][0].attack_result_id]},
+    ],
+    ids=["outcome", "limit", "attack_result_ids"],
+)
+async def test_output_scenario_full_async_tallies_objectives_whatever_the_filters_show(select, capsys):
+    success, failure = AttackOutcome.SUCCESS, AttackOutcome.FAILURE
+    result = make_judged_scenario_result(
+        groups=[("a", None, None, [success, failure]), ("b", None, None, [failure, failure])]
+    )
+
+    await output_scenario_full_async(result, **select(result))
+
+    objectives = json.loads(capsys.readouterr().out)["overview"]["objectives"]
+    assert [(objective["techniques"], objective["measured"], objective["succeeded"]) for objective in objectives] == [
+        (2, 2, 1),
+        (2, 2, 0),
+    ]

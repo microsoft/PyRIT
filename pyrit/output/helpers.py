@@ -23,14 +23,7 @@ from pyrit.models import (
     Score,
     ScorerSelectionReport,
 )
-from pyrit.output._derivation import (
-    attack_objective_scorer_identifier,
-    baseline_display_groups,
-    conversation_techniques,
-    decomposition_combine_successes,
-    linked_attack_result_ids,
-    select_attacks,
-)
+from pyrit.output._derivation import attack_objective_scorer_identifier, select_attacks
 from pyrit.output.attack_result.markdown import MarkdownAttackResultMemoryPrinter
 from pyrit.output.attack_result.pretty import PrettyAttackResultMemoryPrinter
 from pyrit.output.conversation.html import HtmlConversationMemoryPrinter
@@ -49,6 +42,7 @@ from pyrit.output.scenario_result.json import (
     build_scenario_full_payload,
 )
 from pyrit.output.scenario_result.pretty import PrettyScenarioResultMemoryPrinter
+from pyrit.output.scenario_result.steps import collect_linked_steps_async
 from pyrit.output.scenario_suite_result.json import JsonScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.markdown import MarkdownScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.pretty import PrettyScenarioSuiteResultMemoryPrinter
@@ -246,7 +240,9 @@ async def output_scenario_conversations_async(
     entries = await _collect_conversation_entries_async(
         result=result, attack_result_ids=attack_result_ids, limit=limit, outcome=outcome
     )
-    steps_by_id = await _collect_linked_steps_async(entries=entries)
+    steps_by_id = await collect_linked_steps_async(
+        entries=entries, source=_MemoryLinkedResultSource(), known=_scenario_attacks(result)
+    )
     document = build_scenario_conversations_document(result=result, entries=entries, steps_by_id=steps_by_id)
     await (sink or StdoutSink()).write_async(document)
 
@@ -267,10 +263,10 @@ async def output_scenario_full_async(
     ``--format json`` or ``--format html``, and each response keeps only the score from the
     objective scorer that judged its attack. The overview always covers the whole scenario;
     ``attack_result_ids``, ``outcome``, and ``limit`` only choose which conversations are included.
-    When multiple techniques share an objective, HTML groups conversations by objective. Each
-    non-baseline technique counts once and succeeds if any of its shown trials succeeded.
-    Results that run steps in their own conversations, such as a decomposition, include each stored
-    step's conversation and the judged answer built from them.
+    When multiple techniques share an objective, HTML groups conversations by objective under that
+    objective's verdicts from analytics, which count every trial whatever the filters show.
+    Results that run steps in their own conversations, such as a decomposition, include each step at its
+    recorded position, with its stored conversation and the judged answers built from them.
 
     Args:
         result (ScenarioResult): The scenario result to report.
@@ -301,7 +297,9 @@ async def output_scenario_full_async(
     entries = await _collect_conversation_entries_async(
         result=result, attack_result_ids=attack_result_ids, limit=limit, outcome=outcome
     )
-    steps_by_id = await _collect_linked_steps_async(entries=entries)
+    steps_by_id = await collect_linked_steps_async(
+        entries=entries, source=_MemoryLinkedResultSource(), known=_scenario_attacks(result)
+    )
     # The overview's scorer metrics are read from a JSONL file, so build it off the event loop.
     printer = JsonScenarioResultMemoryPrinter()
     overview = await asyncio.to_thread(lambda: printer.build(result, view="overview"))
@@ -309,12 +307,7 @@ async def output_scenario_full_async(
         payload = build_scenario_full_payload(
             result=result, overview=overview, entries=entries, steps_by_id=steps_by_id
         )
-        await HtmlScenarioReportPrinter(sink=sink).write_async(
-            payload,
-            baseline_groups=baseline_display_groups(result),
-            techniques_by_id=conversation_techniques(result=result, entries=entries),
-            combine_successes=decomposition_combine_successes(result),
-        )
+        await HtmlScenarioReportPrinter(sink=sink).write_async(payload)
         return
     document = build_scenario_full_document(result=result, overview=overview, entries=entries, steps_by_id=steps_by_id)
     await (sink or StdoutSink()).write_async(document)
@@ -364,56 +357,35 @@ async def _collect_conversation_entries_async(
     ]
 
 
-async def _collect_linked_steps_async(*, entries: list[ConversationEntry]) -> dict[str, list[ConversationEntry]]:
+def _scenario_attacks(result: ScenarioResult) -> list[AttackResult]:
     """
-    Read the step conversations that shown results link to, such as a decomposition's steps.
-
-    Results are followed by their recorded links, not by an empty conversation ID, since an errored compound
-    attack keeps its links but gets a conversation ID of its own. Links are followed level by level, so a
-    compound attack nested in another reaches its target-facing conversations. Each result is read once, so a
-    link cycle stops, and steps already shown as their own entries aren't repeated.
-
-    Args:
-        entries (list[ConversationEntry]): The shown conversation entries.
+    List every attack result the scenario result already holds.
 
     Returns:
-        dict[str, list[ConversationEntry]]: Each linking result's stored steps, in step order, keyed by its
-            attack ID, at every level.
+        list[AttackResult]: The scenario's attack results.
     """
-    from pyrit.memory import CentralMemory
+    return [attack for attacks in result.attack_results.values() for attack in attacks]
 
-    seen = {attack.attack_result_id for _, attack, _ in entries}
-    parents = [(atomic_attack_name, attack) for atomic_attack_name, attack, _ in entries]
-    source: MemoryConversationSource | None = None
-    steps_by_id: dict[str, list[ConversationEntry]] = {}
-    while parents:
-        wanted: dict[str, tuple[str, list[str]]] = {}
-        for atomic_attack_name, attack in parents:
-            ids = [step_id for step_id in dict.fromkeys(linked_attack_result_ids(attack)) if step_id not in seen]
-            if ids:
-                wanted[attack.attack_result_id] = (atomic_attack_name, ids)
-                seen.update(ids)
-        if not wanted:
-            break
+
+class _MemoryLinkedResultSource:
+    """Reads linked step results and their conversations from memory."""
+
+    def __init__(self) -> None:
+        self._conversations: MemoryConversationSource | None = None
+
+    async def get_attack_results_async(self, *, attack_result_ids: list[str]) -> list[AttackResult]:
+        from pyrit.memory import CentralMemory
+
         stored = await CentralMemory.get_memory_instance().get_attack_results_async(
-            attack_result_ids=sorted({step_id for _, ids in wanted.values() for step_id in ids}),
-            result_selection=AttackResultSelection.ALL_RESULTS,
+            attack_result_ids=attack_result_ids, result_selection=AttackResultSelection.ALL_RESULTS
         )
-        by_id = {step.attack_result_id: step for step in stored}
-        source = source or MemoryConversationSource()
-        parents = []
-        for parent_id, (atomic_attack_name, ids) in wanted.items():
-            found = [by_id[step_id] for step_id in ids if step_id in by_id]
-            if not found:
-                continue
-            steps_by_id[parent_id] = [
-                await _build_conversation_entry_async(
-                    atomic_attack_name=atomic_attack_name, attack=step, source=source, run_scorer_identifier=None
-                )
-                for step in found
-            ]
-            parents.extend((atomic_attack_name, step) for step in found)
-    return steps_by_id
+        return list(stored)
+
+    async def build_entry_async(self, *, atomic_attack_name: str, attack: AttackResult) -> ConversationEntry:
+        self._conversations = self._conversations or MemoryConversationSource()
+        return await _build_conversation_entry_async(
+            atomic_attack_name=atomic_attack_name, attack=attack, source=self._conversations, run_scorer_identifier=None
+        )
 
 
 async def _build_conversation_entry_async(

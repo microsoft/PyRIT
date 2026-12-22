@@ -976,6 +976,25 @@ async def test_get_conversation_messages_async(client, mock_httpx_client):
     mock_httpx_client.get.assert_awaited_once_with("/api/attacks/a1/messages", params={"conversation_id": "c1"})
 
 
+@pytest.mark.parametrize(("status_code", "expected"), [(200, {"attack_result_id": "a1"}), (404, None)])
+async def test_get_attack_async_returns_the_summary_or_none_when_not_stored(
+    client, mock_httpx_client, status_code, expected
+):
+    mock_httpx_client.request = AsyncMock(return_value=_make_response(status_code=status_code, json_data=expected))
+
+    assert await client.get_attack_async(attack_result_id="a1") == expected
+    mock_httpx_client.request.assert_awaited_once_with("GET", "/api/attacks/a1", json=None)
+
+
+async def test_get_attack_async_raises_on_other_http_errors(client, mock_httpx_client):
+    resp = _make_response(status_code=500)
+    resp.raise_for_status.side_effect = httpx.HTTPStatusError("500", request=MagicMock(), response=resp)
+    mock_httpx_client.request = AsyncMock(return_value=resp)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.get_attack_async(attack_result_id="a1")
+
+
 async def test_list_scenario_runs_async_follows_bounded_pages(client, mock_httpx_client):
     first_page = [_run_summary_payload() for _ in range(100)]
     second_page = [_run_summary_payload()]
