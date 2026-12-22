@@ -324,6 +324,11 @@ export interface RequestGenerationInfo {
   readonly request_piece_ids: readonly string[]
 }
 
+export interface MessagePieceConverters {
+  pieceIndex: number
+  converters: string[]
+}
+
 export interface Message {
   /** Saved sequence used to keep a split turn stable across piece pages. */
   sequence?: number
@@ -352,6 +357,14 @@ export interface Message {
   originalContent?: string | undefined
   /** Original media attachments before conversion (when different from converted). */
   originalAttachments?: MessageAttachment[] | undefined
+  /**
+   * Converter class names applied to each saved piece, in application order,
+   * for pieces that carry converter identifiers. Kept per piece because one
+   * message can hold pieces converted by different pipelines; identifiers
+   * themselves (params, child targets) deliberately stay out of the frontend
+   * message so transcripts cannot leak them.
+   */
+  pieceConverters?: MessagePieceConverters[] | undefined
   /** Saved provider parameter evidence, not a new request option. */
   generationDescription?: string
   generationDetails?: string
@@ -1344,7 +1357,7 @@ export interface AttackSummary {
 
 /** Initial Chat metadata; reference membership does not depend on loading a sidebar page. */
 export interface AttackMetadata extends Pick<AttackSummary,
-  | 'attack_result_id' | 'conversation_id' | 'objective' | 'labels' | 'operator'
+  | 'attack_result_id' | 'conversation_id' | 'objective' | 'labels' | 'operator' | 'operation_id' | 'operation_name'
   | 'target' | 'target_unbound' | 'outcome' | 'automated_score' | 'human_score'
   | 'chat_scorer' | 'chat_scorer_inherited' | 'manual_continuation' | 'in_progress' | 'scenario_result_id'
 > {
