@@ -3462,7 +3462,8 @@ class Scenario(ABC):
         under ``max_dataset_size`` stays consistent across all of them.
 
         Override to inject seeds from an alternate source (e.g. deprecated ``objectives``)
-        or to filter the resolved groups before attacks are built.
+        or to filter the resolved groups before attacks are built. An override that reads a dataset to
+        set state the atomic attacks need must also restore that state on resume, in ``_prepare_resume_state_async``.
 
         It checks the whole selection first, as ``_check_dataset_population`` describes, so a selection
         that fails the incompatible technique policy fails before anything is sampled. It then leaves
@@ -3477,8 +3478,7 @@ class Scenario(ABC):
         Args:
             apply_sampling (bool): When True (default), apply ``max_dataset_size`` sampling.
                 Resume rebuilds the population from the seed groups stored with the run and
-                doesn't call this. An override that reads a dataset to set state the atomic attacks
-                need must also restore that state in ``_prepare_resume_state_async``.
+                doesn't call this.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
