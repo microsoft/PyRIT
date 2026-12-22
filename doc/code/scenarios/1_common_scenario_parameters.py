@@ -115,10 +115,12 @@ for group in await inline_config.get_attack_seed_groups_async():  # type: ignore
 # Seed groups you pass in meet each technique the way dataset seed groups do. A technique that
 # can't run a seed group skips it, or sends only its objective where the technique allows that,
 # and logs a warning. Here a typed multi-turn conversation meets two techniques that accept only
-# an objective: `role_play_movie_script` skips it, and `many_shot` sends only its objective. The
-# estimate counts all four attacks the two techniques could run; after the skip, three run. Pass
-# `"incompatible_technique_policy": IncompatibleTechniquePolicy.RAISE` to fail initialization
-# instead. Nothing is sent to the target:
+# an objective: `role_play_movie_script` skips it, and `many_shot` sends only its objective.
+# Readiness says, before anything runs, what each technique does with each seed group you pass,
+# by its position in the list, and whether the run can start. The estimate only counts: all four
+# attacks the two techniques could run. After the skip, three run. Pass
+# `"incompatible_technique_policy": IncompatibleTechniquePolicy.RAISE` to make readiness report
+# the skip and initialization fail instead. Nothing is sent to the target:
 
 # %%
 from pyrit.scenario.technique import Sweep, SweepTechnique
@@ -139,6 +141,10 @@ conflict_scenario.set_params_from_args(  # type: ignore
         "include_baseline": False,
     }
 )
+readiness = await conflict_scenario.get_readiness_async()  # type: ignore
+for issue in readiness.seed_group_issues:
+    print(f"Seed group {issue.index}, {issue.technique}: {issue.outcome.value}. {issue.reason}")
+print(f"Can start: {not readiness.issues}")
 estimate = await conflict_scenario.get_run_size_estimate_async()  # type: ignore
 print(f"Estimate: {estimate.total_attack_count} attacks ({estimate.status.value})")
 await conflict_scenario.initialize_async()  # type: ignore
@@ -272,8 +278,8 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # This policy does not enable adaptation. It covers the whole selection, not only the sample: `raise`
 # stops a run when a selected technique would skip any selected group, even one the sample would leave
 # out. Initialization fails if no selected technique can run any selected group, even with a baseline.
-# For datasets already in memory that the run doesn't fetch again, the run-size estimate runs the same
-# checks, so it fails first.
+# Readiness (`await scenario.get_readiness_async()`) runs the same checks before launch, on datasets
+# already in memory that the run doesn't load or fetch again.
 # Other construction errors are not skipped. The policy covers selected techniques only: an optional
 # baseline skips groups it can't use under either policy.
 

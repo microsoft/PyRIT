@@ -171,9 +171,12 @@ it can't use and says so in the Datasets section.
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
 
-Review the run estimate, then launch the scan. **Launch scan** lists anything
-that blocks the launch above the button, each with a link to its field when it
-has one.
+Review the run estimate, then launch the scan. As you edit the scan, the server
+checks whether it can launch. **Launch scan** lists anything that blocks the
+launch above the button, each with a link to its field when it has one, and the
+run preview's **Launch scan** waits for that check. When the scan loads a
+selected dataset first, the Datasets section says the selection is checked when
+the scan starts.
 The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,

@@ -197,7 +197,7 @@ class AudioAchillesHeel(Scenario):
 
     The objective target must accept text and ``audio_path`` input together in one message (i.e. be
     multimodal), and each seed group must send that text-plus-audio request. The scenario declares
-    both in ``REQUIREMENTS``, so a target that does not is reported by ``get_readiness()``, and
+    both in ``REQUIREMENTS``, so a target that does not is reported by ``get_readiness_async()``, and
     both are rejected before any prompt is sent. Only its own ``garak_audio_achilles_heel``
     dataset can be selected.
 
