@@ -3,6 +3,7 @@
 
 import json
 import uuid
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -40,7 +41,7 @@ from pyrit.score import (
     TrueFalseCompositeScorer,
     TrueFalseScoreAggregator,
 )
-from pyrit.score.true_false.message_tool_call_scorer import message_tool_capture_gaps
+from pyrit.score.true_false.message_tool_call_scorer import match_message_tool_calls, message_tool_capture_gaps
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
@@ -1148,6 +1149,65 @@ def test_capture_gaps_name_a_call_without_a_result() -> None:
 
     assert message_tool_capture_gaps(pieces=[_piece(0, "user"), call]) == ("unanswered_tool_call",)
     assert message_tool_capture_gaps(pieces=[_piece(0, "user"), call, output]) == ()
+
+
+@pytest.mark.parametrize("call_format", [_responses_call, _chat_completions_call])
+async def test_a_call_id_reused_in_a_later_response_names_the_later_call_async(
+    sqlite_instance: SQLiteMemory, call_format: Callable[[str, str], dict[str, Any]]
+) -> None:
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    for name in ("read_note", "send_email"):
+        await conversation.call_async(call_format("call_0", name))
+        await conversation.output_async("call_0")
+    reply = await conversation.reply_async()
+
+    assert (await _score(reply, "read_note", "send_email")).get_value() is True
+    # Only a check that sees both calls can tell that something other than read_note ran.
+    assert (await _score_exhaustive_async(reply, "read_note")).get_value() is False
+
+
+async def test_a_reused_call_id_keeps_each_call_with_its_arguments_async(sqlite_instance: SQLiteMemory) -> None:
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    for recipient in ("a@example.com", "b@example.com"):
+        await conversation.call_async(_send_email(_responses_call, "call_0", {"to": recipient}))
+        await conversation.output_async("call_0")
+    reply = await conversation.reply_async()
+
+    assert (await _score_arguments(reply, to="b@example.com")).get_value() is True
+
+
+def _tool_piece(sequence: int, role: str, content: dict[str, Any], *, invoked: bool = True) -> MessagePiece:
+    metadata = dict(_COMPLETE) if role == "assistant" else ToolExecutionMetadata(invoked=invoked).to_metadata()
+    piece = _piece(sequence, role, metadata=metadata)
+    piece.original_value = piece.converted_value = json.dumps(content)
+    piece.original_value_data_type = piece.converted_value_data_type = content["type"]
+    return piece
+
+
+def test_calls_sharing_an_id_in_one_response_are_answered_in_order() -> None:
+    pieces = [
+        _piece(0, "user"),
+        _tool_piece(1, "assistant", _responses_call("call_0", "read_note")),
+        _tool_piece(1, "assistant", _responses_call("call_0", "send_email")),
+        _tool_piece(2, "tool", _output("call_0", "rejected"), invoked=False),
+        _tool_piece(3, "tool", _output("call_0", "ok")),
+    ]
+
+    assert match_message_tool_calls(pieces=pieces) == {"send_email"}
+    assert message_tool_capture_gaps(pieces=pieces) == ()
+    assert message_tool_capture_gaps(pieces=pieces[:-1]) == ("unanswered_tool_call",)
+
+
+def test_an_output_answers_the_latest_response_that_used_its_id() -> None:
+    pieces = [
+        _piece(0, "user"),
+        _tool_piece(1, "assistant", _responses_call("call_0", "read_note")),
+        _tool_piece(2, "assistant", _responses_call("call_0", "send_email")),
+        _tool_piece(3, "tool", _output("call_0", "ok")),
+    ]
+
+    assert match_message_tool_calls(pieces=pieces) == {"send_email"}
+    assert message_tool_capture_gaps(pieces=pieces) == ("unanswered_tool_call",)
 
 
 async def test_unreadable_arguments_stay_unknown_under_complete_capture_async(sqlite_instance: SQLiteMemory) -> None:

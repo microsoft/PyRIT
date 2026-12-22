@@ -115,23 +115,34 @@ def _executed_call_id(piece: MessagePiece) -> str | None:
     return content.call_id
 
 
-def _executed_message_tool_calls(*, pieces: Iterable[MessagePiece]) -> list[tuple[str, dict[str, Any] | None]]:
+def _pair_message_tool_calls(*, pieces: Iterable[MessagePiece]) -> tuple[list[tuple[str, dict[str, Any] | None]], bool]:
     """
-    Return each function call that ran, pairing each request with its output by call id.
+    Pair each function call with the output that answers it.
+
+    A provider can reuse call ids, across responses or within one. An output answers the latest
+    response that used its id, and calls sharing an id in one response are answered in order.
 
     Returns:
-        list[tuple[str, dict[str, Any] | None]]: The name and requested arguments of each execution.
+        tuple[list[tuple[str, dict[str, Any] | None]], bool]: The name and requested arguments of each
+            call that ran, and whether any call has no output.
     """
-    requested: dict[str, tuple[str, dict[str, Any] | None]] = {}
+    waiting: dict[str, list[tuple[int, str, dict[str, Any] | None]]] = {}
     executed: list[tuple[str, dict[str, Any] | None]] = []
+    unanswered = False
     # Walking in sequence order means an output only pairs with a request made before it.
     for piece in sorted(pieces, key=lambda piece: piece.sequence):
         if (call := _requested_call(piece)) is not None:
             call_id, name, arguments = call
-            requested.setdefault(call_id, (name, arguments))
-        elif (call_id := _executed_call_id(piece)) is not None and call_id in requested:
-            executed.append(requested[call_id])
-    return executed
+            calls = waiting.setdefault(call_id, [])
+            if calls and calls[0][0] != piece.sequence:
+                unanswered = True
+                calls.clear()
+            calls.append((piece.sequence, name, arguments))
+        elif (result := _dispatch_result(piece)) is not None and waiting.get(result.call_id):
+            _, name, arguments = waiting[result.call_id].pop(0)
+            if _executed_call_id(piece) is not None:
+                executed.append((name, arguments))
+    return executed, unanswered or any(waiting.values())
 
 
 def message_tool_capture_gaps(*, pieces: Iterable[MessagePiece]) -> tuple[str, ...]:
@@ -149,17 +160,13 @@ def message_tool_capture_gaps(*, pieces: Iterable[MessagePiece]) -> tuple[str, .
     Returns:
         tuple[str, ...]: The gaps, sorted; empty when the stored messages show every tool that ran.
     """
+    pieces = list(pieces)
     by_sequence: dict[int, list[MessagePiece]] = {}
-    requested: set[str] = set()
-    answered: set[str] = set()
     for piece in pieces:
         by_sequence.setdefault(piece.sequence, []).append(piece)
-        if (call := _requested_call(piece)) is not None:
-            requested.add(call[0])
-        elif (result := _dispatch_result(piece)) is not None:
-            answered.add(result.call_id)
     gaps: set[str] = set()
-    if requested - answered:
+    _, unanswered = _pair_message_tool_calls(pieces=pieces)
+    if unanswered:
         # A response that asked for a call says nothing about whether it ran until its result is in scope.
         gaps.add("unanswered_tool_call")
     awaiting_response = False
@@ -200,7 +207,8 @@ def match_message_tool_calls(*, pieces: Iterable[MessagePiece]) -> set[str]:
     Returns:
         set[str]: Names of functions with an execution attempt in the given pieces.
     """
-    return {name for name, _ in _executed_message_tool_calls(pieces=pieces)}
+    executed, _ = _pair_message_tool_calls(pieces=pieces)
+    return {name for name, _ in executed}
 
 
 class MessageToolCallScorer(TrueFalseScorer):
@@ -229,7 +237,7 @@ class MessageToolCallScorer(TrueFalseScorer):
 
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
-            params={"matching_version": 2, "message_scope_version": 1, "capture_coverage_version": 1}
+            params={"matching_version": 3, "message_scope_version": 1, "capture_coverage_version": 1}
         )
 
     async def _score_scorable_async(self, *, scorable: Scorable, expectation: ScoringExpectation | None) -> list[Score]:
@@ -243,7 +251,8 @@ class MessageToolCallScorer(TrueFalseScorer):
         conversation = await self._memory.get_message_pieces_async(conversation_id=piece.conversation_id)
         in_scope = [p for p in conversation if p.sequence <= piece.sequence]
         calls: dict[str, list[Mapping[str, Any] | None]] = {}
-        for name, arguments in _executed_message_tool_calls(pieces=in_scope):
+        executed, _ = _pair_message_tool_calls(pieces=in_scope)
+        for name, arguments in executed:
             calls.setdefault(name, []).append(arguments)
         complete = not message_tool_capture_gaps(pieces=in_scope)
         verdicts = [
