@@ -163,10 +163,54 @@ describe('ScenarioModuleCard', () => {
   })
 
   it('waits for the estimate before saying a scenario has no default datasets', () => {
-    const row = renderRow(garakScenario('undeclared', { default_datasets: [] }), { estimatesLoading: true })
+    const row = renderRow(garakScenario('undeclared', {
+      default_datasets: [],
+      ...withRunSize({ status: 'unavailable' }),
+    }), { estimatesLoading: true })
 
     expect(within(row).getByText('Calculating...')).toBeInTheDocument()
     expect(within(row).queryByText('No default datasets')).not.toBeInTheDocument()
+  })
+
+  it('says default datasets are unavailable without an estimate', () => {
+    const row = renderRow(garakScenario('undeclared', {
+      default_datasets: [],
+      ...withRunSize({ status: 'unavailable' }),
+    }))
+
+    expect(within(row).getByText('Default datasets unavailable')).toBeInTheDocument()
+    expect(within(row).queryByText('No default datasets')).not.toBeInTheDocument()
+  })
+
+  it.each([true, false])('needs no estimate for a scenario that requires a dataset selection (loading: %s)', (loading) => {
+    const row = renderRow(garakScenario('selected', {
+      default_datasets: [],
+      dataset_options: {
+        mode: 'any', allowed_names: [], min_selected: 1, max_selected: null, per_dataset_limit: true, total_limit: true,
+        supports_overrides: true, filters: false,
+      },
+      ...withRunSize({ status: 'unavailable' }),
+    }), { estimatesLoading: loading })
+
+    expect(within(row).getByText('No default datasets')).toBeInTheDocument()
+  })
+
+  it('lists the datasets only the estimate knows', () => {
+    const row = renderRow(garakScenario('generated', {
+      default_datasets: [],
+      ...withRunSize({
+        datasets: [{
+          name: 'inline',
+          kind: 'dataset',
+          logical_seed_group_count: 1,
+          selected_seed_group_count: 1,
+          configured_caps: [],
+          selection_note: null,
+        }],
+      }),
+    }))
+
+    expect(within(row).getByText('inline')).toBeInTheDocument()
   })
 
   it('shows configured limits and declared datasets rather than population counts', () => {

@@ -7,6 +7,9 @@ export const useScenarioModuleCardStyles = makeStyles({
     gap: tokens.spacingVerticalS,
     minWidth: 0,
   },
+  calculating: {
+    justifyContent: 'flex-start',
+  },
   purposePreview: {
     color: tokens.colorNeutralForeground2,
     fontSize: tokens.fontSizeBase200,

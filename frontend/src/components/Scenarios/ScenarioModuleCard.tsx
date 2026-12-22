@@ -11,6 +11,7 @@ import ScenarioCatalogTable, {
   type ScannerColumnLabels,
 } from './ScenarioCatalogTable'
 import { useScenarioModuleCardStyles } from './ScenarioModuleCard.styles'
+import { requiresDatasetSelection } from './scenarioLaunchRequest'
 import { normalizeScenarioMarkdown } from './scenarioMarkdown'
 import { type ScenarioModuleGroup, shortScenarioName } from './scenarioModules'
 import type { ScenarioLaunchNavigationState } from './scenarioRunNavigation'
@@ -78,6 +79,11 @@ function ScenarioLaunchRow({ scenario, estimatesLoading, linkState }: ScenarioLa
   const descriptionMarkdown = normalizeScenarioMarkdown(
     scenario.description_markdown || scenario.description,
   )
+  // Only the estimate lists datasets a scenario builds itself, so without it the scenario may still have some.
+  // A scenario that needs datasets selected has declared that it has none by default.
+  const datasetsUnknown = scenario.default_datasets.length === 0
+    && scenario.default_run_size.status === 'unavailable'
+    && !requiresDatasetSelection(scenario)
 
   return (
     <ScannerRow
@@ -96,9 +102,10 @@ function ScenarioLaunchRow({ scenario, estimatesLoading, linkState }: ScenarioLa
       )}
       descriptionKey={descriptionMarkdown}
       requirements={<RequirementsSummary requirements={scenario.requirements} />}
-      datasets={estimatesLoading && scenario.default_datasets.length === 0 ? (
-        // Only the estimate lists datasets a scenario builds itself, so it may still have some.
-        <Spinner size="tiny" label="Calculating..." labelPosition="after" />
+      datasets={datasetsUnknown ? (
+        estimatesLoading
+          ? <Spinner className={styles.calculating} size="tiny" label="Calculating..." labelPosition="after" />
+          : <Text weight="semibold">Default datasets unavailable</Text>
       ) : (
         <DatasetSummary
           datasets={scenario.default_run_size.datasets}
