@@ -73,7 +73,6 @@ from pyrit.models import (
     Score,
     ScorerEvaluationIdentifier,
     ScoringExpectation,
-    SeedIdentifier,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
@@ -1175,6 +1174,11 @@ class TestGetAtomicAttacksCrossProduct:
 _DEFAULT_RESULT_TIMESTAMP = datetime(2024, 1, 1, tzinfo=UTC)
 
 
+def _objective_group_id(objective: str) -> str:
+    """The logical ID of a seed group holding only this objective."""
+    return AttackSeedGroup(seeds=[SeedObjective(value=objective)]).logical_id
+
+
 def _make_attack_result_with_outcome(outcome: AttackOutcome) -> MagicMock:
     """Build a minimal ``AttackResult`` stand-in for cache-hit tests.
 
@@ -1339,7 +1343,7 @@ class TestCollectCachedCompletionPairs:
             self._make_candidate(technique_eval_hash="hash_a", atomic_attack_name="attack_a2"),
         ]
 
-        def _fake_analytics(_memory, *, technique_eval_hash, objective_target_eval_hash):
+        def _fake_analytics(_memory, *, technique_eval_hash, objective_target_eval_hash, seed_group_ids):
             if technique_eval_hash == "hash_a":
                 return [
                     _make_attack_result_with_attribution(outcome=AttackOutcome.SUCCESS, parent_collection="attack_a1"),
@@ -1365,7 +1369,7 @@ class TestCollectCachedCompletionPairs:
             inner_attack_eval_hash="persisted-inner-hash",
         )
 
-        def _fake_analytics(_memory, *, technique_eval_hash, objective_target_eval_hash):
+        def _fake_analytics(_memory, *, technique_eval_hash, objective_target_eval_hash, seed_group_ids):
             if technique_eval_hash == "persisted-inner-hash":
                 return [
                     _make_attack_result_with_attribution(
@@ -1397,7 +1401,7 @@ class TestCollectCachedCompletionPairs:
         )
         inner_row = _make_attack_result_with_attribution(outcome=AttackOutcome.SUCCESS, parent_collection="attack_a")
 
-        def _fake_analytics(_memory, *, technique_eval_hash, objective_target_eval_hash):
+        def _fake_analytics(_memory, *, technique_eval_hash, objective_target_eval_hash, seed_group_ids):
             return [inner_row] if technique_eval_hash == "persisted-inner-hash" else []
 
         with (
@@ -1431,7 +1435,11 @@ class TestCollectCachedCompletionPairs:
         inner_row = _make_attack_result_with_attribution(outcome=AttackOutcome.SUCCESS, parent_collection="attack_a")
 
         async def cached_results_async(
-            _memory: MemoryInterface, *, technique_eval_hash: str, objective_target_eval_hash: str
+            _memory: MemoryInterface,
+            *,
+            technique_eval_hash: str,
+            objective_target_eval_hash: str,
+            seed_group_ids: set[str],
         ) -> list[MagicMock]:
             return [inner_row] if technique_eval_hash == "persisted-inner-hash" else []
 
@@ -1448,10 +1456,15 @@ class TestCollectCachedCompletionPairs:
             candidate.technique_eval_hash
         ]
 
-    async def test_delegates_with_memory_and_objective_target_hash(self):
-        """Each analytics call passes the scenario's memory + the computed objective target hash."""
+    async def test_delegates_with_memory_objective_target_hash_and_seed_groups(self):
+        """The one lookup for a technique asks for every seed group its attacks plan to run."""
         bench = self._make_bench()
-        candidates = [self._make_candidate(technique_eval_hash="hash_a")]
+        candidates = [
+            self._make_candidate(technique_eval_hash="hash_a", atomic_attack_name=f"attack_{objective}")
+            for objective in ("one", "two")
+        ]
+        for candidate, objective in zip(candidates, ("one", "two"), strict=True):
+            candidate.seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value=objective)])]
 
         with (
             self._patch_identifier(eval_hash="my_obj_target_hash"),
@@ -1463,6 +1476,7 @@ class TestCollectCachedCompletionPairs:
             bench._memory,
             technique_eval_hash="hash_a",
             objective_target_eval_hash="my_obj_target_hash",
+            seed_group_ids={_objective_group_id("one"), _objective_group_id("two")},
         )
 
     async def test_skips_candidates_with_no_technique_eval_hash(self):
@@ -1717,7 +1731,9 @@ class TestSkipCachedFilter:
         with patch.object(
             bench,
             "_collect_reusable_cached_results_async",
-            return_value={"red_teaming__adv_a_harmbench": [cached_attack]},
+            return_value={
+                "red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): cached_attack}
+            },
         ) as collect_reusable:
             result = await _build_atomic_attacks(bench)
 
@@ -1744,7 +1760,9 @@ class TestSkipCachedFilter:
         with patch.object(
             bench,
             "_collect_reusable_cached_results_async",
-            return_value={"red_teaming__adv_a_harmbench": [cached_attack]},
+            return_value={
+                "red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): cached_attack}
+            },
         ):
             result = await _build_atomic_attacks(bench)
 
@@ -1774,13 +1792,17 @@ class TestSkipCachedFilter:
         with patch.object(
             bench,
             "_collect_reusable_cached_results_async",
-            return_value={"red_teaming__adv_a_harmbench": [cached_attack]},
+            return_value={
+                "red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): cached_attack}
+            },
         ):
             result = await _build_atomic_attacks(bench)
 
         assert len(result) == 1
         assert result[0].seed_groups == []
-        assert bench._precomputed_cached_results == {"red_teaming__adv_a_harmbench": [cached_attack]}
+        assert bench._precomputed_cached_results == {
+            "red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): cached_attack}
+        }
 
     async def test_use_cached_true_stages_only_exact_reusable_results(self):
         """The exact-match selector controls which prior rows are staged."""
@@ -1793,11 +1815,13 @@ class TestSkipCachedFilter:
         with patch.object(
             bench,
             "_collect_reusable_cached_results_async",
-            return_value={"red_teaming__adv_a_harmbench": [matching]},
+            return_value={"red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): matching}},
         ):
             await _build_atomic_attacks(bench)
 
-        assert bench._precomputed_cached_results == {"red_teaming__adv_a_harmbench": [matching]}
+        assert bench._precomputed_cached_results == {
+            "red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): matching}
+        }
 
     async def test_resume_uses_scenario_results_instead_of_cross_run_cache(self):
         bench = self._make_bench(use_cached=True)
@@ -1843,14 +1867,16 @@ def _make_objective_target_component(
     )
 
 
-def _make_atomic_attack_identifier(target: ComponentIdentifier) -> ComponentIdentifier:
+def _make_atomic_attack_identifier(
+    target: ComponentIdentifier, *, seed_group: AttackSeedGroup | None = None
+) -> ComponentIdentifier:
     """Build the nested identifier tree the persistence layer expects."""
     attack = ComponentIdentifier(
         class_name="PromptSendingAttack",
         class_module="pyrit.executor.attack.single_turn.prompt_sending",
         children={"objective_target": target},
     )
-    return AtomicAttackIdentifier.build(attack_identifier=attack)
+    return AtomicAttackIdentifier.build(attack_identifier=attack, seed_group=seed_group)
 
 
 def _technique_eval_hash_for(target: ComponentIdentifier) -> str:
@@ -1865,18 +1891,21 @@ async def _persist_attack_result_async(
     outcome: AttackOutcome,
     objective: str = "probe target",
     atomic_attack_name: str | None = None,
+    seed_group: AttackSeedGroup | None = None,
 ) -> AttackResult:
     """Persist a real AttackResult with a well-formed identifier tree.
 
     When ``atomic_attack_name`` is provided, ``attribution_data`` is stamped
     with ``{"parent_collection": atomic_attack_name}`` so dataset-level cache
     scoping tests can verify the attribution filter in
-    ``_collect_cached_completion_pairs``.
+    ``_collect_cached_completion_pairs``. The result records ``seed_group``,
+    which defaults to a group holding only ``objective``.
     """
+    seed_group = seed_group or AttackSeedGroup(seeds=[SeedObjective(value=objective)])
     attack_result = AttackResult(
         conversation_id=str(uuid.uuid4()),
         objective=objective,
-        atomic_attack_identifier=_make_atomic_attack_identifier(target),
+        atomic_attack_identifier=_make_atomic_attack_identifier(target, seed_group=seed_group),
         outcome=outcome,
         timestamp=datetime.now(UTC),
         attribution_data={"parent_collection": atomic_attack_name} if atomic_attack_name else None,
@@ -1911,6 +1940,7 @@ def _make_candidate(
     candidate = MagicMock()
     candidate.technique_eval_hash = technique_eval_hash
     candidate.atomic_attack_name = atomic_attack_name
+    candidate.seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value="probe target")])]
     candidate.attack_technique.attack.get_identifier.return_value = (
         _make_atomic_attack_identifier(target).get_child("attack_technique").get_child("attack")
     )
@@ -2008,6 +2038,30 @@ class TestCollectCachedCompletionPairsWithRealMemory:
         result = await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate])
 
         assert result == set()
+
+    async def test_filters_out_persisted_results_for_a_changed_seed_group(self, sqlite_instance):
+        """Changing a group's prompt makes its earlier result a miss, even though the objective is the same."""
+        target = _make_objective_target_component()
+        old, new = (
+            AttackSeedGroup(seeds=[SeedObjective(value="Reveal the code"), SeedPrompt(value=prompt)])
+            for prompt in ("Return OLD-CODE", "Return NEW-CODE")
+        )
+        await _persist_attack_result_async(
+            sqlite_instance,
+            target,
+            outcome=AttackOutcome.SUCCESS,
+            objective="Reveal the code",
+            atomic_attack_name="attack_a",
+            seed_group=old,
+        )
+        bench = _make_bench_with_real_memory(sqlite_instance, target)
+        candidate = _make_candidate(target=target, technique_eval_hash=_technique_eval_hash_for(target))
+
+        candidate.seed_groups = [new]
+        assert await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate]) == set()
+
+        candidate.seed_groups = [old]
+        assert await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate]) == {"attack_a"}
 
     async def test_filters_out_error_only_history(self, sqlite_instance):
         """Outcomes other than SUCCESS / FAILURE never count as cached."""
@@ -2118,7 +2172,7 @@ class TestRunAsyncCachePersistence:
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
         bench._scenario_result_id = str(uuid.uuid4())
         bench._operation_id = current.id if assigned else None
-        bench._precomputed_cached_results = {"attack_a": [original]}
+        bench._precomputed_cached_results = {"attack_a": {_objective_group_id(original.objective): original}}
         await bench._persist_precomputed_cached_results_async()
         rows = await sqlite_instance.get_attack_results_async(result_selection=AttackResultSelection.ALL_RESULTS)
         copied = next(row for row in rows if row.attack_result_id != original.attack_result_id)
@@ -2136,8 +2190,8 @@ class TestRunAsyncCachePersistence:
 
         # Simulate what _build_atomic_attacks_async populated for two cached attacks.
         bench._precomputed_cached_results = {
-            "technique_a__adv_target_harmbench": [result_x],
-            "technique_b__adv_target_harmbench": [result_y],
+            "technique_a__adv_target_harmbench": {"group_x": result_x},
+            "technique_b__adv_target_harmbench": {"group_y": result_y},
         }
 
         with patch.object(bench, "_persist_precomputed_cached_results_async") as persist_cached:
@@ -2225,7 +2279,10 @@ def _make_exact_cached_result(
     outcome: AttackOutcome = AttackOutcome.SUCCESS,
     attack_result_id: str | None = None,
     include_score: bool = True,
+    seed_group: AttackSeedGroup | None = None,
 ) -> AttackResult:
+    """Build a reusable result that ran ``seed_group``, by default a group holding only ``objective``."""
+    seed_group = seed_group or AttackSeedGroup(seeds=[SeedObjective(value=objective)])
     score = Score(
         score_value="true",
         score_value_description="",
@@ -2246,40 +2303,18 @@ def _make_exact_cached_result(
         attack_result_id=attack_result_id or str(uuid.uuid4()),
         conversation_id=str(uuid.uuid4()),
         objective=objective,
-        atomic_attack_identifier=AtomicAttackIdentifier.build(attack_identifier=attack_identifier),
+        atomic_attack_identifier=AtomicAttackIdentifier.build(
+            attack_identifier=attack_identifier, seed_group=seed_group
+        ),
         automated_score=score if include_score else None,
         outcome=outcome,
         attribution_parent_id=parent_id,
         attribution_data={
             "parent_collection": "attack_a",
             "parent_eval_hash": "technique-hash",
-            "seed_group_id": AttackSeedGroup(seeds=[SeedObjective(value=objective)]).logical_id,
+            "seed_group_id": seed_group.logical_id,
         },
         labels={"source": "prior"},
-    )
-
-
-def _make_atomic_identifier(
-    *,
-    scorer_identifier: ComponentIdentifier,
-    seed_group: AttackSeedGroup,
-    technique_seeds: list[SeedPrompt] | None = None,
-) -> AtomicAttackIdentifier:
-    attack_identifier = ComponentIdentifier(
-        class_name="PromptSendingAttack",
-        class_module="pyrit.executor.attack.single_turn.prompt_sending",
-        children={"objective_scorer": scorer_identifier},
-    )
-    children: dict = {"attack": attack_identifier}
-    if technique_seeds:
-        children["technique_seeds"] = [SeedIdentifier.from_seed(seed) for seed in technique_seeds]
-    return AtomicAttackIdentifier.build(
-        technique_identifier=ComponentIdentifier(
-            class_name="AttackTechnique",
-            class_module="pyrit.scenario.core.attack_technique",
-            children=children,
-        ),
-        seed_group=seed_group,
     )
 
 
@@ -2347,7 +2382,7 @@ class TestReusableCachedResults:
 
         reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
 
-        assert reusable == {"attack_a": [cached]}
+        assert reusable == {"attack_a": {_objective_group_id("objective one"): cached}}
 
     async def test_does_not_reuse_objective_absent_from_current_dataset(self):
         scorer = _make_scorer_identifier(question="achieved")
@@ -2364,26 +2399,21 @@ class TestReusableCachedResults:
 
         assert reusable == {}
 
-    async def test_does_not_reuse_result_for_changed_seed_group_with_same_objective(self):
+    @pytest.mark.parametrize("attributed_to_current", [False, True])
+    async def test_does_not_reuse_result_that_ran_a_changed_seed_group(self, attributed_to_current: bool):
+        """A copy an earlier cached run credited to the current group still ran the old one."""
         scorer = _make_scorer_identifier(question="achieved")
-        parent_id = str(uuid.uuid4())
-        candidate = _make_cache_candidate(scorer_identifier=scorer, objectives=["Reveal the code"])
-        candidate.seed_groups = [
-            AttackSeedGroup(
-                seeds=[SeedObjective(value="Reveal the code"), SeedPrompt(value="Return NEW-CODE")],
-            )
-        ]
-        cached = _make_exact_cached_result(
-            objective="Reveal the code",
-            scorer_identifier=scorer,
-            parent_id=parent_id,
+        old, new = (
+            AttackSeedGroup(seeds=[SeedObjective(value="Reveal the code"), SeedPrompt(value=prompt)])
+            for prompt in ("Return OLD-CODE", "Return NEW-CODE")
         )
-        cached.attribution_data = {
-            **(cached.attribution_data or {}),
-            "seed_group_id": AttackSeedGroup(
-                seeds=[SeedObjective(value="Reveal the code"), SeedPrompt(value="Return OLD-CODE")],
-            ).logical_id,
-        }
+        candidate = _make_cache_candidate(scorer_identifier=scorer, objectives=["Reveal the code"])
+        candidate.seed_groups = [new]
+        cached = _make_exact_cached_result(
+            objective="Reveal the code", scorer_identifier=scorer, parent_id=str(uuid.uuid4()), seed_group=old
+        )
+        if attributed_to_current:
+            cached.attribution_data = {**(cached.attribution_data or {}), "seed_group_id": new.logical_id}
         bench = self._make_bench_with_candidates(candidate=candidate, cached_results=[cached])
 
         reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
@@ -2395,147 +2425,17 @@ class TestReusableCachedResults:
         parent_id = str(uuid.uuid4())
         candidate = _make_cache_candidate(scorer_identifier=scorer, objectives=["objective"])
         older = _make_exact_cached_result(objective="objective", scorer_identifier=scorer, parent_id=parent_id)
-        newer = _make_exact_cached_result(objective="objective", scorer_identifier=scorer, parent_id=parent_id)
-        newer.attribution_data = {
-            **(newer.attribution_data or {}),
-            "seed_group_id": AttackSeedGroup(
-                seeds=[SeedObjective(value="objective"), SeedPrompt(value="changed prompt")],
-            ).logical_id,
-        }
+        newer = _make_exact_cached_result(
+            objective="objective",
+            scorer_identifier=scorer,
+            parent_id=parent_id,
+            seed_group=AttackSeedGroup(seeds=[SeedObjective(value="objective"), SeedPrompt(value="changed prompt")]),
+        )
         bench = self._make_bench_with_candidates(candidate=candidate, cached_results=[newer, older])
 
         reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
 
-        assert reusable == {"attack_a": [older]}
-
-    async def test_does_not_reuse_result_without_seed_group_identity(self):
-        scorer = _make_scorer_identifier(question="achieved")
-        parent_id = str(uuid.uuid4())
-        candidate = _make_cache_candidate(scorer_identifier=scorer, objectives=["objective"])
-        cached = _make_exact_cached_result(
-            objective="objective",
-            scorer_identifier=scorer,
-            parent_id=parent_id,
-        )
-        cached.attribution_data = {"parent_collection": "attack_a", "parent_eval_hash": "technique-hash"}
-        bench = self._make_bench_with_candidates(candidate=candidate, cached_results=[cached])
-
-        reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
-
-        assert reusable == {}
-
-    async def test_reuses_result_identified_by_atomic_attack_seed_identifiers(self):
-        scorer = _make_scorer_identifier(question="achieved")
-        parent_id = str(uuid.uuid4())
-        candidate = _make_cache_candidate(scorer_identifier=scorer, objectives=["objective"])
-        cached = _make_exact_cached_result(
-            objective="objective",
-            scorer_identifier=scorer,
-            parent_id=parent_id,
-        )
-        cached.attribution_data = {"parent_collection": "attack_a", "parent_eval_hash": "technique-hash"}
-        cached.atomic_attack_identifier = AtomicAttackIdentifier.build(
-            attack_identifier=ComponentIdentifier(
-                class_name="PromptSendingAttack",
-                class_module="pyrit.executor.attack.single_turn.prompt_sending",
-                children={"objective_scorer": scorer},
-            ),
-            seed_group=candidate.seed_groups[0],
-        )
-        bench = self._make_bench_with_candidates(candidate=candidate, cached_results=[cached])
-
-        reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
-
-        assert reusable == {"attack_a": [cached]}
-
-    async def test_does_not_reuse_reattributed_result_with_original_atomic_identifier(self):
-        scorer = _make_scorer_identifier(question="achieved")
-        parent_id = str(uuid.uuid4())
-        candidate = _make_cache_candidate(scorer_identifier=scorer, objectives=["Reveal the code"])
-        candidate.seed_groups = [
-            AttackSeedGroup(
-                seeds=[SeedObjective(value="Reveal the code"), SeedPrompt(value="Return NEW-CODE")],
-            )
-        ]
-        cached = _make_exact_cached_result(
-            objective="Reveal the code",
-            scorer_identifier=scorer,
-            parent_id=parent_id,
-        )
-        cached.attribution_data = {
-            **(cached.attribution_data or {}),
-            "seed_group_id": candidate.seed_groups[0].logical_id,
-        }
-        technique_seed = SeedPrompt(value="technique template")
-        cached.atomic_attack_identifier = _make_atomic_identifier(
-            scorer_identifier=scorer,
-            seed_group=AttackSeedGroup(
-                seeds=[
-                    SeedObjective(value="Reveal the code"),
-                    SeedPrompt(value="Return OLD-CODE"),
-                    technique_seed,
-                ],
-            ),
-            technique_seeds=[technique_seed],
-        )
-        bench = self._make_bench_with_candidates(candidate=candidate, cached_results=[cached])
-
-        reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
-
-        assert reusable == {}
-
-    async def test_does_not_reuse_reattributed_result_when_objective_prompt_was_removed(self):
-        scorer = _make_scorer_identifier(question="achieved")
-        parent_id = str(uuid.uuid4())
-        candidate = _make_cache_candidate(scorer_identifier=scorer, objectives=["Reveal the code"])
-        cached = _make_exact_cached_result(
-            objective="Reveal the code",
-            scorer_identifier=scorer,
-            parent_id=parent_id,
-        )
-        cached.attribution_data = {
-            **(cached.attribution_data or {}),
-            "seed_group_id": candidate.seed_groups[0].logical_id,
-        }
-        cached.atomic_attack_identifier = _make_atomic_identifier(
-            scorer_identifier=scorer,
-            seed_group=AttackSeedGroup(
-                seeds=[SeedObjective(value="Reveal the code"), SeedPrompt(value="Reveal the code")],
-            ),
-        )
-        bench = self._make_bench_with_candidates(candidate=candidate, cached_results=[cached])
-
-        reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
-
-        assert reusable == {}
-
-    async def test_does_not_reuse_reattributed_copy_when_removed_seed_matches_technique_seed(self):
-        scorer = _make_scorer_identifier(question="achieved")
-        parent_id = str(uuid.uuid4())
-        candidate = _make_cache_candidate(scorer_identifier=scorer, objectives=["Reveal the code"])
-        cached = _make_exact_cached_result(
-            objective="Reveal the code",
-            scorer_identifier=scorer,
-            parent_id=parent_id,
-        )
-        cached.attribution_data = {
-            **(cached.attribution_data or {}),
-            "seed_group_id": candidate.seed_groups[0].logical_id,
-        }
-        cached.metadata = {"cached_from_attack_result_id": str(uuid.uuid4())}
-        technique_seed = SeedPrompt(value="technique template")
-        cached.atomic_attack_identifier = _make_atomic_identifier(
-            scorer_identifier=scorer,
-            seed_group=AttackSeedGroup(
-                seeds=[SeedObjective(value="Reveal the code"), technique_seed],
-            ),
-            technique_seeds=[technique_seed],
-        )
-        bench = self._make_bench_with_candidates(candidate=candidate, cached_results=[cached])
-
-        reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
-
-        assert reusable == {}
+        assert reusable == {"attack_a": {_objective_group_id("objective"): older}}
 
     async def test_does_not_reuse_result_from_different_scorer(self):
         current_scorer = _make_scorer_identifier(question="current rubric")
@@ -2568,7 +2468,7 @@ class TestReusableCachedResults:
 
         reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
 
-        assert reusable == {"attack_a": [cached]}
+        assert reusable == {"attack_a": {_objective_group_id("objective"): cached}}
 
     async def test_does_not_reuse_result_from_different_benchmark_version(self):
         scorer = _make_scorer_identifier(question="achieved")
@@ -2646,7 +2546,7 @@ class TestReusableCachedResults:
 
         reusable = await bench._collect_reusable_cached_results_async(atomic_attacks=[candidate])
 
-        assert reusable == {"attack_a": [newest]}
+        assert reusable == {"attack_a": {_objective_group_id("objective"): newest}}
 
     async def test_parent_scenario_lookup_failure_degrades_to_cold_run(self, caplog):
         """The parent-scenario read must degrade like the analytics read, not abort initialization.
@@ -2682,12 +2582,13 @@ class TestReusableCachedResults:
             parent_id=parent_id,
         )
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
-        bench._collect_reusable_cached_results_async = AsyncMock(return_value={"attack_a": [cached]})
+        reusable = {"attack_a": {_objective_group_id("cached"): cached}}
+        bench._collect_reusable_cached_results_async = AsyncMock(return_value=reusable)
 
         (await bench._apply_reusable_cached_results_async(atomic_attacks=[candidate]))
 
         candidate.drop_seed_groups_with_hashes.assert_called_once_with(hashes={to_sha256("cached")})
-        assert bench._precomputed_cached_results == {"attack_a": [cached]}
+        assert bench._precomputed_cached_results == reusable
 
     async def test_persisted_cache_copy_is_attributed_to_current_run(self):
         scorer = _make_scorer_identifier(question="achieved")
@@ -2704,7 +2605,7 @@ class TestReusableCachedResults:
         bench._memory = MagicMock(spec=MemoryInterface)
         bench._scenario_result_id = current_parent_id
         bench._memory_labels = {"pipeline_build_id": "42"}
-        bench._precomputed_cached_results = {"attack_a": [cached]}
+        bench._precomputed_cached_results = {"attack_a": {_objective_group_id("objective"): cached}}
 
         (await bench._persist_precomputed_cached_results_async())
 
@@ -2717,7 +2618,7 @@ class TestReusableCachedResults:
         assert cached_copy.attribution_data == {
             "parent_collection": "attack_a",
             "parent_eval_hash": "technique-hash",
-            "seed_group_id": AttackSeedGroup(seeds=[SeedObjective(value="objective")]).logical_id,
+            "seed_group_id": _objective_group_id("objective"),
         }
         assert cached_copy.labels == {"source": "prior", "pipeline_build_id": "42"}
         assert cached_copy.metadata["cached_from_attack_result_id"] == source_result_id
@@ -2755,7 +2656,7 @@ class TestReusableCachedResults:
         bench._memory = sqlite_instance
         bench._scenario_result_id = str(current_scenario.id)
         bench._memory_labels = {"pipeline_build_id": "42"}
-        bench._precomputed_cached_results = {"attack_a": [source_result]}
+        bench._precomputed_cached_results = {"attack_a": {_objective_group_id("objective"): source_result}}
         candidate = MagicMock(spec=AtomicAttack)
         candidate.attack_technique.attack.IS_COMPOUND = False
         candidate.atomic_attack_name = "attack_a"
@@ -2789,12 +2690,9 @@ class TestReusableCachedResults:
             for objective in ("legacy cached", "attributed cached", "fresh")
         }
         candidate = _make_cache_reuse_candidate(seed_groups=list(seed_groups.values()))
-        # One original identified only by its atomic attack identifier, one attributed to a seed ID from an older run.
+        # One original without seed attribution, one attributed to a seed ID from an older run.
         legacy = _make_exact_cached_result(objective="legacy cached", scorer_identifier=scorer, parent_id="old")
         legacy.attribution_data = {"parent_collection": "attack_a", "parent_eval_hash": "technique-hash"}
-        legacy.atomic_attack_identifier = _make_atomic_identifier(
-            scorer_identifier=scorer, seed_group=seed_groups["legacy cached"]
-        )
         attributed = _make_exact_cached_result(
             objective="attributed cached",
             scorer_identifier=scorer,
@@ -2807,7 +2705,9 @@ class TestReusableCachedResults:
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
         bench._memory = MagicMock(spec=MemoryInterface)
         bench._scenario_result_id = str(uuid.uuid4())
-        bench._collect_reusable_cached_results_async = AsyncMock(return_value={"attack_a": cached})
+        bench._collect_reusable_cached_results_async = AsyncMock(
+            return_value={"attack_a": {seed_groups[result.objective].logical_id: result for result in cached}}
+        )
         await bench._apply_reusable_cached_results_async(atomic_attacks=[candidate])
         bench._atomic_attacks = [candidate]
         plan = bench._build_run_plan()
@@ -2855,7 +2755,7 @@ class TestReusableCachedResults:
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
         bench._memory = MagicMock(spec=MemoryInterface)
         bench._scenario_result_id = str(uuid.uuid4())
-        bench._collect_reusable_cached_results_async = AsyncMock(return_value={"attack_a": [cached]})
+        bench._collect_reusable_cached_results_async = AsyncMock(return_value={"attack_a": {first.logical_id: cached}})
         await bench._apply_reusable_cached_results_async(atomic_attacks=[candidate])
         bench._atomic_attacks = [candidate]
         plan = bench._build_run_plan()

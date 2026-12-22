@@ -18,7 +18,6 @@ from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH, SCORER_SEED_PROMPT_PATH
 from pyrit.common.utils import to_sha256
 from pyrit.models import (
-    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
     BoundedDatasetSize,
@@ -32,6 +31,7 @@ from pyrit.models import (
     ScenarioRunSizeFactor,
     ScorerEvaluationIdentifier,
     SeedPrompt,
+    compute_seed_group_hash,
     scenario_dataset_size_from_limit,
 )
 from pyrit.models.identifiers import compute_inner_attack_eval_hash
@@ -260,11 +260,11 @@ class AdversarialBenchmark(Scenario):
                 to resume.
         """
         self._constructor_use_cached: bool = use_cached
-        self._precomputed_cached_results: dict[str, list[AttackResult]] = {}
-        # Per atomic attack, the one seed group each cached result stands in for, keyed by objective hash.
-        # The run plan lists exactly these and the cached copies are attributed to them, so every planned
-        # cached unit has a result.
-        self._cached_seed_groups: dict[str, dict[str, AttackSeedGroup]] = {}
+        # Per atomic attack, the cached result that stands in for each seed group, keyed by logical seed-group ID.
+        self._precomputed_cached_results: dict[str, dict[str, AttackResult]] = {}
+        # Per atomic attack, those same seed groups. The run plan lists exactly these and the cached copies
+        # are attributed to them, so every planned cached unit has a result.
+        self._cached_seed_groups: dict[str, list[AttackSeedGroup]] = {}
         self._cached_results_by_name: dict[str, list[AttackResult]] = {}
 
         technique_class = _build_benchmark_technique()
@@ -775,7 +775,7 @@ class AdversarialBenchmark(Scenario):
 
     async def _apply_reusable_cached_results_async(self, *, atomic_attacks: list[AtomicAttack]) -> None:
         """
-        Remove only objectives having an exact reusable result.
+        Remove only seed groups having an exact reusable result.
 
         Args:
             atomic_attacks: Candidate attacks whose seed groups may be pruned.
@@ -784,18 +784,14 @@ class AdversarialBenchmark(Scenario):
         self._cached_seed_groups = {}
         reusable = await self._collect_reusable_cached_results_async(atomic_attacks=atomic_attacks)
         for attack in atomic_attacks:
-            prior_results = reusable.get(attack.atomic_attack_name, [])
+            prior_results = reusable.get(attack.atomic_attack_name)
             if not prior_results:
                 continue
-            representatives: dict[str, AttackSeedGroup] = {}
-            for seed_group in attack.seed_groups:
-                representatives.setdefault(to_sha256(seed_group.objective.value), seed_group)
-            self._cached_seed_groups[attack.atomic_attack_name] = {
-                objective_hash: representatives[objective_hash]
-                for objective_hash in (to_sha256(result.objective) for result in prior_results)
-                if objective_hash in representatives
-            }
-            attack.drop_seed_groups_with_hashes(hashes={to_sha256(result.objective) for result in prior_results})
+            cached_seed_groups = [group for group in attack.seed_groups if group.logical_id in prior_results]
+            self._cached_seed_groups[attack.atomic_attack_name] = cached_seed_groups
+            attack.drop_seed_groups_with_hashes(
+                hashes={to_sha256(group.objective.value) for group in cached_seed_groups}
+            )
             self._precomputed_cached_results[attack.atomic_attack_name] = prior_results
 
         cached_count = sum(len(results) for results in reusable.values())
@@ -811,32 +807,28 @@ class AdversarialBenchmark(Scenario):
 
     async def _collect_reusable_cached_results_async(
         self, *, atomic_attacks: list[AtomicAttack]
-    ) -> dict[str, list[AttackResult]]:
+    ) -> dict[str, dict[str, AttackResult]]:
         """
-        Select the newest exact compatible result for each objective.
+        Select the newest exact compatible result for each seed group.
 
-        Reuse requires matching objective content, seed-group identity,
+        Reuse requires matching seed-group identity (which includes the objective),
         technique/system-prompt identity, objective-target identity, effective outcome
-        scorer, atomic-attack slot, and benchmark class/version. Objective text alone
-        does not identify the attack input: seed prompts, history, and objective
-        conditions live in the seed group, so a result recorded for a different group
-        with the same objective is not reusable. Rows without a recorded seed-group
-        identity are not reused, and neither are rows whose atomic attack identifier
-        records a different group than their attribution claims.
-        ``ERROR`` and ``UNDETERMINED`` rows are never reused.
+        scorer, atomic-attack slot, and benchmark class/version. ``ERROR`` and
+        ``UNDETERMINED`` rows are never reused.
 
         Args:
             atomic_attacks: Candidate attacks for this run.
 
         Returns:
-            dict[str, list[AttackResult]]: Reusable results keyed by atomic attack name.
+            dict[str, dict[str, AttackResult]]: Reusable results keyed by atomic attack name,
+                then by logical seed-group ID.
         """
         candidate_names = await self._collect_cached_completion_pairs_async(atomic_attacks=atomic_attacks)
         candidate_results = [
             result for name in candidate_names for result in self._cached_results_by_name.get(name, [])
         ]
         compatible_parent_ids = await self._get_compatible_cache_parent_ids_async(results=candidate_results)
-        reusable: dict[str, list[AttackResult]] = {}
+        reusable: dict[str, dict[str, AttackResult]] = {}
 
         for attack in atomic_attacks:
             if attack.atomic_attack_name not in candidate_names:
@@ -844,33 +836,21 @@ class AdversarialBenchmark(Scenario):
             expected_scorer_hash = self._get_attack_scorer_eval_hash(atomic_attack=attack)
             if expected_scorer_hash is None:
                 continue
-            objectives_by_hash = {to_sha256(objective): objective for objective in attack.objectives}
-            seed_groups_by_hash = {
-                to_sha256(seed_group.objective.value): seed_group for seed_group in attack.seed_groups
-            }
-            selected_by_hash: dict[str, AttackResult] = {}
+            seed_group_ids = {group.logical_id for group in attack.seed_groups}
+            selected: dict[str, AttackResult] = {}
             for result in self._cached_results_by_name.get(attack.atomic_attack_name, []):
-                objective_hash = to_sha256(result.objective)
-                if objective_hash in selected_by_hash:
+                seed_group_id = self._get_result_seed_group_id(result=result)
+                if seed_group_id not in seed_group_ids or seed_group_id in selected:
                     continue
                 if result.outcome not in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE):
                     continue
                 if result.attribution_parent_id not in compatible_parent_ids:
                     continue
-                if objectives_by_hash.get(objective_hash) != result.objective:
-                    continue
-                seed_group = seed_groups_by_hash.get(objective_hash)
-                if seed_group is None or not self._result_matches_seed_group(result=result, seed_group=seed_group):
-                    continue
                 if self._get_result_scorer_eval_hash(result=result) != expected_scorer_hash:
                     continue
-                selected_by_hash[objective_hash] = result
-            if selected_by_hash:
-                reusable[attack.atomic_attack_name] = [
-                    selected_by_hash[to_sha256(objective)]
-                    for objective in attack.objectives
-                    if to_sha256(objective) in selected_by_hash
-                ]
+                selected[seed_group_id] = result
+            if selected:
+                reusable[attack.atomic_attack_name] = selected
         return reusable
 
     async def _get_compatible_cache_parent_ids_async(self, *, results: list[AttackResult]) -> set[str]:
@@ -945,33 +925,19 @@ class AdversarialBenchmark(Scenario):
         return ScorerEvaluationIdentifier(scorer_identifier).eval_hash if scorer_identifier else None
 
     @staticmethod
-    def _result_matches_seed_group(*, result: AttackResult, seed_group: AttackSeedGroup) -> bool:
+    def _get_result_seed_group_id(*, result: AttackResult) -> str | None:
         """
-        Return whether a cached result was recorded for the current seed group.
-
-        Attribution alone is not trusted when the atomic attack identifier also
-        records seed identifiers: a copy reattributed to a changed group keeps
-        the original identifier, so the two disagree. Atomic attacks record the
-        source group before technique seeds are merged, so its logical ID must
-        equal the current group's.
+        Return the logical ID of the seed group a cached result ran, from the seeds it recorded.
 
         Args:
             result: Cached result to inspect.
-            seed_group: Current seed group the result would be reused for.
 
         Returns:
-            bool: True only when every recorded identity agrees with the group.
+            str | None: Logical seed-group ID, or None when the result has no atomic attack identifier.
         """
-        attributed = (result.attribution_data or {}).get("seed_group_id")
-        attributed_id = attributed if isinstance(attributed, str) else None
-        if attributed_id and attributed_id != seed_group.logical_id:
-            return False
         if result.atomic_attack_identifier is None:
-            return attributed_id == seed_group.logical_id
-        identifier = AtomicAttackIdentifier.from_component_identifier(result.atomic_attack_identifier)
-        if not identifier.seed_identifiers:
-            return attributed_id == seed_group.logical_id
-        return identifier.logical_seed_group_id == seed_group.logical_id
+            return None
+        return compute_seed_group_hash(result.atomic_attack_identifier.get_child_list("seed_identifiers"))
 
     def _get_planned_seed_groups(self, *, atomic_attack: AtomicAttack) -> Sequence[AttackSeedGroup]:
         """
@@ -983,8 +949,8 @@ class AdversarialBenchmark(Scenario):
         Returns:
             Sequence[AttackSeedGroup]: The seed groups still to execute, then one seed group per cached result.
         """
-        cached = self._cached_seed_groups.get(atomic_attack.atomic_attack_name, {})
-        return [*atomic_attack.seed_groups, *cached.values()]
+        cached = self._cached_seed_groups.get(atomic_attack.atomic_attack_name, [])
+        return [*atomic_attack.seed_groups, *cached]
 
     async def _persist_precomputed_cached_results_async(self) -> None:
         """
@@ -1003,16 +969,13 @@ class AdversarialBenchmark(Scenario):
         for attack_name, results in self._precomputed_cached_results.items():
             # Attribute each copy to the planned unit it satisfies, so every reader counts it
             # the same way no matter how the original row was attributed.
-            cached_seed_groups = self._cached_seed_groups.get(attack_name, {})
             attack = attacks_by_name.get(attack_name)
-            for result in results:
+            for seed_group_id, result in results.items():
                 attribution_data = dict(result.attribution_data or {})
                 attribution_data["parent_collection"] = attack_name
+                attribution_data["seed_group_id"] = seed_group_id
                 if attack is not None:
                     attribution_data["parent_eval_hash"] = attack.technique_eval_hash
-                cached_seed_group = cached_seed_groups.get(to_sha256(result.objective))
-                if cached_seed_group is not None:
-                    attribution_data["seed_group_id"] = cached_seed_group.logical_id
                 metadata = dict(result.metadata)
                 metadata.setdefault("cached_from_attack_result_id", result.attack_result_id)
                 copies.append(
@@ -1091,11 +1054,15 @@ class AdversarialBenchmark(Scenario):
         objective_target_eval_hash = ObjectiveTargetEvaluationIdentifier(self._objective_target_identifier).eval_hash
 
         lookup_hashes_by_name: dict[str, set[str]] = {}
+        seed_group_ids_by_hash: dict[str, set[str]] = {}
         for attack in atomic_attacks:
             lookup_hashes = {attack.technique_eval_hash}
             if attack.simulated_conversation_adversarial_chat_eval_hash is None:
                 lookup_hashes.add(compute_inner_attack_eval_hash(attack=attack.attack_technique.attack))
             lookup_hashes_by_name[attack.atomic_attack_name] = {value for value in lookup_hashes if value}
+            seed_group_ids = {group.logical_id for group in attack.seed_groups}
+            for lookup_hash in lookup_hashes_by_name[attack.atomic_attack_name]:
+                seed_group_ids_by_hash.setdefault(lookup_hash, set()).update(seed_group_ids)
 
         # One DB query per unique hash (deduplication), results stored temporarily by hash.
         # A restored cache artifact can be corrupt or schema-drifted, and cache reuse is only
@@ -1104,11 +1071,12 @@ class AdversarialBenchmark(Scenario):
         # a failure there is a programming error, not bad cache data.
         raw_results_by_hash: dict[str, list[AttackResult]] = {}
         try:
-            for technique_eval_hash in set().union(*lookup_hashes_by_name.values()) if lookup_hashes_by_name else set():
+            for technique_eval_hash, seed_group_ids in seed_group_ids_by_hash.items():
                 raw_results_by_hash[technique_eval_hash] = await get_cached_results_for_technique_async(
                     self._memory,
                     technique_eval_hash=technique_eval_hash,
                     objective_target_eval_hash=objective_target_eval_hash,
+                    seed_group_ids=seed_group_ids,
                 )
         except Exception as e:
             logger.warning(
