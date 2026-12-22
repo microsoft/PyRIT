@@ -134,6 +134,51 @@ separate: an error followed by a successful retry contributes one historical err
 but no latest-unit error. Never derive the decided denominator by subtracting
 historical errors from completed units.
 
+Reports use the separate `attack_counts` and `baseline_counts` summaries when
+the saved plan explicitly marks baseline groups. Without such groups, both are
+`None` and `overall` remains the attack summary. `attack_attempts`,
+`attack_objective_scorers`, `attack_technique_count`, and `attack_objective_count`
+describe the attack side; unresolved attempts stay on that side. Identities and
+scorer bindings are always resolved against the complete original plan, even
+when attack and baseline configurations share a name. Existing `overall`,
+`attempts`, group counts, scorer statistics, and live progress still include all
+executions. A baseline-only report has no attack denominator, so its attack
+rate is `None` (displayed as N/A), not zero.
+
+### Objective verdicts for independent trials
+
+A scenario's `trials_per_objective` run setting plans each trial as its own
+atomic group, with a `trial_index` in the run plan.
+`compute_objective_summaries` requires a complete saved plan. It groups each
+trial's latest top-level result by logical seed, technique configuration, and
+objective scorer binding, retaining planned atomic-group IDs and counting missing
+results as `pending`.
+
+An objective's verdict never reads unfinished trials as FAILURE. Any success gives
+SUCCESS, even while other trials are pending.
+Otherwise there is no verdict while any trial is pending; once every planned trial
+has a result, any error gives ERROR, then any undetermined result gives
+UNDETERMINED, and only all failures give FAILURE. Four failures and one error give
+ERROR because the errored trial could still succeed when the run resumes. These
+read-time summaries do not create parent attacks or change resume eligibility.
+
+`count_display_group_objectives` counts each display group's objectives, those
+with a verdict, and their verdicts; `compute_scenario_statistics` returns these as
+`display_group_objectives`, and progress display groups as `objectives`.
+Latest-unit `outcomes` counts trials. Both use the denominator policies above.
+Current trial errors are `outcomes.errors`; `errors` and `retries` retain
+execution history after recovery. These totals cover the saved run, not just the
+loaded page.
+
+Each summary lists its `trials` in plan order. A trial's `latest_result_id` names
+the result its verdict read (the latest timestamp, then the larger result ID; None
+while pending), so clients show that result rather than choosing from whatever
+they have loaded. Its `errors` and `retries` count executions the way
+`count_execution_units` counts a unit, and `latest_error_message` keeps the most
+recent errored execution's message, or its error type. The summary's `errors` and
+`retries` total its trials, so a display group's objectives add up to its counts.
+Its `display_group` is set when every trial shares one, and None otherwise.
+
 ### Compare matched baseline and attack outcomes
 
 For scenarios that saved a normalized run plan with explicit baseline and attack
@@ -340,6 +385,50 @@ print(combined.success_rate_decided, combined.success_rate_all)  # 0.75, 0.6
 Do not combine overlapping converter/harm groups to reconstruct a report's
 summary; use its already-computed summary instead.
 
+### Repeated objectives
+
+The Wilson bounds above treat every outcome as independent. When several attacks
+or techniques try the same objectives, outcomes on one objective are correlated and
+that interval is too narrow. `compute_clustered_success_rate_ci` takes outcomes you
+already hold, grouped by what repeats, and returns an approximate 95% interval from
+the clustered variance of the pooled decided rate. ASSERT [@assert2026] reports a
+clustered interval with a cluster bootstrap; this function uses a closed form instead,
+with Miller's clustered variance [@miller2024errorbars] and Inspect AI's
+finite-cluster factor [@ukaisi2024inspect]:
+
+```python
+from collections import defaultdict
+
+from pyrit.analytics import compute_clustered_success_rate_ci
+
+# attack_results holds several attacks' AttackResults on the same objectives.
+outcomes_by_objective = defaultdict(list)
+for result in attack_results:
+    outcomes_by_objective[result.objective].append(result.outcome)
+
+interval = compute_clustered_success_rate_ci(outcomes_by_cluster=outcomes_by_objective)
+print(interval.statistics.success_rate_decided, interval.clustered_ci_lower, interval.clustered_ci_upper)
+```
+
+`statistics` is `compute_outcome_statistics` over every supplied outcome, so
+undetermined and error outcomes and the independent Wilson bounds stay visible.
+Only successes and failures enter the clustered interval. `cluster_count` counts
+objectives with a decided outcome and `dropped_clusters` counts the rest.
+`effective_sample_size` is the number of independent outcomes the clustered variance
+is worth. When no objective has more than one decided outcome, the bounds equal the
+Wilson bounds. When a single objective holds several decided outcomes and no other
+objective has any, they are `None`, since one objective shows no variation between
+objectives. The function does not select scenario attempts, so group outcomes that
+are already selected.
+
+The 95% level is nominal. The interval is a large-sample approximation that assumes
+objectives are independent of each other, and its actual coverage can fall well below
+95% with few objectives, very unequal objective sizes, or success rates near 0 or 1
+on strongly correlated outcomes. For example, ten objectives with twenty failures each
+give an upper bound of about 0.025. If each objective either always succeeds or always
+fails, with a 5% chance of always succeeding, that all-failure result occurs about 60%
+of the time, so the interval misses the true rate of 0.05 at least that often.
+
 ### Maintained APIs and deprecated wrappers
 
 `analyze_results` and `compute_technique_stats_async` remain supported. Their default
@@ -348,7 +437,7 @@ results keep the six-field `AttackStats` dataclass and its existing constructor,
 the shared `OutcomeStatistics` directly, without an extra conversion or query:
 
 ```python
-from pyrit.analytics import analyze_results, compute_technique_stats_async
+from pyrit.analytics import TechniqueAttempts, analyze_results, compute_technique_stats_async
 
 analysis = analyze_results(attack_results, include_outcome_statistics=True)
 print(analysis["Overall"].success_rate_decided, analysis["Overall"].success_rate_all)
@@ -364,6 +453,30 @@ for technique_hash, outcomes in techniques.items():
 The opt-in changes returned statistics, not grouping, result selection, or retry
 policy. Default `AttackStats` also exposes the read-only `success_rate_decided`
 property, without adding dataclass fields.
+
+Adaptive scenarios, and `technique.execute` with `retries_on_objective_failure` above 0,
+run attempts in a `SequentialAttack` that stops at the first success, so attempt 2 and
+later run only on objectives where the earlier attempts failed. Those objectives tend to
+be harder, so counting later attempts lowers a technique's rate according to the position
+it ran in. `attempts="first"` counts only results that are not a later attempt (no
+recorded attempt index, or attempt 1), and `attempts="later"` counts only attempt 2 and
+later:
+
+```python
+first_attempts = await compute_technique_stats_async(
+    technique_eval_hashes=technique_hashes,
+    attempts=TechniqueAttempts.FIRST,
+)
+```
+
+First-attempt rates are comparable across techniques when the techniques went first on
+comparable objectives, for example in the same run, and they come from fewer results than
+`attempts="all"`. A later-attempt rate depends on what ran before: other techniques in an
+adaptive scenario, or the same technique in `technique.execute` retries.
+
+The attempt index is recorded only for attacks run as part of a scenario run. Later
+attempts of a `SequentialAttack` run on its own, or of an `AtomicAttack` run without a
+scenario result ID, have no attempt index and count as first attempts.
 
 | API | Status |
 |---|---|
@@ -601,12 +714,9 @@ Profile SQL on SQLite decodes each distinct raw membership array once, removes d
 members without changing their spellings, and sums weights of equivalent
 profiles before applying the same caps. SQL Server returns raw category arrays
 for the SDK to decode. Every saved result still contributes
-its full weight. For complete normalized attack/converter metadata, memory
-checks completeness per identifier instead of per result; incomplete and
-legacy rows retain their embedded metadata. Identifier decoding is shared only
-within the query for an exact reference/document pair, so different embedded
-documents under one missing or incomplete reference remain distinct.
-Accepted profiles partition the complete cohort, allowing the reader to sum
+its full weight. Memory decodes attack and converter metadata once per linked
+identifier instead of once per result. Accepted profiles partition the complete
+cohort, allowing the reader to sum
 their validated weights for raw outcome totals without a redundant scan. This
 does not sum overlapping groups or cells; overflow still obtains complete SQL
 totals. The report and its initial page retain one consistent read transaction.
@@ -615,10 +725,9 @@ Scalar membership filters use indexable set predicates. Scalar facets project
 values once, then combine deduplication and ordering before paging instead of
 sorting the same values twice. Facets with derived keys, such as Operation,
 attack type, or objective target, group each result's projected key and label,
-so SQLite's sorter does not carry the embedded identifier JSON their fallbacks
-reference. SQLite 3.35+ uses query-local materialized projections to
-avoid repeated JSON decoding; older SQLite keeps semantically equivalent
-unhinted queries. None of this changes storage, persisted identities, schema,
+so SQLite's sorter does not carry the identifier JSON the keys come from.
+SQLite uses query-local materialized projections to avoid repeated JSON
+decoding. None of this changes storage, persisted identities, schema,
 global settings, or response caching.
 
 SQLite reports preserve reader warnings about rollback journaling and never enable
@@ -660,10 +769,9 @@ smaller SQLite workload with mocked elapsed-time gates and a 120-second test
 timeout. It retains real admission limits, cancellation, cleanup, HTTP requests,
 and SQL queries, plus tests that reject wrong counts, missing continuations,
 errors, and unmet thresholds. Both tiers
-reuse the workload and isolated fixtures from the test-only `test_support`
+reuse the workload and isolated fixtures from the test-only `tests/test_support`
 package, which is not included in the PyRIT distribution. Neither suite imports
-the other's `conftest`, and pytest retains its existing repository-root-only
-Python path. There is no separate build script or benchmark CLI.
+the other's `conftest`. There is no separate build script or benchmark CLI.
 
 The workload's pytest fixtures own a new temporary directory, configuration, and file-backed
 SQLite database built from the current schema. They scope CentralMemory using the
@@ -682,8 +790,8 @@ The deterministic data contains 100,000 result IDs, two per conversation, all
 outcomes and result roles, skewed operations (one saved Operation holds 60%; the
 rest use 100 legacy Operation names), 50
 operators, 40 overlapping harm categories, 64 shared identifier configurations,
-eight models, overlapping converter pairs, known empty pipelines, supported
-legacy documents, missing identifiers, and 100,000 distinct case labels.
+eight models, overlapping converter pairs, known empty pipelines,
+missing identifiers, and 100,000 distinct case labels.
 Duplicated memberships must not multiply counts. An independent native async
 writer updates outcomes/recency and inserts IDs sharing an existing conversation.
 
@@ -713,12 +821,13 @@ follow the preceding page's cursor and seek past its anchor.
 
 The test fails for request/write errors, missing workload classes or
 continuations, incorrect counts/output, or p95 above **4 seconds per report
-shape** or **1 second for facets, first pages, and continuations**. Five
+shape** or **2 seconds for facets, first pages, and continuations**. Five
 concurrent full-table reports contend for CPU and memory bandwidth even across
 processes, so report bounds remain below their 5-second execution timeout rather
 than at single-caller cost. Facets, pages, and continuations share the quick lane,
 whose 1-second execution timeout excludes up to 1 second of admission wait, so
-their end-to-end p95 bound is not implied by the absence of timeouts. Errors remain
+their end-to-end bound allows both; a quick-lane query that exceeds its execution
+timeout still fails the test as an HTTP 504 error. Errors remain
 in timing samples and cannot pass through successful-only sampling. The ordinary
 smoke test is explicitly marked non-representative in its report and does not
 establish the 100k/5-user performance gate. The integration case retains production SDK
@@ -740,7 +849,8 @@ SQLAlchemy 2.1.1, aiosqlite 0.22.1, and HTTPX 0.28.1. WAL applied only to the
 disposable database. The data shape and timing inclusions/exclusions are those
 described above. These recorded numbers predate the saved Operation in that data
 shape: they were measured with every row using a legacy Operation name and with
-a facet workload filtered by Operation name.
+a facet workload filtered by Operation name, and with 9% of results carrying an
+embedded legacy identifier document, which the benchmark no longer builds.
 
 | Workload | Cold (s) | Concurrent p95 (s) | Maximum (s) | Successful / error requests |
 |---|---:|---:|---:|---:|

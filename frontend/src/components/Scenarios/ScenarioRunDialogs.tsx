@@ -13,7 +13,7 @@ import {
   mergeClasses,
 } from '@fluentui/react-components'
 
-import type { ScenarioProgressResult, ScenarioRunPlanSeedGroup } from '@/types'
+import type { ScenarioHierarchyNode, ScenarioObjectiveSummary, ScenarioProgressResult, ScenarioRunPlanSeedGroup } from '@/types'
 import type { UseScenarioResultHierarchyResult } from '@/hooks/useScenarioResultHierarchy'
 
 import AttackExecutionTable from './AttackExecutionTable'
@@ -46,15 +46,16 @@ interface ObjectiveDetailsDialogProps {
   readonly objective: ScenarioRunPlanSeedGroup | null
   readonly onClose: () => void
   readonly attempts: ScenarioProgressResult[]
-  readonly onOpenAttempt: (attempt: ScenarioProgressResult, trigger: HTMLElement) => void
+  readonly onOpenAttempt: (attempt: ScenarioProgressResult | ScenarioHierarchyNode, trigger: HTMLElement) => void
   readonly scenarioResultId: string
   /** Technique shorthand per atomic group, shown under each attack. */
   readonly techniqueNames: ReadonlyMap<string, string>
+  readonly objectiveSummaries: ScenarioObjectiveSummary[]
 }
 
 /** An objective's text, its seed prompts, and the attacks that pursued it. */
 export function ObjectiveDetailsDialog({
-  objective, onClose, attempts, onOpenAttempt, scenarioResultId, techniqueNames,
+  objective, onClose, attempts, onOpenAttempt, scenarioResultId, techniqueNames, objectiveSummaries,
 }: ObjectiveDetailsDialogProps) {
   const styles = useScenarioRunPageStyles()
 
@@ -74,7 +75,7 @@ export function ObjectiveDetailsDialog({
             <DialogContent className={mergeClasses(styles.dialogContent, styles.attackDetailDialogContent)}>
               <Text as="p" className={styles.objective}>{objective.objective}</Text>
               <div>
-                <Text as="h3" size={400} weight="semibold">Seed prompt group</Text>
+                <Text as="h3" block size={400} weight="semibold">Seed prompt group</Text>
                 {objective.prompts.length === 0 ? (
                   <Text className={styles.sectionHint}>This objective has no additional seed prompts.</Text>
                 ) : (
@@ -94,10 +95,12 @@ export function ObjectiveDetailsDialog({
               </div>
               <section className={styles.section}>
                 <Text as="h3" size={400} weight="semibold">Atomic attacks</Text>
-                <AttackExecutionTable label="Atomic attacks" attempts={attempts} totalAttempts={attempts.length}
-                  roots={[]} hierarchy={EMPTY_HIERARCHY}
+                <AttackExecutionTable label="Atomic attacks" objectives={objectiveSummaries}
+                  attempts={[...attempts].sort((left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp))}
+                  roots={[]} hierarchy={EMPTY_HIERARCHY} initiallyExpanded
+                  showTrialSuccess={objectiveSummaries.some((summary) => summary.planned > 1)}
                   scenarioResultId={scenarioResultId} seedObjectives={new Map([[objective.id, objective.objective]])}
-                  techniqueNames={techniqueNames} onOpenDetails={onOpenAttempt} showTimestamp={false} booleanOutcome />
+                  techniqueNames={techniqueNames} onOpenDetails={onOpenAttempt} errorsColumn="counts" showTimestamp={false} booleanOutcome />
               </section>
             </DialogContent>
           )}

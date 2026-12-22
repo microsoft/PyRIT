@@ -5,15 +5,43 @@
 
 from __future__ import annotations
 
+import hashlib
 from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 
 from pyrit.models import ComponentIdentifier, TraceCoverage, TraceQueryResult, TraceScorable
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from pyrit.models import TraceQuery, TraceSpan
+
+
+#: The attribute a ``TraceManifestProcessor`` manifest span carries: how many spans the subtree
+#: under its parent span ended with, as stated by the application that exported them.
+TRACE_MANIFEST_SPAN_COUNT_ATTRIBUTE = "pyrit.trace_manifest.span_count"
+#: The attribute a manifest span carries to name which spans it counted: the
+#: ``trace_manifest_span_ids_digest`` of their span IDs.
+TRACE_MANIFEST_SPAN_IDS_DIGEST_ATTRIBUTE = "pyrit.trace_manifest.span_ids_sha256"
+#: The name of a manifest span.
+TRACE_MANIFEST_SPAN_NAME = "pyrit.trace_manifest"
+
+
+def trace_manifest_span_ids_digest(*, span_ids: Iterable[str]) -> str:
+    """
+    Digest the span IDs a manifest counts, so a reader can check which spans it counted.
+
+    The digest is the lowercase hex SHA-256 of the span IDs, each as 16 lowercase hex characters,
+    sorted and joined by newlines. A manifest counts its parent span and every span under it,
+    except manifest spans and the subtrees of nested local roots, which carry their own manifests.
+
+    Args:
+        span_ids (Iterable[str]): The counted span IDs as 16 lowercase hex characters.
+
+    Returns:
+        str: The 64-character lowercase hex digest.
+    """
+    return hashlib.sha256("\n".join(sorted(span_ids)).encode("ascii")).hexdigest()
 
 
 class TraceAcquisitionError(RuntimeError):

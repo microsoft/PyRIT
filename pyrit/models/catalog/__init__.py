@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSizeCap,
         ScenarioDatasetSummary,
         ScenarioDefaultRunSizeEstimate,
+        ScenarioExactSelection,
         ScenarioLaunchConfiguration,
         ScenarioModuleSummary,
         ScenarioProducerCategoryCounts,
@@ -53,7 +54,10 @@ if TYPE_CHECKING:
         ScenarioRunSizeEstimateStatus,
         ScenarioRunSizeFactor,
         ScenarioRunSummary,
+        ScenarioSeedGroupSearchRequest,
         ScenarioTechniqueSummary,
+        SeedGroupIssue,
+        SeedGroupOutcome,
     )
     from pyrit.models.catalog.scenario_preset import (
         PresetEntry,
@@ -61,6 +65,7 @@ if TYPE_CHECKING:
         PresetTechnique,
         ResolveScenarioPresetRequest,
         ScenarioPreset,
+        ScenarioPresetLaunchDefaults,
         StoredPreset,
     )
     from pyrit.models.catalog.scenario_suite import (
@@ -70,6 +75,7 @@ if TYPE_CHECKING:
         StoredScenarioSuite,
     )
     from pyrit.models.catalog.scorer import ScorerInstance
+    from pyrit.models.catalog.server_credential import ServerCredential, normalized_endpoint
     from pyrit.models.catalog.target import TargetInstance
 
 _LAZY_EXPORTS: dict[str, str] = {
@@ -89,6 +95,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SavedEntryOwner": "pyrit.models.catalog.registry_recipe",
     "SavedEntryRef": "pyrit.models.catalog.registry_recipe",
     "ScorerInstance": "pyrit.models.catalog.scorer",
+    "ServerCredential": "pyrit.models.catalog.server_credential",
+    "normalized_endpoint": "pyrit.models.catalog.server_credential",
     "RegisteredScenario": "pyrit.models.catalog.scenario",
     "RunScenarioRequest": "pyrit.models.catalog.scenario",
     "ScenarioLaunchConfiguration": "pyrit.models.catalog.scenario",
@@ -96,7 +104,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioDatasetSizeCap": "pyrit.models.catalog.scenario",
     "ScenarioDatasetSummary": "pyrit.models.catalog.scenario",
     "ScenarioDefaultRunSizeEstimate": "pyrit.models.catalog.scenario",
+    "ScenarioExactSelection": "pyrit.models.catalog.scenario",
     "ScenarioPreset": "pyrit.models.catalog.scenario_preset",
+    "ScenarioPresetLaunchDefaults": "pyrit.models.catalog.scenario_preset",
     "ResolveScenarioPresetRequest": "pyrit.models.catalog.scenario_preset",
     "ScenarioSuite": "pyrit.models.catalog.scenario_suite",
     "ScenarioSuiteEntry": "pyrit.models.catalog.scenario_suite",
@@ -108,10 +118,13 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioRunSizeEstimate": "pyrit.models.catalog.scenario",
     "ScenarioRunSizeEstimateCondition": "pyrit.models.catalog.scenario",
     "ScenarioRunSizeEstimateRequest": "pyrit.models.catalog.scenario",
+    "ScenarioSeedGroupSearchRequest": "pyrit.models.catalog.scenario",
     "ScenarioRunSizeEstimateStatus": "pyrit.models.catalog.scenario",
     "ScenarioRunSizeFactor": "pyrit.models.catalog.scenario",
     "ScenarioRunSummary": "pyrit.models.catalog.scenario",
     "ScenarioTechniqueSummary": "pyrit.models.catalog.scenario",
+    "SeedGroupIssue": "pyrit.models.catalog.scenario",
+    "SeedGroupOutcome": "pyrit.models.catalog.scenario",
     "StoredPreset": "pyrit.models.catalog.scenario_preset",
     "StoredRecipe": "pyrit.models.catalog.registry_recipe",
     "StoredScenarioSuite": "pyrit.models.catalog.scenario_suite",

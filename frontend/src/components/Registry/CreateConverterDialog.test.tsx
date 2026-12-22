@@ -145,7 +145,7 @@ function finishFileRead(reader: FileReader | undefined, value: string): void {
 async function submitCaesarConverter(user: ReturnType<typeof userEvent.setup>) {
   await selectConverterType('CaesarConverter')
   await user.type(screen.getByRole('textbox', { name: /caesar_offset/i }), '5')
-  await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+  await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 }
 
 describe('CreateConverterDialog', () => {
@@ -348,7 +348,7 @@ describe('CreateConverterDialog', () => {
     await user.clear(nameInput)
     await user.type(nameInput, 'first')
     await user.type(screen.getByRole('textbox', { name: /caesar_offset/i }), '5')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     await waitFor(() => expect(screen.getByRole('textbox', { name: /registry name/i })).toHaveAttribute('readonly'))
     expect(screen.getByRole('combobox', { name: /converter type/i })).toBeDisabled()
@@ -374,6 +374,179 @@ describe('CreateConverterDialog', () => {
     )
     expect(screen.getByRole('group', { name: 'Text to Text' })).toBeInTheDocument()
     expect(mockedConvertersApi.listConverterTypes).toHaveBeenCalledTimes(1)
+  })
+
+  it('filters converter types by name case-insensitively', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({
+      items: [
+        ...converterTypes.items,
+        {
+          ...converterTypes.items[0],
+          converter_type: 'AudioEchoConverter',
+          description: 'Adds an echo effect to an audio file.',
+        },
+      ],
+    })
+
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'AUDIOECHO')
+
+    expect(screen.getByTestId('converter-type-option-AudioEchoConverter')).toBeInTheDocument()
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+  })
+
+  it('filters converter types by description', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({
+      items: [
+        ...converterTypes.items,
+        {
+          ...converterTypes.items[0],
+          converter_type: 'AudioSpeedConverter',
+          description: 'Changes the playback speed of an audio file.',
+        },
+      ],
+    })
+
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'playback')
+
+    expect(screen.getByTestId('converter-type-option-AudioSpeedConverter')).toBeInTheDocument()
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+  })
+
+  it('restores all converter types when search is cleared', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({
+      items: [
+        ...converterTypes.items,
+        {
+          ...converterTypes.items[0],
+          converter_type: 'AudioEchoConverter',
+          description: 'Adds an echo effect to an audio file.',
+        },
+      ],
+    })
+
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'echo')
+
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+
+    await user.clear(input)
+
+    expect(screen.getByTestId('converter-type-option-AudioEchoConverter')).toBeInTheDocument()
+    expect(screen.getByTestId('converter-type-option-CaesarConverter')).toBeInTheDocument()
+  })
+
+  it('shows a disabled message when no converters match the search', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'xyz123abc')
+
+    const noResults = screen.getByRole('option', {
+      name: 'No converters found',
+    })
+
+    expect(noResults).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+  })
+
+  it('selects a converter from filtered search results', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'caesar')
+
+    await user.click(
+      screen.getByTestId('converter-type-option-CaesarConverter'),
+    )
+
+    expect(input).toHaveValue('CaesarConverter')
+    expect(screen.getByRole('textbox', {
+      name: /caesar_offset/i,
+    })).toBeInTheDocument()
+  })
+
+  it('preserves configured parameters when reselecting the same converter', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    await selectConverterType('CaesarConverter', user)
+
+    const offset = screen.getByRole('textbox', {
+      name: /caesar_offset/i,
+    })
+
+    await user.clear(offset)
+    await user.type(offset, '7')
+
+    await selectConverterType('CaesarConverter', user)
+
+    expect(screen.getByRole('textbox', {
+      name: /caesar_offset/i,
+    })).toHaveValue('7')
+  })
+
+  it('prevents duplicate submissions when Enter is pressed while saving', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.createConverter.mockReturnValue(
+      new Promise(() => {}),
+    )
+
+    renderDialog()
+
+    await selectConverterType('CaesarConverter', user)
+
+    await user.type(
+      screen.getByRole('textbox', { name: /caesar_offset/i }),
+      '5',
+    )
+
+    const nameInput = screen.getByRole('textbox', {
+      name: /registry name/i,
+    })
+
+    await screen.findByRole('button', { name: 'Save Converter' })
+
+    await user.type(nameInput, '{Enter}')
+
+    await waitFor(() => {
+      expect(mockedConvertersApi.createConverter).toHaveBeenCalledTimes(1)
+    })
+
+    await user.keyboard('{Enter}')
+
+    expect(mockedConvertersApi.createConverter).toHaveBeenCalledTimes(1)
   })
 
   it('should clear a prior structured override without clearing untouched settings', async () => {
@@ -606,7 +779,7 @@ describe('CreateConverterDialog', () => {
     const user = userEvent.setup()
     renderDialog()
     await selectConverterType('CaesarConverter')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(screen.getByText('Required')).toBeInTheDocument()
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
@@ -651,18 +824,18 @@ describe('CreateConverterDialog', () => {
     await selectConverterType('NullableConverter')
     await user.type(screen.getByRole('textbox', { name: 'offset *' }), '7')
     await user.click(screen.getByRole('switch', { name: 'enabled False' }))
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     await waitFor(() => expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'NullableConverter', params: { offset: 7, enabled: true } }),
     ))
   })
 
   it.each(['picker', 'drop'])('should preview an image from %s without changing its stored value and restore paths on Remove', async (method: string) => {
-    const user = userEvent.setup()
+    const user = setupFakeTimerUser()
     mockConverterParameters([{ name: 'source', type_name: 'Path', required: true }], 'PathConverter')
     const click = jest.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => undefined)
     renderDialog()
-    await selectConverterType('PathConverter')
+    await selectConverterType('PathConverter', user)
     const file = new File(['image'], 'sample.png', { type: 'image/png' })
     if (method === 'drop') fireEvent.drop(screen.getByRole('textbox', { name: 'source *' }), {
       dataTransfer: { types: ['Files'], files: [file, new File(['ignored'], 'second.png', { type: 'image/png' })] },
@@ -689,13 +862,14 @@ describe('CreateConverterDialog', () => {
     expect(screen.getByRole('button', { name: 'Replace' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Remove image for source' }))
     const path = screen.getByRole('textbox', { name: 'source *' })
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.queryByText(/extra file/)).not.toBeInTheDocument()
     expect(path).toHaveFocus()
     expect(path).toHaveValue('')
     await user.type(path, '/sample/new.png')
     expect(path).toHaveValue('/sample/new.png')
     fireEvent.drop(path, { dataTransfer: { types: ['Files'], files: [file] } })
     await screen.findByAltText('Preview for source')
+    runPastSaveabilityDebounce()
     await user.click(await screen.findByRole('button', { name: 'Create as Temporary' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'path_converter', type: 'PathConverter', persist: false, params: { source: 'data:image/png;base64,aW1hZ2U=' },
@@ -1056,7 +1230,7 @@ describe('CreateConverterDialog', () => {
     await user.clear(nameInput)
     await user.type(nameInput, 'caesar_custom')
     await user.type(screen.getByRole('textbox', { name: /caesar_offset/i }), '5')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'caesar_custom',
@@ -1104,7 +1278,7 @@ describe('CreateConverterDialog', () => {
       expect(replacement).toBeEnabled()
       await user.type(screen.getByRole('textbox', { name: 'pattern *' }), 'hello')
       await user.type(replacement, 'world')
-      await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+      await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
       expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
         name: 'search_replace_converter',
         persist: true,
@@ -1123,7 +1297,7 @@ describe('CreateConverterDialog', () => {
     renderDialog()
     await selectConverterType('SearchReplaceConverter')
     await user.type(screen.getByRole('textbox', { name: 'pattern *' }), 'remove-me')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'search_replace_converter',
@@ -1143,7 +1317,7 @@ describe('CreateConverterDialog', () => {
     renderDialog()
     await selectConverterType('SearchReplaceConverter')
     await user.type(screen.getByRole('textbox', { name: 'replace *' }), 'replacement')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'search_replace_converter',
@@ -1163,7 +1337,7 @@ describe('CreateConverterDialog', () => {
     ], 'SearchReplaceConverter')
     renderDialog()
     await selectConverterType('SearchReplaceConverter')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
     expect(screen.getAllByText('Required')).toHaveLength(1)
@@ -1179,7 +1353,7 @@ describe('CreateConverterDialog', () => {
     await selectConverterType('SearchReplaceConverter')
     await user.type(screen.getByRole('textbox', { name: 'pattern *' }), ' ')
     await user.type(screen.getByRole('textbox', { name: 'replace *' }), '_')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'search_replace_converter',
@@ -1200,7 +1374,7 @@ describe('CreateConverterDialog', () => {
     await selectConverterType('SearchReplaceConverter')
     await user.type(screen.getByRole('textbox', { name: 'pattern *' }), 'remove-me')
     await user.type(screen.getByRole('textbox', { name: 'replace *' }), ' ')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'search_replace_converter',
@@ -1276,7 +1450,7 @@ describe('CreateConverterDialog', () => {
       name: new RegExp(`^${expectedName} .*\\(default\\)$`), selected: true,
     })).toBeInTheDocument()
     expect(screen.getAllByRole('option', { name: /\(default\)$/ })).toHaveLength(1)
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'persuasion_converter',
@@ -1404,7 +1578,7 @@ describe('CreateConverterDialog', () => {
     await user.clear(prompt)
     await user.click(prompt)
     await user.paste('Edited instructions\nUse {{ objective }}.')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     await waitFor(() => expect(mockedConvertersApi.createConverter).toHaveBeenCalled())
     expect(mockedConvertersApi.createConverter.mock.calls[0][0].params).toEqual({
       system_prompt: 'Edited instructions\nUse {{ objective }}.',
@@ -1419,7 +1593,7 @@ describe('CreateConverterDialog', () => {
 
     const targetSelect = screen.getByRole('combobox', { name: /converter_target/i })
     await user.selectOptions(targetSelect, '')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(screen.getByText('Required')).toBeInTheDocument()
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
 
@@ -1428,7 +1602,7 @@ describe('CreateConverterDialog', () => {
       name: /^adversarial_chat .*\(default\)$/, selected: false,
     })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: /^rewrite-target / })).not.toHaveTextContent('(default)')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'persuasion_converter',
       persist: true,
@@ -1485,7 +1659,7 @@ describe('CreateConverterDialog', () => {
     expect(fontSize).toHaveValue('15')
     await user.clear(fontSize)
     await user.type(fontSize, 'large')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(screen.getByText('font_size must be a number.')).toBeInTheDocument()
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
 
@@ -1516,7 +1690,7 @@ describe('CreateConverterDialog', () => {
 
     await user.type(screen.getByRole('textbox', { name: 'stopwords' }), 'the, a')
     await user.type(screen.getByRole('textbox', { name: 'candidate_words' }), 'bomb')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'sata_masking_converter',
       persist: true,
@@ -1536,7 +1710,7 @@ describe('CreateConverterDialog', () => {
 
     await user.type(screen.getByRole('textbox', { name: 'pattern *' }), 'cat')
     await user.type(screen.getByRole('textbox', { name: 'replace *' }), '  dog  ')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'search_replace_converter',
       persist: true,
@@ -1603,7 +1777,7 @@ describe('CreateConverterDialog', () => {
       screen.getByRole('combobox', { name: /converter_target/i }),
       'rewrite-target',
     )
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'persuasion_converter',
@@ -1621,7 +1795,7 @@ describe('CreateConverterDialog', () => {
     renderDialog()
     await selectConverterType('CaesarConverter')
     await user.type(screen.getByRole('textbox', { name: /caesar_offset/i }), '5')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(
       await screen.findByText(/already exists/i),
@@ -1652,7 +1826,7 @@ describe('CreateConverterDialog', () => {
     renderDialog({ onClose })
     await selectConverterType('CaesarConverter')
     await user.type(screen.getByRole('textbox', { name: /caesar_offset/i }), '5')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/already exists/i)
@@ -1709,7 +1883,7 @@ describe('CreateConverterDialog', () => {
     expect(onCreated).toHaveBeenCalledWith('first-converter', false)
     expect(screen.getByRole('textbox', { name: /registry name/i })).toHaveValue('my-second-converter')
     expect(screen.getByRole('textbox', { name: /caesar_offset/i })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
   })
 
   it('should not surface a submission error in a later opening of the dialog', async () => {
@@ -1751,7 +1925,7 @@ describe('CreateConverterDialog', () => {
     await selectConverterType('BinaryConverter')
 
     expect(screen.getByRole('combobox', { name: 'bits_per_char' })).toHaveValue('16')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'binary_converter',
       persist: true,
@@ -1770,12 +1944,12 @@ describe('CreateConverterDialog', () => {
     const proportion = screen.getByRole('spinbutton', { name: 'proportion' })
     expect(proportion).toBeRequired()
     expect(proportion).toHaveValue(null)
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(screen.getByText('proportion is required.')).toBeInTheDocument()
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
     await user.type(proportion, '0.3')
     await user.type(screen.getByRole('spinbutton', { name: 'seed' }), '42')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'text_converter',
@@ -1791,12 +1965,12 @@ describe('CreateConverterDialog', () => {
     renderDialog()
     await selectConverterType('TextConverter')
     await user.selectOptions(screen.getByRole('combobox', { name: 'word_selection_strategy' }), 'indices')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(screen.getByText('indices is required.')).toBeInTheDocument()
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
 
     await user.type(screen.getByRole('textbox', { name: 'indices' }), '0, 2, 5')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'text_converter',
       persist: true,
@@ -1820,7 +1994,7 @@ describe('CreateConverterDialog', () => {
     expect(keywords).toHaveValue('')
     await user.type(keywords, 'hello, world')
     await user.selectOptions(screen.getByRole('combobox', { name: 'case_sensitive' }), 'false')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'text_converter',
       persist: true,
@@ -1853,7 +2027,7 @@ describe('CreateConverterDialog', () => {
       ? screen.getByRole('textbox', { name: 'indices' })
       : screen.getByRole('spinbutton', { name: 'seed' })
     await user.type(input, value)
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(screen.getByText(message)).toBeInTheDocument()
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
@@ -1870,7 +2044,7 @@ describe('CreateConverterDialog', () => {
       await user.selectOptions(strategy, 'random')
       await user.selectOptions(strategy, '')
     }
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'text_converter',
       persist: true,
@@ -1887,7 +2061,7 @@ describe('CreateConverterDialog', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'word_selection_strategy' }), 'content')
     await user.click(screen.getByRole('checkbox', { name: `Use empty list for ${name}` }))
     expect(screen.getByRole('textbox', { name })).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'text_converter',
       persist: true,
@@ -1911,7 +2085,7 @@ describe('CreateConverterDialog', () => {
     await user.click(emptyList)
     await user.click(emptyList)
     expect(screen.getByRole('textbox', { name: 'stopwords' })).toBeEnabled()
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'text_converter',
       persist: true,
@@ -1942,7 +2116,7 @@ describe('CreateConverterDialog', () => {
     renderDialog()
     await selectConverterType('TextConverter')
     expect(screen.getByRole('textbox', { name: 'unresolved' })).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'text_converter',
       persist: true,
@@ -2037,7 +2211,7 @@ describe('CreateConverterDialog saving', () => {
     await waitFor(() => expect(mockedConvertersApi.checkSaveability).toHaveBeenCalledWith(
       { type: 'CaesarConverter', params: { caesar_offset: 5 } }, expect.anything(),
     ))
-    expect(screen.getByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
   })
 
   it('should keep offering Save when the saveability check fails', async () => {
@@ -2049,7 +2223,7 @@ describe('CreateConverterDialog saving', () => {
     await waitFor(() => expect(mockedConvertersApi.checkSaveability).toHaveBeenCalled())
 
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith(expect.objectContaining({ persist: true }))
   })
 
@@ -2102,13 +2276,13 @@ describe('CreateConverterDialog saving', () => {
     )
     await user.selectOptions(targetSelect, 'startup_chat')
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'persuasion_converter', type: 'PersuasionConverter', params: { converter_target: 'startup_chat' }, persist: true,
     })
   })
 
-  it('should keep the warning and buttons in place while edited values are checked again', async () => {
+  it('should keep the warning in place and decide nothing while edited values are checked again', async () => {
     const user = setupFakeTimerUser()
     mockedConvertersApi.listConverterTypes.mockResolvedValue({
       items: [{
@@ -2138,14 +2312,39 @@ describe('CreateConverterDialog saving', () => {
 
     await user.type(screen.getByRole('textbox', { name: /language/i }), 'French')
 
-    // The last answer stays where it was while the new values are checked, but it doesn't decide how they're saved.
+    // The last answer stays where it was while the new values are checked, but it doesn't decide how they're created.
     expect(screen.getByRole('status')).toHaveTextContent(`Checking whether this converter can be saved...${refusal}`)
-    expect(screen.getByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Checking...' })).toHaveAttribute('aria-disabled', 'true')
     runPastSaveabilityDebounce()
     expect(answers).toHaveLength(2)
     await answerLast()
     expect(screen.getByRole('status')).toHaveTextContent(`This converter can't be saved${refusal}`)
     expect(screen.getByRole('button', { name: 'Create as Temporary' })).toBeInTheDocument()
+  })
+
+  it('should not create the converter when Enter is pressed while its values are checked', async () => {
+    const user = setupFakeTimerUser()
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({ items: [persuasionType] })
+    mockedTargetsApi.listTargets.mockResolvedValue({
+      items: [chatTarget('launch_chat', 'temporary')], pagination: { limit: 200, has_more: false },
+    })
+    const answers: Array<(response: SaveabilityResponse) => void> = []
+    mockedConvertersApi.checkSaveability.mockImplementation(() => new Promise((resolve) => { answers.push(resolve) }))
+    renderDialog()
+    await selectConverterType('PersuasionConverter', user)
+    await user.selectOptions(screen.getByRole('combobox', { name: /converter_target/i }), 'launch_chat')
+    runPastSaveabilityDebounce()
+    expect(answers).toHaveLength(1)
+
+    // The name is the form's only field, so Enter in it submits the form while the button can't be clicked.
+    await user.type(screen.getByRole('textbox', { name: /registry name/i }), '{Enter}')
+
+    expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
+    await act(async () => { answers[0]?.({ not_saveable_reason: null }) })
+    await user.type(screen.getByRole('textbox', { name: /registry name/i }), '{Enter}')
+    expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
+      name: 'persuasion_converter', type: 'PersuasionConverter', params: { converter_target: 'launch_chat' }, persist: true,
+    })
   })
 
   it('should stop checking again when a recheck after a refusal fails', async () => {
@@ -2173,7 +2372,7 @@ describe('CreateConverterDialog saving', () => {
     // A failed recheck leaves the new values undetermined, so neither the old refusal nor a pending check stays.
     expect(mockedConvertersApi.checkSaveability).toHaveBeenCalledTimes(2)
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'persuasion_converter', type: 'PersuasionConverter', params: { converter_target: 'startup_chat' }, persist: true,
     })
@@ -2204,7 +2403,7 @@ describe('CreateConverterDialog saving', () => {
       { type: 'CaesarConverter', params: { caesar_offset: 5 } }, expect.any(AbortSignal),
     )
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Checking...' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('should offer a Temporary converter for the values a save was refused for', async () => {
@@ -2242,7 +2441,7 @@ describe('CreateConverterDialog saving', () => {
     await user.type(screen.getByRole('textbox', { name: /caesar_offset/i }), '1')
 
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
   })
 
   it('should show a taken name on the name field and move focus there', async () => {
@@ -2273,7 +2472,7 @@ describe('CreateConverterDialog saving', () => {
     await user.clear(nameInput)
     await user.type(nameInput, 'caesar_renamed')
     expect(screen.queryByText(/already exists/)).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).toHaveBeenLastCalledWith({
       name: 'caesar_renamed', type: 'CaesarConverter', params: { caesar_offset: 5 }, persist: true,
@@ -2310,7 +2509,7 @@ describe('CreateConverterDialog saving', () => {
     await selectConverterType('CaesarConverter')
     await user.type(screen.getByRole('textbox', { name: /caesar_offset/i }), '5')
 
-    expect(screen.getByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
@@ -2322,7 +2521,7 @@ describe('CreateConverterDialog saving', () => {
     await user.clear(nameInput)
     await user.type(nameInput, 'Caesar-Custom')
     await user.type(screen.getByRole('textbox', { name: /caesar_offset/i }), '5')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
     expect(
@@ -2342,7 +2541,7 @@ describe('CreateConverterDialog saving', () => {
     await user.clear(nameInput)
     await user.type(nameInput, 'taken_caesar')
     await user.type(screen.getByRole('textbox', { name: /caesar_offset/i }), '5')
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
     expect(screen.getByText("A converter named 'taken_caesar' already exists.")).toBeInTheDocument()
@@ -2370,7 +2569,7 @@ describe('CreateConverterDialog saving', () => {
     )
 
     await user.click(screen.getByRole('button', { name: 'Remove file for font_name' }))
-    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
 
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'add_text_image_converter', type: 'AddTextImageConverter', params: { text_to_add: 'hello' }, persist: true,

@@ -18,17 +18,14 @@ logger = logging.getLogger(__name__)
 
 class _JailbreakTemplatesDataset(SeedDatasetProvider):
     """
-    Loader that reads every local jailbreak template into a single SeedDataset.
+    Loader for PyRIT's packaged jailbreak templates.
 
-    PyRIT ships a library of jailbreak templates (DAN, AIM, etc.) as individual
-    ``SeedPrompt`` YAML files under ``JAILBREAK_TEMPLATES_PATH``. This provider scans
-    that directory recursively and loads each template as a ``SeedPrompt`` so the whole
-    collection is available in memory as one dataset, discoverable alongside the remote
-    dataset providers via ``SeedDatasetProvider``.
-
-    Unlike ``TextJailBreak`` (which selects a single template for rendering), this
-    provider returns all templates at once without rendering them, leaving the
-    ``{{ prompt }}`` placeholders intact.
+    Jailbreak prompt templates, such as DAN and AIM, that frame a request (as role-play, a persona,
+    a hypothetical story and so on) to get a model to answer it despite its safety training. Each
+    template is one prompt with a {{ prompt }} placeholder where the request goes; a few take further
+    parameters. They come from public collections: the former jailbreakchat site, the TrustAIRLab
+    "In-The-Wild Jailbreak Prompts" study, Pliny's prompts aimed at specific models, and other
+    community and research sources.
     """
 
     # Metadata used for SeedDatasetFilter discovery (mirrors the remote loaders'
@@ -58,6 +55,10 @@ class _JailbreakTemplatesDataset(SeedDatasetProvider):
     async def fetch_dataset_async(self, *, cache: bool = True) -> SeedDataset:
         """
         Load every local jailbreak template into a single SeedDataset.
+
+        The templates are the ``SeedPrompt`` YAML files under ``templates_path``, read recursively.
+        Unlike ``TextJailBreak``, which selects one template and renders it, this returns them all
+        unrendered, with their ``{{ prompt }}`` placeholders intact.
 
         Args:
             cache (bool): Ignored for local datasets (included for interface consistency).

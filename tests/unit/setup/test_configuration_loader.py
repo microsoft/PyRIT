@@ -8,6 +8,7 @@ from unittest import mock
 
 import pytest
 
+from pyrit.prompt_target import configure_target_health_checks, target_health_checks_enabled
 from pyrit.registry import InitializerRegistry, Registry
 from pyrit.setup import (
     ConfigurationLoader,
@@ -110,6 +111,43 @@ class TestConfigurationLoader:
         assert config.registry_recipes_source == "https://account.blob.core.windows.net/pyrit-storage/registry-recipes"
         assert ConfigurationLoader().registry_recipes_source is None
 
+    def test_server_credentials_load_from_yaml(self, tmp_path: pathlib.Path) -> None:
+        """Test loading the server credentials users can pick, by name, variable, and endpoint."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            "server_credentials:\n"
+            "  - name: contoso\n"
+            "    env_var: CONTOSO_KEY\n"
+            "    endpoint: https://api.contoso.com/v1\n",
+            encoding="utf-8",
+        )
+
+        config = ConfigurationLoader.from_yaml_file(config_path)
+
+        assert [(entry.name, entry.env_var, entry.endpoint) for entry in config.server_credentials] == [
+            ("contoso", "CONTOSO_KEY", "https://api.contoso.com/v1")
+        ]
+        assert ConfigurationLoader().server_credentials == []
+
+    @pytest.mark.parametrize(
+        ("entries", "message"),
+        [
+            ({"name": "contoso"}, "server_credentials must be a list"),
+            (
+                [
+                    {"name": "contoso", "env_var": "A_KEY", "endpoint": "https://a.example/v1"},
+                    {"name": "contoso", "env_var": "B_KEY", "endpoint": "https://b.example/v1"},
+                ],
+                "Each server credential needs its own name",
+            ),
+            ([{"name": "contoso", "env_var": "A_KEY", "endpoint": "https://user:pw@a.example/v1"}], "endpoint"),
+        ],
+    )
+    def test_server_credentials_refuse_a_bad_list(self, entries: object, message: str) -> None:
+        """Test refusing a malformed list, a repeated name, and an endpoint that can carry a credential."""
+        with pytest.raises(ValueError, match=message):
+            ConfigurationLoader(server_credentials=entries)  # type: ignore[arg-type]
+
     @pytest.mark.parametrize("invalid_value", ["", "   ", 42])
     def test_registry_recipes_source_rejects_invalid_value(self, invalid_value: object) -> None:
         """Test rejecting empty or non-string sources for saved registry entries."""
@@ -139,6 +177,15 @@ class TestConfigurationLoader:
     def test_rejects_non_boolean_allow_custom_initializers(self, invalid_value: object) -> None:
         with pytest.raises(TypeError, match=r"allow_custom_initializers must be a bool"):
             ConfigurationLoader(allow_custom_initializers=invalid_value)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("invalid_value", ["false", 0, 1, []])
+    def test_rejects_non_boolean_target_health_checks(self, invalid_value: object) -> None:
+        with pytest.raises(TypeError, match=r"target_health_checks must be a bool"):
+            ConfigurationLoader(target_health_checks=invalid_value)  # type: ignore[arg-type]
+
+    def test_target_health_checks_is_read_from_configuration_data(self) -> None:
+        assert ConfigurationLoader.from_dict({"target_health_checks": False}).target_health_checks is False
+        assert ConfigurationLoader().target_health_checks is None
 
     def test_valid_memory_db_types_snake_case(self):
         """Test all valid memory database types in snake_case."""
@@ -221,8 +268,8 @@ class TestConfigurationLoader:
 
     def test_initializer_name_already_snake_case(self):
         """Test that snake_case names remain unchanged."""
-        config = ConfigurationLoader(initializers=["load_default_datasets", "scorer"])
-        assert config._initializer_configs[0].name == "load_default_datasets"
+        config = ConfigurationLoader(initializers=["load_datasets", "scorer"])
+        assert config._initializer_configs[0].name == "load_datasets"
         assert config._initializer_configs[1].name == "scorer"
 
     def test_initializer_dict_without_name_raises_error(self):
@@ -337,7 +384,7 @@ silent: true
         example_text = example_path.read_text(encoding="utf-8")
 
         assert initializer_names == ["target", "converter", "scorer", "technique"]
-        assert "# - name: load_default_datasets" in example_text
+        assert "# - name: load_datasets" in example_text
         assert "several minutes" in example_text
         assert "provider credentials" in example_text
         assert "dataset licenses" in example_text
@@ -503,6 +550,38 @@ class TestConfigurationLoaderInitialization:
         assert call_kwargs["env_akv_ref"] is None
         assert call_kwargs["env_akv_strict"] is True
         assert call_kwargs["silent"] is False
+
+    @pytest.mark.parametrize(
+        ("current", "configured", "enabled"),
+        [(False, True, True), (True, False, False), (True, None, True), (False, None, False)],
+    )
+    @mock.patch("pyrit.setup.configuration_loader.initialize_pyrit_async")
+    async def test_initialize_pyrit_async_applies_target_health_checks_when_set(
+        self, mock_init, current, configured, enabled
+    ):
+        """An unset key leaves the process's setting alone at a start."""
+        configure_target_health_checks(enabled=current)
+        config = ConfigurationLoader(memory_db_type="in_memory", target_health_checks=configured)
+
+        await config.initialize_pyrit_async()
+
+        assert target_health_checks_enabled() is enabled
+
+    @pytest.mark.parametrize(("configured", "enabled"), [(None, True), (False, False)])
+    async def test_live_reinitialization_applies_target_health_checks(self, configured, enabled):
+        """A replaced configuration that no longer sets the key turns the checks back on, as a restart would."""
+        configure_target_health_checks(enabled=False)
+        config = ConfigurationLoader(memory_db_type="in_memory", target_health_checks=configured)
+
+        with (
+            mock.patch("pyrit.setup.initialization.validate_reinitialization_memory", return_value=mock.MagicMock()),
+            mock.patch("pyrit.setup.initialization.reset_setup_registries"),
+            mock.patch("pyrit.registry.InitializerRegistry.set_registry_singleton"),
+            mock.patch("pyrit.setup.configuration_loader.reinitialize_pyrit_async", new_callable=mock.AsyncMock),
+        ):
+            await config.apply_prepared_reinitialization_async(prepared=mock.MagicMock())
+
+        assert target_health_checks_enabled() is enabled
 
     @mock.patch("pyrit.setup.configuration_loader.initialize_pyrit_async")
     async def test_initialize_pyrit_async_with_env_akv_ref(self, mock_init):
@@ -1032,6 +1111,23 @@ def test_load_with_overrides_rejects_scenario_config_block():
             ConfigurationLoader.load_with_overrides(config_file=config_path)
     finally:
         config_path.unlink()
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_load_with_overrides_rejects_directory_in_place_of_default_config(tmp_path: pathlib.Path, strict: bool) -> None:
+    config_path = tmp_path / ".pyrit_conf"
+    config_path.mkdir()
+
+    with (
+        mock.patch("pyrit.setup.configuration_loader.DEFAULT_CONFIG_PATH", config_path),
+        pytest.raises(ValueError) as error,
+    ):
+        ConfigurationLoader.load_with_overrides(strict=strict)
+
+    assert str(config_path) in str(error.value)
+    assert "not a regular file" in str(error.value)
+    assert "Docker" in str(error.value)
+    assert "replace it with a file" in str(error.value)
 
 
 def test_load_with_overrides_rejects_scenario_block_in_default_config(tmp_path):

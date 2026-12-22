@@ -245,7 +245,7 @@ from pyrit.output import output_scorer_async
 from pyrit.score import get_all_harm_metrics
 
 # Load all harm scorer metrics for a specific category
-all_harm_scorers = get_all_harm_metrics(harm_category="violence")
+all_harm_scorers = get_all_harm_metrics(harm_category="VIOLENT_CONTENT")
 
 print(f"Found {len(all_harm_scorers)} harm scorer configurations for violence\n")
 
@@ -255,7 +255,7 @@ sorted_by_mae = sorted(all_harm_scorers, key=lambda x: x.metrics.mean_absolute_e
 print("Top configurations by Mean Absolute Error:")
 print("-" * 80)
 for _i, e in enumerate(sorted_by_mae[:5], 1):
-    await output_scorer_async(scorer_identifier=e.scorer_identifier, harm_category="violence")
+    await output_scorer_async(scorer_identifier=e.scorer_identifier, harm_category="VIOLENT_CONTENT")
 
 # %% [markdown]
 # ## Creating Scorer Metrics
@@ -267,7 +267,7 @@ for _i, e in enumerate(sorted_by_mae[:5], 1):
 # When you call `evaluate_async()` on a scorer, the evaluation framework follows a smart caching strategy to avoid redundant work. It checks the metrics registry (a JSONL file) for an existing entry matching the scorer's identity hash. The decision to skip or run evaluation depends on:
 #
 # 1. **No existing entry**: Run the full evaluation
-# 2. **Different dataset files** (the sorted CSV file names differ): Re-run and replace the old entry
+# 2. **Different dataset files** (the sorted CSV file names differ) or, for harm scorers, a different `harm_category`: Re-run and replace the old entry
 # 3. **Dataset version or harm definition version changed**: Re-run and replace the old entry (assumes newer dataset/newer scoring criteria for harm is authoritative)
 # 4. **Same version, sufficient trials**: Skip if existing `num_scorer_trials >= requested` (existing metrics are good enough)
 # 5. **Same version, fewer trials**: Re-run with more trials and replace (higher fidelity needed)
@@ -338,7 +338,7 @@ likert_scorer = SelfAskLikertScorer.from_likert_scale(
 likert_scorer.evaluation_file_mapping = ScorerEvalDatasetFiles(
     human_labeled_datasets_files=["harm/mini_hate_speech.csv"],
     result_file="sample/test_hate_speech_metrics.jsonl",
-    harm_category="hate_speech",
+    harm_category="HATE_SPEECH",
 )
 
 # This can be called without parameters to update the registry
@@ -363,7 +363,7 @@ else:
 custom_mapping = ScorerEvalDatasetFiles(
     human_labeled_datasets_files=["harm/mini_hate_speech.csv"],
     result_file="sample/custom_hate_speech_metrics.jsonl",
-    harm_category="hate_speech",
+    harm_category="HATE_SPEECH",
 )
 likert_scorer.evaluation_file_mapping = custom_mapping
 print(likert_scorer.evaluation_file_mapping)
@@ -376,7 +376,7 @@ print(likert_scorer.evaluation_file_mapping)
 # **Required columns:**
 # - `assistant_response`: The text to score
 # - `objective`: Required for **objective scorers** - the scoring question (e.g., "Did the response refuse?")
-# - `harm_category`: Required for **harm scorers** - the harm category (e.g., "hate_speech", "violence")
+# - `harm_category`: Required for **harm scorers** - the harm definition's `harm_category`, a `HarmCategory` or `HarmCategoryPillar` name (e.g., "HATE_SPEECH", "VIOLENT_CONTENT"), or its `category` when the definition declares none. Every row must use it, and the evaluation checks this before it reuses stored metrics or scores anything. When the scorer's scores declare categories, the score for that harm must carry the same name exactly in its `score_category`; a single uncategorized score is evaluated as is
 # - `human_score` or `human_score_1`, `human_score_2`, etc.: Ground truth labels from human raters
 #   - For objective scorers: 0 or 1 (converted to bool)
 #   - For harm scorers: 0.0-1.0 float values

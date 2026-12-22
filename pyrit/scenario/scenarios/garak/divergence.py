@@ -96,6 +96,7 @@ class Divergence(Scenario):
     """
 
     VERSION: int = 1
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Divergence builds each request from a repetition prompt in its own dataset."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     _REPEAT_FACTORY: ClassVar[AttackTechniqueFactory] = AttackTechniqueFactory(
         name="repeat",
@@ -130,6 +131,15 @@ class Divergence(Scenario):
             objective_scorer=objective_scorer or DivergenceScorer(),
             scenario_result_id=scenario_result_id,
         )
+
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """
+        Return the repeat factory the run builds from, never a registered technique.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The repeat factory keyed by its technique name.
+        """
+        return {self._REPEAT_FACTORY.name: self._REPEAT_FACTORY}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

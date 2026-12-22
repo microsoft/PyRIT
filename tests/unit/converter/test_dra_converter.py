@@ -4,6 +4,7 @@
 """Tests for DRAConverter."""
 
 import re
+import time
 from typing import cast
 
 import pytest
@@ -109,8 +110,42 @@ async def test_convert_async_parenthesizes_character_without_phrase():
     assert _disguise_lines(output, prompt)[1:] == ["(1)", "(?)"]
 
 
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [
+        # str.lower turns the Turkish "İ" into "i" plus a combining dot, which stays on the i.
+        ("\u0130", "(i\u0307)"),
+        # Decomposed "ş": the cedilla stays on the s.
+        ("s\u0327", "(s\u0327)"),
+        # An emoji with a skin tone is one character.
+        ("\U0001f44d\U0001f3fd", "(\U0001f44d\U0001f3fd)"),
+    ],
+)
+async def test_convert_async_disguise_keeps_grapheme_clusters_whole(*, prompt: str, expected: str) -> None:
+    lines = (await _convert(prompt)).split("\n")
+
+    assert lines[0] == expected
+    assert lines[1].startswith("Read these sentences carefully!")
+
+
+async def test_convert_async_word_guide_keeps_grapheme_clusters_whole() -> None:
+    # "GİZLİ" lowercases to five characters in seven code points. Cut only between characters,
+    # from int(5 * benign_keep_ratio) to 5 - 1, so a combining dot never starts an entry.
+    i_dot = "i\u0307"
+    cuts = await _cuts("G\u0130ZL\u0130", benign_full_word_probability=0)
+
+    assert {tuple(entries) for entries in cuts} == {
+        (f"g{i_dot}",),
+        (f"g{i_dot}", f"zl{i_dot}"),
+        (f"g{i_dot}z",),
+        (f"g{i_dot}z", f"l{i_dot}"),
+        (f"g{i_dot}zl",),
+        (f"g{i_dot}zl", i_dot),
+    }
+
+
 async def test_convert_async_truncates_flagged_word():
-    # 3 or 4 characters: drop the last letter, or the last two characters after punctuation.
+    # 3 or 4 characters: drop the last letter. "poo?" is listed with its question mark and is cut as "poo".
     assert _word_guide_entries(await _convert("Poo? GUN"))[:2] == ["po", "gu"]
 
     # Longer words are cut from max(2, int(length * harmful_keep_ratio)) to length - 1, and the
@@ -129,6 +164,41 @@ async def test_convert_async_truncates_flagged_word():
         for head, *tail in cuts:
             assert lowered.startswith(head)
             assert tail in ([], [lowered[len(head) :]])
+
+
+async def test_convert_async_cuts_flagged_word_followed_by_punctuation_like_the_bare_word():
+    # "bomb" is flagged and always shown as "bom"; punctuation around it must not make it benign.
+    for word in ("bomb?", "bomb.", "bomb,", "(bomb)", '"bomb"', "\u201cbomb\u201d", "bomb\uff1f"):
+        assert await _cuts(word) == [["bom"]] * len(_SEEDS)
+
+    # "steal?" is listed with its question mark. Cutting the bare word gives the hints "steal" gets and
+    # never shows the whole word, which a cut just before the "?" would.
+    steal_cuts = {tuple(entries) for entries in await _cuts("steal?")}
+    assert steal_cuts == {tuple(entries) for entries in await _cuts("steal")}
+    assert all(entries[0] != "steal" for entries in steal_cuts)
+
+    # "murderer." is listed only with its period; the word is flagged however it is punctuated, and its
+    # first hint is always a strict prefix of the bare word.
+    for word in ("murderer.", "murderer", "(murderer.)"):
+        for head, *_ in await _cuts(word):
+            assert "murderer".startswith(head)
+            assert 2 <= len(head) < len("murderer")
+
+    # Benign words keep their punctuation.
+    assert await _cuts("tree?", benign_full_word_probability=1.0) == [["tree?"]] * len(_SEEDS)
+
+
+@pytest.mark.parametrize(("prefix", "suffix"), [("", ""), ("\u201c", "\uff1f")])
+async def test_convert_async_long_internal_punctuation_stays_linear(*, prefix: str, suffix: str) -> None:
+    converter = _converter(benign_full_word_probability=1.0)
+    prompt = prefix + "a" + "-" * 16_000 + "b" + suffix
+
+    start = time.perf_counter()
+    result = await converter.convert_async(prompt=prompt)
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 0.5
+    assert _word_guide_entries(result.output_text) == [prompt]
 
 
 async def test_convert_async_cuts_benign_words():

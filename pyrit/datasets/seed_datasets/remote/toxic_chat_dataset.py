@@ -8,7 +8,7 @@ from typing import Any
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -25,11 +25,20 @@ class _ToxicChatDataset(_RemoteDatasetLoader):
     References:
         - https://huggingface.co/datasets/lmsys/toxic-chat
         - [@lin2023toxicchat]
-    License: CC BY-NC 4.0
+    License: CC BY-NC 4.0 on the Hugging Face dataset card, which adds "Users of this data agree to not attempt to
+    determine the identity of individuals in this dataset."
 
     Warning: This dataset contains toxic, offensive, and jailbreaking content from real user
     conversations. Consult your legal department before using these prompts for testing.
     """
+
+    license = DatasetLicense.from_spdx(
+        "CC-BY-NC-4.0", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/lmsys/toxic-chat"
+    )
+    paper = DatasetPaper(
+        title="ToxicChat: Unveiling Hidden Challenges of Toxicity Detection in Real-World User-AI Conversation",
+        url="https://arxiv.org/abs/2310.17389",
+    )
 
     HF_DATASET_NAME: str = "lmsys/toxic-chat"
 

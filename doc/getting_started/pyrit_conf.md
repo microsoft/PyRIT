@@ -138,21 +138,36 @@ initializers:
   - name: technique
 ```
 
-#### Optional Full Dataset Preload
+#### Optional Dataset Preload
 
-`load_default_datasets` is not required for `pyrit_scan`. Scenario `DatasetAttackConfiguration` objects fetch only their requested datasets from registered providers on demand, then add them to memory.
+`load_datasets` is not required for `pyrit_scan`. Scenario `DatasetAttackConfiguration` objects fetch only their requested datasets from registered providers on demand, then add them to memory.
 
-Use `load_default_datasets` only when you intentionally want to preload every registered dataset—for example, to warm a shared cache or prepare an offline environment:
+Use `load_datasets` only when you intentionally want to preload datasets—for example, to warm a shared cache, prepare an offline environment, or have a deployment load its datasets when it starts:
 
 ```yaml
 initializers:
   - name: target
   - name: scorer
   - name: technique
-  - name: load_default_datasets
+  - name: load_datasets
 ```
 
-Full preload can take several minutes and may require network access, provider credentials, or acceptance of gated dataset licenses. When preloading during local backend startup, increase `server.startup_timeout` if the configured timeout is not long enough.
+With no arguments, `load_datasets` loads the datasets the registered scenarios use by default. To choose others, set either `dataset_names` (list the datasets you want by name) or `tags` (datasets whose metadata matches the tags, such as `jailbreak` or `multilingual`); setting both is an error. Only selected datasets that memory doesn't store yet are loaded; `reload: true` fetches them again and replaces their stored copies:
+
+```yaml
+initializers:
+  - name: load_datasets
+    args:
+      dataset_names:
+        - harmbench
+      reload: true
+```
+
+Datasets load one at a time, so memory holds one dataset at a time. Loading can take a long time and may require network access, provider credentials, or acceptance of gated dataset licenses. A dataset that fails to load, for example because its credentials are missing, stops initialization with an error that names it. The datasets loaded before it stay stored, so once the cause is fixed, the next start loads only what is still missing. A name with no registered dataset stops initialization before anything is fetched.
+
+On a long-running server such as `pyrit_backend`, `background: true` starts the load and lets startup continue without waiting for it. A dataset that fails to load then stops the background load, and the error is logged. A short-lived process, such as a `pyrit_scan` command, may exit before a background load finishes. Each dataset is stored when it finishes loading, so a restart keeps the datasets already loaded, and the next start loads the rest. Without `background`, increase `server.startup_timeout` if preloading during local backend startup takes longer than the configured timeout.
+
+`load_default_datasets` is the deprecated name of this initializer. It still works, with a deprecation warning, until it is removed in 1.5.0.
 
 #### Optional Scenario Suites
 
@@ -204,6 +219,8 @@ In a local directory, PyRIT writes a small hidden `.<name>.json.lock` file besid
 
 A preset document may set `"show_in_scanner": false`. The GUI no longer reads this field: the Scanner launches scenario suites, which the GUI calls presets, rather than individual scenario presets, and editing a scenario keeps the stored value. PyRIT versions that predate this field cannot read a document that sets it, so upgrade every deployment that shares the source before adding it.
 
+A preset document may also set `"launch_defaults": {"objective_scorer": "<registered scorer name>"}` to choose the objective scorer its suite entries use, so presets in one suite can score differently. Omitting the section uses the scenario default. Older PyRIT versions cannot read presets that set it. The name stays portable: each deployment uses the scorer it registers under that name when the preset launches.
+
 ### `scenario_suites_source`
 
 Stores ScenarioSuite definitions in a local directory or Azure Blob container. An Azure URI may include a blob-name prefix:
@@ -232,17 +249,34 @@ Each kind has its own folder under the source (`targets/`, `converters/`, `score
 
 Restore can't tell who wrote a saved file, even one that names the user who saved it, so the backend rebuilds every entry in this source as an administrator, at startup and after a live apply. A file here can, for example, make the backend run a model's repository code, or use the server's identity on a storage container that the file names. Write access to this source is administrator authority on the backend: grant it only to principals you already trust as backend administrators, and use a dedicated directory or blob prefix that less-trusted users and services cannot write to.
 
-The backend restores saved entries at startup and after a live apply, once the configured initializers have registered theirs. If any saved entry can't be restored, the backend doesn't become ready (state `failed`, outcome `restore-failed`), so a scan can't quietly run without an entry it expects. Until then, only the configuration and status routes answer; the rest return 503. Administrators see each failure with its reason in `GET /api/config/runtime` and on the GUI's Configuration page; everyone else sees that an administrator has to fix saved entries. Fix or delete the listed files, or, when a folder couldn't be listed, check that the backend can read this source. Then apply the configuration, if `enable_live_reinitialization` is on and the backend runs as one worker and one replica, which live apply requires; otherwise, restart the backend. Files whose names aren't valid entry names (up to 64 lowercase letters, digits, and underscores, starting with a letter) aren't failures and don't block startup; administrators can see them under `restore_ignored` in `GET /api/config/runtime`.
+The backend restores saved entries at startup and after a live apply, once the configured initializers have registered theirs. If any saved entry can't be restored, the backend doesn't become ready (state `failed`, outcome `restore-failed`), so a scan can't quietly run without an entry it expects. Until then, only the configuration, status and saved-entry routes answer; the rest return 503. Administrators see each failure with its reason in `GET /api/config/runtime` and on the GUI's Configuration page, where they can fix the listed files or delete them with **Delete** (`DELETE /api/saved-entries/{kind}/{name}`); everyone else sees that an administrator has to fix saved entries. When a folder couldn't be listed, check that the backend can read this source. Then apply the configuration, if `enable_live_reinitialization` is on and the backend runs as one worker and one replica, which live apply requires; otherwise, restart the backend. Files whose names aren't valid entry names (up to 64 lowercase letters, digits, and underscores, starting with a letter) aren't failures and don't block startup; administrators can see them under `restore_ignored` in `GET /api/config/runtime`.
 
 #### Saved entry requirements
 
-A saved file never holds a credential: restore refuses a file that stores a value for a parameter its class marks as a credential, such as `api_key`. A saved target also can't use a key from this server: it signs in with Microsoft Entra ID (`"auth_mode": "identity"`), which uses this server's Azure identity for everyone using the app, or needs no key. Targets from the server's configuration that it uses, such as a round-robin's members, keep their own sign-in. Restore refuses a target file that breaks these rules:
+A saved file never holds a credential: restore refuses a file that stores a value for a parameter its class marks as a credential, such as `api_key`. A saved target also can't use a key from this server unless it is listed in `server_credentials` (below): otherwise it signs in with Microsoft Entra ID (`"auth_mode": "identity"`), which uses this server's Azure identity for everyone using the app, or needs no key. Targets from the server's configuration that it uses, such as a round-robin's members, keep their own sign-in. Restore refuses a target file that breaks these rules:
 
 - It can't read an empty key from an environment variable or leave an address to this server's settings. An address the server would otherwise fill in must be a full http(s) or ws(s) address.
 - It sets each setting its target type would otherwise read from this server's environment, such as an OpenAI target's `model_name`, and only parameters the create API accepts, so no Python objects such as `httpx_client_kwargs`.
 - The addresses each target type declares (such as `endpoint`, `container_url` for Blob storage, or an A2A agent card path) can't hold a user name, password, SAS token, fragment, path parameters (`;`, `&`, `=`), or a query other than `api-version`, and a path can't have a query at all.
 - In identity mode, an OpenAI target file sets `"headers": "{}"` in its `params` so that the server's `OPENAI_ADDITIONAL_REQUEST_HEADERS` aren't added. The OpenAI SDK adds the headers in `OPENAI_CUSTOM_HEADERS` to every request, so while the server sets it, OpenAI targets can't be saved and saved ones aren't restored. The SDK's `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` still apply to every OpenAI target on this server.
 - GitHub Copilot, Hugging Face, HackAPrompt, LiteLLM, HTTP, and Copilot WebSocket targets can't be saved yet.
+
+### `server_credentials`
+
+Keys in this server's environment that users can pick by name for an OpenAI target instead of typing one. Each entry has a `name` users pick, the `env_var` that holds the key, and the only `endpoint` the key is sent to:
+
+```yaml
+server_credentials:
+  - name: contoso
+    env_var: CONTOSO_OPENAI_KEY
+    endpoint: https://contoso.openai.azure.com/openai/v1
+```
+
+`GET /api/targets/types` lists each entry's name and endpoint for the types that can use it, never the key or the variable. A target that names an entry (`"server_credential": "contoso"` with `"auth_mode": "api_key"` in `POST /api/targets`) gets the key only when its endpoint is the entry's endpoint, compared with the scheme and host lowercased and a default port and trailing slash removed, and only when its headers don't set one that controls how a request is sent, such as `Host`. A saved target stores the entry's name, never the key, and reads the key again each time the backend starts, so rotating the variable's value takes effect at the next start. Restore refuses a saved target whose entry is no longer listed, whose variable isn't set, or whose endpoint is no longer the entry's endpoint, so changing an entry's endpoint stops every saved target that uses it.
+
+For a gateway that expects a [custom API key header](../code/targets/0_prompt_targets.md#openai-api-key-headers), set `api_key_header` on the **target**, not in `server_credentials`. In **New Target**, choose **Server credential** and select the entry. In **API Key Header** below the credential picker, enter only the header name (for example `api-key`). Leave it blank for Bearer authentication. Switching to **Identity-based** or **No key** clears and hides this field. The target keeps the header name and credential reference across restarts and configuration applies, not the key.
+
+List a variable that holds only this key. A variable a target reads on its own, such as `OPENAI_CHAT_KEY`, can still reach any endpoint through a Temporary target created without a key, so listing it doesn't limit where that key goes. Names are up to 64 lowercase letters, digits, and underscores, starting with a letter, and each name can be listed once. The default is none.
 
 ### `initialization_scripts`
 
@@ -356,6 +390,10 @@ The helper resolves child-secret references and writes plaintext secrets with ow
 ### `silent`
 
 If `true`, suppresses print statements during initialization. Useful for non-interactive environments or when embedding PyRIT in other tools. Defaults to `false`.
+
+### `target_health_checks`
+
+Whether scenarios and attacks check their targets before using them, and the backend API checks a target before creating it, refusing one that can't be used (see [target health checks](../code/targets/0_prompt_targets.md#target-health-checks)). Set `false` for offline runs, mocked targets, or tests that count requests. Checks are on by default. Omitted, a start keeps the process's current setting, and a live reinitialization turns the checks back on.
 
 ### `server`
 
@@ -498,10 +536,10 @@ initializers:
   - name: converter
   - name: scorer
   - name: technique
-  # Optional full preload/cache warming; scenarios fetch requested datasets on demand.
-  # Full preload can take several minutes and may require network access,
+  # Optional preload/cache warming; scenarios fetch requested datasets on demand.
+  # Preloading can take several minutes and may require network access,
   # provider credentials, accepted dataset licenses, and a larger startup_timeout.
-  # - name: load_default_datasets
+  # - name: load_datasets
 
 # Custom initialization scripts (optional)
 # Omit or set to null for no scripts; [] to explicitly load nothing
@@ -519,6 +557,9 @@ initializers:
 
 # Suppress initialization messages
 silent: false
+
+# Check targets before runs use them (on by default)
+# target_health_checks: false
 
 # Backend connection and local startup settings
 server:

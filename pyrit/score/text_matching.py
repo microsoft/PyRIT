@@ -36,5 +36,6 @@ def match_text(*, matcher: TextMatcher, text: str) -> bool:
         )
     if isinstance(matcher, Equals):
         expected = matcher.value.strip() if matcher.ignore_whitespace else matcher.value
-        return candidate == expected if matcher.case_sensitive else candidate.lower() == expected.lower()
+        # casefold, not lower: lower leaves ß and ligatures such as "ﬁ" unfolded.
+        return candidate == expected if matcher.case_sensitive else candidate.casefold() == expected.casefold()
     raise TypeError(f"Unsupported text matcher: {type(matcher).__name__}")

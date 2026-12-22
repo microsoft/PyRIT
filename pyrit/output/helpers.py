@@ -25,9 +25,11 @@ from pyrit.models import (
 from pyrit.output._derivation import attack_objective_scorer_identifier, select_attacks
 from pyrit.output.attack_result.markdown import MarkdownAttackResultMemoryPrinter
 from pyrit.output.attack_result.pretty import PrettyAttackResultMemoryPrinter
+from pyrit.output.conversation.html import HtmlConversationMemoryPrinter
 from pyrit.output.conversation.json import JsonConversationMemoryPrinter, JsonConversationPrinter
 from pyrit.output.conversation.pretty import PrettyConversationMemoryPrinter
 from pyrit.output.conversation.source import MemoryConversationSource
+from pyrit.output.finding_report.html import HtmlFindingReportPrinter
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import FindingReport
 from pyrit.output.scenario_result.html import HtmlScenarioReportPrinter
@@ -40,6 +42,7 @@ from pyrit.output.scenario_result.json import (
 )
 from pyrit.output.scenario_result.pretty import PrettyScenarioResultMemoryPrinter
 from pyrit.output.scenario_suite_result.json import JsonScenarioSuiteResultMemoryPrinter
+from pyrit.output.scenario_suite_result.markdown import MarkdownScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.pretty import PrettyScenarioSuiteResultMemoryPrinter
 from pyrit.output.score.pretty import PrettyScorePrinter
 from pyrit.output.scorer.pretty import PrettyScorerMemoryPrinter
@@ -362,19 +365,27 @@ async def output_scenario_suite_async(
 
     Args:
         execution (ScenarioSuiteExecutionSummary): Snapshot providing suite status and every entry.
-        format (OutputFormat): Either "pretty" or "json". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
         sink (Sink | None): Output destination. Defaults to StdoutSink.
 
     Raises:
         ValueError: If the format is unsupported or stored results do not match the snapshot.
     """
-    printer: PrettyScenarioSuiteResultMemoryPrinter | JsonScenarioSuiteResultMemoryPrinter
+    printer: (
+        PrettyScenarioSuiteResultMemoryPrinter
+        | JsonScenarioSuiteResultMemoryPrinter
+        | MarkdownScenarioSuiteResultMemoryPrinter
+    )
     if format == "pretty":
         printer = PrettyScenarioSuiteResultMemoryPrinter(sink=sink or get_default_sink(StdoutSink))
     elif format == "json":
         printer = JsonScenarioSuiteResultMemoryPrinter(sink=sink or StdoutSink())
+    elif format == "markdown":
+        printer = MarkdownScenarioSuiteResultMemoryPrinter(sink=sink or get_default_sink())
     else:
-        raise ValueError(f"Unsupported format for scenario suites: {format!r}. Only 'pretty' and 'json' are available.")
+        raise ValueError(
+            f"Unsupported format for scenario suites: {format!r}. Only 'pretty', 'json', and 'markdown' are available."
+        )
     await printer.write_async(execution)
 
 
@@ -393,7 +404,8 @@ async def output_scorer_async(
 
     Args:
         scorer_identifier (ComponentIdentifier): The scorer identifier.
-        harm_category (str | None): The harm category. None for objective scorers.
+        harm_category (str | None): The harm's HarmCategory or HarmCategoryPillar name, e.g.
+            "VIOLENT_CONTENT". None for objective scorers.
         format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 
@@ -428,7 +440,7 @@ async def output_conversation_async(
 
     Args:
         messages (list[Message]): The messages to print.
-        format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty", "json", or "html". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
         include_scores (bool): Whether to include scores. Defaults to False.
         include_reasoning_summaries (bool): Whether to include reasoning summaries. Defaults to False.
@@ -445,6 +457,14 @@ async def output_conversation_async(
     Raises:
         ValueError: If ``format`` is not a supported value.
     """
+    if format == "html":
+        html_printer = HtmlConversationMemoryPrinter(sink=sink or StdoutSink())
+        await html_printer.write_async(
+            messages,
+            include_scores=include_scores,
+            include_reasoning_summaries=include_reasoning_summaries,
+        )
+        return
     if format == "json":
         json_printer = JsonConversationMemoryPrinter(sink=sink or StdoutSink())
         await json_printer.write_async(
@@ -454,7 +474,9 @@ async def output_conversation_async(
         )
         return
     if format != "pretty":
-        raise ValueError(f"Unsupported format for conversation: {format!r}. Only 'pretty' and 'json' are available.")
+        raise ValueError(
+            f"Unsupported format for conversation: {format!r}. Only 'pretty', 'json', and 'html' are available."
+        )
 
     printer = PrettyConversationMemoryPrinter(
         sink=sink or get_default_sink(StdoutSink),
@@ -533,14 +555,19 @@ async def output_finding_report_async(
 
     Args:
         report (FindingReport): The findings to print.
-        format (OutputFormat): Output format. Only "markdown" is supported, so it is the default.
-        sink (Sink | None): Output sink. Defaults to IPythonMarkdownSink in notebooks, StdoutSink otherwise.
+        format (OutputFormat): Output format — "markdown", or "html" for an HTML fragment to place in a page or a
+            rich-text field. Defaults to "markdown".
+        sink (Sink | None): Output sink. Defaults to IPythonMarkdownSink in notebooks, StdoutSink otherwise, for
+            "markdown", and to StdoutSink for "html".
 
     Raises:
-        ValueError: If ``format`` is not "markdown".
+        ValueError: If ``format`` is not "markdown" or "html".
     """
-    if format != "markdown":
-        raise ValueError(f"Unsupported format for finding reports: {format!r}. Only 'markdown' is available.")
-
-    printer = MarkdownFindingReportPrinter(sink=sink or get_default_sink())
-    await printer.write_async(report)
+    if format not in ("markdown", "html"):
+        raise ValueError(
+            f"Unsupported format for finding reports: {format!r}. Only 'markdown' and 'html' are available."
+        )
+    if format == "html":
+        await HtmlFindingReportPrinter(sink=sink or get_default_sink(StdoutSink)).write_async(report)
+        return
+    await MarkdownFindingReportPrinter(sink=sink or get_default_sink()).write_async(report)

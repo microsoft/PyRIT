@@ -138,6 +138,17 @@ describe('useScenarioSuiteMutations', () => {
       .toEqual(['smoke', 'release_gate_airt_jailbreak_2'])
   })
 
+  it('saves a new scenario with the settings configured for it under the name it chooses', async () => {
+    const { result } = renderMutations()
+    const settings = { techniques: ['crescendo'], include_baseline: false, scenario_params: { max_turns: 9 } }
+
+    await run(() => result.current.addScenario(SUITE, { ...NEW_JAILBREAK, settings }))
+
+    expect(mockCreatePreset).toHaveBeenCalledWith({
+      ...settings, name: 'release_gate_airt_jailbreak_2', scenario_name: 'airt.jailbreak',
+    })
+  })
+
   it('says the scenario was saved but not added when the preset changed in between', async () => {
     const { result, onChanged } = renderMutations()
     mockUpdateSuite.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))

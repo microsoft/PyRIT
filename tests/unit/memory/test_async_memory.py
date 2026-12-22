@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from pyrit.auth.azure_auth import AsyncAzureAuth
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.memory import AzureSQLMemory, MemoryInterface, SQLiteMemory
-from pyrit.models import Conversation, Message, MessagePiece, SeedPrompt
+from pyrit.models import Conversation, EmbeddingData, EmbeddingSupport, Message, MessagePiece, SeedPrompt
 from unit.async_utils import (
     TEST_WATCHDOG_SECONDS,
     drain_tasks_async,
@@ -355,6 +355,7 @@ async def test_azure_async_token_connection_removes_trusted_connection(
     memory._async_auth = {}
     memory._async_executors = {}
     memory._engine_pool_settings = AzureSQLMemory._pool_settings()
+    memory._query_timeout_seconds = AzureSQLMemory.DEFAULT_QUERY_TIMEOUT_SECONDS
     engine = MagicMock()
     engine.dialect.create_connect_args.return_value = (
         [],
@@ -688,8 +689,9 @@ async def test_inherited_read_dispatches_nested_legacy_override(sqlite_instance:
 
 
 @pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("with_embedding", [False, True])
 async def test_inherited_write_dispatches_nested_legacy_override_with_super(
-    sqlite_instance: SQLiteMemory, use_async: bool
+    sqlite_instance: SQLiteMemory, use_async: bool, with_embedding: bool
 ) -> None:
     threads = []
 
@@ -700,6 +702,12 @@ async def test_inherited_write_dispatches_nested_legacy_override_with_super(
 
     memory = LegacyMemory.__new__(LegacyMemory)
     memory.__dict__.update(sqlite_instance.__dict__)
+    if with_embedding:
+        provider = MagicMock(spec=EmbeddingSupport)
+        provider.generate_text_embedding.return_value.data = [
+            EmbeddingData(embedding=[0.5], index=0, object="embedding")
+        ]
+        memory.enable_embedding(embedding_model=provider)
     piece = MessagePiece(role="user", original_value="persisted through override", conversation_id="legacy-write")
     with pytest.warns(DeprecationWarning):
         if use_async:
@@ -709,6 +717,9 @@ async def test_inherited_write_dispatches_nested_legacy_override_with_super(
     assert len(threads) == 1
     assert (threads[0] != threading.get_ident()) == use_async
     assert [row.id for row in await sqlite_instance.get_message_pieces_async()] == [piece.id]
+    assert [row.id for row in await sqlite_instance.get_all_embeddings_async()] == (
+        [piece.id] if with_embedding else []
+    )
 
 
 async def test_legacy_session_override_is_not_bypassed(sqlite_instance: SQLiteMemory) -> None:
@@ -791,6 +802,7 @@ async def test_azure_async_creator_preserves_options_and_refreshes_token(mock_ai
     memory._async_engines = {}
     memory._async_executors = {}
     memory._engine_pool_settings = AzureSQLMemory._pool_settings()
+    memory._query_timeout_seconds = 42
     memory._dataset_upload_leases = {}
     engine = MagicMock(spec=AsyncEngine)
     engine.dialect = MSDialectAsync_aioodbc()
@@ -804,8 +816,10 @@ async def test_azure_async_creator_preserves_options_and_refreshes_token(mock_ai
         assert memory._get_async_engine() is engine
         try:
             creator = factory.call_args.kwargs["async_creator"]
+            connection = await creator()
             await creator()
-            await creator()
+            # The driver must cancel long statements server-side, since cancelling the awaiting task does not.
+            assert connection._conn.timeout == 42
             assert mock_aioodbc_connect.await_count == 2
             options = mock_aioodbc_connect.await_args_list[0].kwargs
             assert "Encrypt=yes" in options["dsn"]

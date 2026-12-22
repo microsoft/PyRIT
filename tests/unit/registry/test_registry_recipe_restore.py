@@ -31,6 +31,7 @@ from pyrit.registry import AttackRegistry, AttackTechniqueRegistry, ConverterReg
 from pyrit.registry.instance_registry import SAVED_ENTRY_METADATA_KEY
 from pyrit.registry.registry_recipe_restore import RecipeBuilder, RecipeRejectedError, RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_storage import MAX_FAILURE_MESSAGE_LENGTH, RecipeListing, RegistryRecipeStorage
+from pyrit.score import SubStringScorer
 from unit.mocks import MockPromptTarget
 
 _OPENAI_MODULE = "pyrit.prompt_target.openai.openai_chat_target"
@@ -113,7 +114,7 @@ async def _build_async(stored: StoredRecipe) -> None:
     recipe = stored.recipe
     if isinstance(recipe, TechniqueRecipe):
         techniques = AttackTechniqueRegistry.get_registry_singleton()
-        args = recipe.model_dump(exclude_unset=True, exclude={"schema_version", "type", "tags"})
+        args = recipe.model_dump(exclude_unset=True, exclude={"schema_version", "type", "tags", "owner"})
         factory = techniques.create_factory(
             name=stored.ref.name, attack_type=recipe.type, technique_tags=recipe.tags, strict_json=True, **args
         )
@@ -293,9 +294,9 @@ class TestRestoreOrderAndRebuild:
         assert isinstance(TargetRegistry.get_registry_singleton().instances.get("a_pool"), RoundRobinTarget)
 
     def test_technique_recipe_matches_the_create_request(self) -> None:
-        recipe_fields = set(TechniqueRecipe.model_fields) - {"schema_version"}
+        recipe_fields = set(TechniqueRecipe.model_fields) - {"schema_version", "owner"}
         # A saved technique is never private: it has no creator.
-        request_fields = set(CreateTechniqueRequest.model_fields) - {"name", "private"}
+        request_fields = set(CreateTechniqueRequest.model_fields) - {"name", "persist", "private"}
         request = CreateTechniqueRequest.model_validate({"name": "formal_red_team", **_TECHNIQUE})
         recipe = TechniqueRecipe.model_validate(_TECHNIQUE)
 
@@ -308,7 +309,9 @@ class TestRestoreOrderAndRebuild:
         recipe = TechniqueRecipe.model_validate({"type": "RedTeamingAttack"})
         request = CreateTechniqueRequest.model_validate({"name": "formal_red_team", "type": "RedTeamingAttack"})
 
-        assert recipe.model_dump(exclude={"schema_version"}) == request.model_dump(exclude={"name", "private"})
+        assert recipe.model_dump(exclude={"schema_version", "owner"}) == request.model_dump(
+            exclude={"name", "persist", "private"}
+        )
 
     @pytest.mark.parametrize(
         "changes",
@@ -501,6 +504,49 @@ class TestRestoreFailures:
         assert f"'{left_out if left_out != 'auth_mode' else 'api_key'}' is empty" in failure.message
         assert "sk-server-key" not in failure.message
         assert name not in TargetRegistry.get_registry_singleton().instances.get_names()
+
+    @pytest.mark.parametrize(
+        ("kind", "recipe"),
+        [
+            (
+                RegistryRecipeKind.TARGETS,
+                {
+                    "class_module": _OPENAI_MODULE,
+                    "class_name": "OpenAIChatTarget",
+                    "params": {"model_name": "x", "headers": "{}"},
+                    "source": "startup_chat",
+                },
+            ),
+            (
+                RegistryRecipeKind.SCORERS,
+                {
+                    "class_module": "pyrit.score.true_false.substring_scorer",
+                    "class_name": "SubStringScorer",
+                    "params": {"substring": "x"},
+                    "source": "startup_judge",
+                },
+            ),
+        ],
+    )
+    async def test_refuses_a_source_on_a_saved_target_or_scorer(
+        self, tmp_path: Path, kind: RegistryRecipeKind, recipe: dict[str, Any]
+    ) -> None:
+        # The sources exist, and the server has a key and an endpoint, so only the source rule can refuse these.
+        TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="startup_chat")
+        ScorerRegistry.get_registry_singleton().instances.register(SubStringScorer(substring="y"), name="startup_judge")
+        _save(tmp_path, kind, "copied", recipe)
+        server_settings = {
+            "OPENAI_CHAT_KEY": "sk-server-key",
+            "OPENAI_CHAT_ENDPOINT": "https://contoso.openai.azure.com/openai/v1",
+        }
+
+        with patch.dict(os.environ, server_settings):
+            report = await _restore(tmp_path)
+
+        (failure,) = report.failures
+        assert (failure.name, failure.reason) == ("copied", RestoreFailureReason.INVALID_RECIPE)
+        assert "Only a saved converter has a source" in failure.message
+        assert "copied" not in _COMPONENT_REGISTRIES[kind].get_registry_singleton().instances.get_names()
 
     async def test_refuses_a_target_that_signs_in_with_this_servers_account(self, tmp_path: Path) -> None:
         _save(

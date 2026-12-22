@@ -3,18 +3,24 @@ import { useMemo, useState, type Ref } from 'react'
 import { Button, Text } from '@fluentui/react-components'
 import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 
+import {
+  formatDecidedSuccess,
+  formatProgressSuccess,
+  progressSuccessCounts,
+} from '@/components/AttackResults/attackAttemptFormatting'
 import type { UseScenarioResultHierarchyResult } from '@/hooks/useScenarioResultHierarchy'
 import type {
   ScenarioDisplayGroupProgress, ScenarioHierarchyNode, ScenarioProgressResult, ScenarioProgressSummary, ScenarioRunState,
 } from '@/types'
+import { analyticsSuccessCountsLabel } from '@/utils/attackAnalytics'
+import { fluentRef } from '@/utils/fluentRef'
 
 import AttackExecutionTable from './AttackExecutionTable'
 import { useScenarioRunPageStyles } from './ScenarioRunPage.styles'
 import ScenarioResultHierarchy from './ScenarioResultHierarchy'
 import { hierarchyDisplayGroups, runExecutionCount } from './scenarioHierarchy'
-import { fluentRef } from '@/utils/fluentRef'
+import { repeatsObjectives } from './scenarioRunLayout'
 
-const MAX_VISIBLE_ATTEMPTS_PER_GROUP = 100
 const AUTO_EXPAND_GROUP_LIMIT = 20
 
 interface AtomicAttackGroupsSectionProps {
@@ -30,15 +36,14 @@ interface AtomicAttackGroupsSectionProps {
   readonly toggleRef: Ref<HTMLButtonElement>
 }
 
-/** Every display group's progress, expandable to its attack executions. */
+/** Display groups expand to one row per objective, which opens its trials, each shown as its latest execution. */
 export default function AtomicAttackGroupsSection({
   scenarioResultId, runStatus, summary, results, hierarchy, seedObjectives, techniqueNames, onOpenDetails, toggleRef,
 }: AtomicAttackGroupsSectionProps) {
   const styles = useScenarioRunPageStyles()
   const [sectionExpandedChoice, setSectionExpandedChoice] = useState<boolean | null>(null)
   const [expandedGroupChoices, setExpandedGroupChoices] = useState<Map<string, boolean>>(new Map())
-  // Attempts are grouped by atomic group id, then truncated per group, so expanding an
-  // older group still shows its own executions rather than an empty table.
+  // Attempts are grouped by atomic group id, newest first, so each group's table finds its own executions.
   const attemptsByGroupId = useMemo(() => {
     const groupedAttempts = new Map<string, ScenarioProgressResult[]>()
     for (let index = results.length - 1; index >= 0; index -= 1) {
@@ -53,11 +58,23 @@ export default function AtomicAttackGroupsSection({
     }
     return groupedAttempts
   }, [results])
+  const objectiveLabels = useMemo(
+    () => new Map([
+      ...seedObjectives,
+      ...summary.seed_groups.flatMap((seed) => seed.objective ? [[seed.id, seed.objective] as const] : []),
+    ]),
+    [summary.seed_groups, seedObjectives],
+  )
+  const objectiveSummaries = useMemo(
+    () => summary.seed_groups.flatMap((seed) => seed.objective_summaries ?? []),
+    [summary.seed_groups],
+  )
 
   const displayGroups = hierarchyDisplayGroups(summary.display_groups ?? summary.techniques, hierarchy.roots.groups)
   const executions = runExecutionCount(summary, results.length)
   const defaultExpanded = displayGroups.length <= AUTO_EXPAND_GROUP_LIMIT
   const sectionExpanded = sectionExpandedChoice ?? defaultExpanded
+  const hasTrials = repeatsObjectives(summary)
 
   const toggleDisplayGroup = (groupId: string): void => {
     setExpandedGroupChoices((current) => new Map(current).set(groupId, !(current.get(groupId) ?? defaultExpanded)))
@@ -95,12 +112,18 @@ export default function AtomicAttackGroupsSection({
             ) : (
               <div className={styles.displayGroupList}>
                 {displayGroups.map((group) => {
-                  const attempts = (group.atomic_group_ids ?? [])
+                  const attempts = group.atomic_group_ids
                     .flatMap((atomicGroupId) => attemptsByGroupId.get(atomicGroupId) ?? [])
                     .sort((left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp))
                   const expanded = expandedGroupChoices.get(group.id) ?? defaultExpanded
                   const panelId = `atomic-group-${group.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`
                   const techniques = groupTechniques(group, techniqueNames)
+                  const groupIds = new Set(group.atomic_group_ids)
+                  const objectives = group.objectives == null ? []
+                    : objectiveSummaries.filter((objective) => objective.display_group === group.display_group)
+                  const roots = hierarchy.roots.groups
+                    .filter((savedGroup) => groupIds.has(savedGroup.atomic_group_id))
+                    .flatMap((savedGroup) => savedGroup.roots)
                   return (
                     <article key={group.id} className={styles.displayGroup}>
                       <div className={styles.displayGroupSummary}>
@@ -120,11 +143,22 @@ export default function AtomicAttackGroupsSection({
                           )}
                         </span>
                         <span className={styles.displayGroupMetrics}>
-                          <DisplayGroupMetric label="Completed" value={formatCompletion(group.completed, group.planned)} />
-                          <DisplayGroupMetric
-                            label="Attack success"
-                            value={formatSuccess(group.succeeded, group.completed, group.success_percentage)}
-                          />
+                          {hasTrials && group.objectives != null ? (
+                            <>
+                              <DisplayGroupMetric label="Completed"
+                                value={formatCompletion(group.objectives.completed, group.objectives.planned)} />
+                              <DisplayGroupMetric label="Objective ASR" value={formatDecidedSuccess(group.objectives.outcomes)}
+                                valueTitle={analyticsSuccessCountsLabel(group.objectives.outcomes)} />
+                              <DisplayGroupMetric label="Trial ASR" value={formatProgressSuccess(group)}
+                                valueTitle={progressSuccessCounts(group)} />
+                            </>
+                          ) : (
+                            <>
+                              <DisplayGroupMetric label="Completed" value={formatCompletion(group.completed, group.planned)} />
+                              <DisplayGroupMetric label="Attack success" value={formatProgressSuccess(group)}
+                                valueTitle={progressSuccessCounts(group)} />
+                            </>
+                          )}
                           <DisplayGroupMetric label="Errors" value={String(group.errors)} />
                           <DisplayGroupMetric label="Retries" value={String(group.retries)} />
                         </span>
@@ -134,15 +168,14 @@ export default function AtomicAttackGroupsSection({
                           <AttackExecutionTable
                             scenarioResultId={scenarioResultId}
                             label={`${group.display_group} attack results`}
-                            attempts={attempts.slice(0, MAX_VISIBLE_ATTEMPTS_PER_GROUP)}
-                            totalAttempts={attempts.length}
-                            roots={hierarchy.roots.groups
-                              .filter((savedGroup) => group.atomic_group_ids.includes(savedGroup.atomic_group_id))
-                              .flatMap((savedGroup) => savedGroup.roots)}
+                            attempts={attempts}
+                            roots={roots}
+                            objectives={objectives}
                             hierarchy={hierarchy}
-                            seedObjectives={seedObjectives}
+                            seedObjectives={objectiveLabels}
                             techniqueNames={techniqueNames}
                             onOpenDetails={onOpenDetails}
+                            showTrialSuccess={hasTrials}
                             showTimestamp={false}
                             showConversationLink
                             booleanOutcome
@@ -161,12 +194,18 @@ export default function AtomicAttackGroupsSection({
   )
 }
 
-function DisplayGroupMetric({ label, value }: { readonly label: string; readonly value: string }) {
+interface DisplayGroupMetricProps {
+  readonly label: string
+  readonly value: string
+  readonly valueTitle?: string | undefined
+}
+
+function DisplayGroupMetric({ label, value, valueTitle }: DisplayGroupMetricProps) {
   const styles = useScenarioRunPageStyles()
   return (
-    <div className={styles.displayGroupMetric}>
+    <div className={styles.displayGroupMetric} role="group" aria-label={label}>
       <Text size={200}>{label}</Text>
-      <Text weight="semibold">{value}</Text>
+      <Text size={300} weight="semibold" title={valueTitle}>{value}</Text>
     </div>
   )
 }
@@ -180,9 +219,4 @@ function groupTechniques(group: ScenarioDisplayGroupProgress, techniqueNames: Re
 
 function formatCompletion(completed: number, planned: number | null): string {
   return planned === null ? `${completed}/total unavailable` : `${completed}/${planned}`
-}
-
-function formatSuccess(succeeded: number, completed: number, percentage: number | null): string {
-  if (percentage === null) return completed === 0 ? 'Unavailable' : `${succeeded}/${completed}`
-  return `${percentage}%`
 }

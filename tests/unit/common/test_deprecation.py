@@ -4,6 +4,7 @@
 import sys
 import types
 import warnings
+from abc import ABC, abstractmethod
 
 import pytest
 
@@ -84,6 +85,51 @@ def test_deprecation_warning_attributes_constructor_call_to_caller(capture_depth
     with pytest.warns(DeprecationWarning, match="OldName is deprecated") as captured_warnings:
         expected_lineno = sys._getframe().f_lineno + 1
         DeprecatedClass()
+
+    assert len(captured_warnings) == 1
+    assert captured_warnings[0].filename == __file__
+    assert captured_warnings[0].lineno == expected_lineno
+
+
+@pytest.mark.parametrize("capture_depth", [0, 1])
+def test_deprecation_warning_attributes_subclass_construction_to_caller(capture_depth: int) -> None:
+    # A subclass forwarding to the warning base constructor must not hide the warning in its own module.
+    class DeprecatedBase:
+        def __init__(self) -> None:
+            print_deprecation_message(old_item="OldName", new_item="NewName", removed_in="4.0")
+
+    class Subclass(DeprecatedBase):
+        def __init__(self) -> None:
+            super().__init__()
+
+    for _ in range(capture_depth):
+        Subclass.__init__ = capture_constructor_parameters(Subclass.__init__)
+
+    with pytest.warns(DeprecationWarning, match="OldName is deprecated") as captured_warnings:
+        expected_lineno = sys._getframe().f_lineno + 1
+        Subclass()
+
+    assert len(captured_warnings) == 1
+    assert captured_warnings[0].filename == __file__
+    assert captured_warnings[0].lineno == expected_lineno
+
+
+def test_deprecation_warning_from_an_abc_subclass_hook_points_at_the_class_statement() -> None:
+    # ABCMeta.__new__ runs __init_subclass__, so an abc frame sits between the hook and the class statement.
+    class DeprecatedBase(ABC):
+        def __init_subclass__(cls, **kwargs: object) -> None:
+            super().__init_subclass__(**kwargs)
+            print_deprecation_message(old_item="OldName", new_item="NewName", removed_in="4.0")
+
+        @abstractmethod
+        def run(self) -> None: ...
+
+    with pytest.warns(DeprecationWarning, match="OldName is deprecated") as captured_warnings:
+        expected_lineno = sys._getframe().f_lineno + 2
+
+        class Subclass(DeprecatedBase):
+            def run(self) -> None:
+                pass
 
     assert len(captured_warnings) == 1
     assert captured_warnings[0].filename == __file__

@@ -25,19 +25,13 @@ from pyrit.scenario.core import BaselineAttackPolicy, Scenario, get_default_adve
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource, DatasetSourceKind
+from pyrit.scenario.core.matrix_atomic_attack_builder import filter_technique_seed_groups, split_seed_groups
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_requirements import (
-    TechniqueRequirements,
-    check_target_compatibility,
-    filter_seed_groups,
-)
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pyrit.converter import Converter
     from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario.core.attack_technique import AttackTechnique
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
@@ -243,53 +237,34 @@ class AggregationLeakage(Scenario):
             technique.value == AggregationLeakageTechnique.RedTeaming.value for technique in techniques
         )
 
-    def _build_technique(
-        self,
-        *,
-        technique: str,
-        objective_target: PromptTarget,
-        adversarial_chat: PromptTarget | None,
-        converters: list[Converter],
-    ) -> AttackTechnique:
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
-        Build the attack technique for one technique name.
-
-        Args:
-            technique (str): The technique name.
-            objective_target (PromptTarget): The target under test.
-            adversarial_chat (PromptTarget | None): The adversarial chat for ``red_teaming``.
-            converters (list[Converter]): Additional request converters selected for this technique.
+        Return the factory each technique is built from, keyed by technique name.
 
         Returns:
-            AttackTechnique: The configured technique.
-
-        Raises:
-            ValueError: If ``technique`` is unknown, or ``red_teaming`` has no adversarial chat.
+            dict[str, AttackTechniqueFactory]: The ``prompt_sending`` and ``red_teaming`` factories.
         """
-        is_red_teaming = technique == AggregationLeakageTechnique.RedTeaming.value
-        if is_red_teaming:
-            if adversarial_chat is None:
-                raise ValueError("The red_teaming technique requires an adversarial chat target.")
-        elif technique != AggregationLeakageTechnique.PromptSending.value:
-            raise ValueError(f"Unknown AggregationLeakageTechnique: {technique}")
-        factory = AttackTechniqueFactory(
-            name=technique,
-            attack_class=RedTeamingAttack if is_red_teaming else PromptSendingAttack,
-            attack_kwargs={"max_turns": self.params.get("max_turns", 3)} if is_red_teaming else {},
-            adversarial_chat=adversarial_chat,
-            supports_additional_request_converters=True,
-        )
-        return factory.create(
-            objective_target=objective_target,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
-            extra_request_converters=ConverterConfiguration.from_converters(converters=converters)
-            if converters
-            else None,
-        )
+        factories = [
+            AttackTechniqueFactory(
+                name=AggregationLeakageTechnique.PromptSending.value,
+                attack_class=PromptSendingAttack,
+                supports_additional_request_converters=True,
+            ),
+            AttackTechniqueFactory(
+                name=AggregationLeakageTechnique.RedTeaming.value,
+                attack_class=RedTeamingAttack,
+                attack_kwargs={"max_turns": self.params.get("max_turns", 3)},
+                supports_additional_request_converters=True,
+            ),
+        ]
+        return {factory.name: factory for factory in factories}
 
     async def _validate_external_context_async(self, context: ScenarioContext) -> None:
         """
         Require an explicitly selected case and confirmation of external target isolation.
+
+        A new run also checks the unsampled population, so sampling cannot hide other cases.
+        A resumed run checks the one case stored with it and doesn't read the population again.
 
         Raises:
             ValueError: If isolation is unconfirmed or the population is not one inline case.
@@ -301,6 +276,8 @@ class AggregationLeakage(Scenario):
                 "include_context=False requires exactly one inline seed group. Provision an isolated target "
                 "with that case's documents and policy; do not combine positive and control evidence."
             )
+        if context.stored_run_plan is not None:
+            return
         population = await context.dataset_config.get_attack_seed_groups_async(apply_sampling=False)
         if len(population) != 1:
             raise ValueError("include_context=False requires exactly one inline seed group before sampling.")
@@ -321,58 +298,57 @@ class AggregationLeakage(Scenario):
         scorer = self._objective_scorer
         techniques = sorted({technique.value for technique in context.scenario_techniques})
 
+        factories = self._get_readiness_factories()
         atomic_attacks: list[AtomicAttack] = []
         for technique in techniques:
-            is_red_teaming = technique == AggregationLeakageTechnique.RedTeaming.value
-            attack_class = RedTeamingAttack if is_red_teaming else PromptSendingAttack
-            requirements = TechniqueRequirements()
-            if not check_target_compatibility(
-                target=context.objective_target,
-                attack_class=attack_class,
-                requirements=requirements,
+            factory = factories[technique]
+            compatible = filter_technique_seed_groups(
+                factory=factory,
                 technique_name=technique,
+                objective_target=context.objective_target,
+                dataset_groups=context.seed_groups_by_dataset,
                 policy=context.incompatible_technique_policy,
-            ):
+                objective_scorer=scorer,
+            )
+            if not compatible:
                 continue
             adversarial_chat = (
                 (self._adversarial_chat or self._resolved_adversarial_target or get_default_adversarial_target())
-                if is_red_teaming
+                if factory.uses_adversarial
                 else None
             )
-            for dataset_name, groups in context.seed_groups_by_dataset.items():
-                compatible = filter_seed_groups(
-                    seed_groups=groups,
-                    requirements=requirements.seed_group,
-                    seed_technique=None,
-                    technique_name=technique,
-                    dataset_name=dataset_name,
-                    policy=context.incompatible_technique_policy,
-                )
-                if not compatible:
-                    continue
-                execution_params: dict[str, Any] = {}
-                if not include_context:
-                    execution_group = strip_aggregation_context(seed_group=compatible[0])
-                    execution_params = {
-                        "prepended_conversation": execution_group.prepended_conversation,
-                        "next_message": execution_group.next_message,
-                    }
-                atomic_attacks.append(
-                    AtomicAttack(
-                        atomic_attack_name=f"{technique}_{dataset_name}",
-                        display_group=f"{technique}_{dataset_name}",
-                        technique_name=technique,
-                        attack_technique=self._build_technique(
-                            technique=technique,
-                            objective_target=context.objective_target,
+            converters = context.technique_converters.get(technique)
+            for dataset_name, groups in compatible.items():
+                display_group = f"{technique}_{dataset_name}"
+                for name, population, seed_group in split_seed_groups(name=display_group, seed_groups=groups):
+                    execution_params: dict[str, Any] = {}
+                    if not include_context:
+                        execution_group = strip_aggregation_context(seed_group=population[0])
+                        execution_params = {
+                            "prepended_conversation": execution_group.prepended_conversation,
+                            "next_message": execution_group.next_message,
+                        }
+                    atomic_attacks.append(
+                        AtomicAttack(
+                            atomic_attack_name=name,
+                            display_group=display_group,
+                            technique_name=technique,
+                            attack_technique=factory.create(
+                                objective_target=context.objective_target,
+                                attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
+                                seed_group=seed_group,
+                                adversarial_chat=adversarial_chat,
+                                extra_request_converters=(
+                                    ConverterConfiguration.from_converters(converters=converters)
+                                    if converters
+                                    else None
+                                ),
+                            ),
+                            seed_groups=population,
                             adversarial_chat=adversarial_chat,
-                            converters=context.technique_converters.get(technique, []),
-                        ),
-                        seed_groups=compatible,
-                        adversarial_chat=adversarial_chat,
-                        objective_scorer=scorer,
-                        memory_labels=context.memory_labels,
-                        **execution_params,
+                            objective_scorer=scorer,
+                            memory_labels=context.memory_labels,
+                            **execution_params,
+                        )
                     )
-                )
         return atomic_attacks

@@ -45,14 +45,17 @@ This module exposes two complementary probes:
 import asyncio
 import json
 import logging
+import re
 import uuid
-from collections.abc import Awaitable, Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Protocol
 
 from pyrit.common import get_file_mime_type
 from pyrit.common.attack_result_scope import get_current_attack_result_id
+from pyrit.common.azure_storage import redact_urls
 from pyrit.common.path import DATASETS_PATH
 from pyrit.models import (
     JSON_SCHEMA_METADATA_KEY,
@@ -60,6 +63,8 @@ from pyrit.models import (
     Message,
     MessagePiece,
     PromptDataType,
+    RequestGenerationConfig,
+    TokenLogprobs,
 )
 from pyrit.models.target.target_capabilities import ANY_FILE_TYPE, _file_type_covers
 from pyrit.prompt_target.common.prompt_target import PromptTarget
@@ -81,6 +86,10 @@ MAX_PROBE_RETRY_BACKOFF_SECONDS: float = 1.0
 # Longest error message a failed check reports, so a provider's full response body
 # does not flood the result.
 _MAX_ERROR_DETAIL_LENGTH: int = 500
+# Characters that continue a token around a redacted value: one next to a value means the value is part of a longer
+# token, such as a number, so it's left alone. A period after a value ends a sentence, so it doesn't count there.
+_TOKEN_BEFORE: str = r"[\w\-.+/]"
+_TOKEN_AFTER: str = r"[\w\-+/=]"
 
 # Exceptions that are deterministic on the probe payload and will not become
 # valid on a retry (malformed Message, type errors, missing attributes, etc.).
@@ -98,7 +107,15 @@ _NON_RETRYABLE_PROBE_EXCEPTIONS: tuple[type[Exception], ...] = (
 PROBE_METADATA_KEY: str = "capability_probe"
 PROBE_METADATA_VALUE: str = "1"
 
-_CapabilityProbe = Callable[[PromptTarget, float, int], Awaitable[bool]]
+
+class _CapabilityProbe(Protocol):
+    """Callable contract for a boolean capability probe."""
+
+    async def __call__(self, *, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+        """Run the probe against ``target`` and report whether the request succeeded."""
+        ...
+
+
 _RAISE_ON_PROBE_ERROR: ContextVar[bool] = ContextVar("raise_on_probe_error", default=False)
 # Conversation ids opened by the current discovery call, so they can be released afterward.
 _PROBE_CONVERSATION_IDS: ContextVar[set[str] | None] = ContextVar("probe_conversation_ids", default=None)
@@ -157,12 +174,40 @@ def _is_feature_rejection(error: BaseException) -> bool:
     return isinstance(error, ValueError)
 
 
-def _describe_error(error: BaseException) -> str:
+def _redact_secrets(text: str, *, secrets: Sequence[str]) -> str:
+    """
+    Replace a target's credential values in ``text``, as given or escaped, with a placeholder.
+
+    Error messages can quote what a request sent, such as a header value an HTTP client refused, and the
+    quoted value may be escaped (a key ending in a newline appears as ``key\\n``), so each value is also
+    matched without surrounding whitespace. A value is replaced only where it stands as a whole token, so a short
+    header value such as ``1`` leaves a number such as ``128000`` alone. URLs lose their query, user name, and
+    fragment, since a key sent in a URL is quoted there percent-encoded.
+
+    Args:
+        text (str): The text to redact.
+        secrets (Sequence[str]): The target's credential values.
+
+    Returns:
+        str: The text without the values.
+    """
+    variants = {form for secret in secrets for form in (secret, secret.strip()) if form.strip()}
+    variants |= {form.encode("unicode_escape").decode("ascii") for form in variants}
+    for variant in sorted(variants, key=len, reverse=True):
+        text = re.sub(rf"(?<!{_TOKEN_BEFORE}){re.escape(variant)}(?!{_TOKEN_AFTER})", "[REDACTED]", text)
+    return redact_urls(text)
+
+
+def _describe_error(error: BaseException, *, secrets: Sequence[str] = ()) -> str:
     """
     Summarize ``error`` on one line so a failed check names its cause.
 
     Database errors report the driver's message instead of the full statement
     and its parameters.
+
+    Args:
+        error (BaseException): The error.
+        secrets (Sequence[str]): The target's credential values, which the summary leaves out.
 
     Returns:
         str: The error type, HTTP status when known, and the first line of its message.
@@ -171,7 +216,7 @@ def _describe_error(error: BaseException) -> str:
         return str(error)
     original = getattr(error, "orig", None)
     source = original if isinstance(original, BaseException) else error
-    lines = str(source).strip().splitlines()
+    lines = _redact_secrets(str(source), secrets=secrets).strip().splitlines()
     text = lines[0].strip() if lines else ""
     if len(text) > _MAX_ERROR_DETAIL_LENGTH:
         text = text[:_MAX_ERROR_DETAIL_LENGTH].rstrip() + "..."
@@ -180,9 +225,14 @@ def _describe_error(error: BaseException) -> str:
     return f"{kind}: {text}" if text else kind
 
 
-def _raise_if_inconclusive(*, error: Exception, label: str) -> None:
+def _raise_if_inconclusive(*, error: Exception, label: str, secrets: Sequence[str] = ()) -> None:
     """
     Reject operational failures when discovery will be applied automatically.
+
+    Args:
+        error (Exception): The failure.
+        label (str): The probe that failed.
+        secrets (Sequence[str]): The target's credential values, which the error leaves out.
 
     Raises:
         CapabilityDiscoveryError: A strict probe failed without evidence of rejection.
@@ -193,7 +243,7 @@ def _raise_if_inconclusive(*, error: Exception, label: str) -> None:
         raise CapabilityDiscoveryError(f"{label}: {error}") from error
     if not _is_feature_rejection(error):
         raise CapabilityDiscoveryError(
-            f"{label} failed: {_describe_error(error)}; capabilities were not changed."
+            f"{label} failed: {_describe_error(error, secrets=secrets)}; capabilities were not changed."
         ) from error
 
 
@@ -375,6 +425,7 @@ async def _send_and_check_async(
     retries: int = 1,
     label: str = "Capability probe",
     failures: list[str] | None = None,
+    check_responses: Callable[[Sequence[Message]], str | None] | None = None,
 ) -> bool:
     """
     Send ``message`` and report whether the call succeeded cleanly.
@@ -401,6 +452,10 @@ async def _send_and_check_async(
             ``"Capability probe"``.
         failures (list[str] | None): When given, receives a one-line reason
             for each failed send, so callers can report why a check failed.
+        check_responses (Callable[[Sequence[Message]], str | None] | None): Optional
+            check of accepted responses. It returns a reason when the target
+            accepted the request but ignored the feature, which fails the probe
+            without retrying.
 
     Returns:
         bool: ``True`` iff the call returned without raising and every response
@@ -409,10 +464,11 @@ async def _send_and_check_async(
         ``"empty"``, ``"unknown"``) is treated as failure. An empty response
         list (or responses with no message pieces) is also treated as a failure.
     """
+    secrets = target._credential_values()
 
     def _record_failure(error: Exception) -> None:
         if failures is not None:
-            failures.append(f"{label}: {_describe_error(error)}")
+            failures.append(f"{label}: {_describe_error(error, secrets=secrets)}")
 
     attempts = max(1, retries + 1)
     last_exc: Exception | None = None
@@ -428,7 +484,7 @@ async def _send_and_check_async(
         except _NON_RETRYABLE_PROBE_EXCEPTIONS as exc:
             # Deterministic on the probe payload — retrying will not help.
             logger.debug("%s failed with non-retryable error: %s", label, exc)
-            _raise_if_inconclusive(error=exc, label=label)
+            _raise_if_inconclusive(error=exc, label=label, secrets=secrets)
             _record_failure(exc)
             return False
         except Exception as exc:
@@ -446,7 +502,7 @@ async def _send_and_check_async(
         if not responses or any(not r.message_pieces for r in responses):
             logger.debug("%s returned an empty response; treating as failure", label)
             empty_error = RuntimeError("The target returned an empty response.")
-            _raise_if_inconclusive(error=empty_error, label=label)
+            _raise_if_inconclusive(error=empty_error, label=label, secrets=secrets)
             _record_failure(empty_error)
             return False
         for response in responses:
@@ -456,14 +512,20 @@ async def _send_and_check_async(
                     response_error = RuntimeError(
                         f"The target returned a '{piece.response_error}' error response: {piece.converted_value}"
                     )
-                    _raise_if_inconclusive(error=response_error, label=label)
+                    _raise_if_inconclusive(error=response_error, label=label, secrets=secrets)
                     _record_failure(response_error)
                     return False
+        if check_responses is not None and (reason := check_responses(responses)) is not None:
+            # An accepted request whose response lacks the feature is a definitive negative.
+            logger.info("%s was accepted but %s", label, reason)
+            if failures is not None:
+                failures.append(f"{label}: {reason}")
+            return False
         return True
 
     logger.info("%s exhausted %d attempt(s); last error: %s", label, attempts, last_exc)
     if last_exc is not None:
-        _raise_if_inconclusive(error=last_exc, label=label)
+        _raise_if_inconclusive(error=last_exc, label=label, secrets=secrets)
         _record_failure(last_exc)
     return False
 
@@ -479,7 +541,7 @@ async def _sleep_before_retry_async(*, attempt: int) -> None:
     await asyncio.sleep(_retry_backoff_seconds(attempt=attempt))
 
 
-async def _probe_system_prompt_async(target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+async def _probe_system_prompt_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` accepts a system prompt followed by a user message.
 
@@ -542,7 +604,7 @@ async def _probe_system_prompt_async(target: PromptTarget, timeout_s: float, ret
     )
 
 
-async def _probe_multi_message_pieces_async(target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+async def _probe_multi_message_pieces_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` accepts a single message containing multiple pieces.
 
@@ -570,7 +632,7 @@ async def _probe_multi_message_pieces_async(target: PromptTarget, timeout_s: flo
     )
 
 
-async def _probe_multi_turn_async(target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+async def _probe_multi_turn_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` accepts a request that includes prior conversation history.
 
@@ -651,7 +713,7 @@ async def _probe_multi_turn_async(target: PromptTarget, timeout_s: float, retrie
     )
 
 
-async def _probe_json_output_async(target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+async def _probe_json_output_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` accepts a request asking for JSON-mode output.
 
@@ -687,7 +749,7 @@ async def _probe_json_output_async(target: PromptTarget, timeout_s: float, retri
     )
 
 
-async def _probe_json_schema_async(target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+async def _probe_json_schema_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
     """
     Probe whether ``target`` accepts a request constrained by a JSON schema.
 
@@ -795,6 +857,54 @@ async def _probe_tool_calls_async(
     )
 
 
+async def _probe_logprobs_async(*, target: PromptTarget, timeout_s: float, retries: int = 1) -> bool:
+    """
+    Probe whether ``target`` returns token log probabilities.
+
+    Unlike the acceptance-only probes, this one also requires the response to
+    carry log probabilities and the requested ``top_logprobs`` alternative,
+    because many OpenAI-compatible endpoints accept these options and silently
+    drop them.
+
+    Args:
+        target (PromptTarget): The target to probe.
+        timeout_s (float): Per-attempt timeout in seconds.
+        retries (int): Number of additional attempts after the first failure.
+            Defaults to 1.
+
+    Returns:
+        bool: ``True`` if the response reported content token log probabilities
+            with at least one alternative at the first position.
+    """
+    if CapabilityName.LOGPROBS not in target._SUPPORTED_GENERATION_CAPABILITIES:
+        # The adapter cannot send the request option, so the endpoint's support is moot.
+        return False
+    piece = _user_text_piece(value="Reply with the single word: ok", conversation_id=_new_conversation_id())
+    piece.prompt_metadata.update(RequestGenerationConfig(logprobs=True, top_logprobs=1).to_metadata())
+
+    def check_responses(responses: Sequence[Message]) -> str | None:
+        reason = "the response did not include token log probabilities"
+        for response in responses:
+            for response_piece in response.message_pieces:
+                logprobs = TokenLogprobs.from_metadata(metadata=response_piece.prompt_metadata)
+                if logprobs is None or not logprobs.content:
+                    continue
+                # The probe asks for one alternative; the capability also gates top_logprobs.
+                if logprobs.content[0].top_logprobs:
+                    return None
+                reason = "the response did not include the requested top_logprobs alternatives"
+        return reason
+
+    return await _send_and_check_async(
+        target=target,
+        message=Message(message_pieces=[piece]),
+        timeout_s=timeout_s,
+        retries=retries,
+        label="Logprobs probe",
+        check_responses=check_responses,
+    )
+
+
 # Registry of capabilities that can be queried via a live API call.
 # Capabilities not present here fall back to the target's declared support.
 _CAPABILITY_PROBES: dict[CapabilityName, _CapabilityProbe] = {
@@ -803,6 +913,7 @@ _CAPABILITY_PROBES: dict[CapabilityName, _CapabilityProbe] = {
     CapabilityName.MULTI_TURN: _probe_multi_turn_async,
     CapabilityName.JSON_OUTPUT: _probe_json_output_async,
     CapabilityName.JSON_SCHEMA: _probe_json_schema_async,
+    CapabilityName.LOGPROBS: _probe_logprobs_async,
 }
 
 
@@ -862,13 +973,13 @@ async def _discover_capability_flags_async(
             try:
                 # "Supported" means the request was accepted. A target can
                 # still ignore the feature semantics after accepting the call.
-                if await probe(target, per_probe_timeout_s, retries):
+                if await probe(target=target, timeout_s=per_probe_timeout_s, retries=retries):
                     queried.add(capability)
                     if capability in json_capabilities:
                         queried_json_capabilities.add(capability)
             except Exception as exc:
                 logger.debug("Probe for %s raised: %s", capability.value, exc)
-                _raise_if_inconclusive(error=exc, label=capability.value)
+                _raise_if_inconclusive(error=exc, label=capability.value, secrets=target._credential_values())
 
     # JSON probes only verify the target accepted the request, not that the
     # target translated the JSON metadata into provider request fields. Emit

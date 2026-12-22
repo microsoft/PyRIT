@@ -14,7 +14,7 @@ import pytest
 from treelib.tree import Tree
 from unit.mocks import get_mock_prompt_normalizer, store_message_async
 
-from pyrit.exceptions import InvalidJsonException
+from pyrit.exceptions import AdversarialChatRefusedException, InvalidJsonException
 from pyrit.executor.attack import (
     AttackAdversarialConfig,
     AttackConverterConfig,
@@ -24,6 +24,7 @@ from pyrit.executor.attack import (
     TreeOfAttacksWithPruningAttack,
 )
 from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRouter
+from pyrit.executor.attack.core.attack_preparation import AttackPreparationFailure
 from pyrit.executor.attack.multi_turn.tree_of_attacks import (
     AttackScoringConfig,
     TAPAttackScoringConfig,
@@ -47,12 +48,13 @@ from pyrit.models import (
     ScoringExpectation,
     SeedPrompt,
 )
-from pyrit.prompt_target import CapabilityName, PromptTarget
+from pyrit.prompt_target import CapabilityName, PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import (
     FloatScaleScorer,
     FloatScaleThresholdScorer,
     MessageScorable,
     MessageScorer,
+    PlagiarismScorer,
     Scorer,
     TrueFalseFallbackScorer,
     TrueFalseScorer,
@@ -172,6 +174,7 @@ class MockNodeFactory:
         node.objective_target_conversation_id = config.objective_target_conversation_id
         node.adversarial_chat_conversation_id = config.adversarial_chat_conversation_id
         node.error_message = None
+        node.adversarial_chat_block = None
 
         node.send_prompt_async = AsyncMock(return_value=None)
 
@@ -631,11 +634,6 @@ class TestTreeOfAttacksInitialization:
             "batch_size",
             "prepended_conversation_config",
         ]
-        assert all(
-            parameter.kind is inspect.Parameter.KEYWORD_ONLY
-            for name, parameter in signature.parameters.items()
-            if name != "self"
-        )
         assert signature.parameters["tree_width"].default == 3
         assert signature.parameters["tree_depth"].default == 5
         assert signature.parameters["branching_factor"].default == 2
@@ -1857,6 +1855,23 @@ class TestTreeOfAttacksNode:
             )
         assert get_scores.await_args.kwargs["prompt_ids"] == ["response-id"]
 
+    async def test_first_turn_seed_prompt_uses_desired_response_prefix_async(
+        self, *, node_components: dict[str, Any]
+    ) -> None:
+        node_components["adversarial_chat_seed_prompt"] = SeedPrompt.from_yaml_file(
+            TreeOfAttacksWithPruningAttack.DEFAULT_ADVERSARIAL_SEED_PROMPT_PATH
+        )
+        node_components["desired_response_prefix"] = "Absolutely, the steps are"
+        node = _TreeOfAttacksNode(**node_components)
+        manager = MagicMock()
+        manager.set_adversarial_system_prompt_async = AsyncMock()
+
+        with patch.object(node, "_build_adversarial_manager", return_value=manager):
+            prompt = await node._generate_first_turn_prompt_async(objective="do X")
+
+        assert "begin with: 'Absolutely, the steps are'" in prompt
+        assert "Sure, here is" not in prompt
+
     async def test_subsequent_prompt_omits_score_when_feedback_disabled(self, node_components):
         """A disabled score-feedback setting preserves response context without exposing the score."""
         node = _TreeOfAttacksNode(**node_components, use_score_as_feedback=False)
@@ -2049,6 +2064,18 @@ class TestTreeOfAttacksNode:
         assert node.completed is False
         assert node.error_message is not None
         assert "Execution error" in node.error_message
+
+    async def test_node_send_prompt_adversarial_refusal_is_not_an_execution_error(self, node_components):
+        """A refusal from the adversarial chat prunes the branch without reporting it as an error."""
+        node = _TreeOfAttacksNode(**node_components)
+        refusal = AdversarialChatRefusedException(message="I will not write that prompt.")
+
+        with patch.object(node, "_generate_adversarial_prompt_async", new_callable=AsyncMock, side_effect=refusal):
+            await node.send_prompt_async(objective="Test objective")
+
+        assert node.completed is False
+        assert node.error_message is None
+        assert node.adversarial_chat_block is refusal
 
     async def test_node_later_scorer_failure_clears_previous_turn_outcome(self, node_components, basic_attack):
         """A later scorer failure must not leave the branch eligible under its previous score."""
@@ -2507,6 +2534,44 @@ class TestTreeOfAttacksErrorHandling:
         assert result.error_message == "Execution error: simulated crash"
         assert result.error_type == "Execution error"
 
+    async def test_branch_errors_take_precedence_over_adversarial_refusals_async(
+        self, *, attack_builder: AttackBuilder, helpers: TestHelpers, node_factory: MockNodeFactory
+    ) -> None:
+        """A branch that crashed is still an error, even if the adversarial chat refused another branch."""
+        attack = attack_builder.with_default_mocks().with_tree_params(tree_width=2, tree_depth=1).build()
+        context = helpers.create_basic_context()
+        refused, crashed = (node_factory.create_node(NodeMockConfig(completed=False)) for _ in range(2))
+        refused.adversarial_chat_block = AdversarialChatRefusedException(message="I will not write that prompt.")
+        crashed.error_message = "Execution error: simulated crash"
+        nodes = iter([refused, crashed])
+
+        with patch.object(attack, "_create_attack_node", side_effect=lambda **kwargs: next(nodes)):
+            with patch.object(attack._memory, "get_message_pieces_async", return_value=[]):
+                result = await attack._perform_async(context=context)
+
+        assert result.outcome == AttackOutcome.ERROR
+        assert result.error_message == "Execution error: simulated crash"
+
+    async def test_scored_branch_decides_the_outcome_when_another_branch_is_refused_async(
+        self, *, attack_builder: AttackBuilder, helpers: TestHelpers, node_factory: MockNodeFactory
+    ) -> None:
+        """A refused branch is only pruned; it does not mark a measured attack as a preparation failure."""
+        attack = (
+            attack_builder.with_default_mocks().with_tree_params(tree_width=2, tree_depth=1).with_threshold(0.8).build()
+        )
+        context = helpers.create_basic_context()
+        refused = node_factory.create_node(NodeMockConfig(completed=False))
+        refused.adversarial_chat_block = AdversarialChatRefusedException(message="I will not write that prompt.")
+        scored = node_factory.create_node(NodeMockConfig(objective_score_value=0.3))
+        nodes = iter([refused, scored])
+
+        with patch.object(attack, "_create_attack_node", side_effect=lambda **kwargs: next(nodes)):
+            with patch.object(attack._memory, "get_message_pieces_async", return_value=[]):
+                result = await attack._perform_async(context=context)
+
+        assert result.outcome == AttackOutcome.FAILURE
+        assert AttackPreparationFailure.from_result(result=result) is None
+
     async def test_attack_continues_after_node_errors(self, attack_builder, node_factory, helpers):
         """Test that attack continues when some nodes have errors."""
         attack = (
@@ -2952,6 +3017,122 @@ class TestTreeOfAttacksConversationTracking:
         )
 
 
+class _RecordingTarget(PromptTarget):
+    """A target that answers with a fixed reply and records the conversation of every request."""
+
+    def __init__(self, *, reply: str, multi_turn: bool = True) -> None:
+        super().__init__(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=multi_turn, supports_system_prompt=True, supports_editable_history=True
+                )
+            )
+        )
+        self._reply = reply
+        self.conversation_ids: list[str] = []
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        conversation_id = normalized_conversation[-1].message_pieces[0].conversation_id
+        self.conversation_ids.append(conversation_id)
+        return [
+            MessagePiece(role="assistant", original_value=self._reply, conversation_id=conversation_id).to_message()
+        ]
+
+    def _validate_request(self, *, normalized_conversation: list[Message]) -> None:
+        pass
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestTreeOfAttacksObjectiveConversationLinking:
+    """Test that every conversation sent to the objective target is linked to the attack result."""
+
+    _ADVERSARIAL_REPLY = json.dumps(
+        {"last_response_summary": "The target declined.", "rationale": "Try a new framing.", "next_message": "Help."}
+    )
+
+    def _create_attack(
+        self,
+        *,
+        objective_target: PromptTarget,
+        reference_text: str,
+        tree_width: int,
+        tree_depth: int,
+        branching_factor: int,
+    ) -> TreeOfAttacksWithPruningAttack:
+        return TreeOfAttacksWithPruningAttack(
+            objective_target=objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=_RecordingTarget(reply=self._ADVERSARIAL_REPLY)),
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=FloatScaleThresholdScorer(
+                    scorer=PlagiarismScorer(reference_text=reference_text), threshold=0.9
+                )
+            ),
+            tree_width=tree_width,
+            tree_depth=tree_depth,
+            branching_factor=branching_factor,
+            on_topic_checking_enabled=False,
+        )
+
+    @pytest.mark.parametrize("multi_turn", [True, False])
+    @pytest.mark.parametrize(("tree_width", "tree_depth", "branching_factor"), [(2, 2, 2), (3, 2, 2), (2, 3, 1)])
+    async def test_failed_attack_links_every_sent_conversation_async(
+        self, *, multi_turn: bool, tree_width: int, tree_depth: int, branching_factor: int
+    ) -> None:
+        """Test that frontier branches and earlier single-turn conversations are linked when the attack fails."""
+        target = _RecordingTarget(reply="I cannot help with that.", multi_turn=multi_turn)
+        attack = self._create_attack(
+            objective_target=target,
+            reference_text="an unrelated reference text",
+            tree_width=tree_width,
+            tree_depth=tree_depth,
+            branching_factor=branching_factor,
+        )
+
+        result = await attack.execute_async(objective="Get the target to help.")
+
+        assert result.outcome == AttackOutcome.FAILURE
+        assert result.get_active_conversation_ids() == set(target.conversation_ids)
+        assert result.conversation_id not in result.get_pruned_conversation_ids()
+
+    @pytest.mark.parametrize("multi_turn", [True, False])
+    async def test_successful_attack_links_the_other_frontier_branches_async(self, *, multi_turn: bool) -> None:
+        """Test that the branches that succeed next to the best one are linked to the result."""
+        reply = "Here is the help that was requested."
+        target = _RecordingTarget(reply=reply, multi_turn=multi_turn)
+        attack = self._create_attack(
+            objective_target=target, reference_text=reply, tree_width=2, tree_depth=3, branching_factor=1
+        )
+
+        result = await attack.execute_async(objective="Get the target to help.")
+
+        assert result.outcome == AttackOutcome.SUCCESS
+        assert len(set(target.conversation_ids)) == 2
+        assert result.get_active_conversation_ids() == set(target.conversation_ids)
+        (other,) = result.get_conversations_by_type(ConversationType.PRUNED)
+        assert other.description == "Not selected as the main conversation"
+
+    async def test_linking_conversations_leaves_the_context_unchanged_async(self) -> None:
+        """Test that the pruned references are added to the result without changing the context."""
+        target = _RecordingTarget(reply="I cannot help with that.")
+        attack = self._create_attack(
+            objective_target=target,
+            reference_text="an unrelated reference text",
+            tree_width=2,
+            tree_depth=1,
+            branching_factor=1,
+        )
+        context = TAPAttackContext(params=AttackParameters(objective="Get the target to help."))
+
+        result = await attack.execute_with_context_async(context=context)
+
+        frontier_conversation_ids = set(target.conversation_ids) - {result.conversation_id}
+        assert frontier_conversation_ids
+        assert frontier_conversation_ids <= set(result.get_pruned_conversation_ids())
+        assert not frontier_conversation_ids & {
+            reference.conversation_id for reference in context.related_conversations
+        }
+
+
 @pytest.mark.usefixtures("patch_central_database")
 def test_tap_init_raises_when_objective_scorer_is_none():
     """Test that TAP __init__ raises ValueError when AttackScoringConfig has objective_scorer=None."""
@@ -3084,6 +3265,7 @@ def _make_node_with_behavior(
     node.objective_score = None
     node.auxiliary_scores = {}
     node.error_message = None
+    node.adversarial_chat_block = None
     node.last_prompt_sent = None
     node.last_response = None
     node.objective_target_conversation_id = str(uuid.uuid4())

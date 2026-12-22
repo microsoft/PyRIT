@@ -9,6 +9,7 @@ sending so that transport errors cannot quote malformed credentials. Errors name
 or header, never its value.
 """
 
+import json
 import re
 from collections.abc import Mapping
 
@@ -52,6 +53,26 @@ def clean_credential_value(value: str, *, name: str) -> str:
     return cleaned
 
 
+def validate_api_key_header(name: str) -> None:
+    """
+    Check the HTTP header name chosen for an API key.
+
+    Raises:
+        ValueError: If the name is invalid, reserved for authorization, or controls routing or framing.
+    """
+    if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name):
+        raise ValueError("api_key_header must be a valid HTTP header name.")
+    normalized = name.lower()
+    if normalized in FRAMING_HEADER_NAMES or normalized in {
+        "authorization",
+        "proxy-authorization",
+        "forwarded",
+        "x-forwarded-host",
+        "trailer",
+    }:
+        raise ValueError("api_key_header can't be Authorization or a header that controls how a request is sent.")
+
+
 def clean_request_headers(headers: Mapping[str, str]) -> dict[str, str]:
     """
     Check header names and values, trimming surrounding whitespace.
@@ -79,3 +100,29 @@ def clean_request_headers(headers: Mapping[str, str]) -> dict[str, str]:
             raise ValueError(f"Header '{stripped}' contains a line break or another control character.")
         cleaned[stripped] = value
     return cleaned
+
+
+def parse_request_headers(value: object) -> dict[str, str]:
+    """
+    Parse request headers given as a JSON object of names and values, as targets take them from callers.
+
+    Args:
+        value (object): The JSON text. Anything that isn't a nonempty string means no headers.
+
+    Returns:
+        dict[str, str]: The checked headers, or an empty mapping.
+
+    Raises:
+        ValueError: If the JSON doesn't describe string-valued headers, or a header can't be sent.
+    """
+    if not isinstance(value, str) or not value:
+        return {}
+    decoded: object = json.loads(value)
+    if not isinstance(decoded, dict):
+        raise ValueError("Request headers must be a JSON object with string keys and values.")
+    headers: dict[str, str] = {}
+    for key, header_value in decoded.items():
+        if not isinstance(key, str) or not isinstance(header_value, str):
+            raise ValueError("Request headers must be a JSON object with string keys and values.")
+        headers[key] = header_value
+    return clean_request_headers(headers)

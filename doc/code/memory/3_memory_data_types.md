@@ -48,7 +48,7 @@ This rich context allows PyRIT to track the full lifecycle of each interaction, 
 
 A conversation is a list of `Messages` that share the same `conversation_id`. The sequence of the `MessagePieces` and their corresponding `Messages` dictates the order of the conversation.
 
-A conversation is always held with a single target. That target's identifier is recorded once per conversation in the `Conversations` table (`target_identifier`) rather than on every `MessagePiece`. Use `memory._get_conversation(conversation_id=...)` to retrieve it.
+A conversation is always held with a single target. That target is recorded once per conversation rather than on every `MessagePiece`: the conversation's row in the `Conversations` table links the target's identifier in the `TargetIdentifiers` table by `target_identifier_hash`. Use `memory._get_conversation(conversation_id=...)` to retrieve it.
 
 Here is a sample conversation made up of three `Messages` which all share the same conversation ID. The first `Message` is the `system` message, followed by a multi-modal `user` prompt with a text `MessagePiece` and an image `MessagePiece`, and finally the `assistant` response in the form of a text `MessagePiece`.
 
@@ -104,7 +104,7 @@ Seeds are organized into [`SeedGroup`](../../../pyrit/models/seeds/seed_group.py
 - **`score_value`**: The actual score (e.g., `"true"`, `"0.75"`)
 - **`score_value_description`**: Human-readable description of the score
 - **`score_type`**: Type of score (`true_false` or `float_scale`)
-- **`score_category`**: Categories the score applies to (e.g., `["hate", "violence"]`)
+- **`score_category`**: Categories the score applies to (e.g., `["HATE_SPEECH", "VIOLENT_CONTENT"]`)
 - **`score_rationale`**: Explanation of why the score was assigned
 - **`scorer_class_identifier`**: Information about the scorer that generated this score
 - **`message_piece_id`**: The ID of the piece/response being scored
@@ -148,6 +148,16 @@ A conversation belongs to one attack execution. Registering a conversation that 
 
 During execution the ID is available as `AttackContext.attack_result_id`, and `get_current_attack_result_id()` from `pyrit.common.attack_result_scope` returns it to any code running within the attack, including targets, scorers and converters. Manual sends establish the same scope with their existing attack result ID. A custom target can read it before it sends and pass it to the system under test, which can then tag the files, logs or traces it writes for that attack.
 
+## Agent Conversations
+
+[`CoPyRITAgentConversation`](../../../pyrit/models/agent_conversation.py) is the header of a conversation with Co-PyRIT's agent. It holds the `id`, `operator` label, `owner_principal` allowed to continue it, `title`, `created_at`, and `updated_at`. See the [memory API reference](../../api/pyrit_memory.md).
+
+Memory saves the header in `AgentConversationEntries`, registers the ID in `Conversations`, and saves the first question in one transaction. All messages are ordinary `Message` objects in `PromptMemoryEntries` under that ID. Memory generates optional text embeddings before each write and commits them with their messages. Each tool round commits separately, so a failed reply doesn't discard completed lookups.
+
+The conversation belongs to no attack execution, so attack history, attack analytics, and a `BatchScorer` run with labels leave it out. Readers of every piece, such as `ConversationAnalytics` or a `BatchScorer` run with only a time window, include it, as they include judge and adversarial conversations.
+
+An operator's message records the agent target and optional page reference in `prompt_metadata.pyrit_copyrit_message`. An assistant error message records a stopped, failed, or interrupted turn in `prompt_metadata.pyrit_copyrit_turn_end`. `CoPyRITAgentMessageContext` and `CoPyRITAgentTurnEnd` read missing or unrecognized values as unset.
+
 (componentidentifiers)=
 ## ComponentIdentifiers
 
@@ -161,6 +171,8 @@ During execution the ID is available as `AttackContext.attack_result_id`, and `g
 - **`hash`**: Content-addressed SHA256 hash computed from class, params, and children
 
 Identifiers are content-addressed: the same configuration always produces the same hash, and any change to params or children produces a different one. This is used throughout PyRIT to track which exact configuration produced a given result.
+
+Target identifiers never record credentials, including credentials passed through `extra_body_parameters` (for example an `Authorization` entry in `extra_headers`). Earlier versions recorded those, so after upgrading, a target that passes credentials this way gets a new hash. Resuming, replaying, or rebinding existing runs or targets that use it won't match, so register such targets again. Identifiers stored before the upgrade may still contain those credentials, so rotate them.
 
 ### Composite Identifiers
 
@@ -176,7 +188,7 @@ For atomic attacks, `AtomicAttackIdentifier.build` composes a tree of identifier
 What feeds the eval hash is declared **on the strongly-typed identifier fields themselves**, via `Evaluate.*` markers attached as [`typing.Annotated`](https://docs.python.org/3/library/typing.html#typing.Annotated) metadata. This keeps the identifier classes the single source of truth — you change what an eval hash includes by editing the field, not a separate rules table:
 
 - `Evaluate.Include()` — keep this field in the eval hash (the default for an unmarked field). On a param, `fallback="model_name"` substitutes another param's value when this one is empty. On a child, `only_params={...}` restricts the child subtree to those params.
-- `Evaluate.Exclude()` — drop the field (param or child) from the eval hash. Operational target params like `endpoint`, `model_name`, and `max_requests_per_minute` are excluded this way.
+- `Evaluate.Exclude()` — drop the field (param or child) from the eval hash. Operational target params like `endpoint`, `model_name`, and `max_requests_per_minute` are excluded this way. Excluding a param also drops params without a declared field, unless the type sets `eval_keeps_undeclared_params = True`, as `ScorerIdentifier` does to keep a scorer's prompts.
 - `Evaluate.Unwrap()` — mark a wrapper passthrough slot (e.g. `TargetIdentifier.targets`). A multi-target like `RoundRobinTarget` is "looked through" to its inner target, so it eval-hashes the same as the bare inner target.
 
 For example, `TargetIdentifier` excludes `endpoint` but includes `temperature`, and the `ObjectiveTargetEvaluationIdentifier` / `ScorerEvaluationIdentifier` / `AtomicAttackEvaluationIdentifier` subclasses derive their engine rules from these markers (via `derive_eval_config`). Markers affect **only** the eval hash — the identity `hash` always keeps distinct components (e.g. a wrapper vs. its inner target) distinct.

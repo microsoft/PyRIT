@@ -50,7 +50,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version-file: uv.lock
       - name: Install ODBC driver and Python dependencies
@@ -65,6 +65,7 @@ jobs:
         run: |
           uv run --frozen python -m build_scripts.check_sqlserver_migrations
           uv run --frozen python -m pytest tests/unit/memory/test_legacy_atomic_identifier_migration.py -q
+          uv run --frozen python -m pytest tests/unit/memory/test_inline_identifier_migration.py -q -k sqlserver
       - name: SQL Server diagnostics
         if: failure()
         env:
@@ -104,7 +105,7 @@ jobs:
             pre-commit-uv-${{ runner.os }}-
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version-file: uv.lock
           enable-cache: true
@@ -164,7 +165,7 @@ jobs:
           python-version: ${{ matrix.python }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version-file: uv.lock
           cache-dependency-glob: |
@@ -184,6 +185,10 @@ jobs:
           fi
 
       - name: Run unit tests
+        # The macOS runners have 3 CPUs and 7 GB of memory, against 4 CPUs and 16 GB on the
+        # others. Four workers make them swap, which slows the suite and trips timing tests.
+        env:
+          PYTEST_WORKERS: ${{ runner.os == 'macOS' && '2' || '4' }}
         run: make unit-test-junit
 
       - name: Upload JUnit results

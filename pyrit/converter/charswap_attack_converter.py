@@ -3,6 +3,7 @@
 
 import string
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.text_selection_strategy import (
     WordProportionSelectionStrategy,
     WordSelectionStrategy,
@@ -88,17 +89,19 @@ class CharSwapConverter(WordLevelConverter):
         """
         Perturbs a word by swapping two adjacent characters.
 
+        Characters are grapheme clusters, so a combining mark or an emoji sequence moves with its base.
+
         Args:
             word (str): The word to perturb.
 
         Returns:
             str: The perturbed word with swapped characters.
         """
-        if word not in string.punctuation and len(word) > 3:
+        idx_elements = graphemes(word)
+        if word not in string.punctuation and len(idx_elements) > 3:
             rng = self._get_random_generator(stream="character-swaps")
-            idx_elements = list(word)
             for _ in range(self._max_iterations):
-                idx1 = rng.randint(1, len(word) - 2)
+                idx1 = rng.randint(1, len(idx_elements) - 2)
                 # Swap characters
                 idx_elements[idx1], idx_elements[idx1 + 1] = (
                     idx_elements[idx1 + 1],

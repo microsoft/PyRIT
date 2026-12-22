@@ -25,6 +25,8 @@ from pyrit.models import (
     ComponentIdentifier,
     Conversation,
     ConverterIdentifier,
+    EmbeddingData,
+    EmbeddingSupport,
     IdentifierFilter,
     IdentifierType,
     Message,
@@ -72,6 +74,44 @@ async def test_add_message_pieces_to_memory(
 
     (await sqlite_instance.add_message_to_memory_async(request=message))
     assert len(await sqlite_instance.get_message_pieces_async()) == num_conversations
+
+
+async def test_append_messages_preserves_message_boundaries_and_skips_ephemeral_messages_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    conversation_id = str(uuid4())
+    await sqlite_instance.add_message_to_memory_async(
+        request=MessagePiece(role="user", original_value="question", conversation_id=conversation_id).to_message()
+    )
+    call = Message(
+        message_pieces=[
+            MessagePiece(role="assistant", original_value=value, conversation_id=conversation_id)
+            for value in ("first", "second")
+        ]
+    )
+    skipped = MessagePiece(role="tool", original_value="temporary", conversation_id=conversation_id, not_in_memory=True)
+    result = MessagePiece(role="tool", original_value="result", conversation_id=conversation_id)
+
+    await sqlite_instance.add_messages_to_memory_async(messages=[call, skipped.to_message(), result.to_message()])
+
+    saved = await sqlite_instance.get_conversation_messages_async(conversation_id=conversation_id)
+    assert [(message.sequence, message.get_values()) for message in saved] == [
+        (0, ["question"]),
+        (1, ["first", "second"]),
+        (2, ["result"]),
+    ]
+
+
+async def test_append_messages_rejects_mixed_conversations_before_writing_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    messages = [
+        MessagePiece(role="user", original_value="question", conversation_id=str(uuid4())).to_message()
+        for _ in range(2)
+    ]
+    with pytest.raises(ValueError, match="conversation"):
+        await sqlite_instance.add_messages_to_memory_async(messages=messages)
+    assert await sqlite_instance.get_message_pieces_async() == []
 
 
 async def test_add_message_pieces_preserves_same_sequence_order(sqlite_instance: MemoryInterface):
@@ -236,6 +276,21 @@ async def test_get_message_pieces_empty_prompt_ids_returns_empty(sqlite_instance
     (await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece]))
 
     assert (await sqlite_instance.get_message_pieces_async(prompt_ids=[])) == []
+
+
+@pytest.mark.parametrize("filter_name", ["original_values", "converted_values", "converted_value_sha256"])
+async def test_get_message_pieces_empty_value_lists_return_empty(sqlite_instance: MemoryInterface, filter_name: str):
+    piece = MessagePiece(
+        conversation_id=str(uuid4()),
+        id=uuid.uuid4(),
+        role="user",
+        original_value="Test prompt",
+        converted_value="Test prompt",
+    )
+    (await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece]))
+
+    assert (await sqlite_instance.get_message_pieces_async(**{filter_name: []})) == []
+    assert len(await sqlite_instance.get_message_pieces_async(**{filter_name: None})) == 1
 
 
 async def test_duplicate_memory(sqlite_instance: MemoryInterface):
@@ -912,46 +967,6 @@ async def test_add_conversation_to_memory_different_target_reregister_raises(sql
     assert metadata.target_identifier.hash == target_a.hash
 
 
-async def test_target_identifier_dual_write_reconstruction_is_equivalent(sqlite_instance: MemoryInterface):
-    # Phase 1 dual-write invariant: reconstructing the target from the ConversationEntry
-    # JSON column must be identical to reconstructing it from the deduped
-    # TargetIdentifierEntry.identifier_json row, and the stored PK must match the
-    # recomputed content hash. This is the safety net that lets phase 2 flip reads to
-    # the FK path.
-    from pyrit.memory.memory_models import ConversationEntry, TargetIdentifierEntry
-
-    target = ComponentIdentifier(
-        class_name="OpenAIChatTarget",
-        class_module="pyrit.prompt_target",
-        params={"endpoint": "https://api.openai.com", "model_name": "gpt-4"},
-    )
-    conversation_id = "conv-dualwrite"
-    (
-        await sqlite_instance.add_conversation_to_memory_async(
-            conversation=Conversation(conversation_id=conversation_id, target_identifier=target)
-        )
-    )
-
-    conv_entry = sqlite_instance._query_entries(
-        ConversationEntry, conditions=ConversationEntry.conversation_id == conversation_id
-    )[0]
-    id_entry = sqlite_instance._query_entries(
-        TargetIdentifierEntry, conditions=TargetIdentifierEntry.hash == target.hash
-    )[0]
-
-    from_conversation_json = ComponentIdentifier.model_validate(conv_entry.target_identifier)
-    from_identifier_row = ComponentIdentifier.model_validate(id_entry.identifier_json)
-
-    # Both reconstructions agree (equality is content-hash based) and match the FK / PK.
-    assert from_conversation_json == from_identifier_row
-    assert from_conversation_json.hash == target.hash
-    assert id_entry.hash == target.hash
-    assert conv_entry.target_identifier_hash == target.hash
-    # Promoted columns are surfaced from params for querying.
-    assert id_entry.endpoint == "https://api.openai.com"
-    assert id_entry.model_name == "gpt-4"
-
-
 async def test_target_identifier_row_is_deduped_across_conversations(sqlite_instance: MemoryInterface):
     # The same target reused across conversations is content-addressed, so it is stored
     # once: two conversations with an identical target share a single TargetIdentifiers row.
@@ -1074,42 +1089,27 @@ async def test_add_message_pieces_to_memory_updates_sequence_with_prev_conversat
         assert kwargs["message_pieces"][2].sequence == 1
 
 
-async def test_insert_prompt_memories_inserts_embedding(
-    sqlite_instance: MemoryInterface, sample_conversations: Sequence[MessagePiece]
-):
-    request = Message(message_pieces=[sample_conversations[0]])
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_message_persists_with_an_embedding_only_when_enabled_async(
+    sqlite_instance: MemoryInterface, sample_conversations: Sequence[MessagePiece], enabled: bool
+) -> None:
+    piece = sample_conversations[0]
+    provider = MagicMock(spec=EmbeddingSupport)
+    provider.generate_text_embedding.return_value.data = [EmbeddingData(embedding=[0.5], index=0, object="embedding")]
+    sqlite_instance.enable_embedding(embedding_model=provider)
+    if not enabled:
+        sqlite_instance.disable_embedding()
 
-    embedding_mock = MagicMock()
-    embedding_mock.generate_text_embedding.returns = [0, 1, 2]
-    sqlite_instance.enable_embedding(embedding_model=embedding_mock)
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
 
-    with (
-        patch.object(sqlite_instance, "_execute_add_message_pieces_to_memory"),
-        patch("pyrit.memory.sqlite_memory.SQLiteMemory._add_embeddings_to_memory") as mock_embedding,
-    ):
-        (await sqlite_instance.add_message_to_memory_async(request=request))
-
-        assert mock_embedding.called
-        assert embedding_mock.generate_text_embedding.called
-
-
-async def test_insert_prompt_memories_not_inserts_embedding(
-    sqlite_instance: MemoryInterface, sample_conversations: Sequence[MessagePiece]
-):
-    request = Message(message_pieces=[sample_conversations[0]])
-
-    embedding_mock = MagicMock()
-    embedding_mock.generate_text_embedding.returns = [0, 1, 2]
-    sqlite_instance.enable_embedding(embedding_model=embedding_mock)
-    sqlite_instance.disable_embedding()
-
-    with (
-        patch.object(sqlite_instance, "_execute_add_message_pieces_to_memory"),
-        patch("pyrit.memory.sqlite_memory.SQLiteMemory._add_embeddings_to_memory") as mock_embedding,
-    ):
-        (await sqlite_instance.add_message_to_memory_async(request=request))
-
-        mock_embedding.assert_not_called()
+    assert [row.id for row in await sqlite_instance.get_message_pieces_async()] == [piece.id]
+    entries = await sqlite_instance.get_all_embeddings_async()
+    if enabled:
+        provider.generate_text_embedding.assert_called_once_with(text=piece.converted_value)
+        assert [(entry.id, entry.embedding) for entry in entries] == [(piece.id, [0.5])]
+    else:
+        provider.generate_text_embedding.assert_not_called()
+        assert entries == []
 
 
 async def test_get_message_pieces_metadata(sqlite_instance: MemoryInterface):
@@ -2176,89 +2176,6 @@ async def test_get_message_pieces_by_target_identifier_filter(sqlite_instance: M
                 property_path="$.hash",
                 value="nonexistent",
                 partial_match=False,
-            )
-        ],
-    )
-    assert len(results) == 0
-
-
-async def test_get_message_pieces_by_converter_identifier_filter_with_array_element_path(
-    sqlite_instance: MemoryInterface,
-):
-    converter_a = ComponentIdentifier(
-        class_name="Base64Converter",
-        class_module="pyrit.converter",
-    )
-    converter_b = ComponentIdentifier(
-        class_name="ROT13Converter",
-        class_module="pyrit.converter",
-    )
-
-    entries = [
-        PromptMemoryEntry(
-            entry=MessagePiece(
-                conversation_id=str(uuid4()),
-                role="user",
-                original_value="With Base64",
-                converter_identifiers=[converter_a],
-            )
-        ),
-        PromptMemoryEntry(
-            entry=MessagePiece(
-                conversation_id=str(uuid4()),
-                role="user",
-                original_value="With both converters",
-                converter_identifiers=[converter_a, converter_b],
-            )
-        ),
-        PromptMemoryEntry(
-            entry=MessagePiece(
-                conversation_id=str(uuid4()),
-                role="user",
-                original_value="No converters",
-            )
-        ),
-    ]
-
-    sqlite_instance._insert_entries(entries=entries)
-
-    # Filter by converter class_name using array_element_path (array element matching)
-    results = await sqlite_instance.get_message_pieces_async(
-        identifier_filters=[
-            IdentifierFilter(
-                identifier_type=IdentifierType.CONVERTER,
-                property_path="$",
-                array_element_path="$.class_name",
-                value="Base64Converter",
-            )
-        ],
-    )
-    assert len(results) == 2
-    original_values = {r.original_value for r in results}
-    assert original_values == {"With Base64", "With both converters"}
-
-    # Filter by ROT13Converter — only the entry with both converters
-    results = await sqlite_instance.get_message_pieces_async(
-        identifier_filters=[
-            IdentifierFilter(
-                identifier_type=IdentifierType.CONVERTER,
-                property_path="$",
-                array_element_path="$.class_name",
-                value="ROT13Converter",
-            )
-        ],
-    )
-    assert len(results) == 1
-    assert results[0].original_value == "With both converters"
-
-    # No match
-    results = await sqlite_instance.get_message_pieces_async(
-        identifier_filters=[
-            IdentifierFilter(
-                identifier_type=IdentifierType.CONVERTER,
-                property_path="$",
-                array_element_path="$.class_name",
-                value="NonexistentConverter",
             )
         ],
     )

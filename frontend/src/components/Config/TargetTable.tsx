@@ -1,4 +1,4 @@
-import React, { useState, useMemo, forwardRef } from 'react'
+import { useState, useMemo } from 'react'
 import {
   Table,
   TableHeader,
@@ -22,30 +22,23 @@ import {
 import {
   CheckmarkCircleFilled,
   DismissCircleFilled,
-  TextTRegular,
-  ImageRegular,
-  MicRegular,
-  VideoRegular,
-  DocumentRegular,
-  LinkRegular,
-  LightbulbRegular,
-  MathFormulaRegular,
-  WrenchRegular,
-  ArrowHookUpLeftRegular,
   ChevronRightRegular,
   ChevronDownRegular,
   EyeOffRegular,
   EyeRegular,
+  ErrorCircleFilled,
   KeyFilled,
   LockClosedFilled,
 } from '@fluentui/react-icons'
 
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
+import ModalityIcons from '@/components/Modality/ModalityIcons'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
+import DeleteEntryButton from '@/components/Registry/DeleteEntryButton'
 import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import type { TargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
-import type { TargetInstance } from '@/types'
+import type { TargetHealth, TargetInstance } from '@/types'
 import { describeFileTypes } from '@/utils/fileTypes'
 import { originHeading } from '@/utils/registryOrigin'
 import {
@@ -59,10 +52,8 @@ import {
 import {
   CAPABILITY_COLUMNS,
   DEFAULT_TARGET_FILTERS,
-  MODALITY_LABELS,
   TARGET_ACCOUNT_LABELS,
   getTargetFilterOptions,
-  orderModalities,
   targetAccount,
   targetMatchesFilters,
   type TargetFilters,
@@ -76,6 +67,8 @@ interface TargetTableProps {
   targets: TargetInstance[]
   defaultAdversarialTarget: TargetInstance | null
   onSetDefaultAdversarialTarget: (target: TargetInstance | null) => void
+  /** Called after a target is deleted, so the list can be loaded again and focus moved off its row. */
+  onTargetDeleted?: () => void
   detection: TargetCapabilityDetection
 }
 
@@ -93,56 +86,15 @@ const COLUMN_TOOLTIPS = {
   outputs: 'Modalities the target can produce as output',
 } as const
 
-/** Composite icon: f(x) with a small return-arrow badge for function call outputs. */
-const FunctionCallOutputIcon = forwardRef<HTMLSpanElement, React.HTMLAttributes<HTMLSpanElement> & { className?: string }>(
-  function FunctionCallOutputIcon({ className, ...rest }, ref) {
-    const styles = useTargetTableStyles()
-    return (
-      <span ref={ref} className={styles.compositeIcon} {...rest}>
-        <MathFormulaRegular {...(className ? { className } : {})} />
-        <ArrowHookUpLeftRegular className={styles.compositeBadge} />
-      </span>
-    )
-  }
-)
-
-/** Modality → icon for input/output column rendering. The icon accepts
- *  arbitrary props so Tooltip can inject event handlers / ARIA attributes. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const MODALITY_ICONS: Record<string, React.ComponentType<any>> = {
-  text: TextTRegular,
-  image_path: ImageRegular,
-  audio_path: MicRegular,
-  video_path: VideoRegular,
-  reasoning: LightbulbRegular,
-  function_call: MathFormulaRegular,
-  function_call_output: FunctionCallOutputIcon,
-  tool_call: WrenchRegular,
-  binary_path: DocumentRegular,
-  url: LinkRegular,
-}
-
 /** Render a row of modality icons; falls back to "—" when empty. Given file types, the file icon names them on hover. */
 function ModalityCell({ modalities, fileTypes }: { modalities: string[] | undefined; fileTypes?: string[] | undefined }) {
-  const styles = useTargetTableStyles()
   if (!modalities || modalities.length === 0) {
     return <Text size={200}>—</Text>
   }
-  const sorted = orderModalities(modalities)
-  return (
-    <div className={styles.modalityRow}>
-      {sorted.map((modality) => {
-        const name = MODALITY_LABELS[modality] ?? modality
-        const label = modality === 'binary_path' && fileTypes ? `${name}: ${describeFileTypes(fileTypes)}` : name
-        const Icon = MODALITY_ICONS[modality] ?? DocumentRegular
-        return (
-          <Tooltip key={modality} content={label} relationship="label">
-            <Icon className={styles.modalityIcon} />
-          </Tooltip>
-        )
-      })}
-    </div>
-  )
+  const labelFor = fileTypes
+    ? (modality: string, name: string) => (modality === 'binary_path' ? `${name}: ${describeFileTypes(fileTypes)}` : name)
+    : undefined
+  return <ModalityIcons modalities={modalities} labelFor={labelFor} />
 }
 
 /** Render a capability indicator: ✓ (green) / ✗ (red) / — (unknown). */
@@ -182,20 +134,34 @@ function ModelCell({ target }: { target: TargetInstance }) {
   return <Text size={200}>{displayName}</Text>
 }
 
-function credentialsRejectedMessage(name: string, canUpdate: boolean): string {
-  const rejected = 'The last request was rejected. The credentials may be expired or invalid. '
+/** When a health result was observed, in the viewer's local time, so an old result doesn't look current. */
+function checkedAt(health: TargetHealth): string {
+  return new Date(health.observed_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+function credentialsRejectedReason(health: TargetHealth): string {
+  return `Credentials rejected (checked ${checkedAt(health)}): ${health.reason}`
+}
+
+function credentialsRejectedMessage(name: string, canUpdate: boolean, health: TargetHealth): string {
+  const rejected = `${credentialsRejectedReason(health)} `
   return canUpdate
     ? rejected + `Update them through the API (PUT /api/targets/${name}/credentials) or with `
       + `pyrit_scan set-target-credential ${name}.`
     : rejected + "This target doesn't allow credential updates, so ask whoever set it up to update them."
 }
 
-/** A red lock that explains, on click, how to update credentials the provider rejected. */
-function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdate: boolean }) {
+/**
+ * A red lock labeled with when and why the provider rejected the credentials, which explains, on click, how to update
+ * them.
+ */
+function RejectedCredentialsButton(
+  { name, canUpdate, health }: { name: string; canUpdate: boolean; health: TargetHealth },
+) {
   const styles = useTargetTableStyles()
   const [infoOpen, setInfoOpen] = useState(false)
   const [hoverVisible, setHoverVisible] = useState(false)
-  const message = credentialsRejectedMessage(name, canUpdate)
+  const message = credentialsRejectedMessage(name, canUpdate, health)
   return (
     <Popover withArrow open={infoOpen} onOpenChange={(_, data) => {
       setInfoOpen(data.open)
@@ -214,7 +180,7 @@ function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdat
         </Tooltip>
       </PopoverTrigger>
       <PopoverSurface className={styles.credentialsHelp}>
-        The last request was rejected. The credentials may be expired or invalid.{' '}
+        {credentialsRejectedReason(health)}{' '}
         {canUpdate ? (
           <>
             Update them through the API (<code>PUT /api/targets/{name}/credentials</code>) or with{' '}
@@ -229,20 +195,38 @@ function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdat
 }
 
 /**
- * Whether the provider accepted the target's credentials; the icon's shape carries that, not only its color.
- * A target that hasn't been used shows no icon, because nothing has checked its credentials yet.
+ * A red error icon labeled with when the check ran and why the target can't be used, such as a missing deployment,
+ * so an old result doesn't look current; it takes focus so keyboard users get the reason too.
  */
-function CredentialsStatus({ target }: { target: TargetInstance }) {
+function UnhealthyIndicator({ health }: { health: TargetHealth }) {
   const styles = useTargetTableStyles()
-  if (target.credentials_rejected === true) {
+  const label = `Unhealthy (checked ${checkedAt(health)}): ${health.reason}`
+  return (
+    <Tooltip content={label} relationship="label">
+      <ErrorCircleFilled className={styles.unhealthyIcon} role="img" aria-label={label} tabIndex={0} />
+    </Tooltip>
+  )
+}
+
+/**
+ * What the last request or health check showed about the target; the icon's shape carries that, not only its color.
+ * A target with no health, or an inconclusive one, shows no icon, because nothing has shown whether it works.
+ */
+function HealthStatus({ target }: { target: TargetInstance }) {
+  const styles = useTargetTableStyles()
+  if (target.health?.problem === 'credentials_rejected') {
     return (
       <RejectedCredentialsButton
         name={target.target_registry_name}
         canUpdate={target.allow_credential_updates === true}
+        health={target.health}
       />
     )
   }
-  if (target.credentials_rejected !== false) {
+  if (target.health?.status === 'unhealthy') {
+    return <UnhealthyIndicator health={target.health} />
+  }
+  if (target.health?.status !== 'healthy') {
     return null
   }
   return (
@@ -252,13 +236,13 @@ function CredentialsStatus({ target }: { target: TargetInstance }) {
   )
 }
 
-/** Render who can use the target and whether the provider accepted its credentials. */
+/** Render who can use the target and what the last request or health check showed about it. */
 function AccountCell({ target }: { target: TargetInstance }) {
   const styles = useTargetTableStyles()
   return (
     <span className={styles.accountCell}>
       <Text size={200}>{TARGET_ACCOUNT_LABELS[targetAccount(target)]}</Text>
-      <CredentialsStatus target={target} />
+      <HealthStatus target={target} />
     </span>
   )
 }
@@ -332,6 +316,7 @@ export default function TargetTable({
   targets,
   defaultAdversarialTarget,
   onSetDefaultAdversarialTarget,
+  onTargetDeleted,
   detection,
 }: TargetTableProps) {
   const styles = useTargetTableStyles()
@@ -662,17 +647,30 @@ export default function TargetTable({
                   </TableCell>
                   <CapabilityCells target={target} />
                   <TableCell className={actionCellClassName}>
-                    <Button
-                      className={styles.rowAction}
-                      appearance="subtle"
-                      size="small"
-                      icon={hidden ? <EyeRegular /> : <EyeOffRegular />}
-                      onClick={() => setTargetHidden(target, !hidden)}
-                      aria-label={`${hidden ? 'Show' : 'Hide'} ${target.target_registry_name}`}
-                      data-testid={`toggle-target-visibility-${target.target_registry_name}`}
-                    >
-                      {hidden ? 'Show' : 'Hide'}
-                    </Button>
+                    <div className={styles.rowActions}>
+                      <Tooltip
+                        content={hidden ? 'Show this target in your list again' : 'Hide this target from your list'}
+                        relationship="description"
+                      >
+                        <Button
+                          className={styles.rowAction}
+                          appearance="subtle"
+                          size="small"
+                          icon={hidden ? <EyeRegular /> : <EyeOffRegular />}
+                          onClick={() => setTargetHidden(target, !hidden)}
+                          aria-label={`${hidden ? 'Show' : 'Hide'} ${target.target_registry_name}`}
+                          data-testid={`toggle-target-visibility-${target.target_registry_name}`}
+                        />
+                      </Tooltip>
+                      {target.origin && onTargetDeleted && (
+                        <DeleteEntryButton
+                          kind="targets"
+                          name={target.target_registry_name}
+                          iconOnly
+                          onDeleted={onTargetDeleted}
+                        />
+                      )}
+                    </div>
                   </TableCell>
                   {detectionVisible && (
                     <TableCell className={styles.detectionCell}>

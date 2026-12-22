@@ -6,6 +6,11 @@ import { compatibility, COMPATIBILITY_HEADER } from './compatibility'
 import { getGraphScopes } from '../auth/msalConfig'
 import { MAX_SEED_SEARCH_LENGTH } from './seedSearch'
 import type {
+  AgentConversationListResponse,
+  AgentConversationResponse,
+  AgentStatus,
+  AgentTurnRequest,
+  AgentTurnStarted,
   ApplyChatScorerRequest,
   ApplyChatScorerResponse,
   AssertPolicyMetrics,
@@ -26,6 +31,7 @@ import type {
   CreateTechniqueRequest,
   TechniqueInstance,
   TechniqueListResponse,
+  TechniqueSaveabilityRequest,
   TechniqueTypeResponse,
   TechniqueConfiguration,
   TechniqueOverride,
@@ -43,7 +49,10 @@ import type {
   AttackSummary,
   AttackMetadata,
   AttackListResponse,
+  DatasetInfo,
   DatasetListResponse,
+  DatasetManifest,
+  DatasetMutationResponse,
   SeedExampleDetailResponse,
   SeedExampleListParams,
   SeedExampleListResponse,
@@ -66,6 +75,8 @@ import type {
   ScenarioPresetResponse,
   ScenarioSuite,
   LaunchScenarioSuiteRequest,
+  ScenarioReadiness,
+  ScenarioSuiteReadinessRequest,
   ScenarioSuiteExecutionSummary,
   ScenarioSuiteListResponse,
   ScenarioSuiteResponse,
@@ -134,6 +145,10 @@ import type {
 } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api'
+// The longest the server waits for a running send or agent turn to end before answering a progress read.
+const PROGRESS_WAIT_MS = 1_000
+/** Loading datasets from their providers can take minutes, for a scan's datasets or for one dataset. */
+const DATASET_LOAD_TIMEOUT_MS = 300_000
 
 function withConfig(opts: {
   signal?: AbortSignal | undefined
@@ -153,6 +168,25 @@ export const mediaApi = {
   upload: async (request: MediaUploadRequest): Promise<MediaUploadResponse> => {
     return (await apiClient.post<MediaUploadResponse>('/media/uploads', request)).data
   },
+  /**
+   * Fetch a media URL to download or export it. A same-origin media endpoint URL also
+   * carries the user's token, so it still works after its signature expires. Data URIs
+   * and signed storage URLs are fetched as-is, so the token never leaves this server.
+   */
+  fetchFile: async (url: string): Promise<Response> => {
+    const token = isMediaEndpointUrl(url) ? await getAccessToken() : null
+    return token ? fetch(url, { headers: { Authorization: `Bearer ${token}` } }) : fetch(url)
+  },
+}
+
+function isMediaEndpointUrl(url: string): boolean {
+  const origin = window.location.origin
+  try {
+    const parsed = new URL(url, origin)
+    return parsed.origin === origin && parsed.pathname === `${new URL(API_BASE_URL, origin).pathname.replace(/\/$/, '')}/media`
+  } catch {
+    return false
+  }
 }
 
 const operationPath = (operationId: string): string => `/operations/${encodeURIComponent(operationId)}`
@@ -347,7 +381,7 @@ apiClient.interceptors.response.use(
     const apiError = toApiError(error)
     const method = err?.config?.method?.toUpperCase() ?? '?'
     const url = err?.config?.url ?? '?'
-    const rawRequestId: unknown = err?.config?.headers?.['X-Request-ID']
+    const rawRequestId: unknown = err?.config?.headers['X-Request-ID']
     const requestId = typeof rawRequestId === 'string' ? rawRequestId : ''
 
     console.error(
@@ -408,9 +442,12 @@ export interface VersionResponse {
   default_operation?: string | null
 }
 
+// The version check reads no database, so a slow answer means the backend is unavailable.
+const VERSION_CHECK_TIMEOUT_MS = 30_000
+
 export const versionApi = {
   getVersion: async (): Promise<VersionResponse> => {
-    const response = await apiClient.get<VersionResponse>('/version')
+    const response = await apiClient.get<VersionResponse>('/version', { timeout: VERSION_CHECK_TIMEOUT_MS })
     return response.data
   },
 }
@@ -458,9 +495,67 @@ export const configurationApi = {
   },
 }
 
+/** The query a registry delete sends, so an entry that changed since it was read isn't deleted. */
+function deleteParams(expectedHash?: string): { params: Record<string, string> } {
+  return { params: expectedHash ? { expected_hash: expectedHash } : {} }
+}
+
 export const runtimeApi = {
   getReadiness: async (): Promise<RuntimeReadiness> => {
     return (await apiClient.get<RuntimeReadiness>('/runtime')).data
+  },
+}
+
+export const agentApi = {
+  getStatus: async (): Promise<AgentStatus> => {
+    return (await apiClient.get<AgentStatus>('/agent/status')).data
+  },
+
+  startConversation: async (request: AgentTurnRequest): Promise<AgentTurnStarted> => {
+    return (await apiClient.post<AgentTurnStarted>('/agent/conversations', request)).data
+  },
+
+  startTurn: async (conversationId: string, request: AgentTurnRequest): Promise<AgentTurnStarted> => {
+    return (await apiClient.post<AgentTurnStarted>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/turns`, request,
+    )).data
+  },
+
+  /** Lists conversations of any of `operators`, or everyone's when there are none; a cursor works only with its operators. */
+  listConversations: async ({ operators, limit, cursor }: {
+    readonly operators?: readonly string[]
+    readonly limit?: number
+    readonly cursor?: string
+  } = {}): Promise<AgentConversationListResponse> => {
+    const response = await apiClient.get<AgentConversationListResponse>('/agent/conversations', {
+      params: { operator: operators, limit, cursor },
+      paramsSerializer: { indexes: null },
+    })
+    return response.data
+  },
+
+  /** Reads messages after `after` (all when null), waiting up to `waitMs` for a running turn to end; 0 answers at once. */
+  getConversation: async (
+    conversationId: string, after: number | null, signal?: AbortSignal, waitMs: number = PROGRESS_WAIT_MS,
+  ): Promise<AgentConversationResponse> => {
+    const response = await apiClient.get<AgentConversationResponse>(`/agent/conversations/${encodeURIComponent(conversationId)}`, withConfig({
+      params: after === null ? { wait_ms: waitMs } : { after, wait_ms: waitMs }, signal,
+    }))
+    return response.data
+  },
+
+  stopTurn: async (conversationId: string, turnId: string): Promise<void> => {
+    await apiClient.post(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/stop`,
+    )
+  },
+}
+
+/** The saved files the runtime lists as failed to restore; delete any other entry through its own kind. */
+export const savedEntriesApi = {
+  delete: async (kind: RegistryRecipeKind, name: string, expectedVersion: string | null): Promise<void> => {
+    const params = expectedVersion === null ? {} : { expected_version: expectedVersion }
+    await apiClient.delete(`/saved-entries/${kind}/${encodeURIComponent(name)}`, { params })
   },
 }
 
@@ -490,6 +585,10 @@ export const targetsApi = {
     return response.data
   },
 
+  deleteTarget: async (targetRegistryName: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/targets/${encodeURIComponent(targetRegistryName)}`, deleteParams(expectedHash))
+  },
+
   createTarget: async (request: CreateTargetRequest): Promise<TargetInstance> => {
     const response = await apiClient.post<TargetInstance>('/targets', request)
     return response.data
@@ -517,6 +616,16 @@ export const techniquesApi = {
     (await apiClient.get<TechniqueTypeResponse>('/techniques/types')).data,
   createTechnique: async (request: CreateTechniqueRequest): Promise<TechniqueInstance> =>
     (await apiClient.post<TechniqueInstance>('/techniques', request)).data,
+  checkSaveability: async (
+    request: TechniqueSaveabilityRequest,
+    signal?: AbortSignal,
+  ): Promise<SaveabilityResponse> =>
+    (await apiClient.post<SaveabilityResponse>('/techniques/saveability', request, withConfig({ signal }))).data,
+  getTechnique: async (name: string): Promise<TechniqueInstance> =>
+    (await apiClient.get<TechniqueInstance>(`/techniques/${encodeURIComponent(name)}`)).data,
+  deleteTechnique: async (name: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/techniques/${encodeURIComponent(name)}`, deleteParams(expectedHash))
+  },
   getConfiguration: async (name: string): Promise<TechniqueConfiguration> =>
     (await apiClient.get<TechniqueConfiguration>(`/techniques/${encodeURIComponent(name)}/configuration`)).data,
   validateEdit: async (request: TechniqueOverride): Promise<TechniqueEditResponse> =>
@@ -555,8 +664,8 @@ export const convertersApi = {
     return response.data
   },
 
-  deleteConverter: async (converterId: string): Promise<void> => {
-    await apiClient.delete(`/converters/${encodeURIComponent(converterId)}`)
+  deleteConverter: async (converterId: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/converters/${encodeURIComponent(converterId)}`, deleteParams(expectedHash))
   },
 
   previewConversion: async (request: ConverterPreviewRequest): Promise<ConverterPreviewResponse> => {
@@ -670,7 +779,7 @@ export const attacksApi = {
   ): Promise<MessageSendStatus> => {
     const response = await apiClient.get<MessageSendStatus>(
       `/attacks/${encodeURIComponent(attackResultId)}/message-sends/${encodeURIComponent(sendId)}`,
-      withConfig({ params: { wait_ms: 1000 }, signal }),
+      withConfig({ params: { wait_ms: PROGRESS_WAIT_MS }, signal }),
     )
     return response.data
   },
@@ -751,6 +860,22 @@ export const scoresApi = {
 }
 
 export const scorersApi = {
+  getScorer: async (scorerRegistryName: string): Promise<import('@/types').ScorerInstance> =>
+    (await apiClient.get<import('@/types').ScorerInstance>(`/scorers/${encodeURIComponent(scorerRegistryName)}`)).data,
+  deleteScorer: async (scorerRegistryName: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/scorers/${encodeURIComponent(scorerRegistryName)}`, deleteParams(expectedHash))
+  },
+  listTypes: async (signal?: AbortSignal): Promise<{ items: import('@/types').ScorerTypeEntry[] }> => {
+    const response = await apiClient.get<{ items: import('@/types').ScorerTypeEntry[] }>(
+      '/scorers/types',
+      withConfig({ signal })
+    )
+    return response.data
+  },
+  createScorer: async (request: import('@/types').CreateScorerRequest): Promise<import('@/types').ScorerInstance> => {
+    const response = await apiClient.post<import('@/types').ScorerInstance>('/scorers', request)
+    return response.data
+  },
   listScorers: async (limit = 200, cursor?: string): Promise<{
     items: import('@/types').ScorerInstance[]
     pagination: { has_more: boolean; next_cursor: string | null }
@@ -765,7 +890,7 @@ export const scorersApi = {
 
 export const labelsApi = {
   getLabels: async (
-    source: 'attacks' | 'scenarios' = 'attacks',
+    source: 'attacks' | 'scenarios' | 'agent_conversations' = 'attacks',
     filters?: {
       operator?: string[]
       operation?: string[]
@@ -793,7 +918,7 @@ export const scenariosApi = {
     scenarioName: string, request: ScenarioRunSizeEstimateRequest,
   ): Promise<ScenarioDatasetLoadResponse> => {
     const response = await apiClient.post<ScenarioDatasetLoadResponse>(
-      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets/load`, request, { timeout: 300_000 },
+      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets/load`, request, { timeout: DATASET_LOAD_TIMEOUT_MS },
     )
     return response.data
   },
@@ -848,6 +973,14 @@ export const scenariosApi = {
 
   getRun: async (scenarioResultId: string): Promise<ScenarioRunSummary> => {
     const response = await apiClient.get<ScenarioRunSummary>(`/scenarios/runs/${encodeURIComponent(scenarioResultId)}`)
+    return response.data
+  },
+
+  getRunArtifacts: async (scenarioResultId: string, signal?: AbortSignal): Promise<Blob> => {
+    const response = await apiClient.get<Blob>(
+      `/scenarios/runs/${encodeURIComponent(scenarioResultId)}/artifacts`,
+      { responseType: 'blob', ...withConfig({ signal }) },
+    )
     return response.data
   },
 
@@ -1067,6 +1200,20 @@ export const scenarioSuitesApi = {
     return response.data
   },
 
+  /** Previews every entry's effective roles, their sources, and issues without launching. */
+  getReadiness: async (
+    name: string,
+    request: ScenarioSuiteReadinessRequest,
+    signal?: AbortSignal,
+  ): Promise<ScenarioReadiness> => {
+    const response = await apiClient.post<ScenarioReadiness>(
+      `/scenario-suites/${encodeURIComponent(name)}/readiness`,
+      request,
+      withConfig({ signal }),
+    )
+    return response.data
+  },
+
   getExecution: async (
     executionId: string,
     signal?: AbortSignal,
@@ -1105,6 +1252,7 @@ function seedListQuery(params: SeedExampleListParams): Record<string, string | n
   if (params.modality && params.modality.length > 0) query.modality = params.modality
   if (params.seed_type && params.seed_type.length > 0) query.seed_type = params.seed_type
   if (params.harm_category && params.harm_category.length > 0) query.harm_category = params.harm_category
+  if (params.editable) query.editable = 'true'
   return query
 }
 
@@ -1112,13 +1260,14 @@ export const datasetsApi = {
   /**
    * Lists dataset summaries. Counts, modalities, and harm categories on the
    * cards come from this payload; callers do not page seeds to compute them.
+   * A selection key lists only that dataset and counts its attached prompts.
    */
   listDatasets: async (
-    { loaded_only }: { readonly loaded_only: boolean },
+    { loaded_only, selection_key }: { readonly loaded_only: boolean; readonly selection_key?: string | undefined },
     signal?: AbortSignal,
   ): Promise<DatasetListResponse> => {
     const response = await apiClient.get<DatasetListResponse>('/datasets', withConfig({
-      params: { loaded_only },
+      params: selection_key === undefined ? { loaded_only } : { loaded_only, selection_key },
       signal,
     }))
     return response.data
@@ -1146,19 +1295,50 @@ export const datasetsApi = {
   /**
    * Loads every stored member of one logical example in that dataset.
    * The example id alone is not enough: the selection key keeps the group scoped.
+   * `editable` adds the row's submit-ready seeds and the dataset's version, for an update.
    */
   getSeedExample: async (
     exampleId: string,
     selectionKey: string,
     signal?: AbortSignal,
+    { editable = false }: { readonly editable?: boolean } = {},
   ): Promise<SeedExampleDetailResponse> => {
     if (!selectionKey) {
       throw new Error('A dataset selection key is required to read a seed example.')
     }
     const response = await apiClient.get<SeedExampleDetailResponse>(`/datasets/seeds/${encodeURIComponent(exampleId)}`, withConfig({
-      params: { selection_key: selectionKey },
+      params: editable ? { selection_key: selectionKey, editable: 'true' } : { selection_key: selectionKey },
       signal,
     }))
+    return response.data
+  },
+
+  /**
+   * Creates a dataset or applies one update to it (`manifest.mode`), with the files that
+   * `upload:<part>` values name. An update fails with 409 when `expected_version` is stale.
+   */
+  updateDataset: async (
+    manifest: DatasetManifest,
+    files: Readonly<Record<string, File>> = {},
+  ): Promise<DatasetMutationResponse> => {
+    const form = new FormData()
+    form.append('manifest', JSON.stringify(manifest))
+    for (const [part, file] of Object.entries(files)) form.append(part, file, file.name)
+    // Without a multipart type the client's JSON default would serialize the form; the browser adds the boundary.
+    const response = await apiClient.post<DatasetMutationResponse>('/datasets', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    return response.data
+  },
+
+  /**
+   * Loads one dataset from its registered provider unless it is already stored.
+   * Large providers can take minutes, so this uses the same timeout as loading a scan's datasets.
+   */
+  loadDataset: async (selectionKey: string): Promise<DatasetInfo> => {
+    const response = await apiClient.post<DatasetInfo>(
+      '/datasets/load', { selection_key: selectionKey }, { timeout: DATASET_LOAD_TIMEOUT_MS },
+    )
     return response.data
   },
 }
@@ -1250,4 +1430,8 @@ export const promptGenerationsApi = {
   },
 }
 
-import type { RuntimeReadiness, RuntimeStatus } from '@/types'
+import type {
+  RegistryRecipeKind,
+  RuntimeReadiness,
+  RuntimeStatus,
+} from '@/types'

@@ -38,6 +38,7 @@ from pyrit.output import (
     output_scorer_selection_report_async,
 )
 from pyrit.output.conversation.source import MemoryConversationSource
+from pyrit.output.finding_report.html import HtmlFindingReportPrinter
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import FindingReport, FindingReportEntry, FindingReportField
 from pyrit.output.scenario_result.json import JsonScenarioResultMemoryPrinter
@@ -194,7 +195,7 @@ async def test_output_scenario_suite_async_pretty(mock_cls):
     mock_printer.write_async.assert_called_once_with(execution)
 
 
-@pytest.mark.parametrize("fmt", ["markdown", "html"])
+@pytest.mark.parametrize("fmt", ["html", "jsno"])
 async def test_output_scenario_suite_async_rejects_unsupported_format(fmt):
     with (
         patch("pyrit.output.helpers.PrettyScenarioSuiteResultMemoryPrinter") as pretty_cls,
@@ -230,9 +231,9 @@ async def test_output_scorer_async_with_harm_category(mock_cls):
     mock_cls.return_value = mock_printer
     scorer_id = MagicMock()
 
-    await output_scorer_async(scorer_identifier=scorer_id, harm_category="hate_speech")
+    await output_scorer_async(scorer_identifier=scorer_id, harm_category="HATE_SPEECH")
 
-    mock_printer.write_async.assert_called_once_with(scorer_identifier=scorer_id, harm_category="hate_speech")
+    mock_printer.write_async.assert_called_once_with(scorer_identifier=scorer_id, harm_category="HATE_SPEECH")
 
 
 async def test_output_scorer_async_unsupported_format():
@@ -329,6 +330,21 @@ async def test_output_finding_report_async_writes_markdown_to_the_sink():
     assert sink.written == [await MarkdownFindingReportPrinter().render_async(FINDING_REPORT)]
 
 
+async def test_output_finding_report_async_writes_html_to_the_sink():
+    sink = _RecordingSink()
+
+    await output_finding_report_async(FINDING_REPORT, format="html", sink=sink)
+
+    assert sink.written == [await HtmlFindingReportPrinter().render_async(FINDING_REPORT)]
+
+
+async def test_output_finding_report_async_prints_html_to_stdout_by_default(capsys):
+    with patch("pyrit.common.is_in_ipython_session", return_value=True):
+        await output_finding_report_async(FINDING_REPORT, format="html")
+
+    assert capsys.readouterr().out.startswith("<h1>Findings - Synthetic evaluation</h1>")
+
+
 async def test_output_finding_report_async_rejects_other_formats():
     with pytest.raises(ValueError, match="Unsupported format for finding reports: 'json'"):
         await output_finding_report_async(FINDING_REPORT, format="json")
@@ -383,6 +399,19 @@ async def test_output_scenario_suite_async_json(mock_cls):
     mock_cls.return_value = mock_printer
 
     await output_scenario_suite_async(MagicMock(), format="json")
+
+    mock_cls.assert_called_once()
+    assert isinstance(mock_cls.call_args[1]["sink"], StdoutSink)
+    mock_printer.write_async.assert_awaited_once()
+
+
+@patch("pyrit.output.helpers.MarkdownScenarioSuiteResultMemoryPrinter")
+async def test_output_scenario_suite_async_markdown(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_scenario_suite_async(MagicMock(), format="markdown")
 
     mock_cls.assert_called_once()
     assert isinstance(mock_cls.call_args[1]["sink"], StdoutSink)
@@ -468,6 +497,18 @@ async def test_output_conversation_async_json(mock_cls):
     mock_cls.return_value = mock_printer
 
     await output_conversation_async([MagicMock()], format="json")
+
+    mock_cls.assert_called_once()
+    mock_printer.write_async.assert_awaited_once()
+
+
+@patch("pyrit.output.helpers.HtmlConversationMemoryPrinter")
+async def test_output_conversation_async_html(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_conversation_async([MagicMock()], format="html")
 
     mock_cls.assert_called_once()
     mock_printer.write_async.assert_awaited_once()
@@ -573,11 +614,12 @@ async def test_scenario_report_helpers_reject_negative_limit(helper):
 
 
 @pytest.mark.parametrize("helper", [output_scenario_conversations_async, output_scenario_full_async])
-async def test_scenario_report_helpers_with_nothing_selected_skip_memory(helper, capsys):
+@pytest.mark.parametrize("selection", [{"limit": 0}, {"attack_result_ids": []}], ids=["zero-limit", "empty-ids"])
+async def test_scenario_report_helpers_with_nothing_selected_skip_memory(helper, capsys, selection):
     attacks = {"tech_a": [AttackResult(conversation_id="conv-1", objective="objective")]}
 
     with patch.object(CentralMemory, "get_memory_instance") as get_memory_instance:
-        await helper(make_scenario_result(attack_results=attacks), limit=0)
+        await helper(make_scenario_result(attack_results=attacks), **selection)
 
     get_memory_instance.assert_not_called()
     assert json.loads(capsys.readouterr().out)["conversations"] == []

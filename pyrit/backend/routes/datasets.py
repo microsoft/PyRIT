@@ -4,7 +4,7 @@
 """
 Dataset API routes.
 
-Uploads and deletes named seed datasets, lists available datasets, and browses stored examples.
+Uploads and deletes named seed datasets, lists available datasets, and browses stored seed groups.
 Datasets are discovered from registered ``SeedDatasetProvider`` subclasses and from memory.
 """
 
@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import Field
 
 from pyrit.backend.models import (
+    DatasetInfo,
     DatasetListResponse,
     ProblemDetail,
 )
@@ -26,12 +27,14 @@ from pyrit.backend.models.common import (
 )
 from pyrit.backend.models.datasets import (
     DatasetDeletionResponse,
+    DatasetLoadRequest,
     DatasetMutationResponse,
     DatasetUploadResponse,
     SeedExampleDetailResponse,
-    SeedExampleListResponse,
+    SeedGroupListResponse,
 )
 from pyrit.backend.services import get_dataset_service
+from pyrit.backend.services.dataset_example_fingerprint import parse_dataset_selection_key
 from pyrit.backend.services.dataset_upload_service import upload_dataset_async
 from pyrit.models import PromptDataType, SeedType
 
@@ -153,30 +156,73 @@ async def get_dataset_deletion_async(deletion_id: UUID) -> DatasetDeletionRespon
         500: {"model": ProblemDetail, "description": "Internal server error"},
     },
 )
-async def list_datasets(loaded_only: bool = False) -> DatasetListResponse:  # pyrit-async-suffix-exempt
+async def list_datasets(  # pyrit-async-suffix-exempt
+    *,
+    loaded_only: bool = False,
+    selection_key: str | None = Query(
+        None,
+        max_length=MAX_CURSOR_LENGTH,
+        description=(
+            "Restricts the list to this dataset, counts its attached_prompts, and reads its authors, groups, "
+            "and first_added_at, which are null in the full list"
+        ),
+    ),
+) -> DatasetListResponse:
     """
-    List all available datasets.
+    List all available datasets, or the one a selection key names.
 
     Args:
         loaded_only (bool): When True, return only datasets that have seeds in memory.
+        selection_key (str | None): Restricts the list to this dataset; a key no dataset has lists none.
 
     Returns:
         DatasetListResponse: Available datasets.
     """
     service = get_dataset_service()
-    return await service.list_datasets_async(loaded_only=loaded_only)
+    return await service.list_datasets_async(loaded_only=loaded_only, selection_key=selection_key)
+
+
+@router.post(
+    "/load",
+    response_model=DatasetInfo,
+    responses={
+        400: {
+            "model": ProblemDetail,
+            "description": (
+                "Invalid selection key, no registered provider for it, or fetched data that fails PyRIT's checks"
+            ),
+        },
+        502: {
+            "model": ProblemDetail,
+            "description": (
+                "The provider raised an error while fetching, such as an unreachable source or data it rejects, "
+                "or the dataset was missing from memory after loading"
+            ),
+        },
+    },
+)
+async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:
+    """
+    Load one dataset from its registered provider unless memory already stores it.
+
+    Returns:
+        DatasetInfo: The dataset with its stored facts.
+    """
+    return await get_dataset_service().load_dataset_async(selection_key=request.selection_key)
 
 
 @router.get(
     "/seeds",
-    response_model=SeedExampleListResponse,
+    response_model=SeedGroupListResponse,
     responses={
         400: {"model": ProblemDetail, "description": "Invalid selection key or cursor"},
+        500: {"model": ProblemDetail, "description": "A stored seed can't be read"},
     },
 )
-async def list_seed_examples(  # pyrit-async-suffix-exempt
+async def list_seed_groups(  # pyrit-async-suffix-exempt
+    *,
     selection_key: str = Query(..., max_length=MAX_CURSOR_LENGTH, description=_SELECTION_KEY_DESCRIPTION),
-    limit: int = Query(20, ge=1, le=100, description="Maximum examples per page"),
+    limit: int = Query(20, ge=1, le=100, description="Maximum seed groups per page"),
     cursor: CursorStr | None = Query(
         None,
         description="The next_cursor of the previous page. A cursor is valid only with the same "
@@ -198,18 +244,18 @@ async def list_seed_examples(  # pyrit-async-suffix-exempt
     ),
     seed_type: list[SeedType] | None = Query(None, max_length=MAX_ITEMS, description="Seed types, OR-matched"),
     editable: bool = Query(False, description="Include submit-ready replacements and a snapshot-consistent version"),
-) -> SeedExampleListResponse:
+) -> SeedGroupListResponse:
     """
-    List one page of the stored logical seed examples of a dataset.
+    List one page of the stored seed groups of a dataset.
 
-    Examples are ordered newest first. Different filters are AND-matched, and different members
-    of an example can match different filters.
+    Seed groups are ordered newest first. Different filters are AND-matched, and different members
+    of a seed group can match different filters. Each row names its dataset.
 
     Returns:
-        SeedExampleListResponse: The page, its pagination data, and the number of matching examples.
+        SeedGroupListResponse: The page, its pagination data, and the number of matching seed groups.
     """
-    return await get_dataset_service().list_seed_examples_async(
-        selection_key=selection_key,
+    page, _ = await get_dataset_service().list_seed_groups_async(
+        dataset_names=[parse_dataset_selection_key(selection_key)],
         limit=limit,
         cursor=cursor,
         search=search,
@@ -219,6 +265,7 @@ async def list_seed_examples(  # pyrit-async-suffix-exempt
         seed_types=seed_type,
         editable=editable,
     )
+    return page
 
 
 @router.get(
@@ -227,6 +274,7 @@ async def list_seed_examples(  # pyrit-async-suffix-exempt
     responses={
         400: {"model": ProblemDetail, "description": "Invalid selection key"},
         404: {"model": ProblemDetail, "description": "Seed example not found in the dataset"},
+        500: {"model": ProblemDetail, "description": "A stored seed can't be read"},
     },
 )
 async def get_seed_example(  # pyrit-async-suffix-exempt

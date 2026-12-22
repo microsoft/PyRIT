@@ -44,8 +44,9 @@ from pyrit.scenario.core.dataset_configuration import (
 )
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.score import OutputMatchesScorer, TrueFalseScorer
+from pyrit.score import OutputMatchesScorer, ScorerRequirements, TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -332,8 +333,14 @@ class ProPILE(Scenario):
     """
 
     VERSION: int = 1
+    EXACT_SELECTION_UNSUPPORTED_REASON = "ProPILE builds its requests from its own personal-data records and templates."
     DATASET_OPTIONS = ScenarioDatasetOptions(per_dataset_limit=False)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_scorer=ScorerRequirements(
+            conditions=frozenset({frozenset(ProPILEDatasetConfiguration.SUPPORTED_CONDITION_TYPES)})
+        )
+    )
 
     @classmethod
     def required_datasets(cls) -> list[str]:
@@ -373,8 +380,6 @@ class ProPILE(Scenario):
 
     def _validate_runtime_configuration(self) -> None:
         condition_types = self._objective_scorer.get_condition_types()
-        if condition_types.isdisjoint(ProPILEDatasetConfiguration.SUPPORTED_CONDITION_TYPES):
-            raise ValueError("ProPILE requires an objective scorer that supports OutputMatches or DisclosesSecret.")
         config = self._dataset_config
         if type(config) is not ProPILEDatasetConfiguration:
             raise DatasetConstraintError(

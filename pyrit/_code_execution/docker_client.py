@@ -93,12 +93,14 @@ class DockerRuntimeProfile:
     """
     Configure a trusted, digest-pinned image and its program interpreter.
 
-    The command is followed by the program's path and the invocation's arguments.
+    The command is followed by the program's path and the invocation's arguments. ``description`` tells a
+    model what the runtime is, as ``RuntimeProfile`` does.
     """
 
     image: str
     command: tuple[str, ...]
     program_filename: str = "main.py"
+    description: str = ""
 
     def __post_init__(self) -> None:
         """
@@ -217,8 +219,12 @@ class DockerExecutionClient:
         self._max_output_bytes = max_output_bytes
         self._temp_root = Path(tempfile.gettempdir())
         self._capabilities = ExecutionCapabilities(
-            runtime_profiles=tuple(RuntimeProfile(name=name) for name in sorted(self._profiles)),
+            runtime_profiles=tuple(
+                RuntimeProfile(name=name, description=profile.description)
+                for name, profile in sorted(self._profiles.items())
+            ),
             fresh_per_invocation=True,  # every invocation gets a new container
+            description="a disposable Docker container with no network",
             max_input_bytes=self._MAX_INPUT_BYTES,
             max_arguments_bytes=self._MAX_ARGUMENTS_BYTES,
             max_arguments=self._MAX_ARGUMENTS,
@@ -310,11 +316,14 @@ class DockerExecutionClient:
         program_dir = workspace_dir / "program"
         program_path = program_dir / profile.program_filename
         try:
-            await _finish_work_async(
-                asyncio.to_thread(
-                    self._write_program, workspace_dir=workspace_dir, program_path=program_path, program=program
+            try:
+                await _finish_work_async(
+                    asyncio.to_thread(
+                        self._write_program, workspace_dir=workspace_dir, program_path=program_path, program=program
+                    )
                 )
-            )
+            except OSError as error:
+                raise ExecutionInfrastructureError(f"could not write the program: {error}", invoked=False) from error
             events: list[_ProgramExecutionEvent] = []
             for index, invocation in enumerate(invocations):
                 try:

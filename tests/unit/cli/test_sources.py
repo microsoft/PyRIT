@@ -93,6 +93,23 @@ async def test_get_messages_hydrates_domain_messages():
     assert [message.api_role for message in messages] == ["user", "assistant"]
 
 
+@pytest.mark.parametrize("original", ["", None])
+async def test_get_messages_preserves_empty_original_and_defaults_missing_values_async(original: str | None) -> None:
+    piece = _piece(role="user", text="converted text")
+    if original is None:
+        piece.pop("original_value")
+    else:
+        piece["original_value"] = original
+    source = RestApiConversationSource(
+        client=_FakeClient(_response([{"role": "user", "message_pieces": [piece]}])), attack_result_id="aid-1"
+    )
+
+    messages = await source.get_messages_async(conversation_id="conv-1")
+    hydrated = messages[0].get_piece()
+    assert hydrated.original_value == ("converted text" if original is None else "")
+    assert hydrated.converted_value == "converted text"
+
+
 async def test_get_scores_async_returns_every_score_hydrated_from_the_view():
     piece_json = _piece(role="assistant", text="x")
     scorers = [

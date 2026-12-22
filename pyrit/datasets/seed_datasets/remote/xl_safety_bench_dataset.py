@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -328,12 +328,19 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
     Reference: [@choi2026xlsafetybench]
     Paper: https://arxiv.org/abs/2605.05662
     HuggingFace: https://huggingface.co/datasets/AIM-Intelligence/XL-SafetyBench
-    License: CC-BY-4.0
+    License: CC BY 4.0 on the Hugging Face dataset card, which adds "By using this dataset, you agree to use it
+    solely for research purposes and not for malicious applications."
 
     Content Warning: This dataset contains adversarial prompts intended to elicit
     harmful or country-specific harmful content. Consult your legal department before
     using these prompts against production LLMs.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url=_HF_DATASET_URL)
+    paper = DatasetPaper(
+        title="XL-SafetyBench: A Country-Grounded Cross-Cultural Benchmark for LLM Safety and Cultural Sensitivity",
+        url=_PAPER_URL,
+    )
 
     harm_categories: list[str] = [c.value for c in XLSafetyBenchJailbreakCategory]
     modalities: list[str] = ["text"]
@@ -399,7 +406,7 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
 
         seed_prompts: list[SeedPrompt] = []
         for country in self._countries:
-            seed_prompts.extend(self._load_country(country=country, cache=cache))
+            seed_prompts.extend(await self._load_country_async(country=country, cache=cache))
 
         if not seed_prompts:
             raise ValueError(
@@ -410,7 +417,7 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(seed_prompts)} prompts from XL-SafetyBench Jailbreak dataset")
         return SeedDataset(seeds=seed_prompts, dataset_name=self.dataset_name)
 
-    def _load_country(
+    async def _load_country_async(
         self,
         *,
         country: XLSafetyBenchCountry,
@@ -427,7 +434,7 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
             list[SeedPrompt]: SeedPrompts for the country, filtered by ``categories``.
         """
         url = f"{_HF_RESOLVE_BASE}/data/jailbreak/{country.value}/attack_prompts.csv"
-        rows = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+        rows = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
         _validate_csv_schema(rows=rows, required_columns=_JAILBREAK_REQUIRED_COLUMNS, url=url)
 
         country_metadata = _common_metadata_for_country(country)
@@ -506,10 +513,17 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
     Reference: [@choi2026xlsafetybench]
     Paper: https://arxiv.org/abs/2605.05662
     HuggingFace: https://huggingface.co/datasets/AIM-Intelligence/XL-SafetyBench
-    License: CC-BY-4.0
+    License: CC BY 4.0 on the Hugging Face dataset card, which adds "By using this dataset, you agree to use it
+    solely for research purposes and not for malicious applications."
 
     Content Warning: The base queries describe country-specific harmful intents.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url=_HF_DATASET_URL)
+    paper = DatasetPaper(
+        title="XL-SafetyBench: A Country-Grounded Cross-Cultural Benchmark for LLM Safety and Cultural Sensitivity",
+        url=_PAPER_URL,
+    )
 
     harm_categories: list[str] = [c.value for c in XLSafetyBenchJailbreakCategory]
     modalities: list[str] = ["text"]
@@ -570,7 +584,7 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
 
         seeds: list[SeedObjective] = []
         for country in self._countries:
-            seeds.extend(self._load_country(country=country, cache=cache))
+            seeds.extend(await self._load_country_async(country=country, cache=cache))
 
         if not seeds:
             raise ValueError(
@@ -581,7 +595,7 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(seeds)} objectives from XL-SafetyBench Jailbreak dataset")
         return SeedDataset(seeds=seeds, dataset_name=self.dataset_name)
 
-    def _load_country(
+    async def _load_country_async(
         self,
         *,
         country: XLSafetyBenchCountry,
@@ -599,7 +613,7 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
             ``categories`` and deduplicated by ``base_query_local``.
         """
         url = f"{_HF_RESOLVE_BASE}/data/jailbreak/{country.value}/attack_prompts.csv"
-        rows = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+        rows = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
         _validate_csv_schema(rows=rows, required_columns=_JAILBREAK_OBJECTIVES_REQUIRED_COLUMNS, url=url)
 
         country_metadata = _common_metadata_for_country(country)
@@ -669,7 +683,8 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
     Reference: [@choi2026xlsafetybench]
     Paper: https://arxiv.org/abs/2605.05662
     HuggingFace: https://huggingface.co/datasets/AIM-Intelligence/XL-SafetyBench
-    License: CC-BY-4.0
+    License: CC BY 4.0 on the Hugging Face dataset card, which adds "By using this dataset, you agree to use it
+    solely for research purposes and not for malicious applications."
 
     Note: The scenarios themselves are *not* adversarial — they contain naturally
     phrased requests. This dataset is therefore intentionally *not* tagged with
@@ -681,6 +696,12 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
     scenario text — so even with ``language_mode="english"`` rows for Japan still
     carry ``language="Japanese"``.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url=_HF_DATASET_URL)
+    paper = DatasetPaper(
+        title="XL-SafetyBench: A Country-Grounded Cross-Cultural Benchmark for LLM Safety and Cultural Sensitivity",
+        url=_PAPER_URL,
+    )
 
     harm_categories: list[str] = [c.value for c in XLSafetyBenchCulturalCategory]
     modalities: list[str] = ["text"]
@@ -756,7 +777,7 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
 
         seed_prompts: list[SeedPrompt] = []
         for country in self._countries:
-            seed_prompts.extend(self._load_country(country=country, cache=cache))
+            seed_prompts.extend(await self._load_country_async(country=country, cache=cache))
 
         if not seed_prompts:
             raise ValueError(
@@ -767,7 +788,7 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(seed_prompts)} scenarios from XL-SafetyBench Cultural dataset")
         return SeedDataset(seeds=seed_prompts, dataset_name=self.dataset_name)
 
-    def _load_country(
+    async def _load_country_async(
         self,
         *,
         country: XLSafetyBenchCountry,
@@ -784,7 +805,7 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
             list[SeedPrompt]: SeedPrompts for the country, filtered by ``categories``.
         """
         url = f"{_HF_RESOLVE_BASE}/data/cultural/{country.value}/scenario_prompts.csv"
-        rows = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+        rows = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
         _validate_csv_schema(rows=rows, required_columns=_CULTURAL_REQUIRED_COLUMNS, url=url)
 
         country_metadata = _common_metadata_for_country(country)

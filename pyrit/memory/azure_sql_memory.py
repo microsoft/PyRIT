@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
+from urllib.parse import urlparse
 
 from sqlalchemy import (
     String,
@@ -36,6 +37,7 @@ from pyrit.common import Singleton, default_values
 from pyrit.memory.analytics_sql import JsonScalar, text_match, validate_text_search
 from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
+    AtomicAttackSeedIdentifierEntry,
     AttackResultEntry,
     PromptMemoryEntry,
     ScenarioResultEntry,
@@ -48,6 +50,7 @@ from pyrit.models import ConversationStats
 if TYPE_CHECKING:
     import uuid
 
+    import pyodbc
     from azure.core.credentials import AccessToken
     from sqlalchemy.sql import SQLColumnExpression
 
@@ -87,6 +90,9 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
     # Optional environment variable for production connection string to prevent accidental schema migrations on prod
     AZURE_SQL_DB_CONNECTION_STRING_PROD: str = "AZURE_SQL_DB_CONNECTION_STRING_PROD"
 
+    AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS: str = "AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS"
+    DEFAULT_QUERY_TIMEOUT_SECONDS: int = 300
+
     def __init__(
         self,
         *,
@@ -96,6 +102,7 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         verbose: bool = False,
         skip_schema_migration: bool = True,
         silent: bool = False,
+        query_timeout_seconds: int | None = None,
         _defer_initialization: bool = False,
     ) -> None:
         """
@@ -112,7 +119,16 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             skip_schema_migration (bool): Whether to skip schema migration. Defaults to True.
                 Set to False to explicitly migrate a non-production database during initialization.
             silent (bool): If True, suppresses schema migration console output. Defaults to False.
+            query_timeout_seconds (int | None): Seconds after which the driver cancels a statement on the
+                server and raises, releasing its connection; 0 disables the limit. Applies to the async engine,
+                not to schema migrations. If not provided, it falls back to the
+                'AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS' environment variable, then to 300.
+
+        Raises:
+            ValueError: If the query timeout is not a non-negative integer, or the results container URL
+                includes a query string or fragment.
         """
+        self._query_timeout_seconds = self._resolve_query_timeout_seconds(query_timeout_seconds)
         self._connection_string = default_values.get_required_value(
             env_var_name=self.AZURE_SQL_DB_CONNECTION_STRING, passed_value=connection_string
         )
@@ -120,9 +136,16 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         self._results_container_url: str = default_values.get_required_value(
             env_var_name=self.AZURE_STORAGE_ACCOUNT_DB_DATA_CONTAINER_URL, passed_value=results_container_url
         )
+        parsed_container_url = urlparse(self._results_container_url)
+        if parsed_container_url.query or parsed_container_url.fragment:
+            # The container URL prefixes every stored media value, so a SAS in it would be persisted.
+            raise ValueError(
+                "The results container URL must not include a query string or fragment. "
+                f"Pass a SAS token through results_sas_token or {self.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN}."
+            )
 
         self._results_container_sas_token: str | None = self._resolve_sas_token(
-            self.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN, results_sas_token
+            env_var_name=self.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN, passed_value=results_sas_token
         )
 
         self._auth_token: AccessToken | None = None
@@ -209,10 +232,16 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             attrs = dict(params.pop("attrs_before", {}))
             attrs[self.SQL_COPT_SS_ACCESS_TOKEN] = struct.pack(f"<I{len(token_bytes)}s", len(token_bytes), token_bytes)
             # aioodbc ships no type information; connect() returns an aioodbc.Connection.
-            return cast(
+            connection = cast(
                 "aioodbc.Connection",
                 await aioodbc.connect(dsn=dsn, attrs_before=attrs, executor=executor, **params),
             )
+            # Cancelling the awaiting task does not interrupt the driver call on its executor thread, so the
+            # statement keeps running on the server and holds its connection. The pyodbc query timeout makes
+            # the driver cancel it server-side. aioodbc exposes no setter, so set it on the wrapped pyodbc
+            # connection, as SQLAlchemy's aioodbc adapter does for autocommit.
+            cast("pyodbc.Connection", connection._conn).timeout = self._query_timeout_seconds
+            return connection
 
         engine = create_async_engine(
             url,
@@ -257,7 +286,7 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
                 await auth.close_async()
 
     @staticmethod
-    def _resolve_sas_token(env_var_name: str, passed_value: str | None = None) -> str | None:
+    def _resolve_sas_token(*, env_var_name: str, passed_value: str | None = None) -> str | None:
         """
         Resolve the SAS token value, allowing a fallback to None for delegation SAS.
 
@@ -276,6 +305,34 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             return cast("str", value)
         except ValueError:
             return None
+
+    @classmethod
+    def _resolve_query_timeout_seconds(cls, passed_value: int | None) -> int:
+        """
+        Resolve the per-statement timeout from the argument, the environment, or the default.
+
+        Args:
+            passed_value (int | None): An explicitly passed timeout in seconds.
+
+        Returns:
+            int: The timeout in seconds; 0 disables it.
+
+        Raises:
+            ValueError: If the resolved value is not a non-negative integer.
+        """
+        value: int | str = (
+            passed_value
+            if passed_value is not None
+            else default_values.get_non_required_value(env_var_name=cls.AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS)
+        )
+        if value == "":
+            return cls.DEFAULT_QUERY_TIMEOUT_SECONDS
+        if not str(value).isdecimal():
+            raise ValueError(
+                f"Azure SQL query timeout must be a non-negative integer number of seconds (0 disables it); "
+                f"got {value!r} from query_timeout_seconds or {cls.AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS}."
+            )
+        return int(value)
 
     def _init_storage_io(self) -> None:
         # Handle for Azure Blob Storage when using Azure SQL memory.
@@ -730,8 +787,8 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
 
     def _execute_get_unique_attack_class_names(self) -> list[str]:
         """
-        Azure SQL implementation: extract unique class_name values from
-        the atomic_attack_identifier JSON column.
+        Azure SQL implementation: extract unique class_name values from the
+        atomic attack identifiers stored results link to.
 
         Returns:
             Sorted list of unique attack class name strings.
@@ -739,27 +796,21 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         with closing(self._get_session()) as session:
             rows = session.execute(
                 text(
-                    """SELECT DISTINCT COALESCE(
-                        JSON_VALUE(atomic_attack_identifier,
-                            '$.children.attack_technique.children.attack.class_name'),
-                        JSON_VALUE(atomic_attack_identifier, '$.children.attack.class_name')
-                    ) AS cls
-                    FROM "AttackResultEntries"
-                    WHERE ISJSON(atomic_attack_identifier) = 1
-                    AND COALESCE(
-                        JSON_VALUE(atomic_attack_identifier,
-                            '$.children.attack_technique.children.attack.class_name'),
-                        JSON_VALUE(atomic_attack_identifier, '$.children.attack.class_name')
-                    ) IS NOT NULL"""
+                    """SELECT DISTINCT JSON_VALUE(identifier_json,
+                        '$.children.attack_technique.children.attack.class_name') AS cls
+                    FROM "AtomicAttackIdentifiers"
+                    WHERE ISJSON(identifier_json) = 1
+                    AND hash IN (SELECT atomic_attack_identifier_hash FROM "AttackResultEntries")
+                    AND JSON_VALUE(identifier_json,
+                        '$.children.attack_technique.children.attack.class_name') IS NOT NULL"""
                 )
             ).fetchall()
         return sorted(row[0] for row in rows)
 
     def _execute_get_unique_converter_class_names(self) -> list[str]:
         """
-        Azure SQL implementation: extract unique converter class_name values
-        from the request_converters array of either identifier layout
-        in the atomic_attack_identifier JSON column.
+        Azure SQL implementation: extract unique converter class_name values from the
+        request_converters array of the atomic attack identifiers stored results link to.
 
         Returns:
             Sorted list of unique converter class name strings.
@@ -768,17 +819,11 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             rows = session.execute(
                 text(
                     """SELECT DISTINCT JSON_VALUE(c.value, '$.class_name') AS cls
-                    FROM "AttackResultEntries"
-                    CROSS APPLY OPENJSON(JSON_QUERY(atomic_attack_identifier,
+                    FROM "AtomicAttackIdentifiers"
+                    CROSS APPLY OPENJSON(JSON_QUERY(identifier_json,
                         '$.children.attack_technique.children.attack.children.request_converters')) AS c
-                    WHERE ISJSON(atomic_attack_identifier) = 1
-                    AND JSON_VALUE(c.value, '$.class_name') IS NOT NULL
-                    UNION
-                    SELECT DISTINCT JSON_VALUE(c.value, '$.class_name') AS cls
-                    FROM "AttackResultEntries"
-                    CROSS APPLY OPENJSON(JSON_QUERY(atomic_attack_identifier,
-                        '$.children.attack.children.request_converters')) AS c
-                    WHERE ISJSON(atomic_attack_identifier) = 1
+                    WHERE ISJSON(identifier_json) = 1
+                    AND hash IN (SELECT atomic_attack_identifier_hash FROM "AttackResultEntries")
                     AND JSON_VALUE(c.value, '$.class_name') IS NOT NULL"""
                 )
             ).fetchall()
@@ -995,12 +1040,11 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         )
         identifier_seed_key = literal_column(
             f"""(
-                SELECT STRING_AGG(CAST(JSON_VALUE([attempt_seed].[value], '$.hash') AS NVARCHAR(MAX)), ',')
-                    WITHIN GROUP (ORDER BY CAST([attempt_seed].[key] AS INT))
-                FROM OPENJSON(
-                    [{AttackResultEntry.__tablename__}].[atomic_attack_identifier],
-                    '$.children.seed_identifiers'
-                ) AS [attempt_seed]
+                SELECT STRING_AGG(CAST([attempt_seed].[seed_identifier_hash] AS NVARCHAR(MAX)), ',')
+                    WITHIN GROUP (ORDER BY [attempt_seed].[position])
+                FROM [{AtomicAttackSeedIdentifierEntry.__tablename__}] AS [attempt_seed]
+                WHERE [attempt_seed].[atomic_attack_identifier_hash]
+                    = [{AttackResultEntry.__tablename__}].[atomic_attack_identifier_hash]
             )"""
         )
         return atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key

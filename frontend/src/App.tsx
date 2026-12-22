@@ -6,7 +6,9 @@ import { Joyride } from 'react-joyride'
 import { ThemeProvider, useTheme } from './hooks/useTheme'
 import { UserPreferencesProvider, useUserPreferences } from './hooks/useUserPreferences'
 import { RuntimeBanner, RuntimeProvider, useRuntime } from '@/hooks/useRuntime'
+import AppToaster from './components/Layout/AppToaster'
 import MainLayout from './components/Layout/MainLayout'
+import AgentPane from './components/Agent/AgentPane'
 import PageNotFound from './components/Layout/PageNotFound'
 import AttackNotFound from './components/Chat/AttackNotFound'
 import Home from './components/Home/Home'
@@ -66,6 +68,10 @@ import { useTour } from './hooks/useTour'
 import { PREFETCH_ORDER, screenLoaders } from './screenLoaders'
 import { scheduleIdlePrefetch } from './utils/idlePrefetch'
 import { ChatDraftProvider, useChatDraftHandoff } from './hooks/useChatDraftHandoff'
+import { AgentPaneProvider } from './hooks/useAgentPane'
+import { useAgentConversation } from './hooks/useAgentConversation'
+import { useAgentPageReference } from './hooks/useAgentPageReference'
+import { useAgentStatus } from './hooks/useAgentStatus'
 import {
   attackConversationRoutePath,
   attackRoutePath,
@@ -128,12 +134,12 @@ const VIEW_PATHS: Record<ViewName, string> = {
 }
 
 /**
- * Resolves the active view from a URL path, defaulting to home for unknown
+ * Resolves the active view from a URL path, or null for unknown
  * paths. Scanner catalog routes and persisted scanner-history routes are
  * prefix-matched since they carry path parameters rather than single canonical
  * `VIEW_PATHS` entries.
  */
-function viewFromPath(pathname: string): ViewName {
+function viewFromPath(pathname: string): ViewName | null {
   if (pathname === '/attack/history') {
     return 'chat'
   }
@@ -155,7 +161,7 @@ function viewFromPath(pathname: string): ViewName {
   const match = (Object.entries(VIEW_PATHS) as [ViewName, string][]).find(
     ([, path]) => path === pathname,
   )
-  return match ? match[0] : 'home'
+  return match ? match[0] : null
 }
 
 // Screens with ids in the URL. Matching on the pattern keeps the ids out of the screen key, so
@@ -204,6 +210,8 @@ interface LoadedAttack {
   mainConversationId: string | null
   labels: Record<string, string> | null
   operator: string | null
+  operationId: string | null
+  operationName: string | null
   target: TargetInfo | null
   targetUnbound?: boolean
   createdTarget?: TargetInstance
@@ -234,18 +242,20 @@ type SavedAttackFields = Omit<LoadedAttack, 'id' | 'loadSequence' | 'targetSourc
 function savedAttackFields(attack: AttackMetadata): SavedAttackFields {
   return {
     mainConversationId: attack.conversation_id,
-    labels: attack.labels ?? {},
+    labels: attack.labels,
     operator: attack.operator ?? null,
+    operationId: attack.operation_id ?? null,
+    operationName: attack.operation_name ?? null,
     target: attack.target ?? null,
     targetUnbound: attack.target_unbound === true,
     relatedConversationCount: attack.related_conversation_count,
-    objective: attack.objective ?? '',
+    objective: attack.objective,
     outcome: attack.outcome ?? 'undetermined',
     automatedScore: attack.automated_score ?? null,
     humanScore: attack.human_score ?? null,
     chatScorer: attack.chat_scorer ?? null,
     chatScorerInherited: attack.chat_scorer_inherited ?? false,
-    executionReadOnly: attack.execution_read_only ?? false,
+    executionReadOnly: attack.execution_read_only,
     inProgress: attack.in_progress ?? false,
     scenarioResultId: attack.scenario_result_id ?? null,
     recordedConversations: undefined,
@@ -305,6 +315,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   const [isNavigatingToCreatedAttack, startCreatedAttackTransition] = useTransition()
   const location = useLocation()
   const registry = useTargetRegistry()
+  const agentStatus = useAgentStatus(registry.targets)
   const scorerRegistry = useScorerRegistry()
   const { preferences, updatePreferences, error: preferenceError } = useUserPreferences()
   const defaultChatScorer = preferences.chatScorer !== undefined ? preferences.chatScorer
@@ -324,7 +335,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     const isReturningToUnsavedChatWithPreservedDraft =
       location.pathname === VIEW_PATHS.chat &&
       unsavedPreserved?.originatingAttackId === null
-    const nextTarget = isReturningToUnsavedChatWithPreservedDraft && unsavedPreserved?.draft.target !== undefined
+    const nextTarget = isReturningToUnsavedChatWithPreservedDraft && unsavedPreserved.draft.target !== undefined
       ? unsavedPreserved.draft.target
       : targetDefaults.objectiveReference
     setDraftSession({
@@ -357,7 +368,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   const attackMatch = matchPath({ path: '/attack/chat/:attackId', end: true }, location.pathname)
   const routeAttackId = conversationMatch?.params.attackId ?? attackMatch?.params.attackId ?? null
   const routeConversationId = conversationMatch?.params.conversationId ?? null
-  const currentView: ViewName = routeAttackId !== null ? 'chat' : viewFromPath(location.pathname)
+  const pathView = routeAttackId !== null ? 'chat' : viewFromPath(location.pathname)
+  const currentView: ViewName = pathView ?? 'home'
   const [canManageConfiguration, setCanManageConfiguration] = useState(false)
 
   // Warm up likely next screens once the runtime is ready and the first screen has rendered.
@@ -400,13 +412,19 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     && serverDefaults.revision === defaultsRevision
   const defaultsError = defaultsCurrent ? serverDefaults.error : null
   const defaultsReady = defaultsCurrent && !defaultsError
-  const globalLabels = useMemo<Record<string, string>>(() => Object.fromEntries(
-    Object.entries({
+  const globalLabels = useMemo<Record<string, string>>(() => {
+    const merged: Record<string, string | null> = {
       ...defaultLabels,
       ...preferences.labels,
       ...(operatorAlias ? { operator: operatorAlias } : {}),
-    }).filter((entry): entry is [string, string] => entry[1] !== null),
-  ), [defaultLabels, preferences.labels, operatorAlias])
+    }
+    return Object.fromEntries(
+      Object.entries(merged).filter((entry): entry is [string, string] => entry[1] !== null),
+    )
+  }, [defaultLabels, preferences.labels, operatorAlias])
+  const operatorLabel = globalLabels.operator ?? null
+  const agentConversation = useAgentConversation(operatorLabel)
+  const agentPageReference = useAgentPageReference(location.pathname, pathView)
 
   const rerunValues = matchPath('/scanner/launch/:scenarioName', location.pathname)
     ? new URLSearchParams(location.search).getAll('rerun') : []
@@ -419,7 +437,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   const operationSelection = rerun.active
     ? rerun.request?.operation_id ? { id: rerun.request.operation_id } : null
     : preferences.operation !== undefined ? preferences.operation
-    : defaultsCurrent && serverDefaults?.operation ? { name: serverDefaults.operation } : null
+    : defaultsCurrent && serverDefaults.operation ? { name: serverDefaults.operation } : null
   const operation = useOperationSelection(operationSelection, generation)
   const operationReady = operation.state.status === 'empty' || operation.state.status === 'resolved'
   const operationId = operation.state.status === 'resolved' ? operation.state.operation.id : null
@@ -550,7 +568,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
           error: null,
         })
         if (data.display || data.version) {
-          setAppVersion(data.display ?? data.version ?? '')
+          setAppVersion(data.display ?? data.version)
         }
       } catch (error: unknown) {
         if (ignore) return
@@ -594,6 +612,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       mainConversationId: null,
       labels: null,
       operator: null,
+      operationId: null,
+      operationName: null,
       target: null,
       knownConversationIds: [],
       relatedConversationCount: 0,
@@ -626,7 +646,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
           if (toApiError(savedCause).status !== 404) throw savedCause
         }
         return {
-          mainConversationId: null, labels: {}, operator: null, target: null,
+          mainConversationId: null, labels: {}, operator: null, operationId: null, operationName: null, target: null,
           knownConversationIds: records.map((record: ScenarioActiveConversation) => record.conversation_id),
           relatedConversationCount: Math.max(0, records.length - 1), objective: selected.objective,
           outcome: 'undetermined', automatedScore: null, humanScore: null, lastResponseMessagePieceId: null,
@@ -657,6 +677,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
           mainConversationId: null,
           labels: null,
           operator: null,
+          operationId: null,
+          operationName: null,
           target: null,
           knownConversationIds: [],
           relatedConversationCount: 0,
@@ -727,7 +749,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   })
   const [unboundTarget, setUnboundTarget] = useState<{ attackId: string; target: TargetReference | null } | null>(null)
   const selectedUnboundTarget = !registry.loading && !registry.error
-    && unboundTarget?.attackId === routeAttackId && unboundTarget?.target
+    && unboundTarget?.attackId === routeAttackId && unboundTarget.target
     ? resolveTargetReference(unboundTarget.target, registry.targets) : null
   const activeTarget = targetResolutionStatus === 'unbound'
     ? selectedUnboundTarget
@@ -736,21 +758,39 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     ? routeConversationId ?? readyAttack.mainConversationId
     : null
 
-  // Validate a deep-linked conversation id once per attack load. In-app
-  // conversation navigation is trusted (it targets conversations ChatWindow
-  // just created or listed), so only the initial URL is checked.
+  // Validate a deep-linked conversation id once per attack load. In-app navigation from ChatWindow is
+  // trusted (it targets conversations ChatWindow just created or listed and marks them known); any
+  // other conversation of the open attack, such as one an agent reply links to, is checked first.
   useEffect(() => {
     if (!readyAttack) return
-    if (validatedConversationForAttack.current === routeAttackKey) return
-    validatedConversationForAttack.current = routeAttackKey
-    if (routeConversationId) {
-      const isKnown =
-        routeConversationId === readyAttack.mainConversationId ||
-        readyAttack.knownConversationIds.includes(routeConversationId)
-      if (!isKnown && !findingEvidenceId) {
-        void navigate(attackRoutePath(readyAttack.id, scenarioResultId), { replace: true, state: location.state as unknown })
-      }
+    const isKnown = !routeConversationId
+      || routeConversationId === readyAttack.mainConversationId
+      || readyAttack.knownConversationIds.includes(routeConversationId)
+    const showMainConversation = (): void => {
+      void navigate(attackRoutePath(readyAttack.id, scenarioResultId), { replace: true, state: location.state as unknown })
     }
+    if (validatedConversationForAttack.current !== routeAttackKey) {
+      validatedConversationForAttack.current = routeAttackKey
+      if (!isKnown && !findingEvidenceId) showMainConversation()
+      return
+    }
+    if (isKnown || findingEvidenceId || !routeConversationId) return
+    let cancelled = false
+    attacksApi.getAttackMetadata(readyAttack.id, routeConversationId).then((attack: AttackMetadata) => {
+      if (cancelled) return
+      if (!attack.selected_conversation_valid) {
+        showMainConversation()
+        return
+      }
+      setLoadedAttack((current) => (
+        current?.id === readyAttack.id && !current.knownConversationIds.includes(routeConversationId)
+          ? { ...current, knownConversationIds: [...current.knownConversationIds, routeConversationId] }
+          : current
+      ))
+    }).catch(() => {
+      // A check that couldn't run leaves the conversation to ChatWindow, which reports its own load failure.
+    })
+    return () => { cancelled = true }
   }, [readyAttack, routeConversationId, routeAttackKey, navigate, scenarioResultId, findingEvidenceId, location.state])
 
   const handleNavigate = useCallback((view: ViewName) => {
@@ -860,6 +900,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       // New attack uses the current user's labels, so it is never operator-locked.
       labels: null,
       operator: null,
+      operationId: null,
+      operationName: null,
       target,
       targetUnbound: createdTarget === null,
       ...(createdTarget ? { createdTarget } : {}),
@@ -893,13 +935,17 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       current && current.id === attack.attack_result_id
         ? {
             ...current,
+            labels: attack.labels,
+            operator: attack.operator ?? null,
+            operationId: attack.operation_id ?? null,
+            operationName: attack.operation_name ?? null,
             target: attack.target ?? null,
             targetUnbound: attack.target_unbound === true,
             targetSource: 'persisted',
             relatedConversationCount: attack.related_conversations
               ? attack.related_conversations.filter((reference) => reference.conversation_type === 'pruned').length
-              : (attack.related_conversation_ids ?? []).length,
-            objective: attack.objective ?? '',
+              : attack.related_conversation_ids.length,
+            objective: attack.objective,
             outcome: attack.outcome ?? 'undetermined',
             automatedScore: attack.automated_score ?? null,
             humanScore: attack.human_score ?? null,
@@ -1004,6 +1050,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       newActivityBlockedReason={operationBlockedReason}
       onNavigate={handleNavigate}
       attackOperator={readyAttack ? readyAttack.operator : null}
+      attackLabels={readyAttack ? readyAttack.labels : null}
+      attackOperationId={readyAttack ? readyAttack.operationId : null}
+      attackOperationName={readyAttack ? readyAttack.operationName : null}
       attackTarget={readyAttack ? readyAttack.target : null}
       targetResolutionStatus={targetResolutionStatus}
       onRetryTargetResolution={retryTargetResolution}
@@ -1056,6 +1105,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       <ConnectionHealthProvider>
           <Joyride {...tourProps} />
           <ConnectionBannerContainer />
+          <AppToaster />
           <MainLayout
             banner={<RuntimeBanner />}
             currentView={currentView}
@@ -1071,6 +1121,16 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
             onRetryOperation={operation.retry}
             operatorReadOnly={Boolean(operatorAlias)}
             toolbarRef={setChatToolbarContainer}
+            agentPane={
+              <AgentPane
+                registry={registry}
+                onOpenTargetSetup={() => { handleNavigate('registry') }}
+                agent={agentStatus}
+                conversation={agentConversation}
+                page={agentPageReference}
+                operator={operatorLabel}
+              />
+            }
             featureNavigation={(currentView === 'chat' || currentView === 'scenarios') && (
               <FeatureNavigation
                 feature={currentView === 'chat' ? 'attacks' : 'scanner'}
@@ -1178,8 +1238,10 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                   loading={scorerRegistry.loading} error={scorerRegistry.error} onRefresh={scorerRegistry.refresh} />} />
                 <Route path="techniques" element={<TechniqueRegistry />} />
                 {/* One route for the page and its New preset dialog, so closing the dialog keeps page state. */}
-                <Route path="scenario-presets/new?" element={<ScenarioPresetRegistry />} />
-                <Route path="scenario-presets/:presetName/edit" element={<ScenarioPresetEditor />} />
+                <Route path="scenario-presets/new?" element={<ScenarioPresetRegistry
+                  scorers={scorerRegistry.scorers} scorersLoading={scorerRegistry.loading} scorersError={scorerRegistry.error} />} />
+                <Route path="scenario-presets/:presetName/edit" element={<ScenarioPresetEditor
+                  scorers={scorerRegistry.scorers} scorersLoading={scorerRegistry.loading} scorersError={scorerRegistry.error} />} />
                 {/* Presets used to have their own suite editor; old links land on the Scenario presets page. */}
                 <Route path="scenario-suites/*" element={<Navigate to={PRESETS_ROUTE} replace />} />
               </Route>
@@ -1199,6 +1261,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                     labels={globalLabels}
                     operationId={operationId}
                     defaultsReady={newActivityReady}
+                    scorers={scorerRegistry.scorers}
+                    scorersLoading={scorerRegistry.loading}
+                    scorersError={scorerRegistry.error}
                     operationBlockedReason={operationBlockedReason}
                   />
                 }
@@ -1282,6 +1347,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                       onOpenRun={handleOpenScenarioRun}
                       onNavigate={handleNavigate}
                       showTitle={false}
+                      scorers={scorerRegistry.scorers}
+                      scorersLoading={scorerRegistry.loading}
+                      scorersError={scorerRegistry.error}
                     />
                 }
               />
@@ -1315,6 +1383,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
 function App() {
   const { instance, accounts } = useMsal()
   const authConfig = useAuthConfig()
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- tests render with a partial MSAL mock, so both lookups stay guarded
   const account = instance.getActiveAccount?.() ?? accounts?.[0]
   const accountKey = account?.homeAccountId
     ? `${account.tenantId}:${account.homeAccountId}`
@@ -1325,7 +1394,9 @@ function App() {
       <UserPreferencesProvider key={accountKey ?? 'account-loading'} accountKey={accountKey}>
         <ThemeProvider>
           <ChatDraftProvider>
-            <AppContent operatorAlias={operatorAlias} />
+            <AgentPaneProvider>
+              <AppContent operatorAlias={operatorAlias} />
+            </AgentPaneProvider>
           </ChatDraftProvider>
         </ThemeProvider>
       </UserPreferencesProvider>

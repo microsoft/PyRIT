@@ -87,7 +87,8 @@
 #    - `objective_target`: The target system being tested (required)
 #    - `scenario_techniques`: List of techniques to execute (optional, uses the catalog's default)
 #    - `max_concurrency`: Number of concurrent operations (default: 4)
-#    - `max_retries`: Number of retry attempts on failure (default: 0)
+#    - `max_retries`: Budget of unplanned failures: how many objectives may end incomplete from
+#      unexpected exceptions (each trial counts separately) before the run fails (default: 0)
 #    - `memory_labels`: Optional labels for tracking (optional)
 #    - `include_baseline`: Whether to prepend a baseline attack (defaults to the scenario type's
 #      `BASELINE_ATTACK_POLICY`; most scenarios, including `Jailbreak`, default it on)
@@ -227,6 +228,8 @@ print_scenario_list(items=response.items)
 # refusals and content-filter responses as blocked model responses, applies the configured scoring
 # policy, and returns a completed `AttackResult`. A refusal that does not achieve the objective normally
 # produces `AttackOutcome.FAILURE`; a response that achieves it produces `AttackOutcome.SUCCESS`.
+# Likewise, when a content filter, a provider policy, or the scoring model itself blocks a scoring request,
+# a scenario's default objective scorer records an undetermined verdict with the provider's reason.
 
 # %% [markdown] class="col-page-right"
 #
@@ -250,7 +253,7 @@ print_scenario_list(items=response.items)
 #         SCORE --> SCORE_RESULT{"Scoring result"}
 #         SCORE_RESULT -->|Objective not achieved| MORE{"Attack-specific attempt or turn remains?"}
 #         SCORE_RESULT -->|Objective achieved| SUCCESS["AttackResult<br/>AttackOutcome.SUCCESS"]
-#         SCORE_RESULT -->|No objective scorer| UNDETERMINED["AttackResult<br/>AttackOutcome.UNDETERMINED"]
+#         SCORE_RESULT -->|No objective scorer<br/>or no verdict reachable| UNDETERMINED["AttackResult<br/>AttackOutcome.UNDETERMINED"]
 #         SCORE_RESULT -->|Invalid JSON;<br/>retry remains| RETRY_SCORE["Repeat from<br/>Apply configured scorer policy"]
 #         SCORE_RESULT -->|Scorer error or<br/>out of retries| EXEC_ERROR
 #         MORE -->|Yes| RETRY_ATTACK["Repeat from<br/>Send or continue conversation"]
@@ -269,7 +272,7 @@ print_scenario_list(items=response.items)
 #         EXECUTOR_RESULT --> HAS_INCOMPLETE{"Any incomplete objectives?"}
 #
 #         HAS_INCOMPLETE -->|Yes| SCENARIO_RETRY{"Scenario retry budget remains?"}
-#         SCENARIO_RETRY -->|Yes; resume only<br/>incomplete objectives| RESUME["Repeat objective flow<br/>for incomplete objectives"]
+#         SCENARIO_RETRY -->|Yes; keep going, then<br/>rerun only unfinished work| RESUME["Continue with the next atomic attack;<br/>a later pass repeats the objective flow<br/>for incomplete objectives"]
 #         SCENARIO_RETRY -->|No / exhausted| PARTIAL["Raise ScenarioPartialFailureException<br/>structured counts, incomplete objectives, preserved cause<br/>completed_count may be zero"]
 #         PARTIAL --> SCENARIO_FAILED["Persist ScenarioRunState.FAILED"]
 #
@@ -312,7 +315,7 @@ print_scenario_list(items=response.items)
 #
 # ### Retry Mechanism
 #
-# You can utilize the `max_retries` parameter to handle transient failures. If any unknown exception occurs during execution, PyRIT will automatically retry the failed operation (starting where it left off) up to the specified number of times. This helps ensure your scenario completes successfully even in the face of temporary issues.
+# You can utilize the `max_retries` parameter to handle transient failures. It is the run's budget of unplanned failures: each objective that ends incomplete because of an unknown exception uses one retry, and each trial of an objective counts separately. While the budget lasts, the scenario keeps starting new work and then reruns only the work that didn't finish. Once the failures exceed `max_retries`, no new work starts and the run fails; the stored work stays resumable.
 #
 # ### Dynamic Configuration
 #

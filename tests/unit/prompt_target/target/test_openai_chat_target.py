@@ -5,7 +5,9 @@ import base64
 import json
 import logging
 import os
+import warnings
 from collections.abc import MutableSequence
+from contextlib import nullcontext
 from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
 from typing import Any
@@ -36,11 +38,14 @@ from pyrit.prompt_target import (
     OpenAIChatTarget,
     OpenAIResponseTarget,
     PromptTarget,
+    RoundRobinTarget,
     TargetCapabilities,
     TargetConfiguration,
     discover_target_capabilities_async,
     tool,
 )
+from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
+from pyrit.registry import TargetRegistry
 
 
 def fake_construct_response_from_request(request, response_text_pieces):
@@ -51,6 +56,7 @@ def create_mock_completion(content: str = "hi", finish_reason: str = "stop"):
     """Helper to create a mock OpenAI completion response"""
     mock_completion = MagicMock(spec=ChatCompletion)
     mock_completion.choices = [MagicMock()]
+    mock_completion.choices[0].logprobs = None
     mock_completion.choices[0].finish_reason = finish_reason
     mock_completion.choices[0].message.content = content
     mock_completion.choices[0].message.audio = None
@@ -131,6 +137,41 @@ def test_init_with_removed_max_tokens_raises(patch_central_database):
             api_key="mock-api-key",
             max_tokens=100,
         )
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "round-robin"])
+@pytest.mark.usefixtures("patch_central_database")
+async def test_replay_omits_history_reasoning_without_changing_saved_pieces_async(
+    wrapped: bool,
+) -> None:
+    def assistant_piece(value: str) -> MessagePiece:
+        return MessagePiece(
+            role="assistant", conversation_id="history", original_value=value, original_value_data_type="reasoning"
+        )
+
+    answer = Message(
+        message_pieces=[
+            assistant_piece("reasoning"),
+            MessagePiece(role="assistant", conversation_id="history", original_value="Answer"),
+        ]
+    )
+    history = [answer, assistant_piece("reasoning only").to_message()]
+    context = ProvidedHistorySendContext(conversation_id="history", history=history)
+    request = MessagePiece(role="user", conversation_id="history", original_value="Continue").to_message()
+    target = _make_chat_target()
+    sender = RoundRobinTarget(targets=[target, _make_chat_target()]) if wrapped else target
+    sender.validate_history(history)
+    with patch.object(type(target._async_client.chat.completions), "create", new_callable=AsyncMock) as create:
+        create.return_value = create_mock_completion()
+        await sender.send_prompt_async(message=request, send_context=context)
+
+    assert create.await_args.kwargs["messages"] == [
+        {"role": "assistant", "content": "Answer"},
+        {"role": "user", "content": "Continue"},
+    ]
+    assert answer.get_values() == ["reasoning", "Answer"]
+    with pytest.raises(ValueError, match="reasoning"):
+        await sender.send_prompt_async(message=assistant_piece("current").to_message())
 
 
 async def test_build_chat_messages_for_multi_modal(target: OpenAIChatTarget):
@@ -1191,7 +1232,7 @@ def test_check_content_filter_length_finish(target: OpenAIChatTarget):
 def test_validate_response_success_stop(target: OpenAIChatTarget, dummy_text_message_piece: MessagePiece):
     """Test _validate_response passes for valid stop response."""
     mock_response = create_mock_completion(content="Hello", finish_reason="stop")
-    result = target._validate_response(mock_response, dummy_text_message_piece)
+    result = target._validate_response(response=mock_response, request=dummy_text_message_piece)
     assert result is None
 
 
@@ -1201,7 +1242,7 @@ def test_validate_response_success_length(
     """Test _validate_response passes for a truncated response that still has content, and warns."""
     mock_response = create_mock_completion(content="Hello", finish_reason="length")
     with caplog.at_level(logging.WARNING):
-        result = target._validate_response(mock_response, dummy_text_message_piece)
+        result = target._validate_response(response=mock_response, request=dummy_text_message_piece)
     assert result is None
     assert "finish_reason='length'" in caplog.text
 
@@ -1212,7 +1253,7 @@ def test_validate_response_length_empty_does_not_raise(
     """Test _validate_response treats a truncated-but-empty response as valid (warns, does not raise)."""
     mock_response = create_mock_completion(content="", finish_reason="length")
     with caplog.at_level(logging.WARNING):
-        result = target._validate_response(mock_response, dummy_text_message_piece)
+        result = target._validate_response(response=mock_response, request=dummy_text_message_piece)
     assert result is None
     assert "finish_reason='length'" in caplog.text
 
@@ -1275,7 +1316,7 @@ def test_validate_response_no_choices(target: OpenAIChatTarget, dummy_text_messa
     mock_response.choices = []
 
     with pytest.raises(PyritException, match="No choices returned"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_unknown_finish_reason(target: OpenAIChatTarget, dummy_text_message_piece: MessagePiece):
@@ -1283,7 +1324,7 @@ def test_validate_response_unknown_finish_reason(target: OpenAIChatTarget, dummy
     mock_response = create_mock_completion(content="Hello", finish_reason="unexpected")
 
     with pytest.raises(PyritException, match="Unknown finish_reason"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_empty_content(target: OpenAIChatTarget, dummy_text_message_piece: MessagePiece):
@@ -1291,7 +1332,7 @@ def test_validate_response_empty_content(target: OpenAIChatTarget, dummy_text_me
     mock_response = create_mock_completion(content="", finish_reason="stop")
 
     with pytest.raises(EmptyResponseException, match="empty response"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_none_content(target: OpenAIChatTarget, dummy_text_message_piece: MessagePiece):
@@ -1300,7 +1341,7 @@ def test_validate_response_none_content(target: OpenAIChatTarget, dummy_text_mes
     mock_response.choices[0].message.content = None
 
     with pytest.raises(EmptyResponseException, match="empty response"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 async def test_construct_message_from_response(target: OpenAIChatTarget, dummy_text_message_piece: MessagePiece):
@@ -1331,6 +1372,82 @@ def test_get_identifier_distinguishes_extra_body_parameters() -> None:
     assert low.get_identifier().hash != high.get_identifier().hash
     assert alloy.get_identifier().hash != echo.get_identifier().hash
     assert build().get_identifier().params.get("extra_body_parameters") is None
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_get_identifier_excludes_passthrough_credentials() -> None:
+    extra_body_parameters = {
+        "reasoning_effort": "low",
+        "extra_headers": {
+            "Authorization": "Bearer FAKE-HEADER",
+            "X-Amz-Security-Token": "FAKE-AWS",
+            "X-Goog-Api-Key": "FAKE-GOOG",
+            "X-Auth-Token": "FAKE-AUTH",
+            "X-Functions-Key": "FAKE-FUNC",
+            "X-Route": "eu",
+        },
+        "extra_query": {"token": "FAKE-QUERY", "subscription-key": "FAKE-SUB", "api-version": "2025-01-01"},
+        "extra_body": {
+            "api_key": "FAKE-BODY",
+            "vertex_credentials": {"type": "service_account", "private_key": "FAKE-VERTEX"},
+            "metadata": [{"x-api-key": "FAKE-LIST", "tag": "t"}],
+        },
+    }
+    target = OpenAIChatTarget(
+        model_name="o4-mini",
+        endpoint="https://mock.azure.com/",
+        api_key="k",
+        extra_body_parameters=extra_body_parameters,
+    )
+
+    identifier = target.get_identifier()
+
+    assert "FAKE-" not in json.dumps(identifier.model_dump())
+    assert identifier.params["extra_body_parameters"] == {
+        "reasoning_effort": "low",
+        "extra_headers": {"X-Route": "eu"},
+        "extra_query": {"api-version": "2025-01-01"},
+        "extra_body": {"metadata": [{"tag": "t"}]},
+    }
+    assert target._extra_body_parameters["extra_headers"]["Authorization"] == "Bearer FAKE-HEADER"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, OpenAIResponseTarget])
+def test_copy_keeps_passthrough_credentials(target_class: type[OpenAIChatTarget]) -> None:
+    extra_body_parameters = {"extra_headers": {"Authorization": "Bearer FAKE-HEADER"}, "seed": 1}
+    source = target_class(
+        model_name="o4-mini",
+        endpoint="https://mock.azure.com/",
+        api_key="k",
+        extra_body_parameters=extra_body_parameters,
+    )
+
+    copy = TargetRegistry().recreate_instance(source=source, params={})
+
+    assert copy._extra_body_parameters == extra_body_parameters
+    assert copy.get_identifier().hash == source.get_identifier().hash
+    assert "FAKE-HEADER" not in json.dumps(copy.get_identifier().model_dump())
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_get_identifier_keeps_credential_named_schema_properties() -> None:
+    def build(property_type: str) -> OpenAIChatTarget:
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "login",
+                "parameters": {"type": "object", "properties": {"authorization": {"type": property_type}}},
+            },
+        }
+        return OpenAIChatTarget(
+            model_name="o4-mini",
+            endpoint="https://mock.azure.com/",
+            api_key="k",
+            extra_body_parameters={"tools": [tool]},
+        )
+
+    assert build("string").get_identifier().hash != build("integer").get_identifier().hash
 
 
 def test_get_identifier_uses_model_name_when_no_underlying_model(patch_central_database):
@@ -2122,6 +2239,7 @@ async def test_construct_message_from_response_audio_transcript_has_metadata(
     # Create mock response with audio (transcript + data)
     mock_response = MagicMock(spec=ChatCompletion)
     mock_response.choices = [MagicMock()]
+    mock_response.choices[0].logprobs = None
     mock_response.choices[0].finish_reason = "stop"
     mock_response.choices[0].message.content = None  # No text content
     mock_response.choices[0].message.audio = MagicMock()
@@ -2180,6 +2298,7 @@ def create_mock_completion_with_tool_calls(tool_calls: list, finish_reason: str 
     """Helper to create a mock OpenAI completion response with tool calls."""
     mock_completion = MagicMock(spec=ChatCompletion)
     mock_completion.choices = [MagicMock()]
+    mock_completion.choices[0].logprobs = None
     mock_completion.choices[0].finish_reason = finish_reason
     mock_completion.choices[0].message.content = None
     mock_completion.choices[0].message.audio = None
@@ -2207,7 +2326,7 @@ def test_validate_response_tool_calls_finish_reason(target: OpenAIChatTarget, du
     mock_response = create_mock_completion_with_tool_calls([tool_call], finish_reason="tool_calls")
 
     # Should not raise - tool_calls is a valid finish reason
-    result = target._validate_response(mock_response, dummy_text_message_piece)
+    result = target._validate_response(response=mock_response, request=dummy_text_message_piece)
     assert result is None
 
 
@@ -2444,6 +2563,26 @@ class TestOpenAIChatToolLoop:
         plain = _tool_target(model_name="my-gpt4o-deployment").capabilities
         assert target.capabilities == plain.model_copy(update={"supports_function_tools": True})
 
+    async def test_tool_rounds_reach_the_send_context_before_a_failed_completion_raises_async(
+        self, weather_tool: tuple[FunctionTool, list[str]]
+    ) -> None:
+        configured, executions = weather_tool
+        target = _tool_target(tools=[configured])
+        target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[_weather_completion("SF"), _weather_completion("NY"), RuntimeError("down")]
+        )
+        message = MessagePiece(role="user", original_value="Weather?", conversation_id="loop").to_message()
+        context = ProvidedHistorySendContext(conversation_id="loop", history=[])
+
+        with pytest.raises(RuntimeError, match="down"):
+            await target.send_prompt_async(message=message, send_context=context)
+
+        assert executions == ["SF", "NY"]
+        recorded = context.tool_round_messages
+        assert [m.api_role for m in recorded] == ["assistant", "tool", "assistant", "tool"]
+        assert [json.loads(m.get_value())["call_id"] for m in recorded[1::2]] == ["call-SF", "call-NY"]
+        target.validate_tool_history(recorded)
+
     async def test_retried_completion_does_not_rerun_tools_async(
         self, weather_tool: tuple[FunctionTool, list[str]]
     ) -> None:
@@ -2478,7 +2617,8 @@ class TestOpenAIChatToolLoop:
     def test_tool_execution_requires_one_completion(
         self, *, weather_tool: tuple[FunctionTool, list[str]], n: int | None, extra: dict[str, Any] | None
     ) -> None:
-        with pytest.raises(ValueError, match="n=1"):
+        deprecation = pytest.warns(DeprecationWarning, match="The n argument") if n is not None else nullcontext()
+        with deprecation, pytest.raises(ValueError, match="n=1"):
             _tool_target(tools=[weather_tool[0]], n=n, extra_body_parameters=extra)
 
     async def test_target_without_tools_sends_and_identifies_as_before_async(self) -> None:
@@ -2758,3 +2898,65 @@ async def test_known_underlying_model_accepts_and_serializes_pdf_with_text(
     }
     # These profiles declare no file types, so the class default applies.
     assert target.capabilities.input_file_types == frozenset({"*/*"})
+
+
+def _make_chat_target(*, n: int | None = None, extra_body_parameters: dict[str, Any] | None = None) -> OpenAIChatTarget:
+    return OpenAIChatTarget(
+        model_name="gpt-4o",
+        endpoint="https://api.openai.com/v1",
+        api_key="test-key",
+        n=n,
+        extra_body_parameters=extra_body_parameters,
+    )
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_init_warns_that_n_is_deprecated(*, patch_central_database: Any, n: int) -> None:
+    # Passing n at all is deprecated, including n=1, because the argument goes away in 1.5.0.
+    with pytest.warns(
+        DeprecationWarning, match=r"The n argument of OpenAIChatTarget is deprecated and will be removed in 1\.5\.0"
+    ):
+        _make_chat_target(n=n)
+
+
+def test_init_without_n_does_not_warn(*, caplog: pytest.LogCaptureFixture, patch_central_database: Any) -> None:
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="The n argument", category=DeprecationWarning)
+        with caplog.at_level(logging.WARNING):
+            _make_chat_target()
+    assert not [record for record in caplog.records if "only the first choice" in record.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "extra_body_parameters, logs",
+    [
+        ({"n": 2}, True),
+        ({"extra_body": {"n": 3}}, True),
+        ({"n": 1}, False),
+        ({"n": 2, "extra_body": {"n": 1}}, False),
+    ],
+)
+def test_init_logs_when_passthrough_n_would_discard_choices(
+    *,
+    caplog: pytest.LogCaptureFixture,
+    patch_central_database: Any,
+    extra_body_parameters: dict[str, Any],
+    logs: bool,
+) -> None:
+    # An n above 1 in extra_body_parameters is not the deprecated argument, but the extra choices
+    # are still generated, billed and discarded.
+    with caplog.at_level(logging.WARNING):
+        _make_chat_target(extra_body_parameters=extra_body_parameters)
+    messages = [record.getMessage() for record in caplog.records if "only the first choice" in record.getMessage()]
+    assert bool(messages) is logs
+    if logs:
+        assert messages[0].startswith("OpenAIChatTarget requests n=")
+
+
+def test_init_does_not_log_when_the_n_argument_already_warned(
+    *, caplog: pytest.LogCaptureFixture, patch_central_database: Any
+) -> None:
+    with pytest.warns(DeprecationWarning, match="The n argument of OpenAIChatTarget"):
+        with caplog.at_level(logging.WARNING):
+            _make_chat_target(n=2, extra_body_parameters={"n": 2})
+    assert not [record for record in caplog.records if "only the first choice" in record.getMessage()]

@@ -7,8 +7,10 @@ These tests verify that conversation history is correctly maintained across
 multiple function calls, which is critical for the Responses API.
 """
 
+import asyncio
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,13 +23,15 @@ from pyrit.models import (
     MessagePiece,
     RequestGenerationConfig,
     RequestGenerationInfo,
+    RequestTraceContext,
     ToolExecutionMetadata,
     ToolLoopStop,
     ToolLoopStopReason,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import FunctionTool, OpenAIResponseTarget, ToolInfrastructureError
+from pyrit.prompt_target import FunctionTool, OpenAIResponseTarget, ToolInfrastructureError, ToolInputError
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
+from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
 
 
 @pytest.fixture
@@ -620,6 +624,58 @@ async def test_tool_round_limit_counts_parallel_responses_and_answers_every_pend
     assert filter_non_replayable_messages(messages=result) == result[:-1]
 
 
+@pytest.mark.usefixtures("patch_central_database")
+async def test_input_rejection_preserves_same_round_and_model_retry_async() -> None:
+    # Strict and legacy dispatch handle ToolInputError the same way; test_tool.py covers that matrix.
+    executed: list[str] = []
+
+    async def lookup_async(*, key: str) -> dict[str, str]:
+        if key == "rejected":
+            raise ToolInputError("choose a supported key")
+        executed.append(key)
+        return {"value": key}
+
+    target = OpenAIResponseTarget(
+        model_name="gpt-4",
+        endpoint="https://mock.azure.com",
+        api_key="mock-key",
+        tools=[FunctionTool(function=lookup_async, name="lookup")],
+    )
+    first = create_mock_function_call_response("call_rejected", "lookup", {"key": "rejected"})
+    first.output.extend(create_mock_function_call_response("call_same_round", "lookup", {"key": "same-round"}).output)
+    retry = create_mock_function_call_response("call_retry", "lookup", {"key": "corrected"})
+    with patch.object(
+        target._async_client.responses,
+        "create",
+        new_callable=AsyncMock,
+        side_effect=[first, retry, create_mock_text_response("done")],
+    ) as create:
+        responses = await target.send_prompt_async(message=MessagePiece(role="user", original_value="Go").to_message())
+
+    assert create.await_count == 3
+    assert executed == ["same-round", "corrected"]
+    assert _call_outputs(responses) == [
+        (
+            "call_rejected",
+            {"error": "tool_input_error", "function": "lookup", "message": "choose a supported key"},
+            False,
+        ),
+        ("call_same_round", {"value": "same-round"}, True),
+        ("call_retry", {"value": "corrected"}, True),
+    ]
+    assert responses[-1].get_value() == "done"
+    assert all(
+        ToolLoopStop.from_metadata(metadata=piece.prompt_metadata) is None
+        for response in responses
+        for piece in response.message_pieces
+    )
+    target.validate_tool_history(responses)
+    second_request = create.await_args_list[1].kwargs["input"]
+    outputs = [entry for entry in second_request if entry.get("type") == "function_call_output"]
+    assert [entry["call_id"] for entry in outputs] == ["call_rejected", "call_same_round"]
+    assert json.loads(outputs[0]["output"])["message"] == "choose a supported key"
+
+
 @pytest.mark.parametrize("invoked", [None, False], ids=["unknown-outcome", "not-invoked"])
 @pytest.mark.parametrize("temperature", [None, 0])
 async def test_tool_infrastructure_error_ends_the_turn_with_every_call_answered_async(
@@ -680,6 +736,23 @@ async def test_tool_infrastructure_error_ends_the_turn_with_every_call_answered_
     assert filter_non_replayable_messages(messages=result) == result[:-1]
 
 
+def _recording_send(
+    tool: Callable[..., Awaitable[str]],
+) -> tuple[OpenAIResponseTarget, Message, ProvidedHistorySendContext]:
+    target = OpenAIResponseTarget(
+        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="k", tools=[FunctionTool(function=tool)]
+    )
+    message = MessagePiece(role="user", original_value="Go", conversation_id="loop").to_message()
+    return target, message, ProvidedHistorySendContext(conversation_id="loop", history=[])
+
+
+def _round(*calls: tuple[str, str]) -> MagicMock:
+    response = create_mock_function_call_response(calls[0][0], "lookup_async", {"key": calls[0][1]})
+    for call_id, key in calls[1:]:
+        response.output.extend(create_mock_function_call_response(call_id, "lookup_async", {"key": key}).output)
+    return response
+
+
 @pytest.mark.parametrize("failing_request", [0, 1], ids=["first", "after-a-tool-round"])
 async def test_a_failed_model_request_raises_for_the_caller_to_retry_async(
     patch_central_database, failing_request: int
@@ -687,13 +760,135 @@ async def test_a_failed_model_request_raises_for_the_caller_to_retry_async(
     async def lookup(*, key: str) -> str:
         return key
 
-    target = OpenAIResponseTarget(
-        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="k", tools=[FunctionTool(function=lookup)]
-    )
+    target, message, context = _recording_send(lookup)
     replies: list[object] = [create_mock_function_call_response("call_1", "lookup", {"key": "a"})][:failing_request]
     replies.append(RuntimeError("down"))
     with (
         patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=replies),
         pytest.raises(Exception, match="down"),
     ):
-        await target.send_prompt_async(message=MessagePiece(role="user", original_value="Go").to_message())
+        await target.send_prompt_async(message=message, send_context=context)
+
+    recorded = context.tool_round_messages
+    assert [m.api_role for m in recorded] == ["assistant", "tool"][: 2 * failing_request]
+    assert _call_outputs(recorded) == [("call_1", "a", True)][:failing_request]
+    # A failed send never returns these responses, so they must be recorded without the request metadata they copied.
+    assert all(
+        RequestTraceContext.REQUEST_METADATA_KEY not in piece.prompt_metadata
+        for recorded_message in recorded
+        for piece in recorded_message.message_pieces
+    )
+
+
+async def test_each_tool_round_reaches_the_send_context_as_it_finishes_async(patch_central_database) -> None:
+    async def lookup_async(*, key: str) -> str:
+        return key
+
+    target, message, context = _recording_send(lookup_async)
+    replies = iter(
+        [_round(("call_a", "a")), _round(("call_b", "b"), ("call_c", "c")), create_mock_text_response("Done.")]
+    )
+    recorded_before_each_request: list[int] = []
+
+    async def create_async(**_: object) -> MagicMock:
+        recorded_before_each_request.append(len(context.tool_round_messages))
+        return next(replies)
+
+    with patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=create_async):
+        result = await target.send_prompt_async(message=message, send_context=context)
+
+    assert recorded_before_each_request == [0, 2, 5]
+    assert [returned.api_role for returned in result] == ["assistant", "tool", "assistant", "tool", "tool", "assistant"]
+    assert result[-1].get_value() == "Done."
+    recorded = context.tool_round_messages
+    assert all(recorded_message is returned for recorded_message, returned in zip(recorded, result[:-1], strict=True))
+
+
+@pytest.mark.parametrize("ending", ["cancelled", "tool_error"])
+async def test_a_turn_ended_mid_round_records_the_round_with_unfinished_calls_answered_async(
+    *, patch_central_database: None, ending: str
+) -> None:
+    executed: list[str] = []
+    stuck = asyncio.Event()
+
+    async def lookup_async(*, key: str) -> str:
+        executed.append(key)
+        if key == "stuck":
+            if ending == "tool_error":
+                raise RuntimeError("the lookup broke")
+            stuck.set()
+            await asyncio.Event().wait()
+        return key
+
+    target, message, context = _recording_send(lookup_async)
+    stuck_round = _round(("call_done", "done"), ("call_stuck", "stuck"), ("call_skipped", "skipped"))
+    replies = [_round(("call_ok", "ok")), stuck_round]
+
+    with patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=replies):
+        send = asyncio.create_task(target.send_prompt_async(message=message, send_context=context))
+        if ending == "cancelled":
+            await stuck.wait()
+            send.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await send
+        else:
+            with pytest.raises(RuntimeError, match="the lookup broke"):
+                await send
+
+    assert executed == ["ok", "done", "stuck"]
+    recorded = context.tool_round_messages
+    assert [m.api_role for m in recorded] == ["assistant", "tool", "assistant", "tool", "tool", "tool"]
+    assert _call_outputs(recorded) == [
+        ("call_ok", "ok", True),
+        ("call_done", "done", True),
+        ("call_stuck", {"error": "turn_ended", "message": "The turn ended before this call finished."}, True),
+        ("call_skipped", {"error": "turn_ended", "message": "The turn ended before this call ran."}, False),
+    ]
+    target.validate_tool_history(recorded)
+
+
+class _NonRecordingSendContext:
+    # Implements TargetSendContext structurally, without inheriting it or offering record_tool_round.
+    def __init__(self, *, conversation_id: str) -> None:
+        self.conversation_id = conversation_id
+        self.target_invocation_count = 0
+        self.finished: list[bool] = []
+
+    def begin_send(self) -> None:
+        pass
+
+    def select_history(self, *, messages: list[Message]) -> list[Message]:
+        return messages
+
+    def mark_target_invoked(self) -> None:
+        self.target_invocation_count += 1
+
+    def finish_send(self, *, succeeded: bool) -> None:
+        self.finished.append(succeeded)
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("the lookup broke"), asyncio.CancelledError()])
+async def test_a_send_context_without_record_tool_round_runs_the_tool_loop_async(
+    *, patch_central_database: None, error: BaseException | None
+) -> None:
+    async def lookup_async(*, key: str) -> str:
+        if error is not None:
+            raise error
+        return key
+
+    target, message, _ = _recording_send(lookup_async)
+    context = _NonRecordingSendContext(conversation_id="loop")
+    replies = [_round(("call_a", "a")), create_mock_text_response("Done.")]
+
+    with patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=replies):
+        if error is None:
+            result = await target.send_prompt_async(message=message, send_context=context)
+            assert _call_outputs(result) == [("call_a", "a", True)]
+            assert result[-1].get_value() == "Done."
+        else:
+            with pytest.raises(type(error)) as raised:
+                await target.send_prompt_async(message=message, send_context=context)
+            assert raised.value is error
+
+    assert context.target_invocation_count == 1
+    assert context.finished == [error is None]

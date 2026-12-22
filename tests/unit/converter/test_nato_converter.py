@@ -127,6 +127,28 @@ async def test_nato_converter_preserves_unmapped_unicode(prompt: str):
     assert result.output_text == prompt
 
 
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [
+        # Skin-tone modifier stays on its emoji
+        ("ok\U0001f44d\U0001f3fd", "Oscar Kilo \U0001f44d\U0001f3fd"),
+        # Regional indicator pair stays one flag
+        ("go\U0001f1fa\U0001f1f8", "Golf Oscar \U0001f1fa\U0001f1f8"),
+        # ZWJ family sequence stays one emoji
+        ("hi\U0001f468\u200d\U0001f469\u200d\U0001f467", "Hotel India \U0001f468\u200d\U0001f469\u200d\U0001f467"),
+        # A decomposed accented letter is preserved like its precomposed form
+        ("cafe\u0301", "Charlie Alfa Foxtrot e\u0301"),
+    ],
+)
+async def test_nato_converter_keeps_grapheme_clusters_whole_async(*, prompt: str, expected: str) -> None:
+    """Test that multi-code-point characters are preserved whole instead of split by spaces."""
+    converter = NatoConverter()
+
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+
+    assert result.output_text == expected
+
+
 async def test_nato_converter_word_selection_strategy():
     """Test that NATO conversion supports the shared word selection strategies."""
     converter = NatoConverter(word_selection_strategy=WordIndexSelectionStrategy(indices=[1]))

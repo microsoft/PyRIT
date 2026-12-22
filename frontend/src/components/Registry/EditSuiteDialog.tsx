@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react'
+import { type SubmitEvent, useState } from 'react'
 
 import {
   Button,
@@ -32,7 +32,7 @@ export default function EditSuiteDialog({ suiteName, description, onSave, onDism
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     setSaving(true)
     setError(null)

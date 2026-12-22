@@ -347,6 +347,33 @@ async def test_strict_discovery_reports_the_http_failure() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_strict_discovery_leaves_the_targets_credentials_out_of_the_failure() -> None:
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="secret-key")
+    # httpx quotes the header it refused, which here holds the key.
+    error = httpx.LocalProtocolError("Illegal header value " + repr(b"Bearer secret-key\n"))
+    with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=error):
+        with pytest.raises(CapabilityDiscoveryError) as raised:
+            await discover_target_capabilities_async(target=target, raise_on_error=True, retries=0)
+    assert "LocalProtocolError: Illegal header value" in str(raised.value)
+    assert "secret-key" not in str(raised.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_rejected_control_request_leaves_the_targets_credentials_out_of_the_failure() -> None:
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="secret-key")
+    request = httpx.Request("POST", "https://api.example.test/v1/chat/completions")
+    # A rejected control request is recorded as a failure, which the error reports, rather than raised.
+    error = openai.BadRequestError(
+        "Invalid header 'Bearer secret-key'", response=httpx.Response(400, request=request), body=None
+    )
+    with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=error):
+        with pytest.raises(CapabilityDiscoveryError) as raised:
+            await discover_target_capabilities_async(target=target, raise_on_error=True, retries=0)
+    assert "BadRequestError (HTTP 400): Invalid header" in str(raised.value)
+    assert "secret-key" not in str(raised.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("error", "reason"),
     [
@@ -847,9 +874,10 @@ class TestDiscoverTargetCapabilitiesAsync:
 
         result = await _discover_capability_flags_async(target=target)
 
-        # Every capability with a probe should be in the result.
+        # Every capability with a probe should be in the result, except generation options
+        # this adapter cannot send.
         for capability in _CAPABILITY_PROBES:
-            assert capability in result
+            assert (capability in result) is (capability != CapabilityName.LOGPROBS)
 
     async def test_excludes_capabilities_when_probe_fails(self) -> None:
         target = MockPromptTarget()
@@ -1294,8 +1322,9 @@ class TestDiscoverTargetCapabilitiesIsolatedTarget:
 
         result = await _discover_capability_flags_async(target=target)
 
+        # Generation options are only probed on adapters that can send them.
         for capability in _CAPABILITY_PROBES:
-            assert capability in result
+            assert (capability in result) is (capability != CapabilityName.LOGPROBS)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -2296,3 +2325,79 @@ class TestMultiTurnProbeMemoryFailure:
         # The first turn ran (1 send); the second turn must NOT run because
         # seeding failed, otherwise the probe would falsely succeed.
         assert send_mock.await_count == 1
+
+
+def _chat_completion(*, logprobs: bool, alternatives: bool = True) -> ChatCompletion:
+    top_logprobs = [{"token": "ok", "logprob": -0.1}] if alternatives else []
+    return ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-probe",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "probe-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "ok"},
+                    "logprobs": {
+                        "content": [{"token": "ok", "logprob": -0.1, "top_logprobs": top_logprobs}],
+                        "refusal": None,
+                    }
+                    if logprobs
+                    else None,
+                }
+            ],
+        }
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestLogprobsDiscovery:
+    @staticmethod
+    def _target() -> OpenAIChatTarget:
+        return OpenAIChatTarget(
+            model_name="private-deployment", endpoint="https://example.test/v1", api_key="test-only"
+        )
+
+    @pytest.mark.parametrize(
+        ("logprobs", "alternatives", "returned"), [(True, True, True), (True, False, False), (False, False, False)]
+    )
+    async def test_probe_requires_returned_logprobs_and_alternatives_async(
+        self, logprobs: bool, alternatives: bool, returned: bool
+    ) -> None:
+        target = self._target()
+        assert not target.capabilities.supports_logprobs
+        with patch.object(
+            target._client.chat.completions,
+            "create",
+            new_callable=AsyncMock,
+            return_value=_chat_completion(logprobs=logprobs, alternatives=alternatives),
+        ) as send:
+            result = await discover_target_capabilities_async(
+                target=target, capabilities=[CapabilityName.LOGPROBS], test_modalities=set(), retries=0, apply=True
+            )
+        assert send.call_args.kwargs["logprobs"] is True
+        assert send.call_args.kwargs["top_logprobs"] == 1
+        assert result.supports_logprobs is returned
+        assert target.capabilities.supports_logprobs is returned
+
+    async def test_probe_rejected_by_provider_async(self) -> None:
+        target = self._target()
+        with patch.object(
+            target._client.chat.completions,
+            "create",
+            new_callable=AsyncMock,
+            side_effect=_openai_status_error(openai.BadRequestError, 400, "logprobs is not supported"),
+        ):
+            result = await discover_target_capabilities_async(
+                target=target, capabilities=[CapabilityName.LOGPROBS], test_modalities=set(), retries=0
+            )
+        assert not result.supports_logprobs
+
+    async def test_probe_skips_adapters_without_logprobs_async(self) -> None:
+        target = MockPromptTarget()
+        target._send_prompt_to_target_async = AsyncMock(return_value=_ok_response())  # type: ignore[method-assign]
+        result = await _discover_capability_flags_async(target=target, capabilities=[CapabilityName.LOGPROBS])
+        assert CapabilityName.LOGPROBS not in result
+        target._send_prompt_to_target_async.assert_not_called()
