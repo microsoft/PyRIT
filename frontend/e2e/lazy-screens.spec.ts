@@ -30,3 +30,46 @@ test('Datasets is downloaded early, and only once', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Datasets', exact: true })).toBeVisible()
   expect(datasetFiles()).toBe(1)
 })
+
+// every screen listed in src/screenLoaders.ts
+const screens = [
+  'ChatWindow',
+  'TargetConfig',
+  'ConverterRegistry',
+  'TechniqueRegistry',
+  'RegistryLayout',
+  'ScorerRegistry',
+  'ScenarioPresetRegistry',
+  'Configuration',
+  'AttackHistory',
+  'AnalyticsPage',
+  'OperationDetailPage',
+  'OperationsPage',
+  'ScenarioHistory',
+  'ScenarioCatalog',
+  'ScenarioDetail',
+  'ScenarioRunPage',
+  'ScanConversationRedirect',
+  'ScenarioQueuePage',
+  'ScenarioPresetEditor',
+  'ScannerPresetsPage',
+  'ScenarioSuiteExecutionPage',
+  'DatasetCatalog',
+  'DatasetSelection',
+  'PromptGenerationsPage',
+  'NewPromptGenerationPage',
+  'PromptGenerationPage',
+  'FeedbackDialog',
+]
+
+test('The first page does not ask for any screen file', async ({ request }) => {
+  // the raw page, before any of the app's code has run
+  const html = await (await request.get('/')).text()
+
+  // make sure we really got the built page, so the check below cannot pass on nothing
+  expect(html).toContain('/assets/index-')
+
+  for (const screen of screens) {
+    expect(html, screen).not.toContain(`/assets/${screen}-`)
+  }
+})
