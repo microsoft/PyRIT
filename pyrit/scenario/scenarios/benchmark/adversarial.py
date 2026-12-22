@@ -31,7 +31,6 @@ from pyrit.models import (
     ScenarioRunSizeFactor,
     ScorerEvaluationIdentifier,
     SeedPrompt,
-    compute_seed_group_hash,
     scenario_dataset_size_from_limit,
 )
 from pyrit.models.identifiers import compute_inner_attack_eval_hash
@@ -839,7 +838,7 @@ class AdversarialBenchmark(Scenario):
             seed_group_ids = {group.logical_id for group in attack.seed_groups}
             selected: dict[str, AttackResult] = {}
             for result in self._cached_results_by_name.get(attack.atomic_attack_name, []):
-                seed_group_id = self._get_result_seed_group_id(result=result)
+                seed_group_id = result.logical_seed_group_id
                 if seed_group_id not in seed_group_ids or seed_group_id in selected:
                     continue
                 if result.outcome not in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE):
@@ -924,21 +923,6 @@ class AdversarialBenchmark(Scenario):
             scorer_identifier = attack_identifier.get_child("objective_scorer") if attack_identifier else None
         return ScorerEvaluationIdentifier(scorer_identifier).eval_hash if scorer_identifier else None
 
-    @staticmethod
-    def _get_result_seed_group_id(*, result: AttackResult) -> str | None:
-        """
-        Return the logical ID of the seed group a cached result ran, from the seeds it recorded.
-
-        Args:
-            result: Cached result to inspect.
-
-        Returns:
-            str | None: Logical seed-group ID, or None when the result has no atomic attack identifier.
-        """
-        if result.atomic_attack_identifier is None:
-            return None
-        return compute_seed_group_hash(result.atomic_attack_identifier.get_child_list("seed_identifiers"))
-
     def _get_planned_seed_groups(self, *, atomic_attack: AtomicAttack) -> Sequence[AttackSeedGroup]:
         """
         Keep cached objectives in the run plan, so their copied results count as planned units.
@@ -1012,9 +996,9 @@ class AdversarialBenchmark(Scenario):
         a Python-side filter on ``attribution_data["parent_collection"]``.
 
         **Dataset-level scoping is implemented as a semantic Python filter, not a database query.**
-        ``get_cached_results_for_technique`` has no ``dataset`` parameter; it returns all results
-        for a given ``(technique_eval_hash × objective_target_eval_hash)`` pair regardless of which
-        dataset they came from. The scoping happens here: a retrieved result only counts toward the
+        ``get_cached_results_for_technique_async`` returns the results that ran any seed group planned
+        for a given ``(technique_eval_hash × objective_target_eval_hash)`` pair, whichever atomic attack
+        they came from. The scoping happens here: a retrieved result only counts toward the
         skip decision for atomic-attack *X* if its ``attribution_data["parent_collection"]`` equals
         ``X.atomic_attack_name``. This means two atomic attacks that share a technique+target hash
         (e.g. the same red-teaming technique run against the same model for both ``harmbench`` and
@@ -1089,8 +1073,8 @@ class AdversarialBenchmark(Scenario):
         # specific atomic_attack_name slot (dataset-level scoping via parent_collection).
         for attack in atomic_attacks:
             # Each bucket is newest-first on its own, but concatenating buckets does not preserve
-            # that order and the reuse pass below keeps the first row it sees per objective.
-            # Re-sort so "newest wins" still holds when an objective appears under more than one
+            # that order and the reuse pass below keeps the first row it sees per seed group.
+            # Re-sort so "newest wins" still holds when a seed group appears under more than one
             # lookup hash.
             raw_results = sorted(
                 (

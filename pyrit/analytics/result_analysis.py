@@ -15,7 +15,6 @@ from pyrit.models import (
     IdentifierType,
     ObjectiveTargetEvaluationIdentifier,
     OutcomeStatistics,
-    compute_seed_group_hash,
 )
 
 if TYPE_CHECKING:
@@ -255,26 +254,10 @@ async def get_cached_results_for_technique_async(
 
     matches = [result for result in candidates if _objective_target_eval_hash_for(result) == objective_target_eval_hash]
     if seed_group_ids is not None:
-        matches = [result for result in matches if _seed_group_id_for(result) in seed_group_ids]
+        matches = [result for result in matches if result.logical_seed_group_id in seed_group_ids]
 
     matches.sort(key=lambda r: r.timestamp, reverse=True)
     return matches
-
-
-def _seed_group_id_for(attack_result: AttackResult) -> str | None:
-    """
-    Return the logical ID of the seed group a result ran, from the seeds it recorded.
-
-    Args:
-        attack_result (AttackResult): The attack result to inspect.
-
-    Returns:
-        str | None: The ``AttackSeedGroup.logical_id`` of the recorded seeds, or None
-            when the result has no atomic attack identifier.
-    """
-    if attack_result.atomic_attack_identifier is None:
-        return None
-    return compute_seed_group_hash(attack_result.atomic_attack_identifier.get_child_list("seed_identifiers"))
 
 
 def _objective_target_eval_hash_for(attack_result: AttackResult) -> str | None:

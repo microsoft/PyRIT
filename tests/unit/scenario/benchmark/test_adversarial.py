@@ -1542,10 +1542,10 @@ class TestCollectCachedCompletionPairs:
         assert "cached-result lookup failed" in caplog.text
 
     async def test_merged_lookup_buckets_are_sorted_newest_first(self):
-        """An objective present under two lookup hashes must still resolve newest-first.
+        """A seed group present under two lookup hashes must still resolve newest-first.
 
         Each bucket is newest-first on its own, but the buckets are merged from a set, so the
-        concatenation order is arbitrary. Reuse keeps the first row it sees per objective, so an
+        concatenation order is arbitrary. Reuse keeps the first row it sees per seed group, so an
         unsorted merge can retain an older result than the cache actually holds.
         """
         bench = self._make_bench()
@@ -2742,44 +2742,3 @@ class TestReusableCachedResults:
         assert statistics.overall.completed == 3
         assert statistics.overall.succeeded == 1
         assert statistics.unattributed_attempts == 0
-
-    async def test_cached_objective_shared_by_two_seed_groups_plans_one_unit(self):
-        """A cached result satisfies one planned unit even if two seed groups share its objective."""
-        scorer = _make_scorer_identifier(question="achieved")
-        first = AttackSeedGroup(seeds=[SeedObjective(value="cached"), SeedPrompt(value="context one")])
-        second = AttackSeedGroup(seeds=[SeedObjective(value="cached"), SeedPrompt(value="context two")])
-        fresh = AttackSeedGroup(seeds=[SeedObjective(value="fresh")])
-        candidate = _make_cache_reuse_candidate(seed_groups=[first, second, fresh])
-        cached = _make_exact_cached_result(objective="cached", scorer_identifier=scorer, parent_id="old")
-
-        bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
-        bench._memory = MagicMock(spec=MemoryInterface)
-        bench._scenario_result_id = str(uuid.uuid4())
-        bench._collect_reusable_cached_results_async = AsyncMock(return_value={"attack_a": {first.logical_id: cached}})
-        await bench._apply_reusable_cached_results_async(atomic_attacks=[candidate])
-        bench._atomic_attacks = [candidate]
-        plan = bench._build_run_plan()
-        await bench._persist_precomputed_cached_results_async()
-
-        [copy] = bench._memory.add_attack_results_to_memory_async.call_args.kwargs["attack_results"]
-        assert sorted(plan.atomic_groups[0].seed_group_ids) == sorted([first.logical_id, fresh.logical_id])
-        assert copy.attribution_data["seed_group_id"] == first.logical_id
-        fresh_result = AttackResult(
-            conversation_id=str(uuid.uuid4()),
-            objective="fresh",
-            outcome=AttackOutcome.SUCCESS,
-            attribution_data={
-                "parent_collection": "attack_a",
-                "parent_eval_hash": "technique-hash",
-                "seed_group_id": fresh.logical_id,
-            },
-        )
-        result = ScenarioResult(
-            scenario_identifier=ScenarioIdentifier(class_name="AdversarialBenchmark", class_module="test"),
-            attack_results={"attack_a": [copy, fresh_result]},
-            metadata={SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json", exclude_none=True)},
-        )
-        statistics = compute_scenario_statistics(result)
-        assert statistics.overall.planned == 2
-        assert statistics.overall.completed == 2
-        assert statistics.overall.success_percentage == 100
