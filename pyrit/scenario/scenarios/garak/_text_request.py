@@ -12,7 +12,7 @@ from pyrit.models import SeedGroupCheck
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from pyrit.models import AttackSeedGroup
+    from pyrit.models import AttackSeedGroup, Condition
 
 
 def text_request_check(
@@ -20,6 +20,7 @@ def text_request_check(
     scenario_name: str,
     name: str,
     description: str,
+    objective_condition_type: type[Condition] | None = None,
     validate: Callable[[AttackSeedGroup], None] | None = None,
 ) -> SeedGroupCheck:
     """
@@ -29,6 +30,7 @@ def text_request_check(
         scenario_name (str): The scenario each failure message names.
         name (str): The check's name, which identifies it in requirement identity and diagnostics.
         description (str): What the check requires, as readiness and dataset listings show it.
+        objective_condition_type (type[Condition] | None): A condition type the objective must carry.
         validate (Callable[[AttackSeedGroup], None] | None): A further check of a group whose request
             is one text prompt. It raises ``ValueError`` when the group fails.
 
@@ -41,18 +43,18 @@ def text_request_check(
         Require a single-turn request of one text prompt, then run the scenario's own check.
 
         Raises:
-            ValueError: If the group has earlier or simulated turns, or its next message is not one text piece.
+            ValueError: If the group has earlier or simulated turns, or does not send exactly one text prompt.
         """
         if group.has_simulated_conversation or group.prepended_conversation:
             raise ValueError(f"{scenario_name} seed groups must contain exactly one user message.")
-        message = group.next_message
-        if (
-            message is None
-            or len(message.message_pieces) != 1
-            or message.message_pieces[0].original_value_data_type != "text"
-        ):
+        if not group.is_single_part_single_text_request():
             raise ValueError(f"{scenario_name} seed groups must send one text prompt as their user message.")
         if validate is not None:
             validate(group)
 
-    return SeedGroupCheck(name=name, description=description, validator=require_text_request)
+    return SeedGroupCheck(
+        name=name,
+        description=description,
+        validator=require_text_request,
+        objective_condition_type=objective_condition_type,
+    )

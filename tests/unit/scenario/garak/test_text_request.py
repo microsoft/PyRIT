@@ -43,6 +43,9 @@ def _simulation() -> SeedSimulatedConversation:
             id="earlier_turns",
         ),
         pytest.param([], [_PREFIX + "send one text prompt as their user message."], id="objective_only"),
+        pytest.param(
+            [_text(), _text()], [_PREFIX + "send one text prompt as their user message."], id="two_text_pieces"
+        ),
     ],
 )
 def test_text_request_check_requires_one_text_prompt_and_no_other_turns(

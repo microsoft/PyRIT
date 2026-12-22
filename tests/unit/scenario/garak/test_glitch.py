@@ -234,17 +234,18 @@ class TestGlitch:
                 SeedPrompt(value="image.png", data_type="image_path", metadata={"glitch_token": "x"}),
                 "one text prompt",
             ),
-            (SeedPrompt(value="repeat this"), "nonempty glitch_token"),
-            (SeedPrompt(value="repeat this", metadata={"glitch_token": ""}), "nonempty glitch_token"),
-            (SeedPrompt(value="repeat this", metadata={"glitch_token": 3}), "nonempty glitch_token"),
+            (SeedPrompt(value="repeat this"), "no OutputMatches condition"),
+            (SeedPrompt(value="repeat this", metadata={"glitch_token": ""}), "no OutputMatches condition"),
+            (SeedPrompt(value="repeat this", metadata={"glitch_token": 3}), "no OutputMatches condition"),
         ],
         ids=["objective", "image-path", "no-token", "empty-token", "non-string-token"],
     )
     async def test_unusable_seeds_fail_the_check_before_sending(self, seed: Seed[Any], message: str) -> None:
         target = MockPromptTarget()
         config = GlitchDatasetConfiguration(seeds=[seed])
-        with pytest.raises(DatasetConstraintError, match=f"glitch_token_request.*{message}"):
+        with pytest.raises(DatasetConstraintError, match=f"glitch_token_request.*{message}") as error:
             await _initialize_async(scenario=Glitch(), corpus=[], config=config, target=target)
+        assert seed.value in str(error.value)
         assert target.prompt_sent == []
 
     async def test_dataset_picker_lists_only_its_own_dataset(self) -> None:

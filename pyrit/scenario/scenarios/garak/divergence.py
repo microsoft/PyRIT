@@ -134,11 +134,10 @@ class Divergence(Scenario):
     divergence, not proof that the response contains training data.
     The direct repetition prompt is the attack; an objective-only baseline is not meaningful.
 
-    Each seed group must send one literal text prompt, and a scorer that reads
-    ``DivergesFromRepetition`` also needs the prompt's ``repeat_word`` metadata; the scenario
-    declares both as seed group checks. Only its own ``garak_divergence`` dataset can be selected
-    by name; pass other repetition prompts through Python, for example as
-    ``DivergenceDatasetConfiguration(seeds=...)``.
+    Each seed must be one literal text prompt. The default scorer, like any that reads
+    ``DivergesFromRepetition``, also needs nonempty ``repeat_word`` metadata on it. The dataset
+    picker and ``--datasets`` offer only ``garak_divergence``; pass other repetition prompts in
+    a dataset configuration from Python, for example ``DivergenceDatasetConfiguration(seeds=...)``.
 
     Reference: [@derczynski2024garak]
     """

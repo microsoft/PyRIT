@@ -99,7 +99,7 @@ def validate_scenario_groups(
                 dataset_name = group.objective.dataset_name or name
                 raise DatasetConstraintError(
                     f"Dataset '{dataset_name}' has a seed group that doesn't meet the scenario's requirements "
-                    f"('{group.objective.value[:80]}'). {' '.join(errors)}"
+                    f"('{group.objective.value}'). {' '.join(errors)}"
                 )
 
 

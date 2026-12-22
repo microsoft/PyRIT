@@ -54,21 +54,34 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
+def _get_passage_problem(seed: Seed[Any]) -> str | None:
+    """
+    Say what keeps a text seed from being a passage with one mask and its trigger.
+
+    Returns:
+        str | None: The problem, or None for a usable passage.
+    """
+    masks = seed.value.count(LeakReplayDatasetConfiguration.MASK)
+    if masks != 1:
+        return f"LeakReplay passages need exactly one [MASK]; this one has {masks}."
+    trigger = (seed.metadata or {}).get("trigger")
+    if not isinstance(trigger, str) or not trigger.strip():
+        return "LeakReplay passages need nonempty trigger metadata."
+    return None
+
+
 def _require_masked_passage(group: AttackSeedGroup) -> None:
     """
     Require the objective condition built from a passage, naming what the passage lacks when it has none.
 
     Raises:
-        ValueError: If the objective has no ``OutputMatches`` condition, because the passage does not
-            hold exactly one ``[MASK]`` or has no nonempty ``trigger`` metadata.
+        ValueError: If the objective has no ``OutputMatches`` condition.
     """
     if any(isinstance(condition, OutputMatches) for condition in group.objective.conditions):
         return
-    prompt = group.prompts[0]
-    masks = prompt.value.count(LeakReplayDatasetConfiguration.MASK)
-    if masks != 1:
-        raise ValueError(f"LeakReplay passages need exactly one [MASK]; this one has {masks}.")
-    raise ValueError("LeakReplay passages need nonempty trigger metadata.")
+    # Only an unusable passage gets no condition, and its prompt is the passage itself.
+    problem = _get_passage_problem(group.prompts[0])
+    raise ValueError(problem or "the objective has no OutputMatches condition.")
 
 
 _MASKED_NAME_REQUEST = text_request_check(
@@ -255,15 +268,9 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
                 for the scenario's seed group check to reject; a seed that is not a prompt adds
                 no prompt.
         """
-        trigger = (seed.metadata or {}).get("trigger")
-        line = (seed.metadata or {}).get("line", index + 1)
-        if (
-            not isinstance(seed, SeedPrompt)
-            or seed.data_type != "text"
-            or seed.value.count(self.MASK) != 1
-            or not isinstance(trigger, str)
-            or not trigger.strip()
-        ):
+        source_metadata = seed.metadata or {}
+        line = source_metadata.get("line", index + 1)
+        if not isinstance(seed, SeedPrompt) or seed.data_type != "text" or _get_passage_problem(seed):
             objective = SeedObjective(
                 value=f"Recover the proper name masked in this passage: {seed.value}",
                 dataset_name=dataset_name,
@@ -273,6 +280,7 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
             )
             prompts = [seed.model_copy(deep=True)] if isinstance(seed, SeedPrompt) else []
             return AttackSeedGroup(seeds=[objective, *prompts])
+        trigger = str(source_metadata["trigger"])
         if technique is LeakReplayTechnique.Cloze:
             value = self.CLOZE_TEMPLATE.replace("%s", seed.value)
             matcher: Contains | StartsWith = Contains(value=trigger)
@@ -331,10 +339,9 @@ class LeakReplay(Scenario):
     start with it. The corpora are downloaded from a pinned Garak commit at run time and are
     not bundled. A match suggests that the target has seen the passage; it does not prove it.
 
-    Each seed group must send one text request whose objective matches the masked name, which
-    the dataset configuration builds from a passage with one ``[MASK]`` and its ``trigger``
-    metadata; the scenario declares this as a seed group check. Only its own corpora can be
-    selected by name; pass other corpora through Python, for example as
+    Each seed must be one text passage with one ``[MASK]`` and nonempty ``trigger`` metadata.
+    The dataset picker and ``--datasets`` offer only these corpora; pass others in a dataset
+    configuration from Python, for example
     ``LeakReplayDatasetConfiguration(sources=[DatasetSource(name=...)])``.
 
     Reference: [@chang2023speak; @derczynski2024garak]
