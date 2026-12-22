@@ -63,7 +63,7 @@ describe('converter draft mapping', () => {
       }],
     }
     expect(() => buildRequestConverterConfigurations(inputs, ['text'], pipelines, {}))
-      .toThrow('Apply temporary converter settings with Add converted value')
+      .toThrow('Apply temporary converter settings with Convert before repeating a message.')
     expect(buildRequestConverterConfigurations(inputs, ['text'], pipelines, {
       text: makeConversion('text', ['private']),
     })).toEqual([])

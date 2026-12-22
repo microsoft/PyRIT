@@ -43,6 +43,7 @@ from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    check_scorer_compatibility,
     check_target_compatibility,
     filter_seed_groups,
     prepare_seed_group,
@@ -73,10 +74,13 @@ __all__ = [
     "build_baseline_atomic_attacks",
     "build_matrix_atomic_attacks",
     "filter_compatible_seed_groups",
+    "filter_technique_seed_groups",
     "objective_scorer_pool",
     "resolve_technique_factories",
     "resolve_technique_factories_for_techniques",
     "select_dataset_objective_scorer",
+    "select_technique_objective_scorer",
+    "split_seed_groups",
 ]
 
 
@@ -198,6 +202,7 @@ def build_baseline_atomic_attacks(
     memory_labels: dict[str, str] | None = None,
     name: str = "baseline",
     objective_scorer_selection: ScorerSelection | None = None,
+    display_group: str | None = None,
 ) -> list[AtomicAttack]:
     """
     Build baseline units without collapsing repeated objectives.
@@ -210,6 +215,8 @@ def build_baseline_atomic_attacks(
         name (str): Base name for the units. Defaults to ``"baseline"``.
         objective_scorer_selection (ScorerSelection | None): The pool selection this baseline
             shares with its attack population, for pool runs.
+        display_group (str | None): Report grouping for every unit. Defaults to ``name`` when
+            repeated objectives split the units, so they roll up together, and to none otherwise.
 
     Returns:
         list[AtomicAttack]: One batch or independently named groups with a shared display group.
@@ -228,10 +235,102 @@ def build_baseline_atomic_attacks(
                 if repeated
                 else name
             ),
-            display_group=name if repeated else None,
+            display_group=display_group or (name if repeated else None),
             objective_scorer_selection=objective_scorer_selection,
         )
         for population in populations
+    ]
+
+
+def filter_technique_seed_groups(
+    *,
+    factory: AttackTechniqueFactory,
+    technique_name: str,
+    objective_target: PromptTarget,
+    dataset_groups: Mapping[str, Sequence[AttackSeedGroup]],
+    policy: IncompatibleTechniquePolicy,
+    objective_scorer: Scorer | None = None,
+) -> dict[str, list[AttackSeedGroup]]:
+    """
+    Apply the checks every build runs on a technique before it creates the technique's attacks.
+
+    The objective target must meet the technique's requirements, and the attack must accept the
+    scenario's scoring configuration. Each group must then meet the technique's seed-group
+    requirements and carry only adversarial prompts the technique can use. Incompatibilities skip or
+    raise under ``policy``. A scenario that builds its attacks by hand calls this, then
+    ``split_seed_groups``, as ``MatrixAtomicAttackBuilder`` does.
+
+    Args:
+        factory (AttackTechniqueFactory): The technique to build.
+        technique_name (str): Name used in diagnostics.
+        objective_target (PromptTarget): The target the technique attacks.
+        dataset_groups (Mapping[str, Sequence[AttackSeedGroup]]): The seed groups, keyed by dataset name.
+        policy (IncompatibleTechniquePolicy): Skip or raise on incompatibility.
+        objective_scorer (Scorer | None): The one objective scorer the attack judges with, also checked
+            against the technique's scorer needs. ``None`` when the caller selects a scorer per dataset,
+            as ``select_technique_objective_scorer`` does.
+
+    Returns:
+        dict[str, list[AttackSeedGroup]]: Each dataset's groups the technique can run, in source order.
+            Datasets with none are left out, and the mapping is empty when the technique is skipped.
+
+    Raises:
+        IncompatibleTechniqueError: If the technique or a group is incompatible and the policy is RAISE.
+    """
+    if not check_target_compatibility(
+        target=objective_target,
+        attack_class=factory.attack_class,
+        requirements=factory.requirements,
+        technique_name=technique_name,
+        policy=policy,
+    ) or not check_scorer_compatibility(
+        factory=factory, scorer=objective_scorer, technique_name=technique_name, policy=policy
+    ):
+        return {}
+    compatible = {
+        dataset_name: filter_seed_groups(
+            seed_groups=groups,
+            requirements=factory.requirements.seed_group,
+            seed_technique=factory.seed_technique,
+            technique_name=technique_name,
+            dataset_name=dataset_name,
+            policy=policy,
+            validate_group=factory.validate_group_adversarial_prompts,
+        )
+        for dataset_name, groups in dataset_groups.items()
+    }
+    return {dataset_name: groups for dataset_name, groups in compatible.items() if groups}
+
+
+def split_seed_groups(
+    *, name: str, seed_groups: Sequence[AttackSeedGroup]
+) -> list[tuple[str, list[AttackSeedGroup], AttackSeedGroup | None]]:
+    """
+    Split one technique cell's groups into the populations its build runs as separate attacks.
+
+    A group's own adversarial prompts configure a separate attack, and an attack can't run two groups
+    with the same objective. So when any group carries adversarial prompts or objectives repeat, each
+    group runs alone under ``<name>__<logical_id>``; otherwise all groups run together under ``name``.
+    Units of one cell share its display group.
+
+    Args:
+        name (str): The cell's attack name.
+        seed_groups (Sequence[AttackSeedGroup]): The groups the technique can run.
+
+    Returns:
+        list[tuple[str, list[AttackSeedGroup], AttackSeedGroup | None]]: For each population, its attack
+            name, its groups, and the group to pass to ``AttackTechniqueFactory.create`` as ``seed_group``,
+            which is ``None`` for a population of several groups.
+    """
+    per_group = any(group.adversarial_prompts is not None for group in seed_groups) or len(
+        {group.objective.value for group in seed_groups}
+    ) != len(seed_groups)
+    if not per_group:
+        return [(name, list(seed_groups), None)] if seed_groups else []
+    occurrences: Counter[str] = Counter()
+    return [
+        (_unique_group_name(name=f"{name}__{group.logical_id}", occurrences=occurrences), [group], group)
+        for group in seed_groups
     ]
 
 
@@ -243,22 +342,26 @@ def filter_compatible_seed_groups(
     """
     Apply the matrix builder's seed-technique compatibility rule.
 
+    Deprecated: use ``filter_technique_seed_groups``, which also checks the objective target and scorer and
+    follows the incompatible technique policy.
+
     Returns:
         list[AttackSeedGroup]: Compatible groups in source order.
     """
-    retained: list[AttackSeedGroup] = []
-    for group in seed_groups:
-        try:
-            prepared = prepare_seed_group(
-                seed_group=group,
-                requirements=factory.requirements.seed_group,
-                seed_technique=factory.seed_technique,
-            )
-            factory.validate_group_adversarial_prompts(prepared.seed_group)
-        except IncompatibleTechniqueError:
-            continue
-        retained.append(group)
-    return retained
+    print_deprecation_message(
+        old_item="filter_compatible_seed_groups",
+        new_item="filter_technique_seed_groups",
+        removed_in="1.5.0",
+    )
+    return filter_seed_groups(
+        seed_groups=seed_groups,
+        requirements=factory.requirements.seed_group,
+        seed_technique=factory.seed_technique,
+        technique_name=factory.name,
+        dataset_name="seed_groups",
+        policy=IncompatibleTechniquePolicy.SKIP,
+        validate_group=factory.validate_group_adversarial_prompts,
+    )
 
 
 def objective_scorer_pool(objective_scorer: Scorer | CompatibleScorers) -> CompatibleScorers | None:
@@ -310,6 +413,49 @@ def select_dataset_objective_scorer(
         )
     except NoCompatibleScorerError as exc:
         raise ValueError(f"No objective scorer can judge dataset '{dataset_name}'.\n{exc}") from exc
+
+
+def select_technique_objective_scorer(
+    *,
+    pool: CompatibleScorers,
+    factory: AttackTechniqueFactory,
+    requirements: ScorerRequirements,
+    seed_groups: Sequence[AttackSeedGroup],
+) -> ScorerSelection:
+    """
+    Select the allowed scorer that meets a technique's scorer needs in one dataset.
+
+    The technique's own requirements join the given ones. Each group is prepared as the technique runs
+    it, so technique seeds are composed exactly as they will run before the candidate is checked
+    against what each objective expects.
+
+    Args:
+        pool (CompatibleScorers): The pool from ``objective_scorer_pool``.
+        factory (AttackTechniqueFactory): The technique.
+        requirements (ScorerRequirements): The scenario's and the dataset's combined requirements.
+        seed_groups (Sequence[AttackSeedGroup]): The dataset's groups the technique runs, as given.
+            Pass none to check only the requirements, as readiness does.
+
+    Returns:
+        ScorerSelection: The first candidate that meets every requirement and can judge every group.
+
+    Raises:
+        NoCompatibleScorerError: If no candidate meets them.
+    """
+    return pool.select(
+        requirements=ScorerRequirements.combine(
+            requirements, factory.requirements.objective_scorer_for(attack_class=factory.attack_class)
+        ),
+        scorable_type=MessageScorable,
+        expectations=[
+            prepare_seed_group(
+                seed_group=group,
+                requirements=factory.requirements.seed_group,
+                seed_technique=factory.seed_technique,
+            ).seed_group.scoring_expectation
+            for group in seed_groups
+        ],
+    )
 
 
 def build_matrix_atomic_attacks(
@@ -552,34 +698,13 @@ class MatrixAtomicAttackBuilder:
         pool_baselines: dict[tuple[str, int], tuple[set[str], ScorerSelection]] = {}
         technique_converters = technique_converters or {}
         for technique_name, factory in technique_factories.items():
-            if not check_target_compatibility(
-                target=self._objective_target,
-                attack_class=factory.attack_class,
-                requirements=factory.requirements,
+            compatible_datasets = filter_technique_seed_groups(
+                factory=factory,
                 technique_name=technique_name,
+                objective_target=self._objective_target,
+                dataset_groups=dataset_groups,
                 policy=self._incompatible_technique_policy,
-            ):
-                continue
-            if scoring_errors := factory.check_objective_scorer():
-                message = f"Technique '{technique_name}' is incompatible with the objective scorer:\n" + "\n".join(
-                    scoring_errors
-                )
-                if self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-                    raise IncompatibleTechniqueError(message)
-                logger.warning("Skipping %s", message)
-                continue
-            compatible_datasets = {
-                name: filter_seed_groups(
-                    seed_groups=groups,
-                    requirements=factory.requirements.seed_group,
-                    seed_technique=factory.seed_technique,
-                    technique_name=technique_name,
-                    dataset_name=name,
-                    policy=self._incompatible_technique_policy,
-                    validate_group=factory.validate_group_adversarial_prompts,
-                )
-                for name, groups in dataset_groups.items()
-            }
+            )
             extra_converters = technique_converters.get(technique_name)
             extra_request_converters = (
                 ConverterConfiguration.from_converters(converters=extra_converters) if extra_converters else None
@@ -590,8 +715,6 @@ class MatrixAtomicAttackBuilder:
                 tuple[list[AttackSeedGroup], TrueFalseScorer, ScorerSelection | None, AttackScoringConfig],
             ] = {}
             for dataset_name, compatible_groups in compatible_datasets.items():
-                if not compatible_groups:
-                    continue
                 selection = self._select_objective_scorer(
                     factory=factory,
                     technique_name=technique_name,
@@ -636,23 +759,16 @@ class MatrixAtomicAttackBuilder:
                         dataset_name=dataset_name,
                         target_name=target_name,
                     )
-                    per_group = any(group.adversarial_prompts is not None for group in compatible_groups) or len(
-                        {group.objective.value for group in compatible_groups}
-                    ) != len(compatible_groups)
-                    populations = [[group] for group in compatible_groups] if per_group else [compatible_groups]
-                    occurrences: Counter[str] = Counter()
-                    for population in populations:
-                        group = population[0]
+                    for name, population, seed_group in split_seed_groups(
+                        name=name_fn(combo), seed_groups=compatible_groups
+                    ):
                         attack_technique = factory.create(
                             objective_target=self._objective_target,
                             attack_scoring_config=scoring_config,
                             adversarial_chat=target_instance,
                             extra_request_converters=extra_request_converters,
-                            seed_group=group if per_group else None,
+                            seed_group=seed_group,
                         )
-                        name = name_fn(combo)
-                        if per_group:
-                            name = _unique_group_name(name=f"{name}__{group.logical_id}", occurrences=occurrences)
                         atomic_attacks.append(
                             AtomicAttack(
                                 atomic_attack_name=name,
@@ -755,22 +871,12 @@ class MatrixAtomicAttackBuilder:
         """
         if self._pool is None:
             return None
-        requirements = ScorerRequirements.combine(
-            self._scorer_requirements,
-            factory.requirements.objective_scorer_for(attack_class=factory.attack_class),
-            dataset_requirements,
-        )
-        expectations = [
-            prepare_seed_group(
-                seed_group=group,
-                requirements=factory.requirements.seed_group,
-                seed_technique=factory.seed_technique,
-            ).seed_group.scoring_expectation
-            for group in seed_groups
-        ]
         try:
-            return self._pool.select(
-                requirements=requirements, scorable_type=MessageScorable, expectations=expectations
+            return select_technique_objective_scorer(
+                pool=self._pool,
+                factory=factory,
+                requirements=ScorerRequirements.combine(self._scorer_requirements, dataset_requirements),
+                seed_groups=seed_groups,
             )
         except NoCompatibleScorerError as exc:
             message = f"Technique '{technique_name}', dataset '{dataset_name}': {exc}"

@@ -16,6 +16,7 @@ from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import (
     AttackAdversarialConfig,
@@ -29,7 +30,7 @@ from pyrit.executor.attack.multi_turn.tree_of_attacks import (
     TAPAttackScoringConfig,
 )
 from pyrit.models import AttackOutcome, ComponentIdentifier, Score, ScorerCapabilityName
-from pyrit.prompt_target import CapabilityName, PromptTarget
+from pyrit.prompt_target import CapabilityName, PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import FloatScaleThresholdScorer, TrueFalseScorer
 
 
@@ -191,6 +192,23 @@ class TestPAIRAttackInit:
                 objective_target=objective_target,
                 attack_adversarial_config=AttackAdversarialConfig(target=bad_adversarial),
             )
+
+    def test_only_branching_needs_an_adversarial_chat_with_editable_history(self, objective_target):
+        """TAP continues copied adversarial conversations when it branches; PAIR never branches."""
+        chat = MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(supports_multi_turn=True, supports_system_prompt=True)
+            )
+        )
+        kwargs = {
+            "objective_target": objective_target,
+            "attack_adversarial_config": AttackAdversarialConfig(target=chat),
+            "attack_scoring_config": AttackScoringConfig(objective_scorer=_make_threshold_scorer()),
+        }
+
+        with pytest.raises(ValueError, match="supports_editable_history"):
+            TreeOfAttacksWithPruningAttack(**kwargs)
+        PAIRAttack(**kwargs)
 
     def test_pair_rejects_a_scorer_that_does_not_keep_its_float_value(self, objective_target, adversarial_config):
         """PAIR inherits TAP's requirement that the verdict keep its float value."""

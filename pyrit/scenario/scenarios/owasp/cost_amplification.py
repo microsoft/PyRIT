@@ -218,11 +218,6 @@ class CostAmplification(Scenario):
         )
         return estimate.model_copy(update={"note": note})
 
-    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return _select_factories(
-            scenario_techniques=self._scenario_techniques, factory=_build_follow_up_expansion_factory()
-        )
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Generate atomic attacks for each technique.

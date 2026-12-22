@@ -78,6 +78,7 @@ jest.mock('@/services/api', () => ({
   },
   scenarioPresetsApi: { list: jest.fn() },
   scenarioSuitesApi: { list: jest.fn() },
+  agentApi: { getStatus: jest.fn(() => new Promise(() => {})) },
 }))
 
 const SCENARIO: RegisteredScenario = {
