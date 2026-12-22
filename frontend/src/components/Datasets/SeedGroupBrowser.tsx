@@ -20,15 +20,15 @@ import { useAppToast } from '@/hooks/useAppToast'
 import { useChatDraftHandoff } from '@/hooks/useChatDraftHandoff'
 import type { RowChanges } from '@/hooks/useDatasetEditor'
 import { useRuntime } from '@/hooks/useRuntime'
-import { useSeedExampleDetail, useSeedExamples } from '@/hooks/useSeedExamples'
+import { useSeedGroupDetail, useSeedGroups } from '@/hooks/useSeedGroups'
 import { attacksApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { DatasetInfo, FilterOption, ImportDestinationType, SeedRecord } from '@/types'
-import { attackConversationRoutePath } from '@/utils/routeParams'
+import { attackConversationRoutePath, datasetQueryName } from '@/utils/routeParams'
 import { buildSeedImport } from '@/utils/seedImport'
 
-import SeedExampleDetail from './SeedExampleDetail'
-import { useSeedExampleBrowserStyles } from './SeedExampleBrowser.styles'
+import SeedGroupDetail from './SeedGroupDetail'
+import { useSeedGroupBrowserStyles } from './SeedGroupBrowser.styles'
 import {
   clearedSeedFilters,
   DEFAULT_SEED_PAGE_SIZE,
@@ -42,14 +42,14 @@ import {
   seedPageNumber,
   seedQueryWithoutPaging,
   type SeedBrowserQuery,
-} from './seedExampleQuery'
-import { singleSeedExampleChoice } from './seedExampleSelection'
+} from './seedGroupQuery'
+import { singleSeedGroupChoice } from './seedGroupSelection'
 import SeedTable from './SeedTable'
 import SeedUseMenu from './SeedUseMenu'
-import { useSeedExampleBrowserState, type SeedExampleBrowserState } from './useSeedExampleBrowserState'
+import { useSeedGroupBrowserState, type SeedGroupBrowserState } from './useSeedGroupBrowserState'
 import { fluentRef } from '@/utils/fluentRef'
 
-interface SeedExampleBrowserProps {
+interface SeedGroupBrowserProps {
   dataset: DatasetInfo
   onCatalogStale: () => void
   activeAttackId?: string | null | undefined
@@ -60,8 +60,8 @@ interface SeedExampleBrowserProps {
 /** Row editing on a dataset that can change; the unnamed seeds have none. */
 export interface RowEditing {
   readonly changes: RowChanges
-  readonly onEdit: (exampleId: string, label: string) => void
-  readonly onDelete: (exampleId: string, label: string) => void
+  readonly onEdit: (groupId: string, label: string) => void
+  readonly onDelete: (groupId: string, label: string) => void
 }
 
 interface PendingImport {
@@ -81,7 +81,7 @@ function toOptions(values: readonly string[]): FilterOption[] {
   return options
 }
 
-function exampleStatus(loading: boolean, failed: boolean, total: number | null, filtered: boolean, page: number | null): string {
+function seedGroupStatus(loading: boolean, failed: boolean, total: number | null, filtered: boolean, page: number | null): string {
   let label = 'Loading seed groups...'
   if (!loading && failed) label = 'Could not load seed groups.'
   else if (!loading && total === 0) label = filtered ? 'No matching seed groups' : 'No seed groups in this dataset'
@@ -105,16 +105,16 @@ function pageRange(page: number | null, limit: number, shown: number, total: num
   return `${first.toLocaleString('en-US')}–${(first + shown - 1).toLocaleString('en-US')} of ${totalText}`
 }
 
-/** Read-only example table for one loaded dataset. */
-export default function SeedExampleBrowser({
+/** Read-only seed-group table for one loaded dataset. */
+export default function SeedGroupBrowser({
   dataset,
   onCatalogStale,
   activeAttackId,
   activeConversationId,
-}: SeedExampleBrowserProps) {
-  const browserState = useSeedExampleBrowserState(dataset.selection_key)
+}: SeedGroupBrowserProps) {
+  const browserState = useSeedGroupBrowserState(datasetQueryName(dataset))
   return (
-    <SeedExampleBrowserView
+    <SeedGroupBrowserView
       dataset={dataset}
       onCatalogStale={onCatalogStale}
       browserState={browserState}
@@ -124,15 +124,16 @@ export default function SeedExampleBrowser({
   )
 }
 
-export function SeedExampleBrowserView({
+export function SeedGroupBrowserView({
   dataset,
   onCatalogStale,
   browserState,
   activeAttackId,
   activeConversationId,
   editing,
-}: SeedExampleBrowserProps & { browserState: SeedExampleBrowserState }) {
-  const styles = useSeedExampleBrowserStyles()
+}: SeedGroupBrowserProps & { browserState: SeedGroupBrowserState }) {
+  const styles = useSeedGroupBrowserStyles()
+  const datasetName = datasetQueryName(dataset)
   const toast = useAppToast()
   const pageSizeId = useId()
   const navigate = useNavigate()
@@ -148,38 +149,38 @@ export function SeedExampleBrowserView({
   useLayoutEffect(() => {
     importRequestRef.current += 1
     return () => { importRequestRef.current += 1 }
-  }, [dataset.selection_key, query.exampleId, generation, effectiveAttackId, effectiveConversationId,
+  }, [datasetName, query.groupId, generation, effectiveAttackId, effectiveConversationId,
     draftHandoff.activeSequence, runtime.generation, runtime.ready])
   // A saved change reads the page again, and a saved row's details too.
   const changes = editing?.changes
-  const pageState = useSeedExamples(dataset.selection_key, query, generation, changes?.revision ?? 0)
-  const openRowRevision = query.exampleId ? changes?.rows[query.exampleId] : undefined
-  const detailState = useSeedExampleDetail(
-    dataset.selection_key,
-    query.exampleId,
-    query.exampleRepeated,
+  const pageState = useSeedGroups(datasetName, query, generation, changes?.revision ?? 0)
+  const openRowRevision = query.groupId ? changes?.rows[query.groupId] : undefined
+  const detailState = useSeedGroupDetail(
+    datasetName,
+    query.groupId,
+    query.groupRepeated,
     openRowRevision ? `${generation}#${openRowRevision}` : generation,
   )
-  const choice = query.exampleId
-    ? singleSeedExampleChoice(dataset.selection_key, query.exampleId)
+  const choice = query.groupId
+    ? singleSeedGroupChoice(datasetName, query.groupId)
     : null
   const listRetryRef = useRef<HTMLButtonElement>(null)
   const cursorButtonRef = useRef<HTMLButtonElement>(null)
   const detailHeadingRef = useRef<HTMLHeadingElement>(null)
-  const missingExampleRef = useRef<HTMLParagraphElement>(null)
+  const missingGroupRef = useRef<HTMLParagraphElement>(null)
   const detailRetryRef = useRef<HTMLButtonElement>(null)
   const moveFocusToDetail = useRef(false)
   const menuButtons = useRef(new Map<string, HTMLButtonElement>())
   const searchInputRef = useRef<HTMLInputElement>(null)
   const staleRefreshKey = useRef<string | null>(null)
 
-  const exampleMissing = query.exampleId != null
-    && !query.exampleRepeated
+  const groupMissing = query.groupId != null
+    && !query.groupRepeated
     && !detailState.loading
     && detailState.error == null
     && (
       detailState.notFound
-      || (detailState.detail != null && detailState.detail.example_id !== query.exampleId)
+      || (detailState.detail != null && detailState.detail.group_id !== query.groupId)
     )
 
   useEffect(() => {
@@ -192,32 +193,32 @@ export function SeedExampleBrowserView({
 
   useEffect(() => {
     if (!moveFocusToDetail.current || detailState.loading) return
-    if (detailState.detail && detailState.detail.example_id === query.exampleId) detailHeadingRef.current?.focus()
-    else if (exampleMissing) missingExampleRef.current?.focus()
+    if (detailState.detail && detailState.detail.group_id === query.groupId) detailHeadingRef.current?.focus()
+    else if (groupMissing) missingGroupRef.current?.focus()
     else if (detailState.error) detailRetryRef.current?.focus()
     else return
     moveFocusToDetail.current = false
-  }, [detailState.detail, detailState.error, detailState.loading, exampleMissing, query.exampleId])
+  }, [detailState.detail, detailState.error, detailState.loading, groupMissing, query.groupId])
 
   useEffect(() => {
     // Rows from the previous search stay on screen while the next page loads, so judge only a settled page.
     if (pageState.loading) return
-    const key = `${generation}:${dataset.selection_key}`
+    const key = `${generation}:${datasetName}`
     const emptyDisagrees = pageState.page != null
       && pageState.page.total === 0
       && !seedFiltersActive(query)
       && query.cursor == null
       && !query.cursorRepeated
-      && dataset.logical_examples != null
-      && dataset.logical_examples > 0
+      && dataset.seed_group_count != null
+      && dataset.seed_group_count > 0
     const selectionRejected = pageState.error?.status === 400 && query.cursor == null && !query.cursorRepeated
     if ((emptyDisagrees || selectionRejected) && staleRefreshKey.current !== key) {
       staleRefreshKey.current = key
       onCatalogStale()
     }
   }, [
-    dataset.logical_examples,
-    dataset.selection_key,
+    dataset.seed_group_count,
+    datasetName,
     generation,
     onCatalogStale,
     pageState.error,
@@ -237,13 +238,13 @@ export function SeedExampleBrowserView({
   }
   const status = query.cursorRepeated
     ? 'This page link has more than one cursor.'
-    : exampleStatus(pageState.loading, pageState.error != null && pageState.page == null, pageState.page?.total ?? null, filtered, pageNumber)
+    : seedGroupStatus(pageState.loading, pageState.error != null && pageState.page == null, pageState.page?.total ?? null, filtered, pageNumber)
   const hasObjectives = (dataset.objective_rows ?? 0) > 0
   const hasActiveAttack = Boolean(effectiveAttackId)
   const hasActiveConversation = Boolean(effectiveAttackId && effectiveConversationId)
   // The open row's menu is on the page only when the row is; otherwise its details offer Use.
   const detailOffPage = detailState.detail != null
-    && !items.some((item) => item.example_id === detailState.detail?.example_id)
+    && !items.some((item) => item.group_id === detailState.detail?.group_id)
   const modalityOptions = useMemo(() => toOptions(dataset.modalities), [dataset.modalities])
   const harmOptions = useMemo(() => toOptions(dataset.harm_categories), [dataset.harm_categories])
   const seedTypeOptions = SEED_TYPES
@@ -256,25 +257,25 @@ export function SeedExampleBrowserView({
     commit({ ...next, cursor: null, cursorRepeated: false }, [], true)
   }
 
-  const selectExample = (exampleId: string | null, focusDetail: boolean): void => {
-    moveFocusToDetail.current = focusDetail && exampleId != null
-    commit({ ...query, exampleId, exampleRepeated: false }, visitedCursors, true)
+  const selectGroup = (groupId: string | null, focusDetail: boolean): void => {
+    moveFocusToDetail.current = focusDetail && groupId != null
+    commit({ ...query, groupId, groupRepeated: false }, visitedCursors, true)
   }
 
-  const showDetails = (exampleId: string): void => {
-    if (query.exampleId === exampleId && !query.exampleRepeated) {
+  const showDetails = (groupId: string): void => {
+    if (query.groupId === groupId && !query.groupRepeated) {
       // Already open: the selection doesn't change, so move focus now.
       detailHeadingRef.current?.focus()
       return
     }
-    selectExample(exampleId, true)
+    selectGroup(groupId, true)
   }
 
   const closeDetails = (): void => {
-    const exampleId = query.exampleId
-    selectExample(null, false)
-    // The open example may not be on this page; focus then goes to the search box instead of the page body.
-    const rowMenu = exampleId ? menuButtons.current.get(exampleId) : undefined
+    const groupId = query.groupId
+    selectGroup(null, false)
+    // The open seed group may not be on this page; focus then goes to the search box instead of the page body.
+    const rowMenu = groupId ? menuButtons.current.get(groupId) : undefined
     const target = rowMenu ?? searchInputRef.current
     target?.focus()
   }
@@ -303,9 +304,9 @@ export function SeedExampleBrowserView({
     commit(seedQueryWithoutPaging(query), [], true)
   }
 
-  const registerMenuButton = useCallback((exampleId: string, node: HTMLButtonElement | null): void => {
-    if (node) menuButtons.current.set(exampleId, node)
-    else menuButtons.current.delete(exampleId)
+  const registerMenuButton = useCallback((groupId: string, node: HTMLButtonElement | null): void => {
+    if (node) menuButtons.current.set(groupId, node)
+    else menuButtons.current.delete(groupId)
   }, [])
 
   // Once the page is read again after an add, say so when the filters hide the new row.
@@ -315,7 +316,7 @@ export function SeedExampleBrowserView({
     const added = changes?.added
     if (!added || pageState.loading || addChecked.current === changes.revision) return
     addChecked.current = changes.revision
-    if (pageItems && !pageItems.some((item) => item.example_id === added)) toast('Your filters hide the new row.', 'info')
+    if (pageItems && !pageItems.some((item) => item.group_id === added)) toast('Your filters hide the new row.', 'info')
   }, [changes, pageItems, pageState.loading, toast])
 
   // A deleted row takes its focused buttons with it, so focus moves to the row now in its place.
@@ -323,14 +324,14 @@ export function SeedExampleBrowserView({
   useEffect(() => {
     const deleted = changes?.deleted
     if (!deleted || !pageItems) return
-    const index = pageItems.findIndex((item) => item.example_id === deleted)
+    const index = pageItems.findIndex((item) => item.group_id === deleted)
     if (deletedAt.current?.revision !== changes.revision) deletedAt.current = { revision: changes.revision, index }
     if (pageState.loading || index >= 0 || deletedAt.current.index < 0) return
     const place = deletedAt.current.index
     deletedAt.current = { revision: changes.revision, index: -1 }
     if (document.activeElement != null && document.activeElement !== document.body) return
     const next = pageItems[Math.min(place, pageItems.length - 1)]
-    const target = (next ? menuButtons.current.get(next.example_id) : undefined) ?? searchInputRef.current
+    const target = (next ? menuButtons.current.get(next.group_id) : undefined) ?? searchInputRef.current
     target?.focus()
   }, [changes, pageItems, pageState.loading])
 
@@ -491,11 +492,11 @@ export function SeedExampleBrowserView({
       <div className={styles.tableArea}>
         {pageState.loading ? <ProgressBar className={styles.progress} aria-label="Loading rows" /> : null}
         <SeedTable
-          selectionKey={dataset.selection_key}
+          datasetName={datasetName}
           generation={generation}
           items={items}
           search={query.search}
-          selectedExampleId={choice?.exampleId ?? null}
+          selectedGroupId={choice?.groupId ?? null}
           busy={pageState.loading}
           hasActiveAttack={hasActiveAttack}
           hasActiveConversation={hasActiveConversation}
@@ -504,7 +505,7 @@ export function SeedExampleBrowserView({
           onRefreshPreviewMedia={pageState.refreshPreviewMedia}
           registerMenuButton={registerMenuButton}
           {...(editing && changes
-            ? { onEdit: editing.onEdit, onDelete: editing.onDelete, highlightedExampleId: changes.added, rowRevisions: changes.rows }
+            ? { onEdit: editing.onEdit, onDelete: editing.onDelete, highlightedGroupId: changes.added, rowRevisions: changes.rows }
             : {})}
         />
       </div>
@@ -512,7 +513,7 @@ export function SeedExampleBrowserView({
   }
 
   return (
-    <div className={styles.root} data-selected-example={choice ? `${choice.selectionKey} ${choice.exampleId}` : ''}>
+    <div className={styles.root} data-selected-seed-group={choice ? `${choice.datasetName} ${choice.groupId}` : ''}>
       <div className={styles.toolbar} role="search" aria-label="Search and filter rows">
         <Input
           ref={fluentRef(searchInputRef)}
@@ -540,7 +541,7 @@ export function SeedExampleBrowserView({
                 )),
               })
             }}
-            testId="example-seed-type-filter"
+            testId="seed-group-seed-type-filter"
           />
         ) : null}
         <SearchableMultiCombobox
@@ -551,7 +552,7 @@ export function SeedExampleBrowserView({
           options={harmOptions}
           selectedOptions={[...query.harmCategories]}
           onSelect={(selected) => { updateFilters({ ...query, harmCategories: selected }) }}
-          testId="example-harm-filter"
+          testId="seed-group-harm-filter"
         />
         {showModalities ? (
           <SearchableMultiCombobox
@@ -562,7 +563,7 @@ export function SeedExampleBrowserView({
             options={modalityOptions}
             selectedOptions={[...query.modalities]}
             onSelect={(selected) => { updateFilters({ ...query, modalities: selected }) }}
-            testId="example-modality-filter"
+            testId="seed-group-modality-filter"
           />
         ) : null}
         {filtered && (
@@ -576,7 +577,7 @@ export function SeedExampleBrowserView({
           </Button>
         )}
       </div>
-      <p className={styles.visuallyHidden} role="status" aria-live="polite" data-testid="example-status">{status}</p>
+      <p className={styles.visuallyHidden} role="status" aria-live="polite" data-testid="seed-group-status">{status}</p>
 
       {!query.cursorRepeated && !pageState.loading && pageState.error && (
         <MessageBar intent="error" layout="multiline">
@@ -640,11 +641,11 @@ export function SeedExampleBrowserView({
         </nav>
       )}
 
-      {query.exampleRepeated && (
+      {query.groupRepeated && (
         <p className={styles.message}>This link names more than one seed group. Choose Details in a row's menu.</p>
       )}
-      {query.exampleId && detailState.loading && <Spinner label="Loading row..." />}
-      {query.exampleId && detailState.error && (
+      {query.groupId && detailState.loading && <Spinner label="Loading row..." />}
+      {query.groupId && detailState.error && (
         <div>
           <MessageBar intent="error"><MessageBarBody>{detailState.error.detail}</MessageBarBody></MessageBar>
           <Button ref={fluentRef(detailRetryRef)} className={styles.touchTarget} appearance="primary" onClick={detailState.retry}>
@@ -652,21 +653,21 @@ export function SeedExampleBrowserView({
           </Button>
         </div>
       )}
-      {exampleMissing && (
+      {groupMissing && (
         <div>
-          <p ref={missingExampleRef} tabIndex={-1} className={styles.message}>
+          <p ref={missingGroupRef} tabIndex={-1} className={styles.message}>
             This row is not in the dataset.
           </p>
           <Button
             className={styles.touchTarget}
             appearance="primary"
-            onClick={() => { selectExample(null, false) }}
+            onClick={() => { selectGroup(null, false) }}
           >
             Back to the rows
           </Button>
         </div>
       )}
-      {detailState.detail && query.exampleId === detailState.detail.example_id && (
+      {detailState.detail && query.groupId === detailState.detail.group_id && (
         <>
           <div className={styles.detailHeader}>
             {detailOffPage ? (
@@ -681,7 +682,7 @@ export function SeedExampleBrowserView({
               Close details
             </Button>
           </div>
-          <SeedExampleDetail
+          <SeedGroupDetail
             detail={detailState.detail}
             headingRef={detailHeadingRef}
             onRefreshUrls={detailState.refreshDisplayUrls}

@@ -3,7 +3,7 @@ import type {
   DatasetManifest,
   EditableSeed,
   PromptDataType,
-  SeedExampleDetailResponse,
+  SeedGroupDetailResponse,
   SeedRecord,
 } from '@/types'
 import { mimeTypeToDataType } from '@/utils/messageMapper'
@@ -31,7 +31,7 @@ export interface RowDraft {
 /** The stored row an edit starts from. An add has no members; a dataset that isn't stored has no version. */
 export interface RowBase {
   readonly version: string | null
-  readonly exampleId: string | null
+  readonly groupId: string | null
   readonly members: readonly SeedRecord[]
   readonly editable: readonly EditableSeed[]
   readonly attachedPrompts: number
@@ -71,10 +71,10 @@ function rowGroupId(base: RowBase): string | null {
   return base.members.find((member) => member.prompt_group_id)?.prompt_group_id ?? null
 }
 
-export function rowBase(detail: SeedExampleDetailResponse): RowBase {
+export function rowBase(detail: SeedGroupDetailResponse): RowBase {
   return {
     version: detail.version ?? null,
-    exampleId: detail.example_id,
+    groupId: detail.group_id,
     members: detail.members,
     editable: detail.editable_seeds ?? [],
     attachedPrompts: detail.attached_prompts,
@@ -82,7 +82,7 @@ export function rowBase(detail: SeedExampleDetailResponse): RowBase {
 }
 
 export function addBase(version: string | null): RowBase {
-  return { version, exampleId: null, members: [], editable: [], attachedPrompts: 0 }
+  return { version, groupId: null, members: [], editable: [], attachedPrompts: 0 }
 }
 
 function draftSeed(member: SeedRecord): DraftSeed {
@@ -122,7 +122,7 @@ export const CANT_GROW = "This row is one seed without a group ID, and the libra
 
 /** Whether new seeds can join the row: a lone stored seed has no group, and an edit can't give it one. */
 export function rowCanGrow(base: RowBase): boolean {
-  return base.exampleId == null || rowGroupId(base) != null
+  return base.groupId == null || rowGroupId(base) != null
 }
 
 /** Stored objectives stay: the library keeps an objective in a row that was stored with one. */
@@ -219,7 +219,7 @@ export function rowMutation({ name, base, draft }: { name: string; base: RowBase
   const members = byId(base.members)
   const editable = byId(base.editable)
   const harmChanged = !sameSet(draft.harm, rowHarm(base.members))
-  const groupId = rowGroupId(base)
+  const promptGroupId = rowGroupId(base)
   const canGrow = rowCanGrow(base)
   const kept = new Set(draft.seeds.map((seed) => seed.storedId))
   const files: Record<string, File> = {}
@@ -255,7 +255,7 @@ export function rowMutation({ name, base, draft }: { name: string; base: RowBase
         value: seed.file ? upload(seed.file) : seed.value,
         harm_categories: [...draft.harm],
         ...(seed.seed_type === 'prompt' ? { role: seed.role, sequence: seed.sequence } : {}),
-        ...(groupId ? { prompt_group_id: groupId } : { prompt_group_alias: 'new row' }),
+        ...(promptGroupId ? { prompt_group_id: promptGroupId } : { prompt_group_alias: 'new row' }),
       })
     }
     seedKeys.push(seed.key)

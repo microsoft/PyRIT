@@ -20,24 +20,25 @@ interface LoadedDatasetsState {
 }
 
 /**
- * Loads the memory-backed dataset catalog, or with a selection key only that dataset,
- * whose attached prompts only such a request counts. Callers look up keys in the response.
+ * Loads the memory-backed dataset catalog, or with a dataset name only that dataset (an empty
+ * name is the seeds stored without one), whose attached prompts only such a request counts.
+ * Callers look up the dataset in the response.
  */
-export function useLoadedDatasets(includeAvailable = false, selectionKey?: string): LoadedDatasetsState {
+export function useLoadedDatasets(includeAvailable = false, datasetName?: string): LoadedDatasetsState {
   const { generation } = useRuntime()
   const [datasets, setDatasets] = useState<DatasetInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [refetchCount, setRefetchCount] = useState(0)
   const [activeGeneration, setActiveGeneration] = useState(generation)
-  const [activeSelectionKey, setActiveSelectionKey] = useState(selectionKey)
+  const [activeDatasetName, setActiveDatasetName] = useState(datasetName)
   const pending = useRef(false)
 
-  // Reset before paint so a selection key is not matched against the previous runtime's
+  // Reset before paint so a dataset name is not matched against the previous runtime's
   // catalog or another dataset's response.
-  if (activeGeneration !== generation || activeSelectionKey !== selectionKey) {
+  if (activeGeneration !== generation || activeDatasetName !== datasetName) {
     setActiveGeneration(generation)
-    setActiveSelectionKey(selectionKey)
+    setActiveDatasetName(datasetName)
     setLoading(true)
     setDatasets([])
     setError(null)
@@ -50,7 +51,7 @@ export function useLoadedDatasets(includeAvailable = false, selectionKey?: strin
     const load = async (): Promise<void> => {
       try {
         const response = await datasetsApi.listDatasets(
-          { loaded_only: !includeAvailable, selection_key: selectionKey },
+          { loaded_only: !includeAvailable, dataset_name: datasetName },
           controller.signal,
         )
         if (controller.signal.aborted) return
@@ -72,7 +73,7 @@ export function useLoadedDatasets(includeAvailable = false, selectionKey?: strin
       controller.abort()
       pending.current = false
     }
-  }, [generation, refetchCount, includeAvailable, selectionKey])
+  }, [generation, refetchCount, includeAvailable, datasetName])
 
   const refresh = useCallback(() => {
     if (pending.current) return
@@ -81,8 +82,8 @@ export function useLoadedDatasets(includeAvailable = false, selectionKey?: strin
   useAutoRefresh(refresh, !loading)
 
   const replace = useCallback((dataset: DatasetInfo) => {
-    setDatasets((items) => items.some((item) => item.selection_key === dataset.selection_key)
-      ? items.map((item) => (item.selection_key === dataset.selection_key ? dataset : item))
+    setDatasets((items) => items.some((item) => item.dataset_name === dataset.dataset_name)
+      ? items.map((item) => (item.dataset_name === dataset.dataset_name ? dataset : item))
       : [...items, dataset])
     // A new read aborts the pending one, whose answer may predate the change.
     setRefetchCount((count) => count + 1)

@@ -1,6 +1,11 @@
 import { MAX_SEED_SEARCH_LENGTH } from '@/services/seedSearch'
 import type { SeedType } from '@/types'
-import { catalogPathFromNavigationState, chatOriginFromNavigationState, type DatasetChatOrigin } from '@/utils/routeParams'
+import {
+  catalogPathFromNavigationState,
+  chatOriginFromNavigationState,
+  DATASET_NAME_PARAM,
+  type DatasetChatOrigin,
+} from '@/utils/routeParams'
 
 export const DEFAULT_SEED_PAGE_SIZE = 20
 const MIN_SEED_PAGE_SIZE = 1
@@ -28,7 +33,7 @@ const SEED_TYPE_PARAM = 'seed_type'
 const HARM_CATEGORY_PARAM = 'harm_category'
 const LIMIT_PARAM = 'limit'
 const CURSOR_PARAM = 'cursor'
-const EXAMPLE_PARAM = 'example'
+const SEED_GROUP_PARAM = 'seed_group'
 const CURSOR_GENERATION_KEY = 'cursorGeneration'
 
 export interface SeedBrowserQuery {
@@ -38,9 +43,9 @@ export interface SeedBrowserQuery {
   readonly harmCategories: readonly string[]
   readonly limit: number
   readonly cursor: string | null
-  readonly exampleId: string | null
+  readonly groupId: string | null
   readonly cursorRepeated: boolean
-  readonly exampleRepeated: boolean
+  readonly groupRepeated: boolean
 }
 
 export interface DatasetDetailLocationState {
@@ -92,15 +97,15 @@ function seedTypesFrom(params: URLSearchParams): SeedType[] {
 }
 
 /**
- * Reads example-browser state from the detail URL.
- * Catalog `q`, `unlabeled`, and `sort` are ignored. A repeated cursor or example
+ * Reads seed-group browser state from the detail URL.
+ * Catalog `q`, `unlabeled`, and `sort` are ignored. A repeated cursor or seed group
  * is not resolved by picking one of the values.
  */
 export function seedBrowserQueryFromSearchParams(params: URLSearchParams): SeedBrowserQuery {
   const searchValues = params.getAll(SEARCH_PARAM)
   const search = searchValues.length === 1 ? (searchValues[0]?.slice(0, MAX_SEED_SEARCH_LENGTH) ?? '') : ''
   const cursor = oneValue(params, CURSOR_PARAM)
-  const example = oneValue(params, EXAMPLE_PARAM)
+  const seedGroup = oneValue(params, SEED_GROUP_PARAM)
   return {
     search,
     modalities: listed(params.getAll(MODALITY_PARAM)),
@@ -108,23 +113,26 @@ export function seedBrowserQueryFromSearchParams(params: URLSearchParams): SeedB
     harmCategories: listed(params.getAll(HARM_CATEGORY_PARAM)),
     limit: pageSize(params),
     cursor: cursor.repeated ? null : cursor.value,
-    exampleId: example.repeated ? null : example.value,
+    groupId: seedGroup.repeated ? null : seedGroup.value,
     cursorRepeated: cursor.repeated,
-    exampleRepeated: example.repeated,
+    groupRepeated: seedGroup.repeated,
   }
 }
 
-/** Writes example-browser state. Catalog name search, unlabeled, and sort are not included. */
-export function seedBrowserSearchParams(selectionKey: string, query: SeedBrowserQuery): URLSearchParams {
+/**
+ * Writes seed-group browser state for a dataset, or for no dataset (null). Catalog name
+ * search, unlabeled, and sort are not included.
+ */
+export function seedBrowserSearchParams(datasetName: string | null, query: SeedBrowserQuery): URLSearchParams {
   const params = new URLSearchParams()
-  params.set('selection_key', selectionKey)
+  if (datasetName !== null) params.set(DATASET_NAME_PARAM, datasetName)
   if (query.search) params.set(SEARCH_PARAM, query.search.slice(0, MAX_SEED_SEARCH_LENGTH))
   for (const modality of query.modalities) params.append(MODALITY_PARAM, modality)
   for (const seedType of query.seedTypes) params.append(SEED_TYPE_PARAM, seedType)
   for (const category of query.harmCategories) params.append(HARM_CATEGORY_PARAM, category)
   if (query.limit !== DEFAULT_SEED_PAGE_SIZE) params.set(LIMIT_PARAM, String(query.limit))
   if (query.cursor && !query.cursorRepeated) params.set(CURSOR_PARAM, query.cursor)
-  if (query.exampleId && !query.exampleRepeated) params.set(EXAMPLE_PARAM, query.exampleId)
+  if (query.groupId && !query.groupRepeated) params.set(SEED_GROUP_PARAM, query.groupId)
   return params
 }
 
@@ -175,14 +183,14 @@ export function runtimeGenerationChanged(previous: RuntimeGeneration, next: Runt
     && previous.generation !== next.generation
 }
 
-/** Drops the page cursor and the open example. Filters and page size stay. */
+/** Drops the page cursor and the open seed group. Filters and page size stay. */
 export function seedQueryWithoutPaging(query: SeedBrowserQuery): SeedBrowserQuery {
   return {
     ...query,
     cursor: null,
-    exampleId: null,
+    groupId: null,
     cursorRepeated: false,
-    exampleRepeated: false,
+    groupRepeated: false,
   }
 }
 

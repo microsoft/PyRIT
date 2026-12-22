@@ -1021,8 +1021,8 @@ describe('ScenarioPresetRegistry', () => {
     })
     const DATASETS = {
       items: ['harmbench', 'xstest'].map((name) => ({
-        name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, modalities: ['text'], harm_categories: ['violence'],
+        name, dataset_name: name, loaded: true, provider_available: true,
+        seed_group_count: 8, modalities: ['text'], harm_categories: ['violence'],
         has_unlabeled_harm_categories: false,
       })),
     }

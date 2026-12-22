@@ -28,8 +28,8 @@ interface LoadedGeneration {
 
 /** Resolves the new-generation form's initial values from an earlier generation or a stored dataset. */
 export function usePromptGenerationSeed(params: NewGenerationParams): PromptGenerationSeedState {
-  const { from, selectionKey, template, suite } = params
-  const dataset = useGenerationRequestFromDataset(!from && selectionKey ? selectionKey : null)
+  const { from, datasetName, template, suite } = params
+  const dataset = useGenerationRequestFromDataset(!from && datasetName ? datasetName : null)
   const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState<LoadedGeneration | null>(null)
 
@@ -83,7 +83,7 @@ export function usePromptGenerationSeed(params: NewGenerationParams): PromptGene
       retry: retryGeneration,
     }
   }
-  if (!selectionKey) return { loading: false, error: null, seed: templates, retry: retryGeneration }
+  if (!datasetName) return { loading: false, error: null, seed: templates, retry: retryGeneration }
   if (dataset.loading) return { loading: true, error: null, seed: templates, retry: dataset.retry }
   if (dataset.source === null) {
     return {
