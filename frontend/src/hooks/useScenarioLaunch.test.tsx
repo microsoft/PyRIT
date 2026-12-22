@@ -40,14 +40,15 @@ interface Props {
   requestResult?: BuildRunRequestResult
   submitBlocked?: boolean
   launchBlocked?: boolean
+  checkSettled?: boolean
 }
 
 function renderLaunch(initial: Props = {}) {
   const onLaunched = jest.fn()
   const revealProblems = jest.fn()
   const view = renderHook(
-    ({ requestResult = VALID, submitBlocked = false, launchBlocked = false }: Props) =>
-      useScenarioLaunch({ requestResult, revealProblems, submitBlocked, launchBlocked, onLaunched }),
+    ({ requestResult = VALID, submitBlocked = false, launchBlocked = false, checkSettled = true }: Props) =>
+      useScenarioLaunch({ requestResult, revealProblems, submitBlocked, launchBlocked, checkSettled, onLaunched }),
     { initialProps: initial },
   )
   return { view, onLaunched, revealProblems }
@@ -102,6 +103,29 @@ describe('useScenarioLaunch', () => {
 
     act(() => view.result.current.submitForm(submitEvent()))
     expect(view.result.current.launchProblems).toEqual([TOO_FEW_DATASETS])
+  })
+
+  it('returns problems that remain after the library rechecks an edited request, without another press', () => {
+    const { view } = renderLaunch({ requestResult: invalid(NO_TECHNIQUE) })
+    act(() => view.result.current.submitForm(submitEvent()))
+
+    // An unrelated edit starts a new check; until it answers, the form alone looks valid.
+    view.rerender({ requestResult: VALID, checkSettled: false })
+    expect(view.result.current.launchProblems).toEqual([])
+    view.rerender({ requestResult: invalid(NO_TECHNIQUE), checkSettled: true })
+
+    expect(view.result.current.launchProblems).toEqual([NO_TECHNIQUE])
+  })
+
+  it('lists what blocks the request after a preview that could not launch closes', () => {
+    const { view } = renderLaunch()
+    act(() => view.result.current.submitForm(submitEvent()))
+    view.rerender({ requestResult: invalid(NO_TARGET) })
+
+    act(() => view.result.current.dismissPreview())
+
+    expect(view.result.current.previewOpen).toBe(false)
+    expect(view.result.current.launchProblems).toEqual([NO_TARGET])
   })
 
   it('does not open the confirmation while submitting is blocked', () => {

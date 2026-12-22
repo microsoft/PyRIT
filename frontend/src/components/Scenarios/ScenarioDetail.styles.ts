@@ -328,12 +328,21 @@ export const useScenarioDetailStyles = makeStyles({
   },
   launchProblem: {
     display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     columnGap: tokens.spacingHorizontalS,
   },
   launchProblemIcon: {
     flexShrink: 0,
+    // Centers the icon on the message's first line, so it stays beside a long message rather than above it.
+    marginTop: tokens.spacingVerticalXXS,
     color: tokens.colorPaletteRedForeground1,
+  },
+  launchProblemContent: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: tokens.spacingHorizontalS,
+    flex: 1,
+    minWidth: 0,
   },
 })

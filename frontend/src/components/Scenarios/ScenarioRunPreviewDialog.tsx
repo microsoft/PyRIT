@@ -44,7 +44,9 @@ export interface LaunchCheckPreview {
   checking: boolean
   /** Why the check could not finish, or null. */
   failure: string | null
-  /** What the library reports keeps this configuration from launching. */
+  /** Whether checking again could succeed, so closing the preview offers Retry. */
+  retryable?: boolean
+  /** What keeps this configuration from launching, from the form and the library. */
   problems: readonly string[]
 }
 
@@ -105,7 +107,10 @@ export default function ScenarioRunPreviewDialog({
           <DialogContent className={styles.dialogContent}>
             {launchCheck?.checking && <Text role="status">Checking whether this scan can launch...</Text>}
             {launchCheck?.failure && <MessageBar intent="error">
-              <MessageBarBody role="alert">Could not check whether this scan can launch: {launchCheck.failure}</MessageBarBody>
+              <MessageBarBody role="alert">
+                Could not check whether this scan can launch: {launchCheck.failure}
+                {launchCheck.retryable && ' Close this preview to retry.'}
+              </MessageBarBody>
             </MessageBar>}
             {launchCheck && launchCheck.problems.length > 0 && <MessageBar intent="error">
               <MessageBarBody role="alert">

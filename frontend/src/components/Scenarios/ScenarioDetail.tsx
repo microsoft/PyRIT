@@ -41,14 +41,14 @@ import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { useScenarioDetail } from '@/hooks/useScenarioDetail'
 import { useScenarioPreset } from '@/hooks/useScenarioPreset'
 import { useScenarioLaunch } from '@/hooks/useScenarioLaunch'
-import { readinessRetryable, useScenarioReadiness } from '@/hooks/useScenarioReadiness'
-import { useScenarioRunEstimate } from '@/hooks/useScenarioRunEstimate'
+import { readinessRetryable, useReadinessCheck } from '@/hooks/useReadinessCheck'
+import { ESTIMATE_DEBOUNCE_MS, useScenarioRunEstimate } from '@/hooks/useScenarioRunEstimate'
 import ParameterField from '@/components/Parameters/ParameterField'
 import SingleStepSpinButton from '@/components/Parameters/SingleStepSpinButton'
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
 import { PRESET_QUERY_PARAM, presetScannerRoutePath } from '@/components/ScenarioPresets/presetRoutes'
 import type { ViewName } from '@/components/Sidebar/Navigation'
-import { attacksApi } from '@/services/api'
+import { attacksApi, scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type {
   AddMessageResponse,
@@ -60,6 +60,7 @@ import type {
   ScenarioDatasetRequest,
   ScenarioDatasetSettings,
   ScenarioPresetResponse,
+  ScenarioRunSizeEstimateRequest,
   ScenarioRunSummary,
   ScorerInstance,
   TargetInstance,
@@ -658,11 +659,18 @@ function ScenarioLaunchForm({
   })
   const estimateState = runEstimate.state
   const currentDatasetEstimate = runEstimate.current
-  const { readiness, retry: retryReadiness } = useScenarioReadiness({
-    scenarioName: scenario.scenario_name,
+  const scenarioName = scenario.scenario_name
+  const checkScenarioReadiness = useCallback(
+    (request: ScenarioRunSizeEstimateRequest, signal: AbortSignal) =>
+      scenariosApi.getReadiness(scenarioName, request, signal),
+    [scenarioName],
+  )
+  const { readiness, retry: retryReadiness } = useReadinessCheck({
     request: estimateRequest,
     requestKey: estimateRequestKey,
+    check: checkScenarioReadiness,
     enabled: runtime.ready && !staleSelection,
+    delayMs: ESTIMATE_DEBOUNCE_MS,
   })
   const datasetProjection = runEstimate.datasetProjection
   const datasetDefaults: ScenarioDatasetSettings = datasetProjection?.dataset_defaults
@@ -696,6 +704,11 @@ function ScenarioLaunchForm({
   // Launch scan stays enabled while the check runs or after it fails, so a press lists what blocks it; the preview's
   // Confirm is what waits.
   const launchCheckIncomplete = readiness.state === 'loading' || readiness.state === 'error'
+  // Set by Retry until the check it started answers.
+  const [retryingReadiness, setRetryingReadiness] = useState(false)
+  if (retryingReadiness && readiness.state !== 'loading') {
+    setRetryingReadiness(false)
+  }
   const reloadDatasetMetadata = datasetMetadata.reload
   const previousDatasetSelection = useRef(datasetSelectionKey)
   useEffect(() => {
@@ -866,6 +879,7 @@ function ScenarioLaunchForm({
     submitBlocked: conversationBusy || Boolean(techniqueEditError),
     launchBlocked: conversationBusy || Boolean(techniqueEditError) || !runtime.ready || !defaultsReady
       || staleSelection || unavailableSelection || checkingRefreshPolicies,
+    checkSettled: readiness.state === 'ready',
     onLaunched: (summary: ScenarioRunSummary) => {
       // The launched request is the one this render built, so it is still current here.
       if (requestResult.ok) rememberScanTargets(targets, requestResult.request)
@@ -884,12 +898,13 @@ function ScenarioLaunchForm({
     ...launchProblems.filter((problem) => problem.field === field).map((problem) => problem.message),
     ...readinessIssues.filter((problem) => problem.field === field).map((problem) => problem.message),
   ])]
-  const fieldMessage = (field: LaunchProblemField) => {
-    const messages = fieldMessages(field)
+  const fieldMessage = (field: LaunchProblemField, ownMessage?: string) => {
+    const messages = fieldMessages(field).filter((message) => message !== ownMessage)
     return messages.length > 0 ? { children: messages.join(' '), role: undefined } : undefined
   }
   const targetMessage = fieldMessage('target')
-  const scorerMessage = fieldMessage('scorer')
+  // The picker already says why its scorer is loading or unavailable, so it shows only what else is listed.
+  const scorerMessage = fieldMessage('scorer', scorerError)
   const adversarialTargetMessage = fieldMessage('adversarialTarget')
   // The section already shows its own selection error, so it adds only what the library reports.
   const techniqueIssues = readinessIssues
@@ -1331,12 +1346,22 @@ function ScenarioLaunchForm({
                 <MessageBarBody>Could not check whether this scan can launch: {readiness.detail}</MessageBarBody>
                 {readinessRetryable(readiness) && (
                   <MessageBarActions>
-                    <Button className={styles.touchTarget} appearance="secondary" type="button" onClick={retryReadiness}>
+                    <Button className={styles.touchTarget} appearance="secondary" type="button" onClick={() => {
+                      // The bar leaves while the check runs, so focus moves to Launch scan, right below it.
+                      setRetryingReadiness(true)
+                      retryReadiness()
+                      launchButtonRef.current?.focus()
+                    }}>
                       Retry
                     </Button>
                   </MessageBarActions>
                 )}
               </MessageBar>
+            )}
+            {retryingReadiness && (
+              <Text size={200} role="status" data-testid="scenario-readiness-checking">
+                Checking whether this scan can launch...
+              </Text>
             )}
             <section className={styles.launchSection} aria-label="Launch scan">
               <Button
@@ -1401,6 +1426,7 @@ function ScenarioLaunchForm({
             launchCheck={{
               checking: readiness.state === 'loading',
               failure: readiness.state === 'error' ? readiness.detail : null,
+              retryable: readinessRetryable(readiness),
               problems: requestResult.ok ? [] : requestResult.problems.map((problem) => problem.message),
             }}
             refresh={{

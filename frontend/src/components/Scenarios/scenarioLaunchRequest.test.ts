@@ -159,6 +159,8 @@ describe('scenario launch requests', () => {
       { field: 'datasets', message: 'Select a dataset.', datasetControl: 'picker' }],
     ['linked datasets that cannot launch', { linkedDatasetError: 'Linked problem.' },
       { field: null, message: 'Linked problem.' }],
+    ['an unavailable scorer', { scorerError: 'The selected objective scorer is unavailable.' },
+      { field: 'scorer', message: 'The selected objective scorer is unavailable.' }],
     ['an unsupported conversation', {
       supportsPrependedConversation: false,
       scenarioParamValues: { objective: '', prepended_conversation_id: 'saved' },

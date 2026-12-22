@@ -36,11 +36,13 @@ export default function ScenarioLaunchProblems({ problems, onGoTo, containerRef,
         {problems.map((problem, index) => (
           <li key={`${problem.field ?? ''}:${problem.message}`} className={styles.launchProblem}>
             <WarningRegular className={styles.launchProblemIcon} aria-hidden />
-            <Text className={styles.errorText}>{problem.message}</Text>
-            {problem.field && <Link as="button" type="button" className={styles.touchTarget}
-              ref={index === 0 ? fluentRef(firstLinkRef) : undefined} onClick={() => onGoTo(problem)}>
-              {GO_TO_LABELS[problem.field]}
-            </Link>}
+            <span className={styles.launchProblemContent}>
+              <Text className={styles.errorText}>{problem.message}</Text>
+              {problem.field && <Link as="button" type="button" className={styles.touchTarget}
+                ref={index === 0 ? fluentRef(firstLinkRef) : undefined} onClick={() => onGoTo(problem)}>
+                {GO_TO_LABELS[problem.field]}
+              </Link>}
+            </span>
           </li>
         ))}
       </ul>

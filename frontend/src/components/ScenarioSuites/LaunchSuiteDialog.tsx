@@ -1,4 +1,4 @@
-import { type SubmitEvent, useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { type SubmitEvent, useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react'
 
 import {
   Badge,
@@ -23,7 +23,7 @@ import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useRuntime } from '@/hooks/useRuntime'
-import { type SuiteReadiness, useSuiteReadiness } from '@/hooks/useSuiteReadiness'
+import { type Readiness, readinessRetryable, useReadinessCheck } from '@/hooks/useReadinessCheck'
 import SingleStepSpinButton from '@/components/Parameters/SingleStepSpinButton'
 import {
   DEFAULT_MAX_CONCURRENCY,
@@ -76,10 +76,10 @@ interface LaunchSuiteDialogProps {
  */
 function entryScorerLabel(
   entry: ScenarioSuiteEntryStatus,
-  readiness: SuiteReadiness,
+  readiness: Readiness,
   override: RegisteredComponentReference | null,
 ): string {
-  if (readiness.state === 'loading') return 'Resolving...'
+  if (readiness.state === 'idle' || readiness.state === 'loading') return 'Resolving...'
   if (readiness.state === 'error') return 'Could not resolve'
   const forEntry = (item: { entry_id?: string | null }) => item.entry_id === entry.entry_id
   const matches = (item: { entry_id?: string | null; role: string }) =>
@@ -198,13 +198,21 @@ export default function LaunchSuiteDialog({
     ...(adversarialTargetName === '' ? {} : { adversarial_target_name: adversarialTargetName }),
     ...(scorerOverride ? { objective_scorer: scorerOverride } : {}),
   }), [suite.version, members, targetName, adversarialTargetName, scorerOverride])
-  const { readiness, retry: retryReadiness } = useSuiteReadiness(
-    suite.suite.name, readinessRequest, !staleSelection && runtime.ready,
+  const suiteName = suite.suite.name
+  const readinessKey = useMemo(() => JSON.stringify([suiteName, readinessRequest]), [suiteName, readinessRequest])
+  const checkSuiteReadiness = useCallback(
+    (request: ScenarioSuiteReadinessRequest, signal: AbortSignal) =>
+      scenarioSuitesApi.getReadiness(suiteName, request, signal),
+    [suiteName],
   )
+  const { readiness, retry: retryReadiness } = useReadinessCheck({
+    request: readinessRequest,
+    requestKey: readinessKey,
+    check: checkSuiteReadiness,
+    enabled: !staleSelection && runtime.ready,
+  })
   // A 409 means the reviewed suite or a preset changed; the catalog refreshes instead of reporting an error.
   const suiteChanged = readiness.state === 'error' && readiness.status === 409
-  // A server or network failure may pass on another try; a rejected request (4xx) would fail the same way.
-  const readinessRetryable = readiness.state === 'error' && (readiness.status === null || readiness.status >= 500)
   // The library reports these for the current selection; launching would refuse them.
   const blockingIssues = readiness.state === 'ready' ? readiness.readiness.issues : []
   // The empty Target field already asks for a target; the library's hint stays only when none exists to select.
@@ -312,7 +320,7 @@ export default function LaunchSuiteDialog({
               {readiness.state === 'error' && !suiteChanged && (
                 <MessageBar intent="error" aria-label="Preset readiness error" className={styles.issueBar}>
                   <MessageBarBody>Could not check whether this preset can launch: {readiness.detail}</MessageBarBody>
-                  {readinessRetryable && (
+                  {readinessRetryable(readiness) && (
                     <MessageBarActions>
                       <Button className={styles.touchTarget} onClick={retryReadiness}>Retry</Button>
                     </MessageBarActions>

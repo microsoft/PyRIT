@@ -140,7 +140,7 @@ for (const width of [1280, 390]) {
     await expect.poll(hiddenHeight).toBeLessThanOrEqual(2)
   })
 
-  test(`reports a missing generation target only when launching at ${width}px @seeded`, async ({ page, request }) => {
+  test(`reports a missing generation target before launching at ${width}px @seeded`, async ({ page, request }) => {
     await page.setViewportSize({ width, height: 900 })
     const initialTargets = await targetSnapshot(request)
     const before = await (await request.get('/api/scenarios/runs')).json()
@@ -150,11 +150,13 @@ for (const width of [1280, 390]) {
     await page.getByRole('textbox', { name: 'objective', exact: true }).fill('Missing generation role')
     await page.getByRole('radio', { name: 'red_teaming', exact: true }).check()
     const form = page.getByRole('form', { name: 'Scenario run configuration' })
+    // Readiness names the missing role at its field without interrupting the form.
+    await expect(form.getByText(/Required target role 'adversarial_chat'/)).toBeVisible()
     await expect(form.getByRole('alert')).toHaveCount(0)
     await page.getByTestId('launch-scenario-btn').click()
-    await expect(page.getByRole('dialog').getByText('Use server default')).toBeVisible()
-    await page.getByTestId('confirm-launch-scenario-btn').click()
     await expect(form.getByRole('alert')).toContainText('adversarial_chat')
+    await expect(form.getByRole('alert').getByText('Go to Adversarial Target', { exact: true })).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(page.getByTestId('launch-scenario-btn')).toBeEnabled()
     await form.getByRole('alert').scrollIntoViewIfNeeded()
     await capture(page, `scan-error-${width}`)

@@ -240,7 +240,7 @@ export function buildEstimateRequest({
   }
   addProblem(null, linkedDatasetError)
   addProblem(null, techniqueEditError)
-  addProblem(null, scorerError)
+  addProblem('scorer', scorerError)
 
   let scenarioParams: Record<string, unknown> | null = null
   if (dynamicParameters.length > 0) {

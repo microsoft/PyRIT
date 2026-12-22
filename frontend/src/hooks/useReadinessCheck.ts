@@ -1,68 +1,73 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { scenariosApi } from '@/services/api'
 import { apiErrorMessage, toApiError } from '@/services/errors'
-import type { ScenarioReadiness, ScenarioRunSizeEstimateRequest } from '@/types'
+import type { ScenarioReadiness } from '@/types'
 
-import { ESTIMATE_DEBOUNCE_MS } from './useScenarioRunEstimate'
-
-/** The library's answer to whether the launch form's current configuration can launch. */
-export type ScenarioLaunchReadiness =
+/** The library's answer to whether a launch request can launch, without launching it. */
+export type Readiness =
   | { state: 'idle' }
   | { state: 'loading' }
   | { state: 'error', detail: string, status: number | null }
   | { state: 'ready', readiness: ScenarioReadiness }
 
-export interface ScenarioReadinessCheck {
-  readiness: ScenarioLaunchReadiness
+export interface ReadinessCheck {
+  readiness: Readiness
   /** Check the current request again, such as after a server or network failure. */
   retry: () => void
 }
 
-interface UseScenarioReadinessInput {
-  scenarioName: string
+interface UseReadinessCheckInput<Request> {
   /** The request to check, or null when the form can't build one yet. */
-  request: ScenarioRunSizeEstimateRequest | null
+  request: Request | null
   /** Identifies the request; answers for any other key are stale. */
   requestKey: string | null
+  /** Asks the server about `request`; it must stop when `signal` aborts. */
+  check: (request: Request, signal: AbortSignal) => Promise<ScenarioReadiness>
   /** Nothing is checked while false, such as before the runtime is ready. */
   enabled: boolean
+  /** Waits this long after the last change before checking, so typing doesn't send a check per key. */
+  delayMs?: number
 }
 
-const IDLE: ScenarioLaunchReadiness = { state: 'idle' }
-const LOADING: ScenarioLaunchReadiness = { state: 'loading' }
+const IDLE: Readiness = { state: 'idle' }
+const LOADING: Readiness = { state: 'loading' }
 
 /** Whether checking again could succeed: a server or network failure may pass, a rejected request (4xx) would not. */
-export function readinessRetryable(readiness: ScenarioLaunchReadiness): boolean {
+export function readinessRetryable(readiness: Readiness): boolean {
   return readiness.state === 'error' && (readiness.status === null || readiness.status >= 500)
 }
 
 /**
- * Debounce readiness checks of the launch form's request, as the run estimate does. An answer for an earlier
- * request or attempt is stale, so it reads as loading until the current one arrives.
+ * Ask the server whether the current request can launch. An answer for an earlier request or attempt is stale, so
+ * it reads as loading until the current one arrives.
  */
-export function useScenarioReadiness({
-  scenarioName,
+export function useReadinessCheck<Request>({
   request,
   requestKey,
+  check,
   enabled,
-}: UseScenarioReadinessInput): ScenarioReadinessCheck {
+  delayMs = 0,
+}: UseReadinessCheckInput<Request>): ReadinessCheck {
   const [attempt, setAttempt] = useState(0)
   const [answer, setAnswer] = useState<{
     requestKey: string
     attempt: number
-    readiness: ScenarioLaunchReadiness
+    readiness: Readiness
   } | null>(null)
   // Check by request key, not object, so edits that rebuild an identical request don't check it again.
   const requestRef = useRef(request)
-  useEffect(() => { requestRef.current = request }, [request])
+  const checkRef = useRef(check)
+  useEffect(() => {
+    requestRef.current = request
+    checkRef.current = check
+  }, [request, check])
 
   useEffect(() => {
     const current = requestRef.current
     if (!enabled || current === null || requestKey === null) return
     const controller = new AbortController()
-    const timer = window.setTimeout(() => {
-      scenariosApi.getReadiness(scenarioName, current, controller.signal)
+    const run = () => {
+      checkRef.current(current, controller.signal)
         .then((readiness: ScenarioReadiness) => {
           if (controller.signal.aborted) return
           setAnswer({ requestKey, attempt, readiness: { state: 'ready', readiness } })
@@ -72,12 +77,14 @@ export function useScenarioReadiness({
           const error = toApiError(err)
           setAnswer({ requestKey, attempt, readiness: { state: 'error', detail: apiErrorMessage(error), status: error.status } })
         })
-    }, ESTIMATE_DEBOUNCE_MS)
+    }
+    const timer = delayMs > 0 ? window.setTimeout(run, delayMs) : null
+    if (timer === null) run()
     return () => {
-      window.clearTimeout(timer)
+      if (timer !== null) window.clearTimeout(timer)
       controller.abort()
     }
-  }, [enabled, scenarioName, requestKey, attempt])
+  }, [enabled, requestKey, attempt, delayMs])
 
   const retry = useCallback(() => {
     setAttempt((value) => value + 1)

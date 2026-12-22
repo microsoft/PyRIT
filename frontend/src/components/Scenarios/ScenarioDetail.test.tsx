@@ -1455,10 +1455,13 @@ describe('ScenarioDetail', () => {
       'Select at least one attack technique.Go to techniques',
     ])
     expect(target).not.toHaveAttribute('aria-invalid', 'true')
+    const checksBeforeFix = mockGetReadiness.mock.calls.length
     await user.click(screen.getByTestId('technique-default_technique'))
     expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
 
-    // A later problem waits for the next Launch scan.
+    // Once the library finds the fixed request ready, a later problem waits for the next Launch scan.
+    await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(checksBeforeFix))
+    await act(async () => { await Promise.resolve() })
     await user.click(screen.getByTestId('technique-default_technique'))
     expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
   })
@@ -1554,15 +1557,38 @@ describe('ScenarioDetail', () => {
     const failure = await screen.findByTestId('scenario-readiness-error')
     expect(failure).toHaveTextContent('Could not check whether this scan can launch: Try again later.')
     const dialog = await openRunPreview(user)
-    expect(within(dialog).getByText(/Could not check whether this scan can launch/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Could not check whether this scan can launch/))
+      .toHaveTextContent('Close this preview to retry.')
     expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
 
     await user.click(within(failure).getByRole('button', { name: 'Retry' }))
+    // The bar leaves while the check runs, so focus moves to Launch scan and the form says it is checking.
+    expect(screen.getByRole('button', { name: 'Launch scan' })).toHaveFocus()
+    expect(screen.getByTestId('scenario-readiness-checking')).toHaveTextContent('Checking whether this scan can launch...')
     await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(2))
     expect(screen.queryByTestId('scenario-readiness-error')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('scenario-readiness-checking')).not.toBeInTheDocument())
     await confirmRunPreview(user)
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
+  })
+
+  it('goes to the selected technique, not the first, when the library reports a technique issue', async () => {
+    const user = userEvent.setup()
+    mockGetScenario.mockResolvedValue(makeScenario({ max_concrete_techniques: 1, default_techniques: ['crescendo'] }))
+    mockGetReadiness.mockResolvedValue({ bindings: [], issues: [{
+      role: 'objective_target', component: 'crescendo',
+      reason: "Technique 'crescendo' is incompatible: needs multi-turn.", remediation: 'Select a compatible technique.',
+    }] })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const selected = await screen.findByRole('radio', { name: 'crescendo' })
+    expect(selected).toBeChecked()
+    await screen.findByTestId('technique-readiness-issue')
+
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+    await user.click(within(screen.getByTestId('launch-problems')).getByRole('button', { name: 'Go to techniques' }))
+
+    expect(selected).toHaveFocus()
   })
 
   it('offers no Retry when the library rejects the readiness request', async () => {
@@ -3560,7 +3586,13 @@ describe('ScenarioDetail', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await user.click(screen.getByRole('button', { name: 'Launch scan' }))
 
-      expect(await screen.findAllByText(/selected objective scorer is unavailable/i)).not.toHaveLength(0)
+      // The list links to the picker, which keeps its own wording rather than repeating the listed message.
+      const problems = await screen.findByTestId('launch-problems')
+      expect(within(problems).getByText(/selected objective scorer is unavailable/i)).toBeInTheDocument()
+      const scorer = screen.getByRole('combobox', { name: 'Objective scorer' })
+      expect(scorer).not.toHaveAccessibleDescription(/selected objective scorer is unavailable/i)
+      await user.click(within(problems).getByRole('button', { name: 'Go to Objective scorer' }))
+      expect(scorer).toHaveFocus()
       expect(mockStartRun).not.toHaveBeenCalled()
     })
 

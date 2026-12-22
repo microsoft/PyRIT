@@ -26,7 +26,7 @@ interface ScenarioTechniqueSectionProps {
   issues?: readonly string[]
   /** The section Go to techniques scrolls to. */
   sectionRef?: Ref<HTMLElement>
-  /** The first technique that can be selected; Go to techniques focuses it. */
+  /** The selected technique, or the first that can be selected when none is; Go to techniques focuses it. */
   focusRef?: Ref<HTMLInputElement>
   disabled: boolean
   /** Seeded preset tokens running without a checkbox of their own. */
@@ -75,8 +75,11 @@ export default function ScenarioTechniqueSection({
     && maxConcreteTechniques != null && selectedTechniques.length >= maxConcreteTechniques
   const isDisabled = (technique: SelectableTechnique): boolean => disabled || technique.disabled
     || (!usesRadio(technique) && isLimited(technique))
-  // Technique problems are about concrete techniques, so Go to skips the baseline when it can.
-  const firstEnabled = techniques.find((technique) => !technique.isBaseline && !isDisabled(technique))
+  // Technique problems are about concrete techniques, so Go to skips the baseline when it can. A selected technique
+  // comes first, so Space there doesn't replace the selection.
+  const goToTechnique = techniques.find((technique) => !technique.isBaseline && !isDisabled(technique)
+    && isSelected(technique))
+    ?? techniques.find((technique) => !technique.isBaseline && !isDisabled(technique))
     ?? techniques.find((technique) => !isDisabled(technique))
   return (
     <section ref={sectionRef} className={styles.section} aria-labelledby="techniques-section-title">
@@ -134,7 +137,7 @@ export default function ScenarioTechniqueSection({
         {techniques.map((technique) => {
           const selected = isSelected(technique)
           const limited = isLimited(technique)
-          const controlRef = fluentRef(technique === firstEnabled ? focusRef : undefined)
+          const controlRef = fluentRef(technique === goToTechnique ? focusRef : undefined)
           const expanded = expandedIdentities.has(technique.name)
           const regionId = `${identityId}-${encodeURIComponent(technique.name)}`
           return (
