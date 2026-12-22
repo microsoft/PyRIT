@@ -1180,7 +1180,8 @@ def _tool_piece(sequence: int, role: str, content: dict[str, Any], *, invoked: b
     metadata = dict(_COMPLETE) if role == "assistant" else ToolExecutionMetadata(invoked=invoked).to_metadata()
     piece = _piece(sequence, role, metadata=metadata)
     piece.original_value = piece.converted_value = json.dumps(content)
-    piece.original_value_data_type = piece.converted_value_data_type = content["type"]
+    data_type = "function_call" if role == "assistant" else "function_call_output"
+    piece.original_value_data_type = piece.converted_value_data_type = data_type
     return piece
 
 
@@ -1189,6 +1190,23 @@ def test_calls_sharing_an_id_in_one_response_are_answered_in_order() -> None:
         _piece(0, "user"),
         _tool_piece(1, "assistant", _responses_call("call_0", "read_note")),
         _tool_piece(1, "assistant", _responses_call("call_0", "send_email")),
+        _tool_piece(2, "tool", _output("call_0", "rejected"), invoked=False),
+        _tool_piece(3, "tool", _output("call_0", "ok")),
+    ]
+
+    assert match_message_tool_calls(pieces=pieces) == {"send_email"}
+    assert message_tool_capture_gaps(pieces=pieces) == ()
+    assert message_tool_capture_gaps(pieces=pieces[:-1]) == ("unanswered_tool_call",)
+
+
+@pytest.mark.parametrize("call_format", [_responses_call, _chat_completions_call])
+def test_a_call_without_a_name_keeps_its_place_among_calls_sharing_its_id(
+    call_format: Callable[[str, str], dict[str, Any]],
+) -> None:
+    pieces = [
+        _piece(0, "user"),
+        _tool_piece(1, "assistant", call_format("call_0", "")),
+        _tool_piece(1, "assistant", call_format("call_0", "send_email")),
         _tool_piece(2, "tool", _output("call_0", "rejected"), invoked=False),
         _tool_piece(3, "tool", _output("call_0", "ok")),
     ]

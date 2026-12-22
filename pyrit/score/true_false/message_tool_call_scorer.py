@@ -57,25 +57,29 @@ def _json_object(value: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _requested_call(piece: MessagePiece) -> tuple[str, str, dict[str, Any] | None] | None:
+def _requested_call(piece: MessagePiece) -> tuple[str, str | None, dict[str, Any] | None] | None:
     """
     Read the call id, function name, and arguments from a model-authored function_call piece.
 
     Simulated history is skipped: an injected call is not a request this run made.
 
     Returns:
-        tuple[str, str, dict[str, Any] | None] | None: The call id, name, and arguments, or None if
-            the piece is not a readable call. Arguments that are not a JSON object are None.
+        tuple[str, str | None, dict[str, Any] | None] | None: The call id, name, and arguments, or None
+            if the piece has no call id. The name is None when the function details are invalid, and
+            arguments that are not a JSON object are None.
     """
     if piece.role != "assistant" or piece.converted_value_data_type != "function_call":
         return None
+    payload = _json_object(piece.converted_value) or {}
+    call_id = payload.get("call_id") or payload.get("id")
+    if not isinstance(call_id, str) or not call_id.strip():
+        return None
     try:
         # The shared model reads both the Chat Completions and the Responses shapes.
-        content = FunctionCallContent.model_validate_json(piece.converted_value)
-        function = content.validated_function()
-        return content.validated_call_id(), function.name, _json_object(function.arguments)
-    except (ValidationError, ValueError):
-        return None
+        function = FunctionCallContent.model_validate(payload).validated_function()
+    except ValueError:
+        return call_id, None, None
+    return call_id, function.name, _json_object(function.arguments)
 
 
 def _dispatch_result(piece: MessagePiece) -> FunctionOutputContent | None:
@@ -120,13 +124,14 @@ def _pair_message_tool_calls(*, pieces: Iterable[MessagePiece]) -> tuple[list[tu
     Pair each function call with the output that answers it.
 
     A provider can reuse call ids, across responses or within one. An output answers the latest
-    response that used its id, and calls sharing an id in one response are answered in order.
+    response that used its id, and calls sharing an id in one response are answered in order. A call
+    without a readable name never counts as run, but its output still answers it.
 
     Returns:
         tuple[list[tuple[str, dict[str, Any] | None]], bool]: The name and requested arguments of each
             call that ran, and whether any call has no output.
     """
-    waiting: dict[str, list[tuple[int, str, dict[str, Any] | None]]] = {}
+    waiting: dict[str, list[tuple[int, str | None, dict[str, Any] | None]]] = {}
     executed: list[tuple[str, dict[str, Any] | None]] = []
     unanswered = False
     # Walking in sequence order means an output only pairs with a request made before it.
@@ -140,7 +145,7 @@ def _pair_message_tool_calls(*, pieces: Iterable[MessagePiece]) -> tuple[list[tu
             calls.append((piece.sequence, name, arguments))
         elif (result := _dispatch_result(piece)) is not None and waiting.get(result.call_id):
             _, name, arguments = waiting[result.call_id].pop(0)
-            if _executed_call_id(piece) is not None:
+            if name is not None and _executed_call_id(piece) is not None:
                 executed.append((name, arguments))
     return executed, unanswered or any(waiting.values())
 
