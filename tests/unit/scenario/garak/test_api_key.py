@@ -13,6 +13,7 @@ import pytest
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.converter import Base64Converter, Converter
 from pyrit.executor.attack import PromptSendingAttack
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     ComponentIdentifier,
     DatasetFetchPolicy,
@@ -21,7 +22,6 @@ from pyrit.models import (
     Seed,
     SeedDataset,
 )
-from pyrit.memory import CentralMemory
 from pyrit.models.scenario_readiness import SCENARIO_ROLE_REFERENCES_METADATA_KEY
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import (

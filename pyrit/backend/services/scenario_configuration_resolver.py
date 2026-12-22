@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 _DATASET_READ_CONCURRENCY = 4
 
 _RegistryView = tuple[str | None, ...]
-_ReadinessKey = tuple[str, str, int, _RegistryView, int | None]
+_ReadinessKey = tuple[str, str, tuple[object, int, str | None], _RegistryView, int | None]
 
 
 @dataclass

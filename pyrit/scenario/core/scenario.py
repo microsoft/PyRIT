@@ -2251,7 +2251,8 @@ class Scenario(ABC):
         except ValueError:
             # Readiness reports the unresolved scorer.
             return [], True
-        if objective_scorer_pool(scorer_input) is None:
+        # A pool, or a true/false scorer, is checked per dataset below; any other scorer is checked on its own.
+        if not isinstance(scorer_input, CompatibleScorers) and objective_scorer_pool(scorer_input) is None:
             errors = factory.check_objective_scorer(scorer=scorer_input)
             return errors, not errors
         unjudged, judged = self._get_unjudged_datasets(factory)
