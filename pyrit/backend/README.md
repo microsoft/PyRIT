@@ -308,16 +308,19 @@ technique allows, with a warning in the server log. Otherwise, under the default
 policy, it skips the group with a warning, and the launch fails only when no selected
 technique can run any group; under `incompatible_technique_policy=raise`, any technique's
 skip fails the launch. A failed launch returns 400, or, for a run started with
-`prepare_in_background`, the run fails while its datasets are prepared. The estimate lists
-these conflicts in `seed_group_issues`: each has the entry's `index` in
-`example_selection.examples`, the `technique` (a technique name, `baseline`, or null when
-the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
-`rejected`), and a `reason`. When launch would fail on the list, the estimate's `status` is
-`unavailable` and its `note` says why. A technique selection that leaves out one the scenario
-requires, such as Biosafety without `prompt_sending`, returns 400 from the estimate as it
-does from launch. Estimates build
+`prepare_in_background`, the run fails while its datasets are prepared.
+
+`POST /api/scenarios/catalog/{scenario_name}/readiness` takes the same body as the estimate
+and reports what would stop the launch. It lists these conflicts in `seed_group_issues`:
+each has the entry's `index` in `example_selection.examples`, the `technique` (a technique
+name, `baseline`, or null when the scenario itself rejects the group), the `outcome`
+(`adapted`, `skipped`, or `rejected`), and a `reason`. When launch would fail on the list,
+readiness returns an issue with role `datasets` that says why. A technique selection that
+leaves out one the scenario requires, such as Biosafety without `prompt_sending`, is a
+readiness `configuration` issue and returns 400 from launch. The estimate reports only size:
+it lists none of these and never fails for them. Readiness and estimates build
 the groups from stored records without loading legacy prompt templates or reading uploads,
-and count every entry, so the estimate is approximate when a technique skips some. Launch
+and the estimate counts every entry, so it is approximate when a technique skips some. Launch
 preserves objective conditions and decomposition relationships, prompt fields, and
 technique flags.
 
@@ -834,8 +837,9 @@ unknown scenario returns 404, and a listing the scenario can't configure returns
   `foundry.assert_policy` does. It gets only the stored datasets whose full contents pass its
   checks, plus any required ingredient datasets. Datasets that aren't stored are left out.
 
-A listed name is not a launch guarantee. The run-size estimate and launch check the selected
-contents again, so data changed after the listing is rejected there with the reason.
+A listed name is not a launch guarantee. Readiness and launch check the selected contents
+again, so readiness reports data changed after the listing as a `datasets` issue, and launch
+rejects it with the same reason. The run-size estimate doesn't check contents.
 
 ### Manual attack creation
 

@@ -267,6 +267,9 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
     """
     Estimate a configured scenario without creating or persisting a run.
 
+    It reports only size. A configuration it can't resolve is rejected without a size; the readiness
+    route says what would stop that configuration from launching.
+
     Args:
         scenario_name: Registry name of the scenario.
         request: Techniques, datasets, baseline choice, and scenario parameters to preview.

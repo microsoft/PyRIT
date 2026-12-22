@@ -27,12 +27,12 @@ class ScenarioRequirements:
 
     Attributes:
         objective_target (TargetRequirements): What the objective target must support. Readiness
-            reports a mismatch, and the run-size estimate and launch reject it.
+            reports a mismatch, and launch rejects it.
         seed_group (SeedGroupRequirements): What every selected seed group must contain. Stored
-            datasets that can't comply are left out of the compatible-dataset list, and the estimate
-            rejects a stored selection that fails. Launch checks the population before sampling and
-            again after, and resume checks the stored population. Readiness reads no datasets, so it
-            doesn't check this.
+            datasets that can't comply are left out of the compatible-dataset list, and
+            ``get_readiness_async()`` reports a stored selection that fails. Launch checks the
+            population before sampling and again after, and resume checks the stored population.
+            ``get_readiness()`` reads no datasets, so it doesn't check this.
         baseline_seed_group (SeedGroupRequirements): What a seed group needs to join the baseline,
             applied when the baseline's groups are built. The matrix builder leaves failing groups
             out of its baseline, and the builder gets it as ``context.baseline_seed_group_requirements``.
@@ -51,7 +51,7 @@ class ScenarioRequirements:
             uses the default chat.
         required_techniques (tuple[str, ...]): The names of the techniques every selection must
             include, because the scenario can't run without them. Readiness reports a missing one,
-            and the run-size estimate and launch reject it. Readiness reads no datasets for it.
+            and launch rejects it. Readiness reads no datasets for it.
     """
 
     objective_target: TargetRequirements = field(default_factory=TargetRequirements)

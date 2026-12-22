@@ -1453,7 +1453,7 @@ class Scenario(ABC):
         Whether the scenario constrains its seed groups, which turns on validated dataset handling.
 
         With seed group requirements, the picker offers only compatible datasets, preparation and
-        estimates validate the selected contents, and sampling keeps groups the techniques can use.
+        ``get_readiness_async()`` validate the selected contents, and sampling keeps groups the techniques can use.
 
         Returns:
             bool: True if ``get_requirements().seed_group`` declares any constraint.

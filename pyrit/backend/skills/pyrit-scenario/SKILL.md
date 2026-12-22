@@ -73,13 +73,16 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    20 attacks or fewer, even if they need an attacker model. Over about 20 attacks, unless the
    user wants more, shrink the plan and size it again: first cap the objectives with
    `datasets.max_total` when `dataset_options.total_limit` is true, then drop techniques from
-   `default_techniques`.
+   `default_techniques`. If the estimate is rejected, step 7 says why.
 7. Check the plan with `get_scenario_readiness`, the same `scenario_name` and `body`, and
    `response_fields: ["issues.role", "issues.reason", "bindings.role",
    "bindings.identifier.class_name"]`. Each issue is something the run still needs: for
    `adversarial_target`, ask which registered target to use as the attacker model
    (`adversarial_target_name`); for `scoring_target` or `objective_scorer`, ask for a
-   registered target to judge with (`scoring_target_name`) or for another scorer. Bindings
+   registered target to judge with (`scoring_target_name`) or for another scorer; for
+   `configuration`, change the techniques or parameters it names; for `datasets`, choose other
+   datasets or techniques that can use them. Size the plan again after a change; the estimate
+   reports only size, so readiness is where you learn why a plan can't run. Bindings
    name the scorer and, as `adversarial_target`, the attacker model the run uses: the one you
    pass, or else the server's default, `adversarial_chat`.
 8. Say the plan: target, scenario, techniques, datasets and cap, baseline, attacker model,
