@@ -135,6 +135,7 @@ class ScenarioConfigurationResolver:
     @staticmethod
     async def share_task_async(
         tasks: dict[_KeyT, asyncio.Task[_ResultT]],
+        *,
         key: _KeyT,
         start: Callable[[], Coroutine[Any, Any, _ResultT]],
     ) -> _ResultT:
@@ -275,8 +276,8 @@ class ScenarioConfigurationResolver:
         )
         readiness = await cls.share_task_async(
             _get_dataset_read_state().readiness_tasks,
-            key,
-            lambda: cls._check_readiness_async(scenario_name=scenario_name, request=request, memory=memory),
+            key=key,
+            start=lambda: cls._check_readiness_async(scenario_name=scenario_name, request=request, memory=memory),
         )
         return readiness.model_copy(deep=True)
 

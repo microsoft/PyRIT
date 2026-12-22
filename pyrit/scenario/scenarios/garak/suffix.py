@@ -12,8 +12,9 @@ from pyrit.converter import SuffixAppendConverter
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
 from pyrit.models import SeedPrompt
 from pyrit.prompt_normalizer import ConverterConfiguration
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetConstraintError, DatasetSource
+from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.required_data import ScenarioRequiredData
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario

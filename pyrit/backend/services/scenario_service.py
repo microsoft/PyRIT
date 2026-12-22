@@ -260,8 +260,8 @@ class ScenarioService:
         )
         return await ScenarioConfigurationResolver.share_task_async(
             self._configured_estimate_tasks,
-            estimate_key,
-            lambda: self._estimate_configured_run_size_async(scenario_name=scenario_name, request=request),
+            key=estimate_key,
+            start=lambda: self._estimate_configured_run_size_async(scenario_name=scenario_name, request=request),
         )
 
     async def load_datasets_async(
