@@ -1023,7 +1023,13 @@ export interface CreateScorerRequest {
   name: string
   params: Record<string, unknown>
   register: true
-  persist: false
+  /** Save the scorer so it comes back after a restart; otherwise it's Temporary. */
+  persist: boolean
+}
+
+export interface ScorerSaveabilityRequest {
+  type: string
+  params: Record<string, unknown>
 }
 
 export interface ConverterTypeEntry {

@@ -263,6 +263,27 @@ test("deletes a saved target from the Targets table so it doesn't come back @see
   await expect(page.getByTestId(`target-row-${name}`)).toHaveCount(0);
 });
 
+test("saves a scorer from the New Scorer dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
+  const name = `saved_substring_${Date.now()}`;
+  await page.goto("/registry/scorers");
+  await page.getByRole("button", { name: "New Scorer", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox", { name: "Scorer type" }).selectOption("SubStringScorer");
+  await dialog.getByRole("textbox", { name: "Registry name" }).fill(name);
+  await dialog.getByRole("textbox", { name: /^substring/ }).fill("recovery code");
+  await expect(dialog.getByText("This scorer can't be saved")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Save Scorer" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await expect(await openIdentity(page, name)).toContainText("saved_scorer");
+  const saved = await request.get(`/api/scorers/${name}`, { headers: compatibilityHeaders() });
+  expect(saved.ok(), await saved.text()).toBe(true);
+  expect((await saved.json()).origin).toBe("saved");
+
+  await page.reload();
+  await expect(await openIdentity(page, name)).toContainText("saved_scorer");
+});
+
 test("saves a target that uses a server credential by its name, with no key @seeded", async ({ page, request }) => {
   const name = `listed_chat_${Date.now()}`;
   const sent: unknown[] = [];

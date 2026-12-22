@@ -876,6 +876,11 @@ export const scorersApi = {
     const response = await apiClient.post<import('@/types').ScorerInstance>('/scorers', request)
     return response.data
   },
+  checkSaveability: async (
+    request: import('@/types').ScorerSaveabilityRequest,
+    signal?: AbortSignal,
+  ): Promise<SaveabilityResponse> =>
+    (await apiClient.post<SaveabilityResponse>('/scorers/saveability', request, withConfig({ signal }))).data,
   listScorers: async (limit = 200, cursor?: string): Promise<{
     items: import('@/types').ScorerInstance[]
     pagination: { has_more: boolean; next_cursor: string | null }

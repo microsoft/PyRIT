@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactElement, type SubmitEvent
 
 import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface,
-  DialogTitle, Field, Input, MessageBar, MessageBarBody, Select, Spinner, Text,
+  DialogTitle, Field, Input, MessageBar, MessageBarBody, MessageBarTitle, Select, Spinner, Text,
 } from '@fluentui/react-components'
 
 import TargetSelect from '@/components/Config/TargetSelect'
@@ -11,14 +11,18 @@ import ReferenceField from '@/components/Parameters/ReferenceField'
 import {
   buildParametersFromForm, getParameterControlKind, nonNullableTypeName, type ParameterFormValue,
 } from '@/components/Parameters/parameterForm'
+import { useSaveOrTemporary } from '@/hooks/useSaveOrTemporary'
 import { scorersApi } from '@/services/api'
-import { toApiError } from '@/services/errors'
+import { isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
 import { listRegisteredScorers } from '@/services/scorerRegistry'
 import { listRegisteredTargets } from '@/services/targetRegistry'
 import type { Parameter, RegistryReferenceOption, ScorerInstance, ScorerTypeEntry, TargetInstance } from '@/types'
-import { suggestRegistryName } from '@/utils/registryName'
+import { fluentRef } from '@/utils/fluentRef'
+import { suggestRegistryName, validateRegistryName } from '@/utils/registryName'
 
 import { useCreateConverterDialogStyles } from './Registry.styles'
+
+const TEMPORARY_SCORER_NOTE = 'A Temporary scorer is gone after the backend restarts or is reinitialized.'
 
 interface CreateScorerDialogProps {
   onClose: () => void
@@ -57,6 +61,20 @@ function sendsVerbatim(parameter: Parameter): boolean {
   return kind === 'text' || kind === 'multiline'
 }
 
+/** The parameters a create request sends for the form's values, or why the form can't give them. */
+function buildScorerParams(
+  parameters: Parameter[], values: Record<string, ParameterFormValue>,
+): { ok: true; params: Record<string, unknown> } | { ok: false; error: string } {
+  const typed = buildParametersFromForm(parameters.filter((parameter: Parameter) => !sendsVerbatim(parameter)), values)
+  if (!typed.ok) return typed
+  const params: Record<string, unknown> = { ...typed.parameters }
+  for (const parameter of parameters.filter(sendsVerbatim)) {
+    const value = values[parameter.name]
+    if (typeof value === 'string' && value.length > 0) params[parameter.name] = value
+  }
+  return { ok: true, params }
+}
+
 function formValueIsSet(value: ParameterFormValue | undefined): boolean {
   if (typeof value === 'string') return Boolean(value.trim())
   return Array.isArray(value) && value.length > 0
@@ -85,6 +103,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
   const [submitting, setSubmitting] = useState(false)
   const saving = useRef(false)
   const active = useRef(true)
+  const nameInput = useRef<HTMLInputElement>(null)
   const selectedType = types.find((entry: ScorerTypeEntry) => entry.scorer_type === type)
   const parameters = selectedType?.parameters.filter(canRenderParameter) ?? []
   const isMissing = (parameter: Parameter): boolean => parameter.required && !formValueIsSet(values[parameter.name])
@@ -92,6 +111,15 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
     name: scorer.scorer_registry_name, type: scorer.display_type ?? scorer.identifier.class_name,
   }))
   const takenNames = new Set(scorers.map((scorer: ScorerInstance) => scorer.scorer_registry_name))
+  const formParams = selectedType && !parameters.some(isMissing) ? buildScorerParams(parameters, values) : null
+  const { temporaryReason, warningReason, persist, recordRefusal } = useSaveOrTemporary({
+    request: formParams?.ok ? { type, params: formParams.params } : null,
+    check: scorersApi.checkSaveability,
+    formKey: () => JSON.stringify([type, values]),
+    scope: type,
+  })
+  // Only a saved scorer needs a name restore accepts. While values are checked again, the last answer decides.
+  const nameMessage = nameEdited && name && warningReason === null ? validateRegistryName(name.trim()) : null
 
   useEffect(() => {
     active.current = true
@@ -157,21 +185,22 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
       setShowValidation(true)
       return
     }
-    const typed = buildParametersFromForm(parameters.filter((parameter: Parameter) => !sendsVerbatim(parameter)), values)
-    if (!typed.ok) { setError(typed.error); return }
-    const params: Record<string, unknown> = { ...typed.parameters }
-    for (const parameter of parameters.filter(sendsVerbatim)) {
-      const value = values[parameter.name]
-      if (typeof value === 'string' && value.length > 0) params[parameter.name] = value
-    }
+    const built = buildScorerParams(parameters, values)
+    if (!built.ok) { setError(built.error); return }
+    if (nameMessage) { nameInput.current?.focus(); return }
+    // Enter in a field submits the form while the values are checked too, and nothing is created until the answer.
+    if (persist === null) return
     saving.current = true
     setSubmitting(true)
     setError(null)
     try {
-      await scorersApi.createScorer({ type, name: name.trim(), params, register: true, persist: false })
+      await scorersApi.createScorer({ type, name: name.trim(), params: built.params, register: true, persist })
       if (active.current) { onCreated(); onClose() }
     } catch (cause: unknown) {
-      if (active.current) setError(toApiError(cause).detail)
+      if (!active.current) return
+      const apiError = toApiError(cause)
+      if (persist && isNotSaveableError(apiError)) recordRefusal(notSaveableReason(apiError) ?? apiError.detail)
+      else setError(apiError.detail)
     } finally {
       saving.current = false
       if (active.current) setSubmitting(false)
@@ -209,18 +238,29 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
                 </Field>
                 {selectedType?.description && <Text>{selectedType.description}</Text>}
                 <Field label="Registry name" required
-                  validationMessage={showValidation && !name.trim() ? 'Enter a registry name' : null}>
-                  <Input value={name} disabled={submitting} maxLength={64}
+                  validationMessage={showValidation && !name.trim() ? 'Enter a registry name' : nameMessage}>
+                  <Input ref={fluentRef(nameInput)} value={name} disabled={submitting} maxLength={64}
                     onChange={(_event, data) => { setName(data.value); setNameEdited(true) }} />
                 </Field>
                 {parameters.map(renderParameter)}
               </form>
             )}
           </DialogContent>
-          <DialogActions>
+          {warningReason && (
+            <MessageBar intent="warning" className={styles.temporaryWarning} role="status">
+              <MessageBarBody>
+                <MessageBarTitle>
+                  {temporaryReason ? "This scorer can't be saved" : 'Checking whether this scorer can be saved...'}
+                </MessageBarTitle>
+                {warningReason} {TEMPORARY_SCORER_NOTE}
+              </MessageBarBody>
+            </MessageBar>
+          )}
+          <DialogActions className={warningReason ? styles.actionsBelowWarning : undefined}>
             <Button disabled={submitting} onClick={onClose}>Cancel</Button>
-            <Button appearance="primary" type="submit" form={formId} disabled={loading || submitting || types.length === 0}>
-              {submitting ? 'Creating...' : 'Create'}
+            <Button appearance="primary" type="submit" form={formId}
+              disabledFocusable={loading || submitting || types.length === 0 || persist === null}>
+              {submitting ? 'Creating...' : persist === null ? 'Checking...' : persist ? 'Save Scorer' : 'Create as Temporary'}
             </Button>
           </DialogActions>
         </DialogBody>

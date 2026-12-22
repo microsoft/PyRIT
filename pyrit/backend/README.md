@@ -395,6 +395,8 @@ dataset-load requests return 422 for a field they don't define, instead of ignor
 - `GET /api/converters/{converter_id}/recipe`, `PUT /api/converters/{converter_id}` - Read or change a saved converter
   (see [Changing saved entries](#changing-saved-entries))
 - `POST /api/scorers` - Create a scorer
+- `POST /api/scorers/saveability` - Say whether a scorer could be saved, without building or saving it, as for a converter
+  above. A scorer only an administrator can create gets the same **403** as create.
 - `DELETE /api/scorers/{id}` - Delete a scorer (see [Deleting registry entries](#deleting-registry-entries))
 - `GET /api/scorers/{id}/recipe`, `PUT /api/scorers/{id}` - Read or change a saved scorer (see
   [Changing saved entries](#changing-saved-entries))

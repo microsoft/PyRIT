@@ -13,9 +13,10 @@ from pyrit.backend.models import (
     ScorerListResponse,
     ScorerTypeResponse,
 )
-from pyrit.backend.models.common import CursorStr, IdentifierStr, NotSaveableProblemDetail
+from pyrit.backend.models.common import CursorStr, IdentifierStr, NotSaveableProblemDetail, SaveabilityResponse
 from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
 from pyrit.backend.models.scorers import (
+    ScorerSaveabilityRequest,
     UnregisteredScorer,
 )
 from pyrit.backend.routes.common import (
@@ -65,6 +66,40 @@ async def list_scorers(
         ScorerListResponse: The requested page of scorer instances.
     """
     return await get_scorer_service().list_scorers_async(limit=limit, cursor=cursor)
+
+
+@router.post(
+    "/saveability",
+    response_model=SaveabilityResponse,
+    responses={
+        400: {"model": ProblemDetail, "description": "Invalid scorer type or parameters"},
+        403: {
+            "model": ProblemDetail,
+            "description": "Administrator access is required to create this scorer",
+        },
+    },
+)
+async def check_scorer_saveability(  # pyrit-async-suffix-exempt
+    *,
+    body: ScorerSaveabilityRequest,
+    request: Request,
+) -> SaveabilityResponse:
+    """
+    Say whether a scorer could be saved as asked, without building or saving it.
+
+    Only the type and parameters are checked, by the checks saving runs before the scorer is built. The name isn't
+    checked, and the scorer isn't built, so its constructor's own checks don't run: a null reason means the save
+    checks pass, not that creating the scorer succeeds.
+
+    Returns:
+        SaveabilityResponse: Why the scorer can't be saved, or no reason when the save checks pass.
+    """
+    try:
+        return await get_scorer_service().check_saveability_async(request=body, is_admin=has_admin_access(request))
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post(
