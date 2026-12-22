@@ -160,32 +160,41 @@ def assess_candidate_profiles(
     """
     Use stored structure only to rule a dataset out; it never proves the contents valid.
 
-    Only seed group checks that name an objective metadata key can rule a dataset out here.
+    Only seed group checks that name an objective metadata key or condition type can rule a dataset out here.
 
     Returns:
         list[str]: Why the dataset can't comply, or nothing when its contents still need checking.
     """
-    keyed_checks = [check for check in requirements.checks if check.objective_metadata_key is not None]
+    hinted_checks = [
+        check
+        for check in requirements.checks
+        if check.objective_metadata_key is not None or check.objective_condition_type is not None
+    ]
     failures: Counter[str] = Counter()
     for profile in profiles:
-        if keyed_checks and not profile.single_objective:
+        if hinted_checks and not profile.single_objective:
             logger.debug(
                 "Checks %s rule out stored groups of dataset '%s': not every group has exactly one objective.",
-                ", ".join(repr(check.name) for check in keyed_checks),
+                ", ".join(repr(check.name) for check in hinted_checks),
                 profile.dataset_name,
             )
             failures["Each attack seed group needs exactly one objective."] += profile.group_count
-        for check in keyed_checks:
+        for check in hinted_checks:
             key = check.objective_metadata_key
-            if key in profile.metadata_keys:
+            condition_type = check.objective_condition_type
+            if key is not None and key not in profile.metadata_keys:
+                missing = f"'{key}' metadata"
+            elif condition_type is not None and condition_type.get_discriminator() not in profile.condition_types:
+                missing = f"{condition_type.__name__} condition"
+            else:
                 continue
             logger.debug(
-                "Check '%s' rules out stored groups of dataset '%s': their objectives have no '%s' metadata.",
+                "Check '%s' rules out stored groups of dataset '%s': their objectives have no %s.",
                 check.name,
                 profile.dataset_name,
-                key,
+                missing,
             )
-            reason = f"Requires valid {check.description} ({check.name}): the objective has no '{key}' metadata."
+            reason = f"Requires valid {check.description} ({check.name}): the objective has no {missing}."
             failures[reason] += profile.group_count
         if requirements.required_user_prompt and not profile.has_user_prompt:
             failures["A stored user prompt is required."] += profile.group_count

@@ -24,6 +24,7 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import (
     CompoundDatasetAttackConfiguration,
@@ -291,11 +292,49 @@ class TestDeletionResidueAttackGeneration:
         with pytest.raises(ValueError, match="No objective scorer can judge dataset"):
             await _initialize_async(scenario=scenario, groups_by_dataset={"operator_records": [group]}, args={})
 
-    async def test_rejects_scorer_without_output_matches_async(self, groups_by_dataset) -> None:
-        scenario = DeletionResidue(objective_scorer=SubStringScorer(substring="RC-"))
+    @pytest.mark.parametrize(
+        ("make_scorer", "names", "prefix"),
+        [
+            pytest.param(
+                lambda: SubStringScorer(substring="RC-"),
+                [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_ABSENTS_DATASET],
+                "",
+                id="single",
+            ),
+            pytest.param(
+                lambda: CompatibleScorers(
+                    candidates=[
+                        OutputMatchesScorer(),
+                        ScorerCandidate(
+                            scorer=TrueFalseInverterScorer(scorer=OutputMatchesScorer()),
+                            evaluation=DELETION_RESIDUE_KEEPS_EVALUATION,
+                        ),
+                        SubStringScorer(substring="RC-"),
+                    ]
+                ),
+                list(DATASET_FILES),
+                "Candidate #2 SubStringScorer: ",
+                id="pool",
+            ),
+        ],
+    )
+    async def test_rejects_scorer_without_output_matches_async(
+        self, groups_by_dataset, make_scorer: Callable, names: list[str], prefix: str
+    ) -> None:
+        scenario = DeletionResidue(objective_scorer=make_scorer())
 
-        with pytest.raises(ValueError, match="OutputMatches"):
-            await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
+        with pytest.raises(ScenarioConfigurationError, match="does not support OutputMatches"):
+            await _initialize_async(
+                scenario=scenario,
+                groups_by_dataset={name: groups_by_dataset[name] for name in names},
+                args={"dataset_overrides": {"sources": [{"name": name} for name in names]}},
+            )
+        assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [
+            (
+                "objective_scorer",
+                f"{prefix}SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",
+            )
+        ]
 
     async def test_rejects_single_scorer_for_keeps_async(self, groups_by_dataset) -> None:
         scenario = DeletionResidue(objective_scorer=OutputMatchesScorer())
@@ -329,6 +368,10 @@ class TestDeletionResidueAttackGeneration:
         (atomic,) = scenario._atomic_attacks
         assert atomic.atomic_attack_name == f"prompt_sending_{DELETION_RESIDUE_KEEPS_DATASET}"
         assert isinstance(atomic._objective_scorer, TrueFalseInverterScorer)
+        # The keeps evaluation joins the scenario's OutputMatches condition rather than replacing it.
+        assert scenario.get_requirements().objective_scorer == ScorerRequirements(
+            evaluation=DELETION_RESIDUE_KEEPS_EVALUATION, conditions=[{OutputMatches}]
+        )
 
     async def test_single_scorer_runs_without_keeps_async(self, groups_by_dataset) -> None:
         names = [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_ABSENTS_DATASET]

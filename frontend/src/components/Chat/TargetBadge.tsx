@@ -12,6 +12,8 @@ interface TargetBadgeProps {
   picker?: ReactNode
   emptyLabel?: string
   hasError?: boolean | undefined
+  /** Shows the registry name instead of the type and model, where every choice shares a type. */
+  showRegistryName?: boolean
 }
 
 const CAPABILITY_LABELS: Array<{ key: keyof NonNullable<TargetInstance['capabilities']>; label: string }> = [
@@ -25,7 +27,9 @@ const CAPABILITY_LABELS: Array<{ key: keyof NonNullable<TargetInstance['capabili
 
 const formatParams = (params?: Record<string, unknown> | null): string => formatTargetParams(params, 2)
 
-export default function TargetBadge({ target, picker, emptyLabel = 'No target selected', hasError = false }: TargetBadgeProps) {
+export default function TargetBadge({
+  target, picker, emptyLabel = 'No target selected', hasError = false, showRegistryName = false,
+}: TargetBadgeProps) {
   const styles = useTargetBadgeStyles()
   const innerTargets = target?.inner_targets ?? []
   const isRoundRobin = innerTargets.length > 0
@@ -157,7 +161,7 @@ export default function TargetBadge({ target, picker, emptyLabel = 'No target se
         tabIndex={picker ? undefined : 0}
       >
         <Text className={mergeClasses(styles.badgeText, hasError && styles.badgeTextError)} size={200} weight="semibold">
-          {target ? displayName : emptyLabel}
+          {target ? (showRegistryName ? target.target_registry_name : displayName) : emptyLabel}
         </Text>
         {picker}
       </span>

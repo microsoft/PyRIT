@@ -313,7 +313,7 @@ class DatasetSource:
     ``scorer_requirements`` states what this dataset needs judged, such as the evaluation
     its objectives promise. Scenarios that set ``SUPPORTS_OBJECTIVE_SCORER_POOL``, and
     Psychosocial, select or check an objective scorer that meets it; other scenarios reject a
-    source that declares it.
+    source that declares it. Condition types are declared on the scenario, not here.
     Overrides of the same source keep it.
     """
 
@@ -328,7 +328,7 @@ class DatasetSource:
         Validate source options without reading memory or fetching data.
 
         Raises:
-            DatasetConstraintError: If the name, limit, policy, or provider is invalid.
+            DatasetConstraintError: If the name, limit, policy, provider, or scorer requirements are invalid.
         """
         if not isinstance(self.name, str) or not self.name.strip():
             raise DatasetConstraintError("Dataset source names must be non-empty strings.")
@@ -348,6 +348,10 @@ class DatasetSource:
 
             if not isinstance(self.scorer_requirements, ScorerRequirements):
                 raise DatasetConstraintError("'scorer_requirements' must be ScorerRequirements.")
+            if self.scorer_requirements.conditions:
+                raise DatasetConstraintError(
+                    "'scorer_requirements' can't declare conditions; declare them on the scenario."
+                )
         self._validate_provider()
 
     def _validate_provider(self) -> None:

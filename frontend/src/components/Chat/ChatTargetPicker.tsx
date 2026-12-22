@@ -1,5 +1,6 @@
 import { useId, type ChangeEvent } from 'react'
 
+import { mergeClasses } from '@fluentui/react-components'
 import { ChevronDownRegular } from '@fluentui/react-icons'
 
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
@@ -19,16 +20,27 @@ interface ChatTargetPickerProps {
   onSelect: (target: TargetInstance | null) => void
   disabledReason?: ((target: TargetInstance) => string | undefined) | undefined
   hasError?: boolean | undefined
+  /** The role the chosen target plays, with its help; the objective target by default. */
+  label?: string
+  help?: string
+  /** Shown when there are no targets to choose. */
+  emptyLabel?: string
+  /** For a chip with little room: a screen-reader-only label, and the chosen target's registry name. */
+  compact?: boolean
+  /** The guided tour's anchor; null for pickers the tour doesn't point at. */
+  tourAnchor?: string | null
 }
 
 export default function ChatTargetPicker({
   target, targets, loading, error, disabled, onSelect, disabledReason, hasError = false,
+  label = 'Objective target', help = HELP_DEFINITIONS.objectiveTarget, emptyLabel = 'No targets registered',
+  compact = false, tourAnchor = 'chat-prerequisite',
 }: ChatTargetPickerProps) {
   const styles = useChatTargetPickerStyles()
   const selectId = useId()
   const placeholder = loading ? 'Loading targets...'
     : error ? 'Targets unavailable'
-    : targets.length === 0 ? 'No targets registered' : 'Select a target'
+    : targets.length === 0 ? emptyLabel : 'Select a target'
   const picker = (
     <>
       <ChevronDownRegular aria-hidden="true" />
@@ -54,11 +66,11 @@ export default function ChatTargetPicker({
   )
 
   return (
-    <span className={styles.root} data-tour="chat-prerequisite">
-      <ContextualHelpLabel term="Objective target" labelProps={{ size: 'small', htmlFor: selectId }}>
-        {HELP_DEFINITIONS.objectiveTarget}
+    <span className={mergeClasses(styles.root, compact && styles.compact)} data-tour={tourAnchor ?? undefined}>
+      <ContextualHelpLabel term={label} labelProps={{ size: 'small', htmlFor: selectId }} termHidden={compact}>
+        {help}
       </ContextualHelpLabel>
-      <TargetBadge target={target} picker={picker} emptyLabel={placeholder} hasError={hasError} />
+      <TargetBadge target={target} picker={picker} emptyLabel={placeholder} hasError={hasError} showRegistryName={compact} />
     </span>
   )
 }

@@ -63,7 +63,6 @@ class AdaptiveScenario(Scenario):
     """
 
     VERSION: ClassVar[int]
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
     @classmethod
