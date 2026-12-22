@@ -66,7 +66,7 @@ async def test_get_seed_group_page_orders_by_first_date_then_id_and_seeks(sqlite
 
 
 @pytest.mark.parametrize("bind_limit", [None, 2])
-async def test_newest_objective_examples_match_each_datasets_first_objective_example_async(
+async def test_newest_objective_seed_group_members_match_each_datasets_first_objective_seed_group_async(
     sqlite_instance: MemoryInterface, bind_limit: int | None
 ) -> None:
     tied_low = UUID("00000000-0000-0000-0000-000000000001")
@@ -74,21 +74,21 @@ async def test_newest_objective_examples_match_each_datasets_first_objective_exa
     grouped = uuid4()
     await _add(
         sqlite_instance,
-        # A newer example without an objective is skipped; the newest one with an objective comes with every member.
+        # A newer seed group without an objective is skipped; the newest one with an objective comes with every member.
         SeedPrompt(value="newer prompt", dataset_name="first", date_added=T0 + timedelta(3)),
         SeedPrompt(value="group prompt", dataset_name="first", prompt_group_id=grouped, date_added=T0 + timedelta(2)),
         SeedObjective(
             value="group objective", dataset_name="first", prompt_group_id=grouped, date_added=T0 + timedelta(2)
         ),
         SeedObjective(value="older objective", dataset_name="first", date_added=T0),
-        # Equal dates fall back to the higher textual example ID.
+        # Equal dates fall back to the higher textual group ID.
         SeedObjective(value="tied low", dataset_name="tied", prompt_group_id=tied_low, date_added=T0),
         SeedObjective(value="tied high", dataset_name="tied", prompt_group_id=tied_high, date_added=T0),
         SeedPrompt(value="prompt only", dataset_name="prompts", date_added=T0),
     )
     names = ["first", "tied", "prompts", "missing"]
     with patch.object(sqlite_instance, "_MAX_BIND_VARS", bind_limit or sqlite_instance._MAX_BIND_VARS):
-        batched = await sqlite_instance.get_newest_objective_examples_async(dataset_names=names)
+        batched = await sqlite_instance.get_newest_objective_seed_group_members_async(dataset_names=names)
 
     for name in names:
         groups, _, _ = await sqlite_instance.get_seed_group_page_async(
@@ -98,7 +98,7 @@ async def test_newest_objective_examples_match_each_datasets_first_objective_exa
     assert [seed.value for seed in batched["first"]] == ["group objective", "group prompt"]
     assert [seed.value for seed in batched["tied"]] == ["tied high"]
     assert set(batched) == {"first", "tied"}
-    assert await sqlite_instance.get_newest_objective_examples_async(dataset_names=[]) == {}
+    assert await sqlite_instance.get_newest_objective_seed_group_members_async(dataset_names=[]) == {}
 
 
 async def test_get_seed_group_page_uses_textual_uuid_keys_on_both_dialects_async(
@@ -318,12 +318,12 @@ async def test_get_seed_group_page_search_ignores_simulated_conversation_json(sq
     assert set(await _ids(sqlite_instance, seed_types=["simulated_conversation"])) == {standalone.id, group}
 
 
-async def test_get_seed_example_reports_the_simulated_conversation_sequence(
+async def test_get_seed_group_members_reports_the_simulated_conversation_sequence(
     sqlite_instance: MemoryInterface,
 ):
     """The declared sequence of a simulated conversation survives the round trip.
 
-    The sequence column orders the members of a seed example, and the record
+    The sequence column orders the members of a seed group, and the record
     projection exposes it, so the declared slot must persist instead of
     silently becoming NULL and only sorting by accident.
     """
@@ -339,7 +339,7 @@ async def test_get_seed_example_reports_the_simulated_conversation_sequence(
     closing = SeedPrompt(value="closing ask", dataset_name=DATASET, role="user", sequence=6, prompt_group_id=group)
     await _add(sqlite_instance, conversation, preamble, closing)
 
-    records = await sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=group)
+    records = await sqlite_instance.get_seed_group_members_async(dataset_name=DATASET, group_id=group)
 
     assert [(record.seed_type, record.sequence) for record in records] == [
         ("prompt", 0),
@@ -392,7 +392,7 @@ async def test_get_seed_group_page_preserves_legacy_members_without_loading_file
         groups, total, _ = await sqlite_instance.get_seed_group_page_async(
             dataset_names=[DATASET], limit=10, seed_types=["simulated_conversation"]
         )
-        detail = await sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=mixed)
+        detail = await sqlite_instance.get_seed_group_members_async(dataset_name=DATASET, group_id=mixed)
 
     assert {seed.id for seed in groups[(DATASET, mixed)]} == {prompt.id, mixed_id}
     assert [seed.id for seed in groups[(DATASET, standalone)]] == [standalone_id]
@@ -413,7 +413,7 @@ async def test_get_seed_group_page_preserves_simulated_configuration(sqlite_inst
     )
     await _add(sqlite_instance, conversation)
 
-    seeds = await sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=conversation.id)
+    seeds = await sqlite_instance.get_seed_group_members_async(dataset_name=DATASET, group_id=conversation.id)
 
     assert len(seeds) == 1
     assert isinstance(seeds[0], SeedRecord)
@@ -432,7 +432,7 @@ async def test_get_seed_group_page_keeps_unparseable_configuration_inspectable_a
     await _store(sqlite_instance, entry)
 
     groups, total, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=[DATASET], limit=10)
-    detail = await sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=group)
+    detail = await sqlite_instance.get_seed_group_members_async(dataset_name=DATASET, group_id=group)
 
     assert total == 1
     assert detail == groups[(DATASET, group)]
@@ -440,17 +440,17 @@ async def test_get_seed_group_page_keeps_unparseable_configuration_inspectable_a
     assert detail[0].value_sha256 == expected_hash
 
 
-async def test_get_seed_example_returns_empty_outside_its_dataset(sqlite_instance: MemoryInterface):
+async def test_get_seed_group_members_returns_empty_outside_its_dataset(sqlite_instance: MemoryInterface):
     group = uuid4()
     objective = SeedObjective(value="objective", dataset_name=DATASET, prompt_group_id=group, date_added=T0)
     await _add(sqlite_instance, objective, SeedPrompt(value="prompt", dataset_name=DATASET, prompt_group_id=group))
 
-    seeds = await sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=group)
+    seeds = await sqlite_instance.get_seed_group_members_async(dataset_name=DATASET, group_id=group)
 
     assert seeds[0].id == objective.id
     assert len(seeds) == 2
-    assert await sqlite_instance.get_seed_example_async(dataset_name="other", example_id=group) == []
-    assert await sqlite_instance.get_seed_example_async(dataset_name=None, example_id=group) == []
+    assert await sqlite_instance.get_seed_group_members_async(dataset_name="other", group_id=group) == []
+    assert await sqlite_instance.get_seed_group_members_async(dataset_name=None, group_id=group) == []
 
 
 async def test_seed_group_page_reads_several_datasets_and_breaks_ties_by_smallest_seed_id(
@@ -572,7 +572,7 @@ async def test_seed_group_page_reads_members_as_the_id_reader_does_async(
         await _add(sqlite_instance, seed)
 
     page, _, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=[DATASET], limit=1)
-    by_id = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=[group])
+    by_id = await sqlite_instance.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=[group])
 
     assert [seed.value for seed in page[(DATASET, group)]] == ["goal", "first turn", "second turn"]
     assert page[(DATASET, group)] == by_id[group]
@@ -781,8 +781,8 @@ async def test_one_dataset_reads_whole_seed_groups_for_a_name_the_database_match
     )
 
     page, total, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=["browse"], limit=10)
-    detail = await sqlite_instance.get_seed_example_async(dataset_name="browse", example_id=split)
-    by_id = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name="browse", example_ids=[group, split])
+    detail = await sqlite_instance.get_seed_group_members_async(dataset_name="browse", group_id=split)
+    by_id = await sqlite_instance.get_seed_group_members_by_ids_async(dataset_name="browse", group_ids=[group, split])
 
     # Rows name the dataset as requested, and every reader returns each seed group whole.
     assert list(page) == [("browse", group), ("browse", split)]
@@ -805,8 +805,8 @@ async def test_seed_readers_report_an_unreadable_stored_seed_as_damaged_data_asy
         "several_datasets": lambda: sqlite_instance.get_seed_group_page_async(
             dataset_names=[DATASET, "other"], limit=1
         ),
-        "detail": lambda: sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=seed.id),
-        "by_id": lambda: sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=[seed.id]),
+        "detail": lambda: sqlite_instance.get_seed_group_members_async(dataset_name=DATASET, group_id=seed.id),
+        "by_id": lambda: sqlite_instance.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=[seed.id]),
     }
 
     # The stored row is damaged, not the request, so it isn't reported as a ValueError.

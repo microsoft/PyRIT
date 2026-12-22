@@ -6,7 +6,7 @@ Dataset models for the PyRIT API.
 
 Datasets are seed prompt/objective collections provided by
 ``SeedDatasetProvider`` subclasses. These models describe the wire format for
-listing available datasets and browsing their stored seed examples.
+listing available datasets and browsing their stored seed groups.
 """
 
 import os
@@ -33,11 +33,11 @@ class DatasetInfo(BaseModel):
     """Metadata about a single available dataset."""
 
     name: str = Field(..., description="Dataset name (e.g., 'harmbench')")
-    selection_key: str = Field(
+    dataset_name: str | None = Field(
         ...,
         description=(
-            "Stable key used to select this dataset; named datasets use 'dataset:named:<name>' "
-            "and the unnamed population uses 'dataset:unnamed'"
+            "The dataset_name other requests take to select this dataset; null for the seeds stored without a "
+            "dataset name, whose name is '(unnamed)'"
         ),
     )
     loaded: bool = Field(..., description="Whether this dataset currently has seeds in memory")
@@ -54,12 +54,10 @@ class DatasetInfo(BaseModel):
         None, description="Default provider metadata, independent of stored seeds"
     )
     origins: list[str] = Field(default_factory=list, description="Distinct origins of stored seeds, not providers")
-    logical_examples: int | None = Field(
-        None, description="Number of logical examples represented by stored seed groups"
-    )
+    seed_group_count: int | None = Field(None, description="Number of stored seed groups")
     seed_pieces: int | None = Field(None, description="Number of stored seed/prompt pieces")
     objectives: int | None = Field(None, description="Number of stored objective seeds")
-    objective_rows: int | None = Field(None, description="Rows (logical examples) with an objective")
+    objective_rows: int | None = Field(None, description="Rows (seed groups) with an objective")
     prompt_rows: int | None = Field(None, description="Rows without an objective")
     attached_prompts: int | None = Field(
         None, description="Stored seeds beyond each row's objective or first prompt and the media shown with it"
@@ -78,7 +76,7 @@ class DatasetInfo(BaseModel):
         None,
         description=(
             "Authors the stored seeds name, earliest-added first; read only in a list requested for one "
-            "selection_key, null in the full listing"
+            "dataset_name, null in the full listing"
         ),
     )
     groups: list[str] | None = Field(
@@ -98,8 +96,8 @@ class DatasetListResponse(BaseModel):
 class DatasetLoadRequest(BaseModel):
     """A dataset to load from its registered provider."""
 
-    selection_key: str = Field(
-        ..., max_length=MAX_CURSOR_LENGTH, description="The selection_key of a named dataset from GET /datasets"
+    dataset_name: str = Field(
+        ..., max_length=MAX_CURSOR_LENGTH, description="The dataset_name of a named dataset from GET /datasets"
     )
 
 
@@ -174,12 +172,11 @@ class DatasetDeletionResponse(BaseModel):
 
 
 class _DatasetPopulationResponse(BaseModel):
-    """Counts and selection identity shared by committed create and update results."""
+    """The dataset name and counts shared by committed create and update results."""
 
     name: str
-    selection_key: str
     seed_pieces: int
-    logical_examples: int
+    seed_group_count: int
 
 
 class DatasetUploadResponse(_DatasetPopulationResponse):
@@ -194,7 +191,7 @@ class DatasetSeedResult(BaseModel):
 
     index: int
     id: UUID
-    example_id: UUID = Field(
+    group_id: UUID = Field(
         ..., description="The seed's row in GET /datasets/seeds: its prompt_group_id, or its own ID without a group"
     )
     operation: Literal["added", "updated"]
@@ -235,7 +232,7 @@ class SeedGroupSummary(BaseModel):
     dataset_name: str | None = Field(
         ..., description="The dataset the seed group is stored in; null for the seeds stored without a dataset name"
     )
-    example_id: UUID = Field(..., description="The prompt_group_id, or the seed ID of a seed without a group")
+    group_id: UUID = Field(..., description="The prompt_group_id, or the seed ID of a seed without a group")
     name: str | None = Field(None, description="The previewed seed's name, else the first member name, if any")
     preview: str = Field(..., description="Text preview of at most 500 characters, or a type label")
     preview_truncated: bool = Field(..., description="Whether the preview text was shortened")
@@ -257,7 +254,7 @@ class SeedGroupSummary(BaseModel):
     fingerprint: str = Field(
         ...,
         description=(
-            "Lowercase SHA-256 of the selection key, example id, and stored member records. "
+            "Lowercase SHA-256 of the dataset name, group id, and stored member records. "
             "Send it back unchanged to require those exact records."
         ),
         min_length=64,
@@ -313,8 +310,8 @@ class SeedMemberView(SeedRecord):
     )
 
 
-class SeedExampleDetailResponse(SeedGroupSummary):
-    """One logical seed example with all of its stored seeds."""
+class SeedGroupDetailResponse(SeedGroupSummary):
+    """One stored seed group with all of its stored seeds."""
 
     members: list[SeedMemberView] = Field(
         ...,

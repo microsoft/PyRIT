@@ -170,8 +170,8 @@ async def preflight_prompt_generation_async(
     responses={404: {"model": ProblemDetail, "description": "The dataset doesn't record a generation request"}},
 )
 async def get_prompt_generation_request_from_dataset_async(
-    selection_key: Annotated[
-        str, Query(max_length=MAX_CURSOR_LENGTH, description="The selection_key of a dataset from GET /datasets")
+    dataset_name: Annotated[
+        str, Query(max_length=MAX_CURSOR_LENGTH, description="The dataset_name of a named dataset from GET /datasets")
     ],
 ) -> PromptGenerationRequestFromDataset:
     """
@@ -180,7 +180,7 @@ async def get_prompt_generation_request_from_dataset_async(
     Returns:
         PromptGenerationRequestFromDataset: The generator and its request.
     """
-    return await _handle_async(get_prompt_generation_service().request_from_dataset_async(selection_key))
+    return await _handle_async(get_prompt_generation_service().request_from_dataset_async(dataset_name))
 
 
 @router.get("/prompt-generations/{generation_id}", response_model=PromptGenerationDetail, responses=_ERRORS)

@@ -44,12 +44,12 @@ from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
 from pyrit.models.scenario_dataset import (
     DATASET_FILTERS,
-    DatasetExampleSelection,
     DatasetLimitInputValue,
     DatasetSourceInput,
     ScenarioDatasetOptions,
     ScenarioDatasetRequest,
     ScenarioDatasetSettings,
+    SeedGroupSelection,
 )
 from pyrit.models.scenario_dataset_size_estimate import (
     DatasetLimitInput,
@@ -160,10 +160,10 @@ class _DatasetRequestModel(BaseModel):
     datasets: ScenarioDatasetRequest | None = Field(
         None, description="Dataset sources, limits, fetch policy, and filters. Omit to use scenario defaults."
     )
-    example_selection: DatasetExampleSelection | None = Field(
+    seed_group_selection: SeedGroupSelection | None = Field(
         None,
         description=(
-            "Exact seed groups: stored example references and typed seed groups. Omit for named-dataset behavior. "
+            "Exact seed groups: stored seed group references and typed seed groups. Omit for named-dataset behavior. "
             "Cannot be combined with sources, filters, limits, fetch, or deprecated dataset fields."
         ),
     )
@@ -553,7 +553,7 @@ class RegisteredScenario(BaseModel):
     dataset_defaults: ScenarioDatasetSettings = Field(default_factory=ScenarioDatasetSettings)
     exact_selection: ScenarioExactSelection = Field(
         default_factory=ScenarioExactSelection,
-        description="Whether the scenario runs an exact list of seed groups (example_selection), and why not",
+        description="Whether the scenario runs an exact list of seed groups (seed_group_selection), and why not",
     )
     baseline_policy: Literal["enabled", "disabled", "forbidden"] = Field(
         "enabled", description="Whether baseline execution is enabled, disabled, or forbidden"

@@ -19,29 +19,28 @@ from sqlalchemy.exc import OperationalError
 from pyrit.backend.main import app
 from pyrit.backend.models.common import MAX_CURSOR_LENGTH, MAX_LABEL_VALUE_LENGTH
 from pyrit.backend.services import get_dataset_service
-from pyrit.backend.services.dataset_example_selection import resolve_dataset_example_selection_async
+from pyrit.backend.services.seed_group_selection import resolve_seed_group_selection_async
 from pyrit.common.utils import to_sha256
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import (
     AnswerMatches,
-    DatasetExampleReference,
-    DatasetExampleSelection,
     DatasetLicense,
     DatasetPaper,
     MatchesObjective,
     PromptDataType,
     Seed,
     SeedDataset,
+    SeedGroupSelection,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
+    StoredSeedGroupReference,
 )
 from test_support.text_search import LITERAL_CASES, PATTERN_CASES, TEXTS
 
 URL = "/api/datasets/seeds"
 DATASET = "browse"
-NAMED = f"dataset:named:{DATASET}"
 MISSING_ID = "00000000-0000-4000-8000-000000000000"
 
 
@@ -77,14 +76,14 @@ def _conversation(**kwargs) -> SeedSimulatedConversation:
 
 async def test_list_seed_groups_pages_with_a_filter_bound_cursor(client: AsyncClient, sqlite_instance):
     await _store(sqlite_instance, *(_prompt(f"prompt {index}") for index in range(3)), _prompt("other"))
-    params = {"selection_key": NAMED, "limit": 2, "search": "PROMPT"}
+    params = {"dataset_name": DATASET, "limit": 2, "search": "PROMPT"}
 
     first = (await client.get(URL, params=params)).json()
     cursor = first["pagination"]["next_cursor"]
     second = (await client.get(URL, params={**params, "cursor": cursor})).json()
-    mismatched = await client.get(URL, params={"selection_key": NAMED, "limit": 2, "cursor": cursor})
+    mismatched = await client.get(URL, params={"dataset_name": DATASET, "limit": 2, "cursor": cursor})
 
-    assert len({item["example_id"] for item in first["items"] + second["items"]}) == 3
+    assert len({item["group_id"] for item in first["items"] + second["items"]}) == 3
     assert first["total"] == second["total"] == 3
     assert (first["pagination"]["has_more"], second["pagination"]["has_more"]) == (True, False)
     assert second["pagination"]["prev_cursor"] == cursor
@@ -99,7 +98,7 @@ async def test_list_seed_groups_pages_a_dataset_with_the_longest_name_async(
     name = "\U0001f600" * 128
     seeds = [SeedPrompt(value=f"prompt {index}", dataset_name=name, added_by="test") for index in range(3)]
     await _store(sqlite_instance, *seeds)
-    params = {"selection_key": f"dataset:named:{name}", "limit": 1, "editable": editable}
+    params = {"dataset_name": name, "limit": 1, "editable": editable}
 
     pages: list[dict[str, Any]] = []
     cursor = None
@@ -112,12 +111,12 @@ async def test_list_seed_groups_pages_a_dataset_with_the_longest_name_async(
             break
 
     assert cursor is None
-    assert sorted(item["example_id"] for page in pages for item in page["items"]) == sorted(
+    assert sorted(item["group_id"] for page in pages for item in page["items"]) == sorted(
         str(seed.id) for seed in seeds
     )
 
 
-@pytest.mark.parametrize("path", ["", "/{example_id}"], ids=["page", "detail"])
+@pytest.mark.parametrize("path", ["", "/{group_id}"], ids=["page", "detail"])
 async def test_list_seed_groups_reports_a_damaged_stored_seed_as_a_server_error_async(
     *, client: AsyncClient, sqlite_instance: MemoryInterface, path: str
 ) -> None:
@@ -128,7 +127,7 @@ async def test_list_seed_groups_reports_a_damaged_stored_seed_as_a_server_error_
         session.add(entry)
         await session.commit()
 
-    response = await client.get(URL + path.format(example_id=seed.id), params={"selection_key": NAMED})
+    response = await client.get(URL + path.format(group_id=seed.id), params={"dataset_name": DATASET})
 
     # The stored row is damaged, not the request, so it is a logged server error naming the row, not a 400.
     assert response.status_code == 500
@@ -137,24 +136,24 @@ async def test_list_seed_groups_reports_a_damaged_stored_seed_as_a_server_error_
 
 
 @pytest.mark.parametrize("editable", [False, True])
-async def test_seed_example_pattern_cursor_is_bound_to_mode_and_pattern(
+async def test_seed_group_pattern_cursor_is_bound_to_mode_and_pattern(
     *, client: AsyncClient, sqlite_instance: MemoryInterface, editable: bool
 ) -> None:
     await _store(sqlite_instance, *(_prompt(f"100{index}") for index in range(3)), _prompt("100%"))
-    params = {"selection_key": NAMED, "limit": 2, "value_pattern": "100%", "editable": editable}
+    params = {"dataset_name": DATASET, "limit": 2, "value_pattern": "100%", "editable": editable}
     first_response = await client.get(URL, params=params)
     assert first_response.status_code == 200
     first = first_response.json()
     cursor = first["pagination"]["next_cursor"]
     second = (await client.get(URL, params={**params, "cursor": cursor})).json()
     assert first["total"] == second["total"] == 4
-    assert len({item["example_id"] for item in first["items"] + second["items"]}) == 4
+    assert len({item["group_id"] for item in first["items"] + second["items"]}) == 4
     for changed in [{"search": "100"}, {"value_pattern": "%100%"}, {"value_pattern": ""}]:
         response = await client.get(
-            URL, params={"selection_key": NAMED, "cursor": cursor, "editable": editable, **changed}
+            URL, params={"dataset_name": DATASET, "cursor": cursor, "editable": editable, **changed}
         )
         assert response.status_code == 400
-    literal = (await client.get(URL, params={"selection_key": NAMED, "search": "100%"})).json()
+    literal = (await client.get(URL, params={"dataset_name": DATASET, "search": "100%"})).json()
     assert literal["total"] == 1
 
 
@@ -162,21 +161,21 @@ async def test_seed_example_pattern_cursor_is_bound_to_mode_and_pattern(
     "filters", [{"value_pattern": "/"}, {"value_pattern": "%", "search": ""}, {"value_pattern": "%", "search": "x"}]
 )
 @pytest.mark.parametrize("editable", [False, True])
-async def test_seed_example_routes_reject_invalid_patterns(
+async def test_seed_group_routes_reject_invalid_patterns(
     *, client: AsyncClient, filters: dict[str, str], editable: bool
 ) -> None:
-    response = await client.get(URL, params={"selection_key": NAMED, "editable": editable, **filters})
+    response = await client.get(URL, params={"dataset_name": DATASET, "editable": editable, **filters})
     assert response.status_code == 400
 
 
 @pytest.mark.parametrize("editable", [False, True])
-async def test_empty_pattern_cursor_continues_only_empty_examples_async(
+async def test_empty_pattern_cursor_continues_only_empty_seed_groups_async(
     *, client: AsyncClient, sqlite_instance: MemoryInterface, editable: bool
 ) -> None:
     empty_seeds = [_prompt(""), _prompt("")]
     nonempty_seed = _prompt("nonempty")
     await _store(sqlite_instance, *empty_seeds, nonempty_seed)
-    params = {"selection_key": NAMED, "limit": 1, "value_pattern": "", "editable": editable}
+    params = {"dataset_name": DATASET, "limit": 1, "value_pattern": "", "editable": editable}
 
     first_response = await client.get(URL, params=params)
     assert first_response.status_code == 200
@@ -191,17 +190,17 @@ async def test_empty_pattern_cursor_continues_only_empty_examples_async(
     second = second_response.json()
     assert first["total"] == second["total"] == 2
     assert len(second["items"]) == 1
-    assert {item["example_id"] for item in first["items"] + second["items"]} == {str(seed.id) for seed in empty_seeds}
+    assert {item["group_id"] for item in first["items"] + second["items"]} == {str(seed.id) for seed in empty_seeds}
     assert second["pagination"]["has_more"] is False
     assert second["pagination"]["next_cursor"] is None
     assert second["pagination"]["prev_cursor"] == cursor
 
     for omitted_pattern in ({}, {"search": ""}):
         response = await client.get(
-            URL, params={"selection_key": NAMED, "limit": 1, "cursor": cursor, "editable": editable, **omitted_pattern}
+            URL, params={"dataset_name": DATASET, "limit": 1, "cursor": cursor, "editable": editable, **omitted_pattern}
         )
         assert response.status_code == 400
-    unfiltered_response = await client.get(URL, params={"selection_key": NAMED})
+    unfiltered_response = await client.get(URL, params={"dataset_name": DATASET})
     assert unfiltered_response.status_code == 200
     assert unfiltered_response.json()["total"] == 3
 
@@ -222,7 +221,7 @@ async def test_editable_and_ordinary_seed_browsing_share_text_search_async(
     expected: set[str],
 ) -> None:
     await _store(sqlite_instance, *(_prompt(text) for text in TEXTS))
-    params: dict[str, Any] = {"selection_key": NAMED, "editable": editable, "limit": 100}
+    params: dict[str, Any] = {"dataset_name": DATASET, "editable": editable, "limit": 100}
     if value is not None:
         params[field] = value
     response = await client.get(URL, params=params)
@@ -238,19 +237,21 @@ async def test_editable_and_ordinary_seed_browsing_share_text_search_async(
 @pytest.mark.parametrize(
     ("path", "params", "expected_status"),
     [
-        ("", {"selection_key": NAMED, "cursor": "not-a-cursor"}, 400),
-        ("", {"selection_key": DATASET}, 400),
-        ("", {"selection_key": "dataset:named:"}, 400),
-        ("", {"selection_key": NAMED, "limit": 0}, 422),
-        ("", {"selection_key": "k" * (MAX_CURSOR_LENGTH + 1)}, 422),
-        ("", {"selection_key": NAMED, "harm_category": "h" * (MAX_LABEL_VALUE_LENGTH + 1)}, 422),
-        (f"/{MISSING_ID}", {"selection_key": "k" * (MAX_CURSOR_LENGTH + 1)}, 422),
-        (f"/{MISSING_ID}", {"selection_key": "dataset:other"}, 400),
-        (f"/{MISSING_ID}", {"selection_key": NAMED}, 404),
-        ("/not-a-uuid", {"selection_key": NAMED}, 422),
+        ("", {"dataset_name": DATASET, "cursor": "not-a-cursor"}, 400),
+        # The dataset is named by dataset_name alone; the earlier selection_key is not read.
+        ("", {"selection_key": f"dataset:named:{DATASET}"}, 422),
+        ("", {"dataset_name": "", "editable": True}, 400),
+        ("", {"dataset_name": DATASET, "limit": 0}, 422),
+        ("", {"dataset_name": "k" * (MAX_CURSOR_LENGTH + 1)}, 422),
+        ("", {"dataset_name": DATASET, "harm_category": "h" * (MAX_LABEL_VALUE_LENGTH + 1)}, 422),
+        (f"/{MISSING_ID}", {"dataset_name": "k" * (MAX_CURSOR_LENGTH + 1)}, 422),
+        (f"/{MISSING_ID}", {"selection_key": f"dataset:named:{DATASET}"}, 422),
+        (f"/{MISSING_ID}", {"dataset_name": "", "editable": True}, 400),
+        (f"/{MISSING_ID}", {"dataset_name": DATASET}, 404),
+        ("/not-a-uuid", {"dataset_name": DATASET}, 422),
     ],
 )
-async def test_seed_example_routes_reject_bad_requests(
+async def test_seed_group_routes_reject_bad_requests(
     client: AsyncClient, path: str, params: dict[str, str | int], expected_status: int
 ):
     response = await client.get(URL + path, params=params)
@@ -265,9 +266,9 @@ async def test_list_seed_groups_builds_safe_previews(client: AsyncClient, sqlite
     configuration = _conversation()
     await _store(sqlite_instance, long_text, image, url, configuration)
 
-    response = await client.get(URL, params={"selection_key": NAMED})
+    response = await client.get(URL, params={"dataset_name": DATASET})
 
-    items = {item["example_id"]: item for item in response.json()["items"]}
+    items = {item["group_id"]: item for item in response.json()["items"]}
     assert (items[str(long_text.id)]["preview"], items[str(long_text.id)]["preview_truncated"]) == (
         "x" * 500 + "...",
         True,
@@ -282,7 +283,7 @@ async def test_list_seed_groups_builds_safe_previews(client: AsyncClient, sqlite
     [("image_path", "Image"), ("audio_path", "Audio"), ("video_path", "Video"), ("binary_path", "File")],
 )
 @pytest.mark.parametrize("prefix", ["HTTPS://", "hTtP://", " \thttps://"])
-async def test_seed_example_media_preview_normalizes_url_prefix_async(
+async def test_seed_group_media_preview_normalizes_url_prefix_async(
     *,
     client: AsyncClient,
     sqlite_instance: MemoryInterface,
@@ -294,8 +295,8 @@ async def test_seed_example_media_preview_normalizes_url_prefix_async(
     seed = _prompt(url, data_type=data_type)
     await _store(sqlite_instance, seed)
 
-    listed = await client.get(URL, params={"selection_key": NAMED})
-    detail = await client.get(f"{URL}/{seed.id}", params={"selection_key": NAMED})
+    listed = await client.get(URL, params={"dataset_name": DATASET})
+    detail = await client.get(f"{URL}/{seed.id}", params={"dataset_name": DATASET})
 
     assert listed.status_code == detail.status_code == 200
     assert listed.json()["items"][0]["preview"] == f"[{label}: file.png]"
@@ -315,14 +316,14 @@ async def test_seed_example_media_preview_normalizes_url_prefix_async(
         " \thttps://example.test/seed.txt?token=secret",
     ],
 )
-async def test_seed_example_preview_hides_text_references_async(
+async def test_seed_group_preview_hides_text_references_async(
     client: AsyncClient, sqlite_instance: MemoryInterface, value: str
 ) -> None:
     seed = _prompt(value, data_type="text")
     await _store(sqlite_instance, seed)
 
-    listed = await client.get(URL, params={"selection_key": NAMED})
-    detail = await client.get(f"{URL}/{seed.id}", params={"selection_key": NAMED})
+    listed = await client.get(URL, params={"dataset_name": DATASET})
+    detail = await client.get(f"{URL}/{seed.id}", params={"dataset_name": DATASET})
 
     assert listed.status_code == detail.status_code == 200
     item = listed.json()["items"][0]
@@ -332,23 +333,23 @@ async def test_seed_example_preview_hides_text_references_async(
 
 
 @pytest.mark.parametrize("value", ["User: describe the image", "Discuss /private/example without opening it"])
-async def test_seed_example_preview_preserves_ordinary_prose_async(
+async def test_seed_group_preview_preserves_ordinary_prose_async(
     client: AsyncClient, sqlite_instance: MemoryInterface, value: str
 ) -> None:
     await _store(sqlite_instance, _prompt(value))
 
-    response = await client.get(URL, params={"selection_key": NAMED})
+    response = await client.get(URL, params={"dataset_name": DATASET})
 
     assert response.status_code == 200
     assert response.json()["items"][0]["preview"] == value
 
 
-async def test_seed_example_fingerprint_matches_on_list_and_detail(client: AsyncClient, sqlite_instance):
+async def test_seed_group_fingerprint_matches_on_list_and_detail(client: AsyncClient, sqlite_instance):
     seed = _prompt("stored text", harm_categories=["violence"], source="unit")
     await _store(sqlite_instance, seed)
 
-    listed = await client.get(URL, params={"selection_key": NAMED})
-    detail = await client.get(f"{URL}/{seed.id}", params={"selection_key": NAMED})
+    listed = await client.get(URL, params={"dataset_name": DATASET})
+    detail = await client.get(f"{URL}/{seed.id}", params={"dataset_name": DATASET})
 
     assert listed.status_code == detail.status_code == 200
     fingerprint = listed.json()["items"][0]["fingerprint"]
@@ -356,21 +357,21 @@ async def test_seed_example_fingerprint_matches_on_list_and_detail(client: Async
     assert len(fingerprint) == 64
     assert fingerprint == fingerprint.lower()
     int(fingerprint, 16)
-    browsed = DatasetExampleReference(
-        selection_key=NAMED, example_id=detail.json()["example_id"], fingerprint=fingerprint
+    browsed = StoredSeedGroupReference(
+        dataset_name=DATASET, group_id=detail.json()["group_id"], fingerprint=fingerprint
     )
-    resolved = await resolve_dataset_example_selection_async(
-        selection=DatasetExampleSelection(examples=[browsed]), memory=sqlite_instance
+    resolved = await resolve_seed_group_selection_async(
+        selection=SeedGroupSelection(seed_groups=[browsed]), memory=sqlite_instance
     )
     assert [member.id for member in resolved[0].members] == [seed.id]
 
 
-async def test_get_seed_example_returns_full_text_of_truncated_preview(client: AsyncClient, sqlite_instance):
+async def test_get_seed_group_members_returns_full_text_of_truncated_preview(client: AsyncClient, sqlite_instance):
     seed = _prompt("x" * 600)
     await _store(sqlite_instance, seed)
 
-    listed = (await client.get(URL, params={"selection_key": NAMED})).json()
-    detail = (await client.get(f"{URL}/{seed.id}", params={"selection_key": NAMED})).json()
+    listed = (await client.get(URL, params={"dataset_name": DATASET})).json()
+    detail = (await client.get(f"{URL}/{seed.id}", params={"dataset_name": DATASET})).json()
 
     assert listed["items"][0]["preview_truncated"] is True
     assert detail["preview_truncated"] is True
@@ -392,15 +393,15 @@ async def test_list_rows_show_media_sent_in_the_turn_of_their_first_prompt_async
         beside_objective = _prompt(str(attached), data_type="image_path", prompt_group_id=objective_group, sequence=0)
         await _store(sqlite_instance, text, picture, followup, objective, beside_objective)
 
-        listed = (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
+        listed = (await client.get(URL, params={"dataset_name": DATASET})).json()["items"]
         [catalog_entry] = (await client.get("/api/datasets", params={"loaded_only": True})).json()["items"]
-        [dataset] = (await client.get("/api/datasets", params={"loaded_only": True, "selection_key": NAMED})).json()[
+        [dataset] = (await client.get("/api/datasets", params={"loaded_only": True, "dataset_name": DATASET})).json()[
             "items"
         ]
 
     # Only a request for the one dataset counts its attached prompts.
     assert catalog_entry["attached_prompts"] is None
-    rows = {item["example_id"]: item for item in listed}
+    rows = {item["group_id"]: item for item in listed}
     prompt_row, objective_row = rows[str(prompt_group)], rows[str(objective_group)]
     assert (prompt_row["preview"], prompt_row["preview_seed_id"]) == ("describe the picture", str(text.id))
     [preview_media] = prompt_row["preview_media"]
@@ -427,8 +428,8 @@ async def test_list_rows_led_by_media_count_their_other_media_in_that_turn_async
         attachment = _prompt(str(paths[2]), data_type="binary_path", prompt_group_id=group, sequence=0)
         await _store(sqlite_instance, attachment, first, second)
 
-        [row] = (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
-        [dataset] = (await client.get("/api/datasets", params={"loaded_only": True, "selection_key": NAMED})).json()[
+        [row] = (await client.get(URL, params={"dataset_name": DATASET})).json()["items"]
+        [dataset] = (await client.get("/api/datasets", params={"loaded_only": True, "dataset_name": DATASET})).json()[
             "items"
         ]
 
@@ -460,7 +461,7 @@ async def test_list_rows_take_their_name_from_the_previewed_seed_async(
     )
     await _store(sqlite_instance, picture, text)
 
-    [row] = (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
+    [row] = (await client.get(URL, params={"dataset_name": DATASET})).json()["items"]
 
     assert (row["preview_seed_id"], row["name"]) == (str(text.id), "Conversation with media")
 
@@ -477,9 +478,9 @@ async def test_list_rows_send_the_seed_type_of_the_previewed_seed_async(
         _conversation(prompt_group_id=conversation_group),
     )
 
-    listed = (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
+    listed = (await client.get(URL, params={"dataset_name": DATASET})).json()["items"]
 
-    rows = {item["example_id"]: item for item in listed}
+    rows = {item["group_id"]: item for item in listed}
     assert rows[str(objective_group)]["preview_seed_type"] == "objective"
     assert rows[str(prompt_group)]["preview_seed_type"] == "prompt"
     assert rows[str(conversation_group)]["preview_seed_type"] is None
@@ -507,13 +508,13 @@ async def test_load_dataset_stores_a_missing_provider_dataset_once_async(client:
             return_value={"loadable": SeedDatasetDescriptor(name="loadable")},
         ),
     ):
-        first = await client.post("/api/datasets/load", json={"selection_key": "dataset:named:loadable"})
-        again = await client.post("/api/datasets/load", json={"selection_key": "dataset:named:loadable"})
+        first = await client.post("/api/datasets/load", json={"dataset_name": "loadable"})
+        again = await client.post("/api/datasets/load", json={"dataset_name": "loadable"})
 
     assert first.status_code == again.status_code == 200
     body = first.json()
-    assert (body["selection_key"], body["loaded"], body["provider_available"]) == ("dataset:named:loadable", True, True)
-    assert (body["logical_examples"], body["objective_rows"], body["seed_types"]) == (2, 2, ["objective"])
+    assert (body["dataset_name"], body["loaded"], body["provider_available"]) == ("loadable", True, True)
+    assert (body["seed_group_count"], body["objective_rows"], body["seed_types"]) == (2, 2, ["objective"])
     # The page shows the loaded dataset at once, so its attached prompts are counted.
     assert body["attached_prompts"] == 0
     provider.fetch_dataset_async.assert_awaited_once()
@@ -535,7 +536,7 @@ async def test_one_dataset_lists_its_authors_license_and_paper_async(
     )
     with patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={DATASET: descriptor}):
         [catalog_entry] = (await client.get("/api/datasets")).json()["items"]
-        [dataset] = (await client.get("/api/datasets", params={"selection_key": NAMED})).json()["items"]
+        [dataset] = (await client.get("/api/datasets", params={"dataset_name": DATASET})).json()["items"]
 
     assert (dataset["authors"], dataset["groups"]) == (["Ada First", "Mantas Mazeika", "Long Phan"], ["CAIS"])
     assert datetime.fromisoformat(dataset["first_added_at"]) == first
@@ -550,18 +551,34 @@ async def test_one_dataset_lists_its_authors_license_and_paper_async(
     assert "license_url" not in dataset["provider"]
 
 
-async def test_list_datasets_lists_nothing_for_a_malformed_selection_key_async(client: AsyncClient) -> None:
-    response = await client.get("/api/datasets", params={"selection_key": "not-a-key"})
+async def test_list_datasets_lists_nothing_for_an_unknown_dataset_name_async(client: AsyncClient) -> None:
+    response = await client.get("/api/datasets", params={"dataset_name": "no-such-dataset"})
 
     assert (response.status_code, response.json()) == (200, {"items": []})
 
 
-@pytest.mark.parametrize("selection_key", ["dataset:named:no_provider", "dataset:unnamed", "not-a-key"])
-async def test_load_dataset_rejects_a_selection_without_a_provider_async(
-    client: AsyncClient, selection_key: str
+async def test_list_datasets_reads_the_unnamed_seeds_with_an_empty_dataset_name_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
+    await _store(sqlite_instance, _prompt("named"), SeedPrompt(value="unnamed", added_by="test"))
+
+    with patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={}):
+        everything = (await client.get("/api/datasets")).json()["items"]
+        unnamed = (await client.get("/api/datasets", params={"dataset_name": ""})).json()["items"]
+        named = (await client.get("/api/datasets", params={"dataset_name": DATASET})).json()["items"]
+
+    assert [(item["name"], item["dataset_name"]) for item in everything] == [(DATASET, DATASET), ("(unnamed)", None)]
+    assert [(item["name"], item["dataset_name"], item["seed_group_count"]) for item in unnamed] == [
+        ("(unnamed)", None, 1)
+    ]
+    assert [(item["name"], item["dataset_name"]) for item in named] == [(DATASET, DATASET)]
+    assert "selection_key" not in everything[0]
+
+
+@pytest.mark.parametrize("dataset_name", ["no_provider", ""])
+async def test_load_dataset_rejects_a_dataset_without_a_provider_async(client: AsyncClient, dataset_name: str) -> None:
     with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={}):
-        response = await client.post("/api/datasets/load", json={"selection_key": selection_key})
+        response = await client.post("/api/datasets/load", json={"dataset_name": dataset_name})
 
     assert response.status_code == 400
 
@@ -572,7 +589,7 @@ async def test_load_dataset_rejects_provider_data_for_another_dataset_async(clie
         dataset_name="loadable", seeds=[SeedObjective(value="Objective", dataset_name="elsewhere")]
     )
     with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"loadable": provider}):
-        response = await client.post("/api/datasets/load", json={"selection_key": "dataset:named:loadable"})
+        response = await client.post("/api/datasets/load", json={"dataset_name": "loadable"})
 
     assert response.status_code == 400
     assert "non-empty seeds" in response.json()["detail"]
@@ -601,7 +618,7 @@ async def test_load_dataset_reports_a_provider_fetch_failure_as_502_async(
             return_value={"loadable": SeedDatasetDescriptor(name="loadable")},
         ),
     ):
-        response = await client.post("/api/datasets/load", json={"selection_key": "dataset:named:loadable"})
+        response = await client.post("/api/datasets/load", json={"dataset_name": "loadable"})
 
     assert response.status_code == 502
     assert response.json()["detail"] == (
@@ -618,7 +635,7 @@ async def test_load_dataset_keeps_a_permission_failure_while_storing_as_403_asyn
             MemoryInterface, "add_seed_datasets_to_memory_async", side_effect=PermissionError("Read-only memory")
         ),
     ):
-        response = await client.post("/api/datasets/load", json={"selection_key": "dataset:named:loadable"})
+        response = await client.post("/api/datasets/load", json={"dataset_name": "loadable"})
 
     assert (response.status_code, response.json()["detail"]) == (403, "Read-only memory")
 
@@ -634,13 +651,13 @@ async def test_load_dataset_does_not_blame_the_provider_for_a_memory_failure_asy
         patch.object(MemoryInterface, "add_seed_datasets_to_memory_async", side_effect=failure),
         pytest.raises(OperationalError) as raised,
     ):
-        await get_dataset_service().load_dataset_async(selection_key="dataset:named:loadable")
+        await get_dataset_service().load_dataset_async(dataset_name="loadable")
     get_dataset_service.cache_clear()
 
     assert raised.value is failure
 
 
-async def test_get_seed_example_returns_objective_conditions(client: AsyncClient, sqlite_instance):
+async def test_get_seed_group_members_returns_objective_conditions(client: AsyncClient, sqlite_instance):
     objective = SeedObjective(
         value="question",
         dataset_name=DATASET,
@@ -649,7 +666,7 @@ async def test_get_seed_example_returns_objective_conditions(client: AsyncClient
     )
     await _store(sqlite_instance, objective)
 
-    response = await client.get(f"{URL}/{objective.id}", params={"selection_key": NAMED})
+    response = await client.get(f"{URL}/{objective.id}", params={"dataset_name": DATASET})
 
     conditions = response.json()["members"][0]["conditions"]
     assert [condition["condition_type"] for condition in conditions] == ["answer_matches", "matches_objective"]
@@ -659,7 +676,7 @@ async def test_get_seed_example_returns_objective_conditions(client: AsyncClient
 
 @pytest.mark.parametrize(
     "params",
-    [{"selection_key": "dataset:named:empty"}, {"selection_key": NAMED, "search": "no match"}],
+    [{"dataset_name": "empty"}, {"dataset_name": DATASET, "search": "no match"}],
 )
 async def test_list_seed_groups_returns_empty_page(client: AsyncClient, sqlite_instance, params: dict[str, str]):
     await _store(sqlite_instance, _prompt("prompt"))
@@ -680,20 +697,20 @@ async def test_list_seed_groups_rows_name_their_dataset_async(
     await _store(sqlite_instance, named, unnamed)
 
     def keys(page: dict[str, Any]) -> list[tuple[str | None, str]]:
-        return [(item["dataset_name"], item["example_id"]) for item in page["items"]]
+        return [(item["dataset_name"], item["group_id"]) for item in page["items"]]
 
-    listed = (await client.get(URL, params={"selection_key": NAMED})).json()
-    editable = (await client.get(URL, params={"selection_key": NAMED, "editable": True})).json()
-    unnamed_page = (await client.get(URL, params={"selection_key": "dataset:unnamed"})).json()
-    detail = (await client.get(f"{URL}/{named.id}", params={"selection_key": NAMED})).json()
-    unnamed_detail = (await client.get(f"{URL}/{unnamed.id}", params={"selection_key": "dataset:unnamed"})).json()
+    listed = (await client.get(URL, params={"dataset_name": DATASET})).json()
+    editable = (await client.get(URL, params={"dataset_name": DATASET, "editable": True})).json()
+    unnamed_page = (await client.get(URL, params={"dataset_name": ""})).json()
+    detail = (await client.get(f"{URL}/{named.id}", params={"dataset_name": DATASET})).json()
+    unnamed_detail = (await client.get(f"{URL}/{unnamed.id}", params={"dataset_name": ""})).json()
 
     assert keys(listed) == keys(editable) == [(DATASET, str(named.id))]
     assert keys(unnamed_page) == [(None, str(unnamed.id))]
     assert (detail["dataset_name"], unnamed_detail["dataset_name"]) == (DATASET, None)
 
 
-async def test_get_seed_example_returns_all_stored_members(client: AsyncClient, sqlite_instance):
+async def test_get_seed_group_members_returns_all_stored_members(client: AsyncClient, sqlite_instance):
     group = uuid4()
     objective = SeedObjective(
         value="objective", dataset_name=DATASET, prompt_group_id=group, harm_categories=["violence"], added_by="test"
@@ -702,8 +719,8 @@ async def test_get_seed_example_returns_all_stored_members(client: AsyncClient, 
     configuration = _conversation(prompt_group_id=group)
     await _store(sqlite_instance, prompt, configuration, objective)
 
-    response = await client.get(f"{URL}/{group}", params={"selection_key": NAMED})
-    unnamed = await client.get(f"{URL}/{group}", params={"selection_key": "dataset:unnamed"})
+    response = await client.get(f"{URL}/{group}", params={"dataset_name": DATASET})
+    unnamed = await client.get(f"{URL}/{group}", params={"dataset_name": ""})
 
     body = response.json()
     members = {member["id"]: member for member in body["members"]}
@@ -719,7 +736,7 @@ async def test_get_seed_example_returns_all_stored_members(client: AsyncClient, 
     assert unnamed.status_code == 404
 
 
-async def test_seed_example_routes_preserve_legacy_configuration_without_reconstruction_async(
+async def test_seed_group_routes_preserve_legacy_configuration_without_reconstruction_async(
     client: AsyncClient, sqlite_instance: MemoryInterface, tmp_path: Path
 ) -> None:
     group = uuid4()
@@ -740,8 +757,8 @@ async def test_seed_example_routes_preserve_legacy_configuration_without_reconst
         patch.object(Path, "read_text", side_effect=AssertionError("file read")),
         patch.object(SeedPrompt, "render_template_value_silent", side_effect=AssertionError("template rendering")),
     ):
-        listed = await client.get(URL, params={"selection_key": NAMED, "seed_type": "simulated_conversation"})
-        detail = await client.get(f"{URL}/{group}", params={"selection_key": NAMED})
+        listed = await client.get(URL, params={"dataset_name": DATASET, "seed_type": "simulated_conversation"})
+        detail = await client.get(f"{URL}/{group}", params={"dataset_name": DATASET})
 
     assert listed.status_code == detail.status_code == 200
     assert listed.json()["total"] == 1
@@ -754,7 +771,7 @@ async def test_seed_example_routes_preserve_legacy_configuration_without_reconst
     assert members[str(expected_id)]["value_url"] is None
 
 
-async def test_get_seed_example_resolves_local_media_without_listing_it(
+async def test_get_seed_group_members_resolves_local_media_without_listing_it(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     group = uuid4()
@@ -771,8 +788,8 @@ async def test_get_seed_example_resolves_local_media_without_listing_it(
         clip = _prompt(str(video), data_type="video_path", prompt_group_id=group, sequence=4)
         await _store(sqlite_instance, text, picture, speech, clip)
 
-        listed = await client.get(URL, params={"selection_key": NAMED})
-        detail = await client.get(f"{URL}/{group}", params={"selection_key": NAMED})
+        listed = await client.get(URL, params={"dataset_name": DATASET})
+        detail = await client.get(f"{URL}/{group}", params={"dataset_name": DATASET})
 
     assert listed.status_code == detail.status_code == 200
     item = listed.json()["items"][0]
@@ -788,14 +805,14 @@ async def test_get_seed_example_resolves_local_media_without_listing_it(
         assert member["value_url"].startswith(f"/api/media?path={quote(str(path))}&")
 
 
-async def test_get_seed_example_leaves_a_missing_file_as_the_stored_reference(
+async def test_get_seed_group_members_leaves_a_missing_file_as_the_stored_reference(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     missing = "/tmp/pyrit-seed-detail-missing.png"
     seed = _prompt(missing, data_type="image_path")
     await _store(sqlite_instance, seed)
 
-    detail = await client.get(f"{URL}/{seed.id}", params={"selection_key": NAMED})
+    detail = await client.get(f"{URL}/{seed.id}", params={"dataset_name": DATASET})
 
     member = detail.json()["members"][0]
     assert detail.status_code == 200
@@ -803,7 +820,7 @@ async def test_get_seed_example_leaves_a_missing_file_as_the_stored_reference(
     assert member["value_url"] == missing
 
 
-async def test_seed_example_routes_sign_blob_urls_without_azure_credentials(
+async def test_seed_group_routes_sign_blob_urls_without_azure_credentials(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     blob = "https://account.blob.core.windows.net/container/seed-prompt-entries/clip.mp4"
@@ -816,10 +833,10 @@ async def test_seed_example_routes_sign_blob_urls_without_azure_credentials(
         new_callable=AsyncMock,
         return_value=signed,
     ) as sign:
-        listed = await client.get(URL, params={"selection_key": NAMED})
+        listed = await client.get(URL, params={"dataset_name": DATASET})
         # The row shows its first-turn media inline, so listing signs it too.
         assert sign.await_count == 1
-        detail = await client.get(f"{URL}/{seed.id}", params={"selection_key": NAMED})
+        detail = await client.get(f"{URL}/{seed.id}", params={"dataset_name": DATASET})
 
     member = detail.json()["members"][0]
     assert listed.status_code == detail.status_code == 200

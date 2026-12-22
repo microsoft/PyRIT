@@ -38,11 +38,11 @@ if TYPE_CHECKING:
 
 
 class DatasetSeedMutationResult(TypedDict):
-    """Persisted identity, row (``example_id``) and operation for one seed at its manifest index."""
+    """Persisted identity, row (``group_id``) and operation for one seed at its manifest index."""
 
     index: int
     id: UUID
-    example_id: UUID
+    group_id: UUID
     operation: Literal["added", "updated"]
 
 
@@ -52,7 +52,7 @@ class DatasetMutationResult(TypedDict):
     dataset_exists: bool
     version: str | None
     seed_pieces: int
-    logical_examples: int
+    seed_group_count: int
     seeds: list[DatasetSeedMutationResult]
     delete_seed_ids: list[UUID]
     added: int
@@ -393,7 +393,7 @@ async def commit_mutation_async(
     Apply a complete batch under the lifecycle lock and queue only removed owned assets.
 
     Returns:
-        DatasetMutationResult: Exact committed counts, indexed IDs and rows (``example_id``), final population
+        DatasetMutationResult: Exact committed counts, indexed IDs and rows (``group_id``), final population
             and token.
 
     Raises:
@@ -468,7 +468,7 @@ async def commit_mutation_async(
                 {
                     "index": index,
                     "id": replacement.id,
-                    "example_id": replacement.prompt_group_id or replacement.id,
+                    "group_id": replacement.prompt_group_id or replacement.id,
                     "operation": "updated" if old is not None else "added",
                 }
             )
@@ -525,7 +525,7 @@ async def commit_mutation_async(
             "dataset_exists": bool(remaining),
             "version": version,
             "seed_pieces": len(remaining),
-            "logical_examples": len({entry.prompt_group_id or entry.id for entry in remaining}),
+            "seed_group_count": len({entry.prompt_group_id or entry.id for entry in remaining}),
             "seeds": results,
             "delete_seed_ids": list(delete_ids),
             "added": sum(row["operation"] == "added" for row in results),

@@ -18,13 +18,13 @@ from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
-    DatasetExampleSelectionError,
     DatasetSelectionMode,
     ScenarioDatasetOptions,
     ScenarioRunSizeEstimateStatus,
     SeedGroup,
     SeedGroupOutcome,
     SeedGroupRequirements,
+    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
 )
@@ -651,7 +651,7 @@ async def test_a_scenario_without_exact_lists_refuses_their_settings_with_its_re
     scenario = _OwnDataScenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
 
-    with pytest.raises(DatasetExampleSelectionError, match="Builds its prompts from its own corpus.") as caught:
+    with pytest.raises(SeedGroupSelectionError, match="Builds its prompts from its own corpus.") as caught:
         await scenario.validate_exact_selection_settings_async()
 
     assert caught.value.code == "unsupported"

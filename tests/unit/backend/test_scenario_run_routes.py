@@ -247,7 +247,7 @@ class TestResumeScenarioRunRoute:
         response = app.openapi()["paths"][path]["post"]["responses"][status_code]
         refs = {option["$ref"] for option in response["content"]["application/json"]["schema"]["anyOf"]}
         assert refs == {
-            "#/components/schemas/DatasetExampleSelectionProblemDetail",
+            "#/components/schemas/SeedGroupSelectionProblemDetail",
             "#/components/schemas/ProblemDetail",
         }
 
