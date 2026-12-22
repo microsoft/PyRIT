@@ -1641,7 +1641,7 @@ class TestScenarioBaselineOnlyExecution:
         await scenario.initialize_async()
 
         # But running should fail because there are no atomic attacks
-        with pytest.raises(ValueError, match="Cannot run scenario with no atomic attacks"):
+        with pytest.raises(ValueError, match="nothing to send. Select a technique or turn on the baseline"):
             await scenario.run_async()
 
         scenario_results = await CentralMemory.get_memory_instance().get_scenario_results_async(
@@ -2261,8 +2261,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             args={
                 "objective_target": mock_objective_target,
                 "dataset_config": DatasetAttackConfiguration(seed_groups=[original_seed_group]),
-                # This scenario selects no techniques, so launch needs the baseline to use the group.
-                "include_baseline": True,
+                "include_baseline": False,
             }
         )
         await scenario.initialize_async()
@@ -2272,9 +2271,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         header = await scenario._memory.get_scenario_result_header_async(scenario_result_id=scenario_result_id)
         assert header is not None
         persisted_plan = header.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]
-        assert [group["seed_group_ids"] for group in persisted_plan["atomic_groups"]] == [
-            [original_seed_group.logical_id]
-        ] * 2
+        assert persisted_plan["atomic_groups"][0]["seed_group_ids"] == [original_seed_group.logical_id]
 
         changed_seed_group = AttackSeedGroup(
             seeds=[SeedObjective(value=objective), SeedPrompt(value="changed context")]
@@ -2289,12 +2286,12 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             args={
                 "objective_target": mock_objective_target,
                 "dataset_config": DatasetAttackConfiguration(seed_groups=[changed_seed_group]),
-                "include_baseline": True,
+                "include_baseline": False,
             }
         )
 
         await resumed.initialize_async()
-        assert [attack.seed_groups for attack in resumed._atomic_attacks] == [[original_seed_group]] * 2
+        assert [attack.seed_groups for attack in resumed._atomic_attacks] == [[original_seed_group]]
 
     @pytest.mark.parametrize("removed", ["marker", "plan"])
     async def test_resume_refuses_run_without_stored_planned_seeds(self, mock_objective_target, removed: str):

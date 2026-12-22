@@ -1494,7 +1494,7 @@ class Scenario(ABC):
 
         With seed group requirements, the picker offers only compatible datasets, the selection check
         runs them, and preparation and estimates validate the selected contents. Launch checks the
-        selection for every scenario.
+        selection for every scenario that reads it from its dataset configuration.
 
         Returns:
             bool: True if ``get_requirements().seed_group`` declares any constraint.
@@ -1825,9 +1825,10 @@ class Scenario(ABC):
         """
         Validate a selected population, then find the groups each technique and the baseline can use.
 
-        Launch, estimates and refresh validation all use this one sequence. A scenario that builds its
-        attacks from techniques without registered factories can't be assessed per technique, so every
-        group that meets the scenario's requirements counts as usable.
+        Launch, estimates and refresh validation all use this one sequence. A run that selects neither a
+        technique nor the baseline, or a scenario that builds its attacks from techniques without registered
+        factories, can't be assessed, so every group that meets the scenario's requirements counts as
+        usable. ``run_async`` still fails before sending anything if such a run builds no attacks.
 
         Returns:
             PopulationCoverage: The usable and eligible groups.
@@ -1836,7 +1837,10 @@ class Scenario(ABC):
         self._validate_dataset_assessment_population(population)
         try:
             factories = self._get_dataset_technique_factories()
+            assessable = bool(factories) or self._include_baseline
         except TechniqueResolutionError:
+            factories, assessable = {}, False
+        if not assessable:
             ids = frozenset(id(group) for groups in population.values() for group in groups)
             return PopulationCoverage(usable_ids=ids, eligible_ids=ids)
         return self._assess_dataset_population(population=population, factories=factories)
@@ -2011,6 +2015,8 @@ class Scenario(ABC):
 
         Raises:
             DatasetConstraintError: If the selection builds no attack groups.
+            IncompatibleTechniqueError: If no selected technique can run, or a selected technique would
+                skip groups under the RAISE policy.
         """
         selection = await self._dataset_config._resolve_attack_groups_async()
         population = selection.configuration._require_selected_groups(selection.select(apply_sampling=False))
@@ -3615,8 +3621,9 @@ class Scenario(ABC):
         """
         if not self._atomic_attacks:
             error = ValueError(
-                "Cannot run scenario with no atomic attacks. Either supply them in initialization or "
-                "call await scenario.initialize_async() first."
+                "Cannot run scenario with no atomic attacks: this run has nothing to send. Select a technique "
+                "or turn on the baseline, supply attacks in initialization, or call "
+                "await scenario.initialize_async() first."
             )
             if self._scenario_result_id:
                 (await self._mark_scenario_failed_async(scenario_result_id=self._scenario_result_id, error=error))
