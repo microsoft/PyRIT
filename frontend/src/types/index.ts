@@ -2487,7 +2487,6 @@ export interface ScenarioRunEstimateDataset {
 }
 
 export interface ScenarioRunEstimate {
-  scope: 'default' | 'request'
   datasetSize: ScenarioDatasetSizeEstimate
   approximate?: boolean
   total: number | null
@@ -2510,7 +2509,6 @@ export type ScenarioRunEstimateResult =
     }
   | {
       status: 'unavailable'
-      scope: 'default' | 'request'
       label: string
       note?: string | undefined
     }
@@ -2518,7 +2516,6 @@ export type ScenarioRunEstimateResult =
 export type ScenarioRunEstimateState =
   | {
       status: 'loading'
-      scope: 'default' | 'request'
     }
   | {
       status: 'refreshing'

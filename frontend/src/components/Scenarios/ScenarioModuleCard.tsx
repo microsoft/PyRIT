@@ -1,4 +1,4 @@
-import { Text } from '@fluentui/react-components'
+import { Spinner, Text } from '@fluentui/react-components'
 
 import CollapsibleCard from '@/components/CollapsibleCard'
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
@@ -96,7 +96,10 @@ function ScenarioLaunchRow({ scenario, estimatesLoading, linkState }: ScenarioLa
       )}
       descriptionKey={descriptionMarkdown}
       requirements={<RequirementsSummary requirements={scenario.requirements} />}
-      datasets={(
+      datasets={estimatesLoading && scenario.default_datasets.length === 0 ? (
+        // Only the estimate lists datasets a scenario builds itself, so it may still have some.
+        <Spinner size="tiny" label="Calculating..." labelPosition="after" />
+      ) : (
         <DatasetSummary
           datasets={scenario.default_run_size.datasets}
           declaredDatasets={scenario.default_datasets}

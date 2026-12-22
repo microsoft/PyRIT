@@ -162,6 +162,13 @@ describe('ScenarioModuleCard', () => {
     expect(within(row).queryByText('Population configuration is not available.')).not.toBeInTheDocument()
   })
 
+  it('waits for the estimate before saying a scenario has no default datasets', () => {
+    const row = renderRow(garakScenario('undeclared', { default_datasets: [] }), { estimatesLoading: true })
+
+    expect(within(row).getByText('Calculating...')).toBeInTheDocument()
+    expect(within(row).queryByText('No default datasets')).not.toBeInTheDocument()
+  })
+
   it('shows configured limits and declared datasets rather than population counts', () => {
     const row = renderRow(garakScenario('compound', {
       default_datasets: ['population-a', 'population-b'],
