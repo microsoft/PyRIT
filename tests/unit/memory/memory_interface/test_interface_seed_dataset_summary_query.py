@@ -241,3 +241,56 @@ async def test_rows_attached_prompts_add_up_to_the_summary(sqlite_instance: Memo
         assert sum(row_counts) == summary.attached_prompts, summary.dataset_name
         mains = [SeedDatasetSummary.main_seed(seeds) for seeds in rows.values()]
         assert sum(main is not None and main.seed_type == "objective" for main in mains) == summary.objective_rows
+
+
+async def test_summaries_read_category_lists_of_any_length(sqlite_instance: MemoryInterface) -> None:
+    """Lists too long for SQL Server to compare by hash keep every category, even when they start alike."""
+    shared = [f"category {position:04}" for position in range(400)]
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedPrompt(value="one", dataset_name="long", harm_categories=[*shared, "only one"]),
+            SeedPrompt(value="two", dataset_name="long", harm_categories=[*shared, "only two"]),
+            SeedPrompt(value="three", dataset_name="long", harm_categories=["short"]),
+        ],
+        added_by="tester",
+    )
+
+    [summary] = await sqlite_instance.get_seed_dataset_summaries_async()
+
+    assert (summary.seed_pieces, summary.seed_group_count) == (3, 3)
+    assert summary.harm_categories == (*shared, "only one", "only two", "short")
+    assert not summary.has_unlabeled_harm_categories
+
+
+async def test_summaries_count_null_and_empty_names_as_one_dataset(sqlite_instance: MemoryInterface) -> None:
+    """A group stored under both NULL and an empty name is one row of the dataset without a name."""
+    group = uuid4()
+    entries = [
+        SeedEntry(entry=SeedObjective(value="goal", prompt_group_id=group, dataset_name=None, added_by="tester")),
+        SeedEntry(entry=SeedPrompt(value="turn", prompt_group_id=group, dataset_name="", added_by="tester")),
+        SeedEntry(entry=SeedPrompt(value="alone", dataset_name="", harm_categories=["harm"], added_by="tester")),
+        SeedEntry(entry=SeedPrompt(value="named", dataset_name="named", added_by="tester")),
+    ]
+    async with await sqlite_instance.get_session_async() as session:
+        session.add_all(entries)
+        await session.commit()
+
+    summaries = {summary.dataset_name: summary for summary in await sqlite_instance.get_seed_dataset_summaries_async()}
+
+    assert set(summaries) == {None, "named"}
+    unnamed = summaries[None]
+    assert (unnamed.seed_pieces, unnamed.seed_group_count) == (3, 2)
+    assert (unnamed.objectives, unnamed.objective_rows) == (1, 1)
+    assert (unnamed.harm_categories, unnamed.has_unlabeled_harm_categories) == (("harm",), True)
+
+
+async def test_summary_of_a_text_dataset_has_no_inline_media(sqlite_instance: MemoryInterface) -> None:
+    """A dataset without media reports none without counting its rows' seeds, and a listing leaves them unknown."""
+    await _store_turn_rows(sqlite_instance)
+
+    with patch.object(type(sqlite_instance), "_seed_inline_media_counts", side_effect=AssertionError("Counted media")):
+        summary = await sqlite_instance.get_seed_dataset_summary_async(dataset_name="rows")
+        [listed] = await sqlite_instance.get_seed_dataset_summaries_async()
+
+    assert (summary.inline_media, summary.attached_prompts) == (0, 4)
+    assert (listed.inline_media, listed.attached_prompts) == (None, None)
