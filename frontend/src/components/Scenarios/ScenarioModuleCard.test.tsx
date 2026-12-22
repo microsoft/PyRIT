@@ -229,7 +229,7 @@ describe('ScenarioModuleCard', () => {
       'Objective target', 'multi-turn conversations',
       'Datasets', 'ASSERT generation metadata; policy taxonomy',
       'Objective scorer', 'true/false verdicts',
-      'Adversarial chat, for some techniques', 'editable history; system prompts; json output',
+      'Adversarial chat \\(may depend on techniques\\)', 'editable history; system prompts; json output',
       'Techniques', "the 'prompt_sending' technique$",
     ].join('')))
   })

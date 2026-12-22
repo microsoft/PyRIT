@@ -31,8 +31,8 @@ const REQUIREMENT_PARTS: ReadonlyArray<[keyof ScenarioRequirementsSummary, strin
   ['objective_target', 'Objective target'],
   ['seed_group', 'Datasets'],
   ['objective_scorer', 'Objective scorer'],
-  // The catalog lists every technique's adversarial chat needs, including techniques a run may not use.
-  ['adversarial_chat', 'Adversarial chat, for some techniques'],
+  // Some scenarios need these for every run, others only for certain techniques; the catalog doesn't say which.
+  ['adversarial_chat', 'Adversarial chat (may depend on techniques)'],
   ['required_techniques', 'Techniques'],
 ]
 

@@ -40,7 +40,8 @@ class ScenarioRequirementsSummary(BaseModel):
         default_factory=list, description="What the objective scorer must provide"
     )
     adversarial_chat: list[RequirementSummary] = Field(
-        default_factory=list, description="What the default adversarial chat must support"
+        default_factory=list,
+        description="What the default adversarial chat must support; may apply only to certain techniques",
     )
     required_techniques: list[RequirementSummary] = Field(
         default_factory=list, description="Techniques every selection must include"

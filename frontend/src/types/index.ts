@@ -2097,6 +2097,7 @@ export interface ScenarioRequirementsSummary {
   /** Groups that fail these are left out of the baseline; they don't block a run. */
   baseline_seed_group: RequirementSummary[]
   objective_scorer: RequirementSummary[]
+  /** May apply only to certain techniques. */
   adversarial_chat: RequirementSummary[]
   required_techniques: RequirementSummary[]
 }

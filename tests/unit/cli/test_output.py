@@ -263,7 +263,7 @@ def test_print_scenario_list_shows_each_role_with_requirements(capsys):
         "    Requirements:\n"
         "      Datasets: ASSERT generation metadata; policy taxonomy\n"
         "      Baseline datasets (others only skip the baseline): a stored user prompt\n"
-        "      Adversarial chat (for the techniques that require these): multi-turn\n"
+        "      Adversarial chat (may depend on the selected techniques): multi-turn\n"
     ) in capsys.readouterr().out
 
 

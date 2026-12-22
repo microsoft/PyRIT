@@ -26,6 +26,7 @@ class SeedGroupCheck:
     """
     A named check of each source seed group, declared by the type that owns the data it checks.
 
+    ``description`` is a phrase that completes "a seed group with ..."; the catalog and check errors show it.
     The validator, if any, receives the whole group and raises ``ValueError`` when the group fails.
     ``objective_metadata_key`` names the objective metadata the check reads, if any: a group
     without that key fails before the validator runs, and stored dataset profiles use the key
