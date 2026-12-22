@@ -97,6 +97,10 @@ describe('checkPresets', () => {
       scenario_params: { max_turns: 4 },
     })
     expect(signal).toBe(controller.signal)
+    // Readiness gets the same fields and nothing else: the server refuses a field its request doesn't declare.
+    expect(mockGetReadiness).toHaveBeenCalledWith('foundry.red_team_agent', request, controller.signal)
+    expect(Object.keys(mockGetReadiness.mock.calls[0][1]).sort())
+      .toEqual(['datasets', 'include_baseline', 'scenario_params', 'techniques'])
     expect(result.runSizes.get('nightly_probe')).toBe(estimate)
     expect(result.problems).toEqual([])
   })
