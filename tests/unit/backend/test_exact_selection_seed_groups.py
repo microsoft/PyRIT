@@ -1179,6 +1179,29 @@ async def test_search_refuses_a_field_it_does_not_define(client: AsyncClient, sq
     assert "harm_category" in response.text
 
 
+@pytest.mark.parametrize("damage", ["conditions_on_a_prompt", "unreadable_origin"])
+async def test_search_fails_loudly_on_a_damaged_stored_row(
+    client: AsyncClient, sqlite_instance: MemoryInterface, damage: str
+) -> None:
+    await _store_two_datasets(sqlite_instance)
+    objective, prompt = _conversation("damaged conversation", dataset_name=SECOND)
+    damaged = SeedEntry(entry=prompt)
+    if damage == "conditions_on_a_prompt":
+        damaged.conditions = [Refuses().model_dump(mode="json")]
+    else:
+        damaged.origin = "not an origin"
+    async with await sqlite_instance.get_session_async() as session:
+        session.add_all([SeedEntry(entry=objective), damaged])
+        await session.commit()
+
+    response = await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 10})
+
+    # The stored row is damaged, not the request: a logged server error naming the row, not a mark or a 400.
+    assert response.status_code == 500
+    assert response.json()["title"] == "Stored data unreadable"
+    assert f"Stored seed {prompt.id} in dataset '{SECOND}'" in response.json()["detail"]
+
+
 async def test_search_pages_datasets_with_the_longest_names(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:

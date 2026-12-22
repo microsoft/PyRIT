@@ -262,6 +262,7 @@ async def get_scenario(scenario_name: IdentifierStr) -> RegisteredScenario:  # p
             "model": DatasetExampleSelectionProblemDetail,
             "description": "Selected example changed since it was read",
         },
+        500: {"model": ProblemDetail, "description": "A selected stored seed is damaged"},
     },
 )
 async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
@@ -310,6 +311,7 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
             ),
         },
         404: {"model": ProblemDetail, "description": "Scenario not found"},
+        500: {"model": ProblemDetail, "description": "A stored seed of a found row is damaged"},
     },
 )
 async def search_scenario_seed_groups_async(
@@ -388,6 +390,7 @@ async def load_scenario_datasets_async(
                 "or a selected example changed since it was read"
             ),
         },
+        500: {"model": ProblemDetail, "description": "A selected stored seed is damaged"},
     },
 )
 async def start_scenario_run(  # pyrit-async-suffix-exempt

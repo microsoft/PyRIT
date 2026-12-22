@@ -275,9 +275,9 @@ can't (for example, a scenario that builds its prompts from its own corpus), and
 Find stored seed groups with
 `POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. By default it searches
 every loaded dataset the scenario draws from: the ones its dataset options permit, without
-the ones it reads in full as required data. Send `dataset_names` to search other loaded
-datasets instead, since an exact list can hold rows from any of them. One search reads at
-most 1,500 datasets.
+the ones it reads in full as required data. Send `dataset_names`, at most 100 names, to
+search other loaded datasets instead, since an exact list can hold rows from any of them. A
+search by default reads at most 1,500 datasets.
 
 The request takes the estimate's scan settings (`techniques`, `technique_override`,
 `include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
@@ -299,10 +299,14 @@ leave none out.
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Scan
 settings that fail the scenario's requirements as a whole, such as a technique selection
 that leaves out one the scenario requires (Biosafety without `prompt_sending`), return 400
-with the estimate's message before any row is read. A dataset that isn't loaded, more than
-1,500 datasets, or a cursor from a search with other datasets or filters returns 400.
-`GET /api/datasets/seeds?selection_key=...` lists one dataset's rows the same way. A row of the
-seeds without a dataset name (`dataset:unnamed`) has a null `dataset_name`.
+with the estimate's message before any row is read. A dataset that isn't loaded, a search
+by default over more than 1,500 datasets, or a cursor from a search with other datasets or
+filters returns 400. More than 100 `dataset_names`, or a field the request doesn't define,
+returns 422. A found row with a stored seed that can't be read or fails its own checks
+returns 500 naming the dataset and the seed.
+`GET /api/datasets/seeds?selection_key=...` lists one dataset's rows the same way, with the
+same 500 for a damaged stored seed. A row of the seeds without a dataset name
+(`dataset:unnamed`) has a null `dataset_name`.
 
 Send the list as `example_selection` to `POST /api/scenarios/catalog/{scenario_name}/estimate`
 or `POST /api/scenarios/runs`. Each entry is a stored row or a seed group typed in place,

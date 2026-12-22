@@ -30,6 +30,7 @@ from pyrit.backend.services.scenario_run_service import (
     ScenarioRunConflictError,
 )
 from pyrit.datasets import SeedDatasetProvider
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import (
@@ -917,7 +918,9 @@ async def test_legacy_prompt_files_wait_until_launch(sqlite_instance: MemoryInte
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_inspection_names_the_invalid_simulated_conversation_field(sqlite_instance: MemoryInterface) -> None:
+async def test_inspection_reports_an_invalid_simulated_conversation_field_as_damaged_data(
+    sqlite_instance: MemoryInterface,
+) -> None:
     group = uuid4()
     conversation = SeedSimulatedConversation(
         num_turns=1,
@@ -931,9 +934,12 @@ async def test_inspection_names_the_invalid_simulated_conversation_field(sqlite_
     await _mutate(sqlite_instance, conversation.id, value=json.dumps({"num_turns": 0}))
     records = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=[group])
     example = ResolvedDatasetExample(reference=_reference(group), members=tuple(records[group]))
-    with pytest.raises(DatasetExampleSelectionError, match="unsupported") as caught:
+    with pytest.raises(MemoryDataException) as caught:
         selected_examples_dataset_configuration([example], inspect_only=True)
-    assert "num_turns" in str(caught.value)
+    assert caught.value.message == (
+        f"Stored seed {conversation.id} in dataset '{DATASET}' is damaged: "
+        "num_turns must be a positive integer and sequence a non-negative integer."
+    )
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1197,7 +1203,7 @@ async def test_continuation_reads_only_the_saved_selection() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_non_objective_conditions_are_unsupported(sqlite_instance: MemoryInterface) -> None:
+async def test_non_objective_conditions_are_damaged_data(sqlite_instance: MemoryInterface) -> None:
     group = uuid4()
     objective = _objective("goal", prompt_group_id=group)
     prompt = _prompt("body", prompt_group_id=group, sequence=1, role="user")
@@ -1208,7 +1214,7 @@ async def test_non_objective_conditions_are_unsupported(sqlite_instance: MemoryI
         conditions=[AnswerMatches(correct_answer="yes").model_dump(mode="json")],
     )
     selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
-    with pytest.raises(DatasetExampleSelectionError, match="unsupported") as caught:
+    with pytest.raises(MemoryDataException) as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
@@ -1216,10 +1222,10 @@ async def test_non_objective_conditions_are_unsupported(sqlite_instance: MemoryI
             memory=sqlite_instance,
             inspect_exact_selection=True,
         )
-    assert caught.value.code == "unsupported"
-    assert caught.value.problems[0].example_id == group
-    assert "conditions" in str(caught.value)
-    assert "body" not in str(caught.value)
+    assert caught.value.message == (
+        f"Stored seed {prompt.id} in dataset '{DATASET}' is damaged: "
+        "Only objective seeds can have persisted conditions."
+    )
 
 
 @pytest.mark.parametrize("stored_conditions", [None, []], ids=["none", "empty-list"])
@@ -1290,7 +1296,7 @@ async def test_exact_groups_preserve_decomposition_and_technique_identity(sqlite
     ids=["parent", "paths"],
 )
 @pytest.mark.usefixtures("patch_central_database")
-async def test_non_objective_decomposition_is_unsupported(
+async def test_non_objective_decomposition_is_damaged_data(
     sqlite_instance: MemoryInterface, fields: dict[str, object]
 ) -> None:
     group = uuid4()
@@ -1299,15 +1305,14 @@ async def test_non_objective_decomposition_is_unsupported(
     await _mutate(sqlite_instance, prompt.id, **fields)
     selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
 
-    with pytest.raises(DatasetExampleSelectionError, match="decomposition") as caught:
+    with pytest.raises(MemoryDataException, match="decomposition") as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
             example_selection=selection,
             memory=sqlite_instance,
         )
-    assert caught.value.code == "unsupported"
-    assert caught.value.problems[0].example_id == group
+    assert f"Stored seed {prompt.id} in dataset '{DATASET}'" in caught.value.message
 
 
 @pytest.mark.usefixtures("patch_central_database")
