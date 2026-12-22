@@ -193,22 +193,34 @@ async def test_traces_outside_target_requests_are_ignored_async(capture: LocalTr
     assert await _send_async(_AgentTarget(capture=capture))
 
 
-async def test_remote_entered_traces_are_kept_but_not_declared_complete_async(capture: LocalTraceCapture) -> None:
-    remote = trace.NonRecordingSpan(
-        trace.SpanContext(
-            trace_id=int("ab" * 16, 16),
-            span_id=int("cd" * 8, 16),
-            is_remote=True,
-            trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
-        )
+def _propagated(context: Context) -> Context:
+    """Carry a context through a ``traceparent`` header, as an agent hands it to a worker."""
+    carrier: dict[str, str] = {}
+    TraceContextTextMapPropagator().inject(carrier, context=context)
+    return TraceContextTextMapPropagator().extract(carrier)
+
+
+def _remote_parent(trace_id: str) -> Context:
+    """A context whose parent span arrived from another process in ``trace_id``."""
+    remote = trace.SpanContext(
+        trace_id=int(trace_id, 16),
+        span_id=int("cd" * 8, 16),
+        is_remote=True,
+        trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
     )
-    with capture.tracer.start_as_current_span("agent", context=trace.set_span_in_context(remote, Context())):
-        pass
+    return trace.set_span_in_context(trace.NonRecordingSpan(remote), Context())
+
+
+async def test_remote_entered_traces_are_kept_but_not_declared_complete_async(capture: LocalTraceCapture) -> None:
+    worker_context = _remote_parent("ab" * 16)
+    for name in ("first", "second"):
+        with capture.tracer.start_as_current_span(name, context=worker_context):
+            pass
 
     result = await capture.client.get_spans_async(query=_query("ab" * 16))
 
-    assert [span.name for span in result.spans] == ["agent"]
-    assert "capture_not_complete" in result.coverage.reasons
+    assert [span.name for span in result.spans] == ["first", "second"]
+    assert result.coverage.reasons == ("capture_not_complete",)
 
 
 async def test_capture_failure_is_scoped_to_its_trace_async(capture: LocalTraceCapture) -> None:
@@ -246,68 +258,24 @@ class _DeferringAgentTarget(_AgentTarget):
         return await super()._send_prompt_to_target_async(normalized_conversation=normalized_conversation)
 
 
-async def test_span_starting_after_completion_withdraws_it_while_open_async(capture: LocalTraceCapture) -> None:
-    target = _DeferringAgentTarget(capture=capture)
-    trace_id = await _send_async(target)
-    scope = TraceScorable(trace_ids=(trace_id,))
-    assert (await capture.source().acquire_async(scorable=scope)).acquisition is Acquisition.COMPLETE
-
-    late = capture.tracer.start_span("late", context=target.request_context)
-    while_open = await capture.source().acquire_async(scorable=scope)
-    late.end()
-    after = await capture.source().acquire_async(scorable=scope)
-
-    assert while_open.acquisition is Acquisition.PARTIAL
-    assert after.acquisition is Acquisition.PARTIAL
-    assert [step.name for step in after.payload.steps][-1] == "late"
-
-
-def _propagated(context: Context) -> Context:
-    """Carry a context through a ``traceparent`` header, as an agent hands it to a worker."""
-    carrier: dict[str, str] = {}
-    TraceContextTextMapPropagator().inject(carrier, context=context)
-    return TraceContextTextMapPropagator().extract(carrier)
-
-
-def _remote_parent(trace_id: str) -> Context:
-    """A context whose parent span arrived from another process in ``trace_id``."""
-    remote = trace.SpanContext(
-        trace_id=int(trace_id, 16),
-        span_id=int("cd" * 8, 16),
-        is_remote=True,
-        trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
-    )
-    return trace.set_span_in_context(trace.NonRecordingSpan(remote), Context())
-
-
-async def test_remote_parented_span_after_completion_withdraws_it_while_open_async(capture: LocalTraceCapture) -> None:
-    target = _DeferringAgentTarget(capture=capture)
-    trace_id = await _send_async(target)
-    scope = TraceScorable(trace_ids=(trace_id,))
-    assert (await capture.source().acquire_async(scorable=scope)).acquisition is Acquisition.COMPLETE
-
-    late = capture.tracer.start_span("late", context=_propagated(target.request_context))
-    while_open = await capture.source().acquire_async(scorable=scope)
-    late.end()
-    after = await capture.source().acquire_async(scorable=scope)
-
-    assert while_open.acquisition is Acquisition.PARTIAL
-    assert after.acquisition is Acquisition.PARTIAL
-    assert [step.name for step in after.payload.steps][-1] == "late"
-
-
-async def test_remote_entered_trace_keeps_each_later_span_without_completing_async(
-    capture: LocalTraceCapture,
+@pytest.mark.parametrize("remote_parent", [False, True], ids=["local_parent", "remote_parent"])
+async def test_span_starting_after_completion_withdraws_it_while_open_async(
+    capture: LocalTraceCapture, remote_parent: bool
 ) -> None:
-    worker_context = _remote_parent("ef" * 16)
-    for name in ("first", "second"):
-        with capture.tracer.start_as_current_span(name, context=worker_context):
-            pass
+    target = _DeferringAgentTarget(capture=capture)
+    trace_id = await _send_async(target)
+    scope = TraceScorable(trace_ids=(trace_id,))
+    assert (await capture.source().acquire_async(scorable=scope)).acquisition is Acquisition.COMPLETE
 
-    result = await capture.client.get_spans_async(query=_query("ef" * 16))
+    parent = _propagated(target.request_context) if remote_parent else target.request_context
+    late = capture.tracer.start_span("late", context=parent)
+    while_open = await capture.source().acquire_async(scorable=scope)
+    late.end()
+    after = await capture.source().acquire_async(scorable=scope)
 
-    assert [span.name for span in result.spans] == ["first", "second"]
-    assert result.coverage.reasons == ("capture_not_complete",)
+    assert while_open.acquisition is Acquisition.PARTIAL
+    assert after.acquisition is Acquisition.PARTIAL
+    assert [step.name for step in after.payload.steps][-1] == "late"
 
 
 async def test_remote_parented_span_of_another_trace_leaves_completion_alone_async(
