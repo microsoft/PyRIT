@@ -469,7 +469,8 @@ save one:
   Replace a saved entry's recipe: send the `recipe` GET returned, changed, as
   `{"expected_version": "<version>", "recipe": {...}}`. The recipe replaces the saved one whole, so a field left out is
   cleared, except `owner`, which keeps who saved the entry (**422** for a recipe that isn't valid, including one with
-  another kind's `auth_mode`, `server_credential`, or `source`). Its class or attack type, the converter a copy copies
+  another kind's `auth_mode`, `server_credential`, or `source`). A parameter's number that a browser only wrote another
+  way, such as 2 for 2.0, stays as it was saved. Its class or attack type, the converter a copy copies
   (`source`), and who saved it can't change (**422**). The entry is rebuilt through
   the API that creates one, so the same checks and codes apply, such as the typed **400** for settings that can't be
   saved, the **403** for settings only an administrator can use, the checks for a server credential this server

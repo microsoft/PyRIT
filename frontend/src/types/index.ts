@@ -3107,6 +3107,25 @@ export interface RestoreFailure {
   dependency: SavedEntryRef | null
 }
 
+/** What a saved target, converter, or scorer is rebuilt from. */
+export interface ComponentRecipe {
+  schema_version: number
+  class_module: string
+  class_name: string
+  params: Record<string, unknown>
+  /** The converter a saved copy copies; its params are the copy's changes. */
+  source?: string
+}
+
+/** A saved entry's file. */
+export interface SavedEntryFile<Recipe> {
+  /** Sent back when changing the file, so a file that changed since isn't overwritten; null if it can't be read. */
+  version: string | null
+  /** Why the file can't be used; its recipe isn't given then. */
+  problem: string | null
+  recipe: Recipe | null
+}
+
 export interface RuntimeStatus {
   state: string
   generation: string

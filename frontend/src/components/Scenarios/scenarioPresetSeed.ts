@@ -1,4 +1,4 @@
-import { getInitialFormValues, type ParameterFormValue } from '@/components/Parameters/parameterForm'
+import { getInitialFormValues, sameFormValue, type ParameterFormValue } from '@/components/Parameters/parameterForm'
 import type { Parameter, RegisteredScenario } from '@/types'
 
 import { techniqueSetMembers } from './scenarioTechniqueSets'
@@ -95,18 +95,4 @@ export function untouchedPresetScenarioParams(
       .filter((parameter) => sameFormValue(currentValues[parameter.name], seededValues[parameter.name]))
       .map((parameter) => [parameter.name, presetParams[parameter.name]]),
   )
-}
-
-function sameFormValue(left: ParameterFormValue | undefined, right: ParameterFormValue | undefined): boolean {
-  if (typeof left === 'string' || typeof right === 'string' || left === undefined || right === undefined) {
-    return left === right
-  }
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return Array.isArray(left) && Array.isArray(right)
-      && left.length === right.length
-      && left.every((entry, index) => entry === right[index])
-  }
-  const names = new Set([...Object.keys(left.values), ...Object.keys(right.values)])
-  return left.type === right.type
-    && [...names].every((name) => sameFormValue(left.values[name], right.values[name]))
 }

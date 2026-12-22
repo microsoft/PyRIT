@@ -33,6 +33,7 @@ import { originHeading } from '@/utils/registryOrigin'
 import CreateConverterDialog from './CreateConverterDialog'
 import DeleteEntryButton from './DeleteEntryButton'
 import { useRegistryActionStyles } from './DeleteEntryButton.styles'
+import EditEntryButton from './EditEntryButton'
 import { useConverterRegistryPageStyles } from './ConverterRegistry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import { useConverterRegistryStyles } from './Registry.styles'
@@ -43,7 +44,7 @@ import { fluentRef } from '@/utils/fluentRef'
 // response is matched by token identity; a single "a dialog is open" boolean
 // cannot tell the dialog in front of the user from the one it belongs to.
 interface DialogToken {
-  dialog: 'create'
+  dialog: 'create' | 'edit'
 }
 
 // A request to hand the keyboard back, honoured after React commits the render
@@ -92,6 +93,7 @@ export default function ConverterRegistry() {
     setError(null)
   }
   const [createToken, setCreateToken] = useState<DialogToken | null>(null)
+  const [editedName, setEditedName] = useState<string | null>(null)
   const [focusRestore, setFocusRestore] = useState<FocusRestore | null>(null)
   // The create dialog opens from state rather than from a DialogTrigger, so mark the
   // opening controls as restore targets the way FeedbackDialog does; that is what
@@ -100,7 +102,7 @@ export default function ConverterRegistry() {
   // trigger restore focus explicitly as well.
   const restoreFocusTarget = useRestoreFocusTarget()
   const newConverterRef = useRef<HTMLButtonElement>(null)
-  const createTriggerRef = useRef<HTMLElement | null>(null)
+  const dialogTriggerRef = useRef<HTMLElement | null>(null)
   // The token of the dialog on screen, or null when none is. Kept in a ref
   // because an in-flight create request outlives the render that started it,
   // and because the restore below has to read it as of the commit it runs in
@@ -187,14 +189,21 @@ export default function ConverterRegistry() {
   useAutoRefresh(loadConverters, !loading)
 
   const openCreateDialog = (event: MouseEvent<HTMLButtonElement>) => {
-    createTriggerRef.current = event.currentTarget
+    dialogTriggerRef.current = event.currentTarget
     setCreateToken(openDialog('create'))
   }
 
-  const closeCreateDialog = () => {
+  const openEditDialog = (name: string, button: HTMLButtonElement) => {
+    dialogTriggerRef.current = button
+    openDialog('edit')
+    setEditedName(name)
+  }
+
+  const closeDialog = () => {
     openDialogRef.current = null
     setCreateToken(null)
-    restoreFocus(createTriggerRef.current)
+    setEditedName(null)
+    restoreFocus(dialogTriggerRef.current)
   }
 
   const toggleDetails = (name: string): void => {
@@ -325,6 +334,8 @@ export default function ConverterRegistry() {
                     <DataTypeBadges dataTypes={converter.identifier.supported_output_types} />
                   </TableCell>
                   <TableCell className={actionStyles.actionCell}>
+                    <EditEntryButton singular="converter" name={converter.converter_id} origin={converter.origin}
+                      onEdit={(button) => { openEditDialog(converter.converter_id, button) }} />
                     <DeleteEntryButton
                       kind="converters"
                       name={converter.converter_id}
@@ -349,7 +360,7 @@ export default function ConverterRegistry() {
 
       <CreateConverterDialog
         open={createToken !== null}
-        onClose={closeCreateDialog}
+        onClose={closeDialog}
         onCreated={() => {
           // This closure holds the token the create request was submitted
           // under. A response that outlived its own dialog still refreshes the
@@ -357,12 +368,24 @@ export default function ConverterRegistry() {
           // and move focus, so it cannot pull focus out of a dialog the user
           // opened in the meantime or close one they reopened.
           if (createToken && openDialogRef.current === createToken) {
-            closeCreateDialog()
+            closeDialog()
             restoreFocus(newConverterRef.current)
           }
           void loadConverters()
         }}
       />
+      {editedName !== null && (
+        <CreateConverterDialog
+          open
+          savedName={editedName}
+          onClose={closeDialog}
+          onCreated={() => { throw new Error('An edit must not register a converter.') }}
+          onSaved={() => {
+            closeDialog()
+            void loadConverters()
+          }}
+        />
+      )}
     </div>
   )
 }

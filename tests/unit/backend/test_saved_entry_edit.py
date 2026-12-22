@@ -345,6 +345,57 @@ async def test_an_edit_of_a_running_target_a_test_request_shows_cant_be_used_cha
     assert release.await_args.args[0]._model_name == "gpt-0"
 
 
+@pytest.mark.parametrize(
+    ("class_name", "module", "saved", "sent", "written"),
+    [
+        (
+            "RandomCapitalLettersConverter",
+            "random_capital_letters_converter",
+            {"percentage": 80.0, "seed": 2**53},
+            {"percentage": 80, "seed": 2**53 + 1},
+            {"percentage": 80.0, "seed": 2**53 + 1},
+        ),
+        (
+            "ROT13Converter",
+            "rot13_converter",
+            {"word_selection_strategy": {"type": "random", "parameters": {"proportion": 0.5, "seed": 2**53 + 1}}},
+            {"word_selection_strategy": {"type": "random", "parameters": {"proportion": 1, "seed": 2**53}}},
+            {"word_selection_strategy": {"type": "random", "parameters": {"proportion": 1, "seed": 2**53 + 1}}},
+        ),
+        (
+            "ROT13Converter",
+            "rot13_converter",
+            {"word_selection_strategy": {"type": "indices", "parameters": {"indices": [2**60, 4]}}},
+            {"word_selection_strategy": {"type": "indices", "parameters": {"indices": [1152921504606847000, 5, 6]}}},
+            {"word_selection_strategy": {"type": "indices", "parameters": {"indices": [2**60, 5, 6]}}},
+        ),
+    ],
+    ids=[
+        "whole_float_beside_an_exact_change",
+        "rounded_seed_in_a_structured_setting",
+        "rounded_index_in_a_longer_list",
+    ],
+)
+async def test_an_edit_keeps_a_number_a_browser_only_wrote_another_way(
+    tmp_path: Path, class_name: str, module: str, saved: dict[str, Any], sent: dict[str, Any], written: dict[str, Any]
+) -> None:
+    _write(
+        tmp_path,
+        CONVERTERS,
+        "numbers",
+        {"class_module": f"pyrit.converter.{module}", "class_name": class_name, "params": saved},
+    )
+    assert (await _restore(tmp_path)).failures == []
+    details = await _read(tmp_path, CONVERTERS, "numbers")
+
+    edited = await _edit(
+        tmp_path, CONVERTERS, "numbers", version=details.version, recipe={**details.recipe, "params": sent}
+    )
+
+    # 80 equals 80.0 in Python, so this compares how they're written.
+    assert repr(edited.recipe["params"]) == repr(written)
+
+
 async def test_anyone_signed_in_changes_a_saved_copy_and_a_restart_rebuilds_it_from_its_source(tmp_path: Path) -> None:
     await _save_copy(tmp_path)
     details = await _read(tmp_path, CONVERTERS, "bird_replace")
