@@ -148,6 +148,16 @@ A conversation belongs to one attack execution. Registering a conversation that 
 
 During execution the ID is available as `AttackContext.attack_result_id`, and `get_current_attack_result_id()` from `pyrit.common.attack_result_scope` returns it to any code running within the attack, including targets, scorers and converters. Manual sends establish the same scope with their existing attack result ID. A custom target can read it before it sends and pass it to the system under test, which can then tag the files, logs or traces it writes for that attack.
 
+## Agent Conversations
+
+[`CoPyRITAgentConversation`](../../../pyrit/models/agent_conversation.py) is the header of a conversation with Co-PyRIT's agent. It holds the `id`, `operator` label, `owner_principal` allowed to continue it, `title`, `created_at`, and `updated_at`. See the [memory API reference](../../api/pyrit_memory.md).
+
+Memory saves the header in `AgentConversationEntries`, registers the ID in `Conversations`, and saves the first question in one transaction. All messages are ordinary `Message` objects in `PromptMemoryEntries` under that ID. Memory generates optional text embeddings before each write and commits them with their messages. Each tool round commits separately, so a failed reply doesn't discard completed lookups.
+
+The conversation belongs to no attack execution, so attack history, attack analytics, and a `BatchScorer` run with labels leave it out. Readers of every piece, such as `ConversationAnalytics` or a `BatchScorer` run with only a time window, include it, as they include judge and adversarial conversations.
+
+An operator's message records the agent target and optional page reference in `prompt_metadata.pyrit_copyrit_message`. An assistant error message records a stopped, failed, or interrupted turn in `prompt_metadata.pyrit_copyrit_turn_end`. `CoPyRITAgentMessageContext` and `CoPyRITAgentTurnEnd` read missing or unrecognized values as unset.
+
 (componentidentifiers)=
 ## ComponentIdentifiers
 

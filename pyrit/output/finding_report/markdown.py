@@ -5,7 +5,7 @@ import re
 from urllib.parse import quote
 
 from pyrit.output.base import PrinterBase
-from pyrit.output.finding_report.format import FindingReportFormat
+from pyrit.output.finding_report.format import TextFindingReportFormat
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
     PATH_STEP_SEPARATOR,
@@ -28,7 +28,7 @@ _FINDING_HEADING_LEVEL = 2
 _DEEPEST_HEADING_LEVEL = 6
 
 
-class MarkdownFindingReportFormat(FindingReportFormat[str]):
+class MarkdownFindingReportFormat(TextFindingReportFormat):
     """
     The finding report layout in Markdown.
 
@@ -70,6 +70,15 @@ class MarkdownFindingReportFormat(FindingReportFormat[str]):
             column (FindingReportColumn): Unused: Markdown has one column, which the layout orders.
         """
         self._blocks.extend(_markdown_field(field) for field in fields)
+
+    def write_value(self, value: str) -> None:
+        """
+        Write a value as a block of escaped prose.
+
+        Args:
+            value (str): The authored text.
+        """
+        self._blocks.append(_markdown_text(value))
 
     def write_paths(self, paths: tuple[FindingReportPath, ...], *, label: str) -> None:
         """

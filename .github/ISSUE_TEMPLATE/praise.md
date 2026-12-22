@@ -1,6 +1,6 @@
 ---
 name: Praise
-about: Tell us something you love about PyRIT or the Co-PyRIT GUI
+about: Tell us something you love about PyRIT or the CoPyRIT GUI
 title: ''
 labels: 'praise'
 assignees: ''

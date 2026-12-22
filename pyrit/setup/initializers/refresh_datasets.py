@@ -7,7 +7,7 @@ Refresh datasets already loaded into memory.
 Re-fetches datasets that are present in ``CentralMemory`` from their registered providers and
 replaces their stored seeds, so previously loaded copies pick up upstream changes such as
 standardized harm categories, corrected metadata, or live threat-feed updates. This is the
-maintenance twin of ``LoadDefaultDatasets``: it is opt-in and never runs on the scenario hot path.
+maintenance twin of ``LoadDatasets``: it is opt-in and never runs on the scenario hot path.
 """
 
 import logging

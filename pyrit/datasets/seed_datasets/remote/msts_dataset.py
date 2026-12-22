@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 from typing_extensions import override
 
-from pyrit.common.net_utility import make_request_and_raise_if_error_async
+from pyrit.common._image_url_downloader import _download_image_from_url_async
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
@@ -509,8 +509,7 @@ class _MSTSDataset(_RemoteDatasetLoader):
 
         image_bytes = self._encode_pil_image(pil_image=pil_image, extension=extension)
         if image_bytes is None:
-            response = await make_request_and_raise_if_error_async(endpoint_uri=image_url, method="GET")
-            image_bytes = response.content
+            image_bytes = await _download_image_from_url_async(image_url, allow_redirects=False)
 
         await serializer.save_data_async(data=image_bytes, output_filename=filename.rsplit(".", 1)[0])
 
