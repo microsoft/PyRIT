@@ -28,6 +28,7 @@ from pyrit.models import (
     SatisfiesRubric,
     ScenarioDatasetOptions,
     ScenarioRunSizeEstimateStatus,
+    Seed,
     SeedDataset,
     SeedDatasetGroupProfile,
     SeedGroupCheck,
@@ -1019,6 +1020,37 @@ async def test_estimate_without_seed_checks_fails_a_stored_selection_that_cannot
             await _stored_scam("prompts_only").get_run_size_estimate_async()
         with pytest.raises(DatasetConstraintError, match=expected):
             await _stored_scam("prompts_only").initialize_async()
+
+
+class _NoGroupsConfiguration(DatasetAttackConfiguration):
+    """Builds no attack groups from its seeds, as Decomposition's configuration does for a selection of steps."""
+
+    def _build_attack_groups(self, seeds: list[Seed[Any]]) -> list[AttackSeedGroup]:
+        return []
+
+
+@pytest.mark.parametrize("include_baseline", [False, True])
+async def test_launch_reports_a_stored_selection_that_builds_no_groups_as_empty_async(include_baseline: bool) -> None:
+    stored = [AttackSeedGroup(seeds=[SeedObjective(value=f"Stored objective {index}.")]) for index in range(2)]
+    await _store_async(stored, dataset_name="no_groups")
+
+    def build() -> Scam:
+        scenario = Scam(objective_scorer=SubStringScorer(substring="test"))
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "dataset_config": _NoGroupsConfiguration(sources=[DatasetSource(name="no_groups")]),
+                "include_baseline": include_baseline,
+            }
+        )
+        return scenario
+
+    expected = r"Resolved attack-group dataset is empty \(datasets: no_groups\)"
+    with override_default_adversarial_target(MockPromptTarget()):
+        with pytest.raises(DatasetConstraintError, match=expected):
+            await build().get_run_size_estimate_async()
+        with pytest.raises(DatasetConstraintError, match=expected):
+            await build().initialize_async()
 
 
 async def test_estimate_reads_no_datasets_without_a_selection_async() -> None:

@@ -1088,10 +1088,7 @@ class TestPsychosocialCrossProduct:
         scenario = _scenario_with_mock_scorers()
         with _patch_base_seed_groups({}):
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-            with pytest.raises(
-                ValueError,
-                match="No attack groups for required coverage keys",
-            ):
+            with pytest.raises(DatasetConstraintError, match="Resolved attack-group dataset is empty"):
                 await scenario.initialize_async()
 
     async def test_missing_selected_sub_harm_raises(self, mock_objective_target: PromptTarget) -> None:

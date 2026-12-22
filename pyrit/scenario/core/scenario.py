@@ -1745,16 +1745,13 @@ class Scenario(ABC):
 
         Launch, estimates and refresh validation all use this one sequence. A scenario that builds its
         attacks from techniques without registered factories can't be assessed per technique, so every
-        group that meets the scenario's requirements counts as usable. A population with no groups gets
-        no technique verdict, so the scenario reports the empty selection itself.
+        group that meets the scenario's requirements counts as usable.
 
         Returns:
             PopulationCoverage: The usable and eligible groups.
         """
         self._validate_dataset_population(population)
         self._validate_dataset_assessment_population(population)
-        if not any(population.values()):
-            return PopulationCoverage(usable_ids=frozenset(), eligible_ids=frozenset())
         try:
             factories = self._get_dataset_technique_factories()
         except TechniqueResolutionError:
@@ -1926,9 +1923,12 @@ class Scenario(ABC):
         Returns:
             tuple[_ResolvedAttackGroups, PopulationCoverage]: The selection, and which of its groups a
                 selected technique or the baseline can use.
+
+        Raises:
+            DatasetConstraintError: If the selection builds no attack groups.
         """
         selection = await self._dataset_config._resolve_attack_groups_async()
-        population = selection.select(apply_sampling=False)
+        population = selection.configuration._require_selected_groups(selection.select(apply_sampling=False))
         # The checks run every technique's rules on every group; keep that work off the event loop.
         coverage = await asyncio.to_thread(self._check_dataset_population, population)
         for name, groups in population.items():

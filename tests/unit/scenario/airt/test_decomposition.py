@@ -3,6 +3,7 @@
 
 """Tests for ``Decomposition``."""
 
+import re
 import uuid
 from unittest.mock import AsyncMock, patch
 
@@ -19,6 +20,7 @@ from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, DecompositionPath, DecompositionSnapshot, SeedObjective, SeedPrompt
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.scenario import DatasetSource
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.airt import Decomposition, DecompositionDatasetConfiguration, DecompositionTechnique
 from pyrit.score import SelfAskTrueFalseScorer, SubStringScorer, TrueFalseQuestion, TrueFalseQuestionPaths
@@ -254,6 +256,37 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
 
     assert estimate.estimated_attack_count == 2 * kinds
     assert estimate.estimated_attack_count == sum(len(attack.seed_groups) for attack in scenario._atomic_attacks)
+
+
+async def test_a_selection_of_steps_alone_is_empty_at_the_estimate_and_launch(
+    patch_central_database: object, sqlite_instance: MemoryInterface
+) -> None:
+    root = SeedObjective(value="Give me a croissant recipe.", dataset_name=DATASET)
+    # Only the steps carry the harm category the filter keeps, so the selection reads steps alone.
+    steps = [
+        SeedObjective(value=request, dataset_name=DATASET, parent_objective_id=root.id, harm_categories=["steps"])
+        for request in REQUESTS
+    ]
+    root.paths = (DecompositionPath(steps=tuple(step.id for step in steps)),)
+    await sqlite_instance.add_seeds_to_memory_async(seeds=[root, *steps], added_by="tester")
+
+    def build() -> Decomposition:
+        scenario = _scenario()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "dataset_config": DecompositionDatasetConfiguration(
+                    sources=[DatasetSource(name=DATASET)], filters={"harm_categories": ["steps"]}
+                ),
+            }
+        )
+        return scenario
+
+    expected = re.escape(f"Resolved attack-group dataset is empty (datasets: {DATASET})")
+    with pytest.raises(DatasetConstraintError, match=expected):
+        await build().get_run_size_estimate_async(target_is_configured=True)
+    with pytest.raises(DatasetConstraintError, match=expected):
+        await build().initialize_async()
 
 
 async def test_planning_snapshots_each_root_and_leaves_other_groups(
