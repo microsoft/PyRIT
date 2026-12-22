@@ -1402,7 +1402,7 @@ async def test_incompatible_scoring_config_uses_scenario_policy_async(harness: _
         **_datasets("assert_a"),
     }
     if policy == "raise":
-        with pytest.raises(ScenarioConfigurationError, match="requires 'preserves_float_scale_value'"):
+        with pytest.raises(IncompatibleTechniqueError, match="requires 'preserves_float_scale_value'"):
             await harness.initialize_async(harness.scenario(), **args)
     else:
         scenario = await harness.initialize_async(harness.scenario(), **args)
