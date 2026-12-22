@@ -62,7 +62,7 @@ def main() -> None:
     parser.add_argument(
         "--schema-root",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / "contracts" / "code_execution" / "proto",
+        default=Path(__file__).resolve().parents[1] / "contracts" / "proto",
     )
     parser.add_argument("--output-directory", type=Path, required=True)
     arguments = parser.parse_args()
