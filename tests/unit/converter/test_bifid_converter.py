@@ -70,10 +70,16 @@ async def test_bifid_converter_key_ignores_non_letters_and_duplicates():
     assert result_noisy.output_text == result_clean.output_text == "UAEOLWRINS"
 
 
-async def test_bifid_converter_empty_and_non_letter_only_input():
+async def test_bifid_converter_empty_input_stays_empty():
     converter = BifidConverter()
     assert (await converter.convert_async(prompt="", input_type="text")).output_text == ""
-    assert (await converter.convert_async(prompt="123 !?", input_type="text")).output_text == ""
+
+
+async def test_bifid_converter_letterless_prompt_raises():
+    # A non-empty prompt that reduces to no letters must not silently encipher to an empty string.
+    converter = BifidConverter()
+    with pytest.raises(ValueError, match="no letters to encipher"):
+        await converter.convert_async(prompt="123 !?", input_type="text")
 
 
 async def test_bifid_converter_letter_free_key_equals_default_square():

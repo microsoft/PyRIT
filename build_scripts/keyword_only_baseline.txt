@@ -35,7 +35,6 @@ pyrit.backend.routes.configuration:update_configuration_file
 pyrit.backend.routes.configuration:update_environment_file
 pyrit.backend.routes.datasets:delete_dataset_route_async
 pyrit.backend.routes.datasets:get_seed_example
-pyrit.backend.routes.datasets:list_seed_examples
 pyrit.backend.routes.datasets:upload_dataset_route_async
 pyrit.backend.routes.initializers:list_initializers
 pyrit.backend.routes.initializers:register_initializer
@@ -121,7 +120,6 @@ pyrit.prompt_target.openai.openai_video_target:OpenAIVideoTarget._construct_mess
 pyrit.registry.components.initializer_registry:InitializerRegistry._build_metadata
 pyrit.registry.components.scenario_registry:ScenarioRegistry._build_metadata
 pyrit.registry.registry:Registry._build_metadata
-pyrit.scenario.core.scenario:Scenario._execute_atomic_attacks_parallel_async.<locals>.record_interrupted
 pyrit.scenario.core.scenario_technique:ScenarioTechnique.__new__
 pyrit.scenario:_ScenarioAliasFinder.find_spec
 pyrit.score.scorer:Scorer.scale_value_float
@@ -129,5 +127,3 @@ pyrit.score.scorer_evaluation.krippendorff:krippendorff_alpha
 pyrit.score.scorer_evaluation.scorer_evaluator:ScorerEvaluator.evaluate_dataset_async
 pyrit.score.scorer_evaluation.scorer_evaluator:ScorerEvaluator.from_scorer
 pyrit.score.scorer_prompt_validator:ScorerPromptValidator.validate
-pyrit.score.true_false.true_false_score_aggregator:_and
-pyrit.score.true_false.true_false_score_aggregator:_or
