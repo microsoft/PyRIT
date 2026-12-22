@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from pyrit.models.parameter import Parameter
     from pyrit.setup.initializers.converters import ConverterInitializer
     from pyrit.setup.initializers.findings import FindingsInitializer
+    from pyrit.setup.initializers.load_datasets import LoadDatasets
     from pyrit.setup.initializers.load_default_datasets import LoadDefaultDatasets
     from pyrit.setup.initializers.preload_scenario_metadata import PreloadScenarioMetadata
     from pyrit.setup.initializers.refresh_datasets import RefreshDatasets
@@ -40,6 +41,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ScorerInitializer": "pyrit.setup.initializers.scorers",
     "ScorerInitializerTags": "pyrit.setup.initializers.scorers",
     "TargetInitializer": "pyrit.setup.initializers.targets",
+    "LoadDatasets": "pyrit.setup.initializers.load_datasets",
     "LoadDefaultDatasets": "pyrit.setup.initializers.load_default_datasets",
     "PreloadScenarioMetadata": "pyrit.setup.initializers.preload_scenario_metadata",
     "RefreshDatasets": "pyrit.setup.initializers.refresh_datasets",

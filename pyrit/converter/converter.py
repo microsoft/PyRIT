@@ -75,6 +75,8 @@ class Converter(Identifiable):
 
     _identifier: ComponentIdentifier | None = None
     _seed: int | None = None
+    # The target given to ``__init__``; a converter initialized more than once, through several bases, keeps it.
+    _target_in_use: PromptTarget | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         """
@@ -149,6 +151,17 @@ class Converter(Identifiable):
         super().__init__()
         if converter_target is not None:
             type(self).TARGET_REQUIREMENTS.validate(target=converter_target)
+            self._target_in_use = converter_target
+
+    def get_converter_target(self) -> PromptTarget | None:
+        """
+        Get the target this converter sends requests to, such as the chat target of an LLM converter.
+
+        Returns:
+            PromptTarget | None: The target passed to ``super().__init__(converter_target=...)``, or None when the
+                converter doesn't use one.
+        """
+        return self._target_in_use
 
     def get_reconstruction_parameters(self) -> dict[str, object]:
         """
