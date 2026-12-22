@@ -39,19 +39,20 @@ logger = logging.getLogger(__name__)
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
-def _origin(url: str) -> tuple[str, str, int | None] | None:
+def _origin(url: str) -> tuple[str, bytes, int | None] | None:
     """
     Return a URL's scheme, host, and port, with the scheme's default port filled in.
 
     Returns:
-        tuple[str, str, int | None] | None: The origin, comparable across spellings such as an explicit
+        tuple[str, bytes, int | None] | None: The origin, comparable across spellings such as an explicit
             ``:443``, or None if the URL can't be parsed.
     """
     try:
         parsed = httpx.URL(url)
     except httpx.InvalidURL:
         return None
-    return parsed.scheme, parsed.host, parsed.port or _DEFAULT_PORTS.get(parsed.scheme)
+    # Unlike host, raw_host never fails to decode an internationalized name.
+    return parsed.scheme, parsed.raw_host, parsed.port or _DEFAULT_PORTS.get(parsed.scheme)
 
 
 class _BearerTokenAuth(httpx.Auth):
@@ -354,19 +355,20 @@ class A2ATarget(PromptTarget):
 
     async def _discover_agent_card_async(self, *, http_client: httpx.AsyncClient) -> a2a_pb2.AgentCard:
         """
-        Fetch the agent card and keep only the interfaces on the endpoint's origin.
+        Fetch the agent card and keep only the JSON-RPC interfaces on the endpoint's origin.
 
         The card is served by the agent, so its interface URLs could name any host. Every request carries
         this target's credentials, so only interfaces on the endpoint's origin are used.
 
         Returns:
-            a2a_pb2.AgentCard: The card, with interfaces on other origins removed.
+            a2a_pb2.AgentCard: The card, with all other interfaces removed.
 
         Raises:
-            ValueError: If the card lists no interface on the endpoint's origin.
+            ValueError: If the card lists no JSON-RPC interface on the endpoint's origin.
         """
         from a2a.client import A2ACardResolver
         from a2a.types import a2a_pb2
+        from a2a.utils.constants import TransportProtocol
 
         card = await A2ACardResolver(http_client, self._endpoint).get_agent_card(
             relative_card_path=self._agent_card_path
@@ -374,16 +376,16 @@ class A2ATarget(PromptTarget):
         endpoint_origin = _origin(self._endpoint)
         kept: list[a2a_pb2.AgentInterface] = []
         for interface in card.supported_interfaces:
-            if _origin(interface.url) == endpoint_origin:
+            if interface.protocol_binding == TransportProtocol.JSONRPC and _origin(interface.url) == endpoint_origin:
                 copy = a2a_pb2.AgentInterface()
                 copy.CopyFrom(interface)
                 kept.append(copy)
         if not kept:
-            listed = ", ".join(interface.url for interface in card.supported_interfaces) or "none"
+            listed = ", ".join(f"{i.url} ({i.protocol_binding})" for i in card.supported_interfaces) or "none"
             raise ValueError(
-                f"The agent card for {self._endpoint} lists no interface on that origin (listed: {listed}). "
+                f"The agent card for {self._endpoint} lists no JSON-RPC interface on that origin (listed: {listed}). "
                 "A2ATarget sends requests and credentials only to the endpoint's origin. To use another "
-                "interface, set endpoint to its URL and protocol_version to its version."
+                "JSON-RPC interface, set endpoint to its URL and protocol_version to its version."
             )
         card.ClearField("supported_interfaces")
         card.supported_interfaces.extend(kept)
