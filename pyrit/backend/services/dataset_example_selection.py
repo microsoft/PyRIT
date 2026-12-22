@@ -20,6 +20,7 @@ from pyrit.backend.services.media_persistence import (
     validate_blob_media_url,
     validate_local_media_path_async,
 )
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     STAGED_UPLOAD_PREFIX,
@@ -485,19 +486,22 @@ def _seed_from_record(
         SeedPrompt | SeedObjective | SeedSimulatedConversation: The seed model for one stored record.
 
     Raises:
-        DatasetExampleSelectionError: If a non-objective seed has conditions or decomposition
-            fields, or the stored record can't be built.
+        MemoryDataException: If the stored record fails its own checks: a non-objective seed has
+            conditions or decomposition fields, or a simulated conversation's stored configuration
+            isn't a JSON object with valid ``num_turns`` and ``sequence``.
+        DatasetExampleSelectionError: ``unsupported``, if the stored record can't be built, such as
+            a legacy simulated conversation whose prompt file this machine doesn't have.
     """
     is_simulated = record.seed_type == "simulated_conversation"
     try:
         _reject_objective_only_fields(record)
-        if is_simulated:
-            _simulated_conversation_config(record)
+        inspection = _simulated_conversation_for_inspection(record) if is_simulated else None
     except ValueError as exc:
-        raise _entry_error(index=index, code="unsupported", detail=str(exc), reference=reference) from exc
+        dataset = f"in dataset '{record.dataset_name}'" if record.dataset_name else "without a dataset name"
+        raise MemoryDataException(message=f"Stored seed {record.id} {dataset} is damaged: {exc}") from exc
+    if inspection is not None and inspect_only:
+        return inspection
     try:
-        if is_simulated and inspect_only:
-            return _simulated_conversation_for_inspection(record)
         return _build_seed(record)
     except (OSError, ValueError) as exc:
         prefix = "The stored simulated conversation cannot be built: " if is_simulated else ""

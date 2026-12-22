@@ -36,7 +36,7 @@ from pyrit.backend.models import (
     ScenarioRunListResponse,
 )
 from pyrit.backend.models.common import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, CursorStr, IdentifierStr, LabelFilterStr
-from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse
+from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse, ScenarioSeedGroupSearchResponse
 from pyrit.backend.routes.common import parse_label_query_params
 from pyrit.backend.services import get_scenario_run_service, get_scenario_service
 from pyrit.backend.services.scenario_run_service import (
@@ -53,8 +53,13 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
     ScenarioRunState,
+    ScenarioSeedGroupSearchRequest,
 )
-from pyrit.models.catalog import RegisteredScenario, RunScenarioRequest, ScenarioRunSummary
+from pyrit.models.catalog import (
+    RegisteredScenario,
+    RunScenarioRequest,
+    ScenarioRunSummary,
+)
 from pyrit.models.scenario_readiness import ScenarioReadiness
 
 router = APIRouter(prefix="/scenarios", tags=["scenarios"])
@@ -257,6 +262,7 @@ async def get_scenario(scenario_name: IdentifierStr) -> RegisteredScenario:  # p
             "model": DatasetExampleSelectionProblemDetail,
             "description": "Selected example changed since it was read",
         },
+        500: {"model": ProblemDetail, "description": "A selected stored seed is damaged"},
     },
 )
 async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
@@ -294,6 +300,46 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
             detail=f"Scenario '{scenario_name}' not found",
         )
     return estimate
+
+
+@router.post(
+    "/catalog/{scenario_name}/seed-groups/search",
+    response_model=ScenarioSeedGroupSearchResponse,
+    responses={
+        400: {
+            "model": _SelectionOrProblemDetail,
+            "description": (
+                "Unsupported scenario, invalid scan settings or cursor, a dataset that isn't loaded, "
+                "or more datasets than one search reads"
+            ),
+        },
+        404: {"model": ProblemDetail, "description": "Scenario not found"},
+        500: {"model": ProblemDetail, "description": "A stored seed of a found row is damaged"},
+    },
+)
+async def search_scenario_seed_groups_async(
+    *, scenario_name: IdentifierStr, request: ScenarioSeedGroupSearchRequest
+) -> ScenarioSeedGroupSearchResponse:
+    """
+    Find stored seed groups for an exact list for this scenario, across several datasets.
+
+    Rows are newest first and marked, not hidden, with the issues the estimate of an exact list of
+    them reports under the same scan settings. Read a row's members with GET /api/datasets/seeds/{example_id}.
+
+    Returns:
+        ScenarioSeedGroupSearchResponse: The page, its pagination data, the number of matches, the rows'
+            issues, and the techniques they leave out.
+    """
+    try:
+        result = await get_scenario_service().search_seed_groups_async(scenario_name=scenario_name, request=request)
+    except DatasetExampleSelectionError:
+        # The app-level handler returns the RFC 7807 problem with the selection error's code.
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Scenario '{scenario_name}' not found")
+    return result
 
 
 @router.post(
@@ -347,6 +393,7 @@ async def load_scenario_datasets_async(
                 "or a selected example changed since it was read"
             ),
         },
+        500: {"model": ProblemDetail, "description": "A selected stored seed is damaged"},
     },
 )
 async def start_scenario_run(  # pyrit-async-suffix-exempt
