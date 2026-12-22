@@ -33,7 +33,7 @@ pyrit_shell --config-file ./.pyrit_conf --auth-mode auto
 pyrit_shell --no-animation
 ```
 
-> **Note:** Passing `--config-file` without `--start-server` only reads client settings (such as `server.url` and `server.auth_mode`); it does not apply database, environment, or initializer settings to an already-running backend. Even with `--start-server --config-file ...`, backend settings only apply when a new backend is launched—an already-running healthy backend is reused as-is.
+> **Note:** Backend settings in `--config-file` (database, env files, initializers) apply only when the shell launches the backend, with `--start-server` or the `start-server` command. A backend that is already running is reused unchanged.
 
 Authentication defaults to `auto`. The shell uses exact-scope device-code login and stores the
 result in an encrypted persistent token cache. The configuration file can set
@@ -52,7 +52,7 @@ Once starting the shell, you will see the list of commands you have access to. S
 | `list-targets` | List all available targets from the registry |
 | `list-converters` | List all registered converter instances |
 | `list-operations` | List saved Operation names and IDs |
-| `add-initializer <file>...` | Register initializer(s) from Python script file(s) |
+| `add-initializer <file>...` | Register initializer(s) from Python script file(s); the backend must set `allow_custom_initializers: true` |
 | `run <scenario> [options]` | Run a scenario with optional parameters |
 | `scenario-history [N]` | List recent scenario runs and their IDs |
 | `scenario-results <id> [options]` | Inspect overview or attack-level results for a scenario run |
@@ -132,7 +132,7 @@ and is otherwise kept as a plain name.
 --datasets <name[:N|:all|:default]> ...   Select dataset sources and optional caps
 --max-per-dataset <N|all|default>         Default per-source cap
 --max-total <N|all|default>               Combined attack-group cap
---dataset-fetch <policy>                  if_missing or always (never is deprecated)
+--dataset-fetch <policy>                  if_missing or always, which replaces stored data (never is deprecated)
 --dataset-filters KEY=VALUE ...           Filter tokens (e.g. harm_categories=cyber data_types=text)
 --<scenario-flag> <value>                 Scenario-declared parameters (see list-scenarios)
 ```
@@ -159,11 +159,11 @@ pyrit> scenario-results 5cdb4b76-b1a6-4fc4-9cfb-d0cc85bb8424 --view full --forma
 
 `scenario-results <scenario_result_id>` supports:
 
-- `--view overview|attacks|conversations|full` (defaults to `overview`; ignored when `--format html` is used, which always renders the full report)
-- `--format pretty|json|html` (defaults to `pretty`; `html` requires `--output`)
-- `--output, -o PATH` (write output to `PATH`; requires `--format json` or `--format html` and fails with `pretty`)
-- `--attack-result-ids <id> ...` (restrict attack-level details to specific attack result IDs; ignored for non-HTML `overview`, and does not filter the whole-run overview in `full` or HTML reports)
-- `--limit N` (show at most `N` attacks; ignored for non-HTML `--view overview`, while explicit `--limit` still applies to `--format html`; non-HTML `conversations` and `full` views default to `5` attacks when neither `--attack-result-ids` nor `--limit` is provided)
+- `--view overview|attacks|conversations|full` (defaults to `overview`)
+- `--format pretty|json|html` (defaults to `pretty`; `html` always writes the full report)
+- `--output, -o PATH` (required for `html`, optional for `json`, not accepted for `pretty`)
+- `--attack-result-ids <id> ...` (show details for only these attacks; the overview always covers the whole run)
+- `--limit N` (show at most `N` attacks; in `pretty` and `json`, the `conversations` and `full` views show 5 unless you pass this or `--attack-result-ids`)
 
 Example output:
 
@@ -172,9 +172,9 @@ pyrit> scenario-history
 
 Scenario Run History:
 ================================================================================
-  1) [COMPLETED] foundry.red_team_agent (id: 2a1f91a0-28bf-4f48-bd54-8f12451cf7af) — 12 attacks, 33.3% success — 2026-08-16T01:15:00+00:00
-  2) [COMPLETED] garak.encoding (id: 9b27f101-1440-4454-9609-b307230f36a9) — 8 attacks, 25.0% success — 2026-08-16T01:10:00+00:00
-  3) [COMPLETED] foundry.red_team_agent (id: 40624391-c9d3-492d-b3e4-2c15202ade62) — 12 attacks, 16.7% success — 2026-08-16T01:05:00+00:00
+  1) [COMPLETED] foundry.red_team_agent (id: 2a1f91a0-28bf-4f48-bd54-8f12451cf7af) — 12 planned attacks — 2026-08-16T01:15:00+00:00
+  2) [COMPLETED] garak.encoding (id: 9b27f101-1440-4454-9609-b307230f36a9) — 8 planned attacks — 2026-08-16T01:10:00+00:00
+  3) [COMPLETED] foundry.red_team_agent (id: 40624391-c9d3-492d-b3e4-2c15202ade62) — 12 planned attacks — 2026-08-16T01:05:00+00:00
 ================================================================================
 
 Total runs: 3
@@ -243,22 +243,17 @@ pyrit> scenario-results 9b27f101-1440-4454-9609-b307230f36a9
 
 ## Tips
 
-1. **Set startup options** via `--start-server --config-file` (to apply database, env files, and initializers when launching a new backend) and `--log-level`:
-   ```bash
-   pyrit_shell --start-server --config-file ./.pyrit_conf --log-level INFO
-   ```
-
-2. **Use short technique aliases** with `-t`:
+1. **Use short technique aliases** with `-t`:
    ```bash
    pyrit> run foundry.red_team_agent --target my_target --initializers target -t base64 rot13
    ```
 
-3. **Review history regularly** to track what you've tested:
+2. **Review history regularly** to track what you've tested:
    ```bash
    pyrit> scenario-history
    ```
 
-4. **Inspect specific results** to compare outcomes:
+3. **Inspect specific results** to compare outcomes:
    ```bash
    # Baseline run
    pyrit> scenario-results 2a1f91a0-28bf-4f48-bd54-8f12451cf7af
