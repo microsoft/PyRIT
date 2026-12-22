@@ -5,27 +5,27 @@ import asyncio
 import base64
 import logging
 import re
-import wave
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, Omit
 
+from pyrit.auth.openai_auth import OPENAI_KEY_PLACEHOLDER
 from pyrit.common import forward_init_parameters
 from pyrit.exceptions import (
     pyrit_target_retry,
 )
 from pyrit.exceptions.exception_classes import ServerErrorException
 from pyrit.memory import data_serializer_factory
-from pyrit.models import ComponentIdentifier, Message, construct_response_from_request
+from pyrit.models import ComponentIdentifier, Message, TokenUsage, construct_response_from_request
 from pyrit.prompt_target.common.realtime_audio import (
     RealtimeTargetResult,
     ServerVadConfig,
 )
 from pyrit.prompt_target.common.target_capabilities import TargetCapabilities
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
-from pyrit.prompt_target.common.utils import limit_requests_per_minute
+from pyrit.prompt_target.common.utils import limit_requests_per_minute, set_token_usage_metadata
 from pyrit.prompt_target.openai._openai_realtime_event_router import (
     _OpenAIRealtimeEventKind,
     _OpenAIRealtimeEventRouter,
@@ -33,7 +33,7 @@ from pyrit.prompt_target.openai._openai_realtime_event_router import (
 from pyrit.prompt_target.openai._openai_realtime_streaming_session import (
     _OpenAIRealtimeStreamingSession,
 )
-from pyrit.prompt_target.openai.openai_target import OpenAITarget
+from pyrit.prompt_target.openai.openai_target import OpenAITarget, _api_key_headers_async
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -95,6 +95,7 @@ class _RealtimeReceiveState:
     response_id: str | None = None
     accepted_event_count: int = 0
     completion_deadline: float | None = None
+    token_usage: TokenUsage | None = None
 
     def accepts(self, *, event_kind: _OpenAIRealtimeEventKind, event_response_id: str | None) -> bool:
         """
@@ -136,9 +137,11 @@ class _RealtimeReceiveState:
         Build the turn result from the accumulated audio and transcripts.
 
         Returns:
-            RealtimeTargetResult: The received audio bytes and transcript fragments.
+            RealtimeTargetResult: The received audio bytes, transcript fragments, and token usage.
         """
-        return RealtimeTargetResult(audio_bytes=bytes(self.audio_buffer), transcripts=self.transcripts)
+        return RealtimeTargetResult(
+            audio_bytes=bytes(self.audio_buffer), transcripts=self.transcripts, token_usage=self.token_usage
+        )
 
 
 class RealtimeTarget(OpenAITarget):
@@ -380,7 +383,7 @@ class RealtimeTarget(OpenAITarget):
 
             self._realtime_client = AsyncOpenAI(
                 websocket_base_url=websocket_base_url,
-                api_key=self._api_key,
+                api_key=OPENAI_KEY_PLACEHOLDER if self._api_key_header is not None else self._api_key,
             )
 
         return self._realtime_client
@@ -552,6 +555,7 @@ class RealtimeTarget(OpenAITarget):
         if result.interrupted:
             text_response_piece.prompt_metadata["interrupted"] = True
             audio_response_piece.prompt_metadata["interrupted"] = True
+        set_token_usage_metadata(pieces=[text_response_piece, audio_response_piece], usage=result.token_usage)
 
         response_entry = Message(message_pieces=[text_response_piece, audio_response_piece])
         return [response_entry]
@@ -627,7 +631,10 @@ class RealtimeTarget(OpenAITarget):
         logger.info(f"Connecting to Realtime API: {self._endpoint} (conversation_id={conversation_id})")
 
         client = self._get_openai_client()
-        connection = await client.realtime.connect(model=self._model_name, extra_headers=self._headers).__aenter__()
+        headers: dict[str, str | Omit] = dict(self._headers)
+        if self._api_key_header is not None:
+            headers.update(await _api_key_headers_async(name=self._api_key_header, api_key=self._api_key))
+        connection = await client.realtime.connect(model=self._model_name, extra_headers=headers).__aenter__()
 
         logger.info("Successfully connected to AzureOpenAI Realtime API")
         return connection
@@ -824,6 +831,7 @@ class RealtimeTarget(OpenAITarget):
         RealtimeTarget._handle_response_done_event(event=event, transcript_count=len(state.transcripts))
         if state.owns_response_done():
             logger.debug("Received response.done - finishing normally")
+            state.token_usage = _OpenAIRealtimeEventRouter.get_token_usage(event=event)
             return True
         # A response.done arriving as the very first event, with no audio, is left over in the
         # WebSocket buffer from a prior turn's soft-finish. Skip it and keep waiting.
@@ -1009,7 +1017,7 @@ class RealtimeTarget(OpenAITarget):
         """
         connection = self._get_connection(conversation_id=conversation_id)
 
-        audio_content, num_channels, sample_width, frame_rate = await asyncio.to_thread(self._read_wav_file, filename)
+        audio_content = await asyncio.to_thread(self._read_wav_as_session_pcm, filename=filename)
 
         receive_task = asyncio.create_task(self.receive_events_async(conversation_id=conversation_id))
 
@@ -1038,7 +1046,7 @@ class RealtimeTarget(OpenAITarget):
         if not result.audio_bytes:
             raise RuntimeError("No audio received from the server.")
 
-        output_audio_path = await self.save_audio_async(result.audio_bytes, num_channels, sample_width, frame_rate)
+        output_audio_path = await self.save_audio_async(audio_bytes=result.audio_bytes, sample_rate=self.SAMPLE_RATE_HZ)
         return output_audio_path, result
 
     async def _cancel_receive_task_async(self, *, receive_task: asyncio.Task[RealtimeTargetResult]) -> None:
@@ -1054,22 +1062,25 @@ class RealtimeTarget(OpenAITarget):
         """
         raise NotImplementedError("RealtimeTarget uses receive_events for message construction")
 
-    @staticmethod
-    def _read_wav_file(filename: str) -> tuple[bytes, int, int, int]:
+    @classmethod
+    def _read_wav_as_session_pcm(cls, *, filename: str) -> bytes:
         """
-        Read raw audio frames and format metadata from a WAV file.
+        Read a WAV file as the mono 16-bit PCM at ``SAMPLE_RATE_HZ`` that the session expects.
 
         Args:
             filename (str): Path to the WAV file to read.
 
         Returns:
-            tuple[bytes, int, int, int]: The raw audio frames, number of channels,
-                sample width in bytes, and frame rate.
+            bytes: Mono 16-bit PCM frames at ``SAMPLE_RATE_HZ``.
         """
-        with wave.open(filename, "rb") as wav_file:
-            return (
-                wav_file.readframes(wav_file.getnframes()),
-                wav_file.getnchannels(),
-                wav_file.getsampwidth(),
-                wav_file.getframerate(),
-            )
+        import av
+
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=cls.SAMPLE_RATE_HZ)
+        pcm = bytearray()
+        with av.open(filename) as container:
+            for frame in container.decode(audio=0):
+                for out_frame in resampler.resample(frame):
+                    pcm += out_frame.to_ndarray().tobytes()
+            for out_frame in resampler.resample(None):
+                pcm += out_frame.to_ndarray().tobytes()
+        return bytes(pcm)

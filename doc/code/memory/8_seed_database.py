@@ -35,14 +35,16 @@
 # Deduplication compares against seeds already in storage. Duplicate rows within the same import are preserved. A missing or empty dataset name matches stored content from any dataset.
 
 # %%
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.common.path import DATASETS_PATH
 from pyrit.memory import CentralMemory
+from pyrit.models import SeedDataset
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 
 await initialize_pyrit_async(memory_db_type=IN_MEMORY)  # type: ignore
 
-# Seed Prompts can be created directly, loaded from yaml files, or fetched from built-in datasets
-datasets = await SeedDatasetProvider.fetch_datasets_async(dataset_names=["pyrit_example_dataset"])  # type: ignore
+# Seed Prompts can be created directly, fetched from built-in datasets, or loaded from yaml files, as here
+examples_path = DATASETS_PATH / "seed_datasets" / "examples"
+datasets = [SeedDataset.from_yaml_file(path) for path in sorted(examples_path.glob("*.prompt"))]
 
 print(datasets[0].seeds[0].value)
 

@@ -16,6 +16,7 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
     from pyrit.models.score.azure_content_safety_category import AzureContentSafetyCategory
+    from pyrit.models.score.canary_leakage_metadata import CanaryLeakageMetadata
     from pyrit.models.score.condition import (
         AnswerMatches,
         Condition,
@@ -63,6 +64,7 @@ if TYPE_CHECKING:
         SurfaceObservationPayload,
         ToolEventsObservationPayload,
     )
+    from pyrit.models.score.observation_origin import ObservationOrigin
     from pyrit.models.score.pii_detection_metadata import PiiDetectionMetadata
     from pyrit.models.score.scorable import (
         ContentEntryScorable,
@@ -118,6 +120,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Acquisition": "pyrit.models.score.observation",
     "AnswerMatches": "pyrit.models.score.condition",
     "AzureContentSafetyCategory": "pyrit.models.score.azure_content_safety_category",
+    "CanaryLeakageMetadata": "pyrit.models.score.canary_leakage_metadata",
     "ComponentIdentifierField": "pyrit.models.score.score",
     "Condition": "pyrit.models.score.condition",
     "ContentEntryScorable": "pyrit.models.score.scorable",
@@ -143,6 +146,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SatisfiesRubric": "pyrit.models.score.condition",
     "MessageScorable": "pyrit.models.score.scorable",
     "Observation": "pyrit.models.score.observation",
+    "ObservationOrigin": "pyrit.models.score.observation_origin",
     "ObservationPayload": "pyrit.models.score.observation",
     "PiiDetectionMetadata": "pyrit.models.score.pii_detection_metadata",
     "Scorable": "pyrit.models.score.scorable",
