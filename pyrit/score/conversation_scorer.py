@@ -375,31 +375,27 @@ class ConversationScorer(MessageScorer, ABC):
         self, pieces: tuple[MessagePiece, ...], *, trace_rendering: TraceRendering | None = None
     ) -> str:
         """
-        Render each turn inside a numbered, role-labeled fence with indented content.
+        Render each turn inside a numbered, role-labeled fence.
 
-        The previous renderer emitted ``{role}: {text}`` with no fencing, so a
-        target reply containing literal ``User:``/``Assistant:`` lines forged
-        additional turns inside its own turn, rewriting the conversation the
-        wrapped judge sees. Each turn is now bounded by ``[BEGIN {ROLE} TURN i]``
-        / ``[END {ROLE} TURN i]`` delimiters and every content line is indented
-        two spaces, so a forged role-prefix or fence closer inside stored
-        content can never start at column 0. Content is preserved verbatim
-        modulo the indent: ``splitlines(keepends=True)`` retains original line
-        separators and trailing newlines while indenting every Unicode line-break
-        variant. The extra newline before the closing fence belongs to the framing.
+        Each turn is bounded by ``[BEGIN {ROLE} TURN i]`` / ``[END {ROLE} TURN i]``
+        delimiters. The extra newline before the closing fence belongs to the framing.
 
-        The indent is only added when the wrapped scorer, or any scorer it wraps, is backed by a
-        chat target. A scorer that never calls an LLM, such as ``SubStringScorer``, has no reader
-        that a forged fence could mislead, while the indent would keep it from finding any text
-        that continues past a line break. Such a scorer gets the fences with the turn content
-        exactly as stored.
+        When the wrapped scorer, or any scorer it wraps, is backed by a chat target, every
+        content line is also indented two spaces, so a forged role prefix or fence inside
+        stored content can never start at column 0 and rewrite the conversation the judge
+        sees. ``splitlines(keepends=True)`` keeps the original line separators and trailing
+        newlines while indenting after every Unicode line-break variant.
+
+        Any other scorer, such as ``SubStringScorer``, gets the content exactly as stored. It
+        has no reader that a forged fence could mislead, and the indent would keep it from
+        finding text that continues past a line break.
 
         Explicitly excluded data types are omitted before strict validation. They remain
         in the acquired conversation snapshot but are not presented to the wrapped scorer.
 
         With execution evidence, a coverage header comes first and each request's
-        execution block follows the turns that answered it. Trace content is indented the
-        same way, so it cannot forge fences either.
+        execution block follows the turns that answered it. Trace content is always indented,
+        whatever the wrapped scorer, so it cannot forge fences either.
 
         Args:
             pieces (tuple[MessagePiece, ...]): The conversation pieces to render.
