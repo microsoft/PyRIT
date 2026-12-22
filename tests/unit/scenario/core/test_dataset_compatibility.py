@@ -627,9 +627,10 @@ _RUBRIC = SeedGroupCheck(name="rubric", description="grading rubric", objective_
             "exactly one objective",
         ),
         # A check that reads no objective metadata key or condition type can't rule a dataset out from stored facts.
-        (SeedGroupRequirements(checks=(_UNKEYED,)), {"metadata_keys": (), "single_objective": False}, None),
-        # Only a check with an objective hint reads a group's single objective; other hints don't.
-        (SeedGroupRequirements(required_user_prompt=True), {"single_objective": False}, None),
+        (SeedGroupRequirements(checks=(_UNKEYED,)), {"metadata_keys": ()}, None),
+        # Attack groups can't be built without exactly one objective, whatever else the scenario requires.
+        (SeedGroupRequirements(checks=(_UNKEYED,)), {"single_objective": False}, "exactly one objective"),
+        (SeedGroupRequirements(required_user_prompt=True), {"single_objective": False}, "exactly one objective"),
         (SeedGroupRequirements(required_user_prompt=True), {"has_user_prompt": False}, "stored user prompt"),
         (SeedGroupRequirements(objective_only=True), {}, "objective-only inputs"),
         (SeedGroupRequirements(objective_only=True, try_adapt=True), {}, None),
@@ -652,16 +653,18 @@ def test_candidate_profiles_rule_out_only_datasets_that_cannot_comply(
 
 
 @pytest.mark.parametrize(
-    "facts", [{"metadata_keys": ()}, {"single_objective": False}], ids=["missing_key", "not_one_objective"]
+    ("facts", "reason"),
+    [({"metadata_keys": ()}, "'policy'"), ({"single_objective": False}, "exactly one objective")],
+    ids=["missing_key", "not_one_objective"],
 )
-def test_candidate_profile_rule_outs_are_logged_with_dataset_and_check(
-    caplog: pytest.LogCaptureFixture, facts: dict[str, Any]
+def test_candidate_profile_rule_outs_are_logged_with_dataset_and_reason(
+    caplog: pytest.LogCaptureFixture, facts: dict[str, Any], reason: str
 ) -> None:
     requirements = SeedGroupRequirements(checks=(_POLICY,))
     with caplog.at_level(logging.DEBUG, logger="pyrit.scenario.core.dataset_compatibility"):
         assert assess_candidate_profiles(profiles=[_profile(**facts)], requirements=requirements)
     [record] = [record for record in caplog.records if record.levelno == logging.DEBUG]
-    assert "'policy'" in record.getMessage()
+    assert reason in record.getMessage()
     assert "'imported'" in record.getMessage()
 
 

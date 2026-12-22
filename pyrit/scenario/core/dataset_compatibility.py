@@ -160,7 +160,8 @@ def assess_candidate_profiles(
     """
     Use stored structure only to rule a dataset out; it never proves the contents valid.
 
-    Only seed group checks that name an objective metadata key or condition type can rule a dataset out here.
+    Every group needs exactly one objective. A check can rule a dataset out here only if it names an objective
+    metadata key or condition type.
 
     Returns:
         list[str]: Why the dataset can't comply, or nothing when its contents still need checking.
@@ -172,12 +173,8 @@ def assess_candidate_profiles(
     ]
     failures: Counter[str] = Counter()
     for profile in profiles:
-        if hinted_checks and not profile.single_objective:
-            logger.debug(
-                "Checks %s rule out stored groups of dataset '%s': not every group has exactly one objective.",
-                ", ".join(repr(check.name) for check in hinted_checks),
-                profile.dataset_name,
-            )
+        if not profile.single_objective:
+            logger.debug("Stored groups of dataset '%s' don't have exactly one objective.", profile.dataset_name)
             failures["Each attack seed group needs exactly one objective."] += profile.group_count
         for check in hinted_checks:
             key = check.objective_metadata_key

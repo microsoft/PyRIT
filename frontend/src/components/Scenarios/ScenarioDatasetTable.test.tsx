@@ -161,13 +161,22 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.queryByText('Not stored in memory')).not.toBeInTheDocument()
   })
 
-  it('offers a compatible dataset before it is stored and says it is not stored yet', async () => {
+  it('offers a removed compatible default again before it is stored', async () => {
     const user = userEvent.setup()
-    render(<Harness compatibleOnly defaults={{ ...DEFAULTS, sources: [] }} datasets={[STORED, REMOTE]} />)
-    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(screen.getByRole('option', { name: 'remote (Unknown)', exact: true }))
+    const onChange = jest.fn()
+    render(<Harness compatibleOnly onChange={onChange} datasets={[REMOTE]}
+      options={{ ...OPTIONS, mode: 'subset', allowed_names: ['remote'] }}
+      defaults={{ ...DEFAULTS, sources: [{ name: 'remote', max_size: 'all', fetch: 'if_missing', configured_provider: false }] }} />)
     expect(screen.getByText('Not stored in memory')).toBeInTheDocument()
     expect(screen.queryByText('Not in the compatible list')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Remove remote' }))
+    expect(screen.queryByText('No compatible datasets available.')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    await user.click(screen.getByRole('option', { name: 'remote (Unknown)', exact: true }))
+
+    expect(screen.getByRole('button', { name: 'Remove remote' })).toBeInTheDocument()
+    expect(onChange).toHaveBeenLastCalledWith({ sources: [{ name: 'remote' }] })
   })
 
   it('preserves generic default fallback, final-source guard, Reset and metadata refresh', async () => {

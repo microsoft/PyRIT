@@ -147,8 +147,8 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   skipped and launch follows the incompatible technique policy.
 - Unmet requirements block the run under either incompatible technique policy, except
   `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
-  docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker offer
-  only compatible datasets.
+  docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker leave
+  out datasets that stored facts rule out; the estimate and launch check the contents.
 - Override `get_requirements()` only when a need depends on the run, such as the selected datasets
   (see `DeletionResidue`); it may read the resolved run configuration. Builders get the scorer and baseline
   requirements from the context: pass `context.objective_scorer_requirements` and

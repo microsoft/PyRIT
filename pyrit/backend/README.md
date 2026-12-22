@@ -875,7 +875,9 @@ unknown scenario returns 404, and a listing the scenario can't configure returns
   that aren't stored are listed only when its source options name them, as `garak.figstep`'s do.
 
 A listed name is not a launch guarantee, because the listing doesn't read dataset contents. The
-run-size estimate and launch check the selected contents and reject them with the reason.
+run-size estimate and launch check the selected contents and reject them with the reason. A launch
+with `prepare_in_background` returns the run before checking them, so that run fails with the
+reason, before it sends any prompt.
 
 ### Manual attack creation
 
