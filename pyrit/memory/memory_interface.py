@@ -3507,6 +3507,10 @@ class MemoryInterface(abc.ABC):
                         joinedload(AttackResultEntry.automated_score),
                         joinedload(AttackResultEntry.human_score),
                     )
+                elif model_class == SeedEntry:
+                    # Datasets differ widely in size, so plan each read for the dataset it names. SQL Server would
+                    # otherwise reuse a small dataset's plan, which looks up each of a large dataset's seeds one by one.
+                    query = query.with_statement_hint("OPTION (RECOMPILE)", dialect_name="mssql")
                 if conditions is not None:
                     query = query.filter(conditions)
                 if order_by is not None:

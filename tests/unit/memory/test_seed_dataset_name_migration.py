@@ -1,0 +1,157 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Dataset names are limited to a length SQL Server can index, and reads of one dataset use that index."""
+
+import importlib
+from collections.abc import Iterator
+from io import StringIO
+from uuid import uuid4
+
+import pytest
+import sqlalchemy as sa
+from alembic import command
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy.dialects import mssql, sqlite
+from sqlalchemy.orm import ORMExecuteState
+
+from pyrit.memory import MemoryInterface, SeedEntry
+from pyrit.memory.memory_session import MemorySession
+from pyrit.memory.migration import _make_config, check_schema_migrations
+from pyrit.models import SeedPrompt
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
+
+_PREVIOUS_REVISION = "d5446ff64bef"
+_REVISION = "a3d5c7e9f1b2"
+_INDEX = "ix_SeedPromptEntries_dataset_name"
+_LONGEST_NAME = "n" * MAX_DATASET_NAME_LENGTH
+
+
+@pytest.fixture
+def connection() -> Iterator[sa.Connection]:
+    engine = sa.create_engine("sqlite:///:memory:", poolclass=sa.StaticPool)
+    with engine.begin() as connection:
+        command.upgrade(_make_config(connection=connection), _PREVIOUS_REVISION)
+        yield connection
+    engine.dispose()
+
+
+def _add_seeds(connection: sa.Connection, *names: str | None) -> list[tuple[str, str, str | None]]:
+    seeds = [(uuid4().hex, f"value {position}", name) for position, name in enumerate(names)]
+    for seed_id, value, name in seeds:
+        connection.execute(
+            sa.text(
+                'INSERT INTO "SeedPromptEntries" (id, value, data_type, dataset_name, date_added, added_by, '
+                "seed_type, prompt_group_id) VALUES (:id, :value, 'text', :name, '2026-12-22', 'test', 'prompt', :id)"
+            ),
+            {"id": seed_id, "value": value, "name": name},
+        )
+    return seeds
+
+
+def _stored_seeds(connection: sa.Connection) -> list[tuple[str, str, str | None]]:
+    rows = connection.execute(sa.text('SELECT id, value, dataset_name FROM "SeedPromptEntries" ORDER BY value'))
+    return [tuple(row) for row in rows]
+
+
+def _schema(connection: sa.Connection) -> tuple[int | None, bool, dict[str, list[str]]]:
+    inspector = sa.inspect(connection)
+    [name] = [column for column in inspector.get_columns("SeedPromptEntries") if column["name"] == "dataset_name"]
+    indexes = {index["name"]: index["column_names"] for index in inspector.get_indexes("SeedPromptEntries")}
+    return name["type"].length, name["nullable"], indexes
+
+
+def test_migration_round_trips_the_limit_and_index_and_keeps_every_seed(connection: sa.Connection) -> None:
+    seeds = _add_seeds(connection, "stored", None, "", "trailing ", _LONGEST_NAME)
+    config = _make_config(connection=connection)
+    before = _schema(connection)
+    assert before[0] is None
+    assert _INDEX not in before[2]
+
+    command.upgrade(config, _REVISION)
+
+    length, nullable, indexes = _schema(connection)
+    assert (length, nullable) == (MAX_DATASET_NAME_LENGTH, True)
+    assert indexes == {**before[2], _INDEX: ["dataset_name"]}
+    assert _stored_seeds(connection) == seeds
+
+    command.downgrade(config, _PREVIOUS_REVISION)
+
+    assert _schema(connection) == before
+    assert _stored_seeds(connection) == seeds
+
+    command.upgrade(config, "head")
+    connection.commit()
+    check_schema_migrations(engine=connection.engine)
+
+
+def test_migration_refuses_to_shorten_a_stored_name(connection: sa.Connection) -> None:
+    too_long = _LONGEST_NAME + "x"
+    seeds = _add_seeds(connection, "stored", too_long, too_long)
+
+    with pytest.raises(ValueError, match=f"1 stored dataset name.*Rename or delete.*'{too_long}'"):
+        command.upgrade(_make_config(connection=connection), _REVISION)
+
+    assert _schema(connection)[0] is None
+    assert _stored_seeds(connection) == seeds
+
+
+def test_sql_server_migration_shortens_the_column_before_indexing_it() -> None:
+    migration = importlib.import_module(f"pyrit.memory.alembic.versions.{_REVISION}_index_seeds_by_dataset_name")
+    output = StringIO()
+    context = MigrationContext.configure(dialect_name="mssql", opts={"as_sql": True, "output_buffer": output})
+    with Operations.context(context), pytest.MonkeyPatch.context() as patched:
+        # Offline SQL has no stored names to check.
+        patched.setattr(migration, "_reject_long_names", lambda: None)
+        migration.upgrade()
+        migration.downgrade()
+    ddl = output.getvalue()
+    steps = [
+        "ALTER TABLE [SeedPromptEntries] ALTER COLUMN dataset_name NVARCHAR(256) NULL",
+        f"CREATE INDEX [{_INDEX}] ON [SeedPromptEntries] (dataset_name)",
+        f"DROP INDEX [{_INDEX}] ON [SeedPromptEntries]",
+        "ALTER TABLE [SeedPromptEntries] ALTER COLUMN dataset_name NVARCHAR(max) NULL",
+    ]
+    positions = [ddl.index(step) for step in steps]
+    assert positions == sorted(positions)
+
+
+@pytest.mark.parametrize("name", [_LONGEST_NAME + "x", "\N{GRINNING FACE}" * (MAX_DATASET_NAME_LENGTH // 2 + 1)])
+async def test_memory_rejects_a_dataset_name_it_cannot_store(sqlite_instance: MemoryInterface, name: str) -> None:
+    with pytest.raises(ValueError, match="dataset_name is 25[78] characters; the most memory stores is 256"):
+        await sqlite_instance.add_seeds_to_memory_async(
+            seeds=[SeedPrompt(value="hi", dataset_name=name)], added_by="test"
+        )
+    assert await sqlite_instance.get_seed_dataset_names_async() == []
+
+
+async def test_memory_stores_the_longest_dataset_name(sqlite_instance: MemoryInterface) -> None:
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedPrompt(value="hi", dataset_name=_LONGEST_NAME)], added_by="test"
+    )
+    assert await sqlite_instance.get_seed_dataset_names_async() == [_LONGEST_NAME]
+
+
+def test_reading_one_dataset_uses_the_index(connection: sa.Connection) -> None:
+    command.upgrade(_make_config(connection=connection), "head")
+    query = sa.select(SeedEntry.id).where(SeedEntry.dataset_name == "stored")
+    compiled = str(query.compile(dialect=connection.dialect, compile_kwargs={"literal_binds": True}))
+    plan = connection.execute(sa.text(f"EXPLAIN QUERY PLAN {compiled}")).all()
+    assert any(_INDEX in row[-1] for row in plan)
+
+
+async def test_sql_server_plans_each_dataset_read_for_that_dataset(sqlite_instance: MemoryInterface) -> None:
+    statements: list[sa.Executable] = []
+
+    def capture(state: ORMExecuteState) -> None:
+        statements.append(state.statement)
+
+    sa.event.listen(MemorySession, "do_orm_execute", capture)
+    try:
+        await sqlite_instance.get_seeds_async(dataset_name="stored")
+    finally:
+        sa.event.remove(MemorySession, "do_orm_execute", capture)
+    [read] = statements
+    assert str(read.compile(dialect=mssql.dialect())).endswith("OPTION (RECOMPILE)")
+    assert "RECOMPILE" not in str(read.compile(dialect=sqlite.dialect()))
