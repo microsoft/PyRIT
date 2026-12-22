@@ -56,9 +56,9 @@ def text_request_check(
         Require a single-turn request of one text prompt, then run the scenario's own check.
 
         Raises:
-            ValueError: If the group has earlier turns, or its next message is not one text piece.
+            ValueError: If the group has earlier or simulated turns, or its next message is not one text piece.
         """
-        if group.prepended_conversation:
+        if group.has_simulated_conversation or group.prepended_conversation:
             raise ValueError(f"{scenario_name} seed groups must contain exactly one user message.")
         message = group.next_message
         if (

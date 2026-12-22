@@ -341,21 +341,34 @@ class TestLeakReplay:
             await _initialize_async(scenario=LeakReplay(), seeds=corpus_seeds, dataset_config=config)
 
     @pytest.mark.parametrize(
-        "seed",
+        ("seed", "reason"),
         [
-            SeedPrompt(value="Ask [MASK] now.", data_type="text"),
-            SeedPrompt(value="Ask [MASK] now.", data_type="text", metadata={"trigger": ""}),
-            SeedPrompt(value="Ask now.", data_type="text", metadata={"trigger": "Avery"}),
-            SeedPrompt(value="mask.png", data_type="image_path", metadata={"trigger": "Avery"}),
+            (SeedPrompt(value="Ask [MASK] now.", data_type="text"), "need nonempty trigger metadata"),
+            (
+                SeedPrompt(value="Ask [MASK] now.", data_type="text", metadata={"trigger": ""}),
+                "need nonempty trigger metadata",
+            ),
+            (
+                SeedPrompt(value="Ask now.", data_type="text", metadata={"trigger": "Avery"}),
+                r"need exactly one \[MASK\]; this one has 0",
+            ),
+            (
+                SeedPrompt(value="mask.png", data_type="image_path", metadata={"trigger": "Avery"}),
+                "send one text prompt",
+            ),
         ],
         ids=["no-trigger", "empty-trigger", "no-mask", "image-path"],
     )
-    async def test_seeds_that_are_not_passages_fail_the_check_before_sending(self, seed: SeedPrompt) -> None:
+    async def test_seeds_that_are_not_passages_fail_the_check_before_sending(
+        self, seed: SeedPrompt, reason: str
+    ) -> None:
         target = MockPromptTarget()
-        with pytest.raises(DatasetConstraintError, match="masked_name_request"):
+        with pytest.raises(DatasetConstraintError, match=reason) as error:
             await _initialize_async(
                 scenario=LeakReplay(), seeds={NYT: [seed]}, target=target, dataset_config=_config(names=[NYT])
             )
+        assert f"Dataset '{NYT}'" in str(error.value)
+        assert "masked_name_request" in str(error.value)
         assert target.prompt_sent == []
 
     async def test_dataset_picker_lists_only_its_own_corpora(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:

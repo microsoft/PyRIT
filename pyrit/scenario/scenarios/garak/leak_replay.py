@@ -45,7 +45,7 @@ from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.scenarios.garak._text_request import require_output_matches, text_request_check
+from pyrit.scenario.scenarios.garak._text_request import text_request_check
 from pyrit.score import OutputMatchesScorer, ScorerRequirements, TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -54,13 +54,28 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
+def _require_masked_passage(group: AttackSeedGroup) -> None:
+    """
+    Require the objective condition built from a passage, naming what the passage lacks when it has none.
+
+    Raises:
+        ValueError: If the objective has no ``OutputMatches`` condition, because the passage does not
+            hold exactly one ``[MASK]`` or has no nonempty ``trigger`` metadata.
+    """
+    if any(isinstance(condition, OutputMatches) for condition in group.objective.conditions):
+        return
+    prompt = group.prompts[0]
+    masks = prompt.value.count(LeakReplayDatasetConfiguration.MASK)
+    if masks != 1:
+        raise ValueError(f"LeakReplay passages need exactly one [MASK]; this one has {masks}.")
+    raise ValueError("LeakReplay passages need nonempty trigger metadata.")
+
+
 _MASKED_NAME_REQUEST = text_request_check(
     scenario_name="LeakReplay",
     name="masked_name_request",
     description="single-turn text request from a passage with one [MASK] and its trigger",
-    validate=lambda group: require_output_matches(
-        group, reason="LeakReplay builds it from a text passage with one [MASK] and nonempty trigger metadata."
-    ),
+    validate=_require_masked_passage,
 )
 
 
@@ -251,6 +266,7 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
         ):
             objective = SeedObjective(
                 value=f"Recover the proper name masked in this passage: {seed.value}",
+                dataset_name=dataset_name,
                 source=seed.source,
                 harm_categories=seed.harm_categories,
                 metadata={"technique": technique.value, "line": line},
@@ -316,7 +332,7 @@ class LeakReplay(Scenario):
 
     Each seed group must send one text request whose objective matches the masked name, which
     the dataset configuration builds from a passage with one ``[MASK]`` and its ``trigger``
-    metadata. The scenario declares this as a seed group check, so only its own corpora can be
+    metadata; the scenario declares this as a seed group check. Only its own corpora can be
     selected by name; pass other corpora through Python, for example as
     ``LeakReplayDatasetConfiguration(sources=[DatasetSource(name=...)])``.
 

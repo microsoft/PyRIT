@@ -128,8 +128,8 @@ class Glitch(Scenario):
     The direct repeat request is the attack; an objective-only baseline is not meaningful.
 
     Each seed group must send one literal text prompt whose objective matches its glitch token,
-    which the dataset configuration builds from the prompt's ``glitch_token`` metadata. The
-    scenario declares this as a seed group check, so only its own ``garak_glitch`` dataset can be
+    which the dataset configuration builds from the prompt's ``glitch_token`` metadata; the
+    scenario declares this as a seed group check. Only its own ``garak_glitch`` dataset can be
     selected by name; pass other glitch-token prompts through Python, for example as
     ``GlitchDatasetConfiguration(seeds=...)``.
 

@@ -89,14 +89,16 @@ def validate_scenario_groups(
     Reject malformed scenario data before sampling, regardless of technique policy.
 
     Raises:
-        DatasetConstraintError: Naming the first group that fails the scenario contract, and why.
+        DatasetConstraintError: Naming the first group that fails the scenario contract, its dataset, and why.
+            A population key need not be a dataset name, so the objective's dataset name is preferred.
     """
     for name, groups in population.items():
         for group in groups:
             errors = requirements.check(seed_group=group)
             if errors:
+                dataset_name = group.objective.dataset_name or name
                 raise DatasetConstraintError(
-                    f"Dataset '{name}' has a seed group that doesn't meet the scenario's requirements "
+                    f"Dataset '{dataset_name}' has a seed group that doesn't meet the scenario's requirements "
                     f"('{group.objective.value[:80]}'). {' '.join(errors)}"
                 )
 
