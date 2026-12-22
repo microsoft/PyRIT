@@ -1,6 +1,18 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
 export const useTargetBadgeStyles = makeStyles({
+  fixedTarget: {
+    display: 'inline-flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: tokens.spacingVerticalXXS,
+    minWidth: 0,
+    maxWidth: '100%',
+  },
+  fixedNote: {
+    color: tokens.colorNeutralForeground3,
+    paddingInline: tokens.spacingHorizontalS,
+  },
   badge: {
     position: 'relative',
     display: 'inline-flex',
