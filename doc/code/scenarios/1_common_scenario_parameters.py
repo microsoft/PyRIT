@@ -84,7 +84,7 @@ dataset_config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=2
 # techniques (see **Incompatible techniques** below). It leaves out groups that no selected technique
 # or the baseline can use, with a warning that says why, and the sample keeps at least one group that a
 # selected technique can use. Scenarios that build their own seed groups instead of reading the
-# selection, such as `Execute`, skip this check.
+# selection, such as `Execute`, skip this check; readiness still runs the scenario's own resolver.
 #
 # The scenario below runs three seed groups you pass in. It has two atomic attacks, Base64 and the
 # automatic baseline (see **Baseline Execution** below), and each runs all three objectives:
