@@ -113,15 +113,18 @@ def _requirement_roles(*, requirements: ScenarioRequirementsSummary) -> list[tup
     """
     Pair each role's requirements with the label the scenario listing shows for it.
 
+    An unconfigured scenario reports every technique's adversarial chat needs, so that label names its
+    condition. Groups that fail the baseline's needs only stay out of the baseline, so its label says so.
+
     Returns:
         list[tuple[str, list[RequirementSummary]]]: Each role's label and requirements, in display order.
     """
     return [
         ("Objective target", requirements.objective_target),
         ("Datasets", requirements.seed_group),
-        ("Baseline datasets", requirements.baseline_seed_group),
+        ("Baseline datasets (others only skip the baseline)", requirements.baseline_seed_group),
         ("Objective scorer", requirements.objective_scorer),
-        ("Adversarial chat", requirements.adversarial_chat),
+        ("Adversarial chat (for the techniques that require these)", requirements.adversarial_chat),
         ("Techniques", requirements.required_techniques),
     ]
 

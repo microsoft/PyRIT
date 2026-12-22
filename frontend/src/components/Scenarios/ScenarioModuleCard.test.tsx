@@ -222,20 +222,23 @@ describe('ScenarioModuleCard', () => {
     expect(within(row).getByText('Requires:').parentElement).toHaveTextContent(
       'Requires: datasets with ASSERT generation metadata and policy taxonomy; '
       + 'an objective target with multi-turn conversations; an objective scorer with true/false verdicts; '
-      + 'an adversarial chat with editable history, system prompts and json output; '
+      + 'an adversarial chat with editable history, system prompts and json output '
+      + '(for the techniques that require these); '
       + "the 'prompt_sending' technique.",
     )
     expect(within(row).queryByText(/a stored user prompt/)).not.toBeInTheDocument()
   })
 
   it.each([
-    ['no summary', undefined],
+    ['no summary', {}],
     ['only baseline requirements', {
-      seed_group: [], objective_target: [], objective_scorer: [], adversarial_chat: [], required_techniques: [],
-      baseline_seed_group: [{ name: 'required_user_prompt', description: 'a stored user prompt' }],
+      requirements: {
+        seed_group: [], objective_target: [], objective_scorer: [], adversarial_chat: [], required_techniques: [],
+        baseline_seed_group: [{ name: 'required_user_prompt', description: 'a stored user prompt' }],
+      },
     }],
-  ])('shows no Requires line for a scenario with %s', (_case, requirements) => {
-    const row = renderRow(garakScenario('free', { requirements }))
+  ])('shows no Requires line for a scenario with %s', (_case, overrides) => {
+    const row = renderRow(garakScenario('free', overrides))
     expect(within(row).queryByText('Requires:')).not.toBeInTheDocument()
   })
 })

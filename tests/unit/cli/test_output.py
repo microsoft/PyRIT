@@ -256,12 +256,14 @@ def test_print_scenario_list_shows_each_role_with_requirements(capsys):
             RequirementSummary(name="policy", description="policy taxonomy"),
         ],
         baseline_seed_group=[RequirementSummary(name="required_user_prompt", description="a stored user prompt")],
+        adversarial_chat=[RequirementSummary(name="supports_multi_turn", description="multi-turn")],
     )
     _output.print_scenario_list(items=[_make_scenario(requirements=requirements)])
     assert (
         "    Requirements:\n"
         "      Datasets: ASSERT generation metadata; policy taxonomy\n"
-        "      Baseline datasets: a stored user prompt\n"
+        "      Baseline datasets (others only skip the baseline): a stored user prompt\n"
+        "      Adversarial chat (for the techniques that require these): multi-turn\n"
     ) in capsys.readouterr().out
 
 

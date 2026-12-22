@@ -547,7 +547,7 @@ def test_describe_lists_native_then_required_capabilities_then_modalities_and_fi
         ("supports_system_prompt", "native support for system prompts"),
         ("supports_editable_history", "editable conversation history"),
         ("input:binary_path", "file input"),
-        ("input:image_path+text", "image and text input in one message"),
+        ("input:image_path+text", "image-plus-text input in one message"),
         ("output:text", "text output"),
         ("input_file_type:application/pdf", "application/pdf file input"),
     ]

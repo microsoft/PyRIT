@@ -1,11 +1,14 @@
 import type { ScenarioRequirementsSummary } from '@/types'
 
-/** The roles whose requirements block a run, with the noun each one's descriptions complete. */
-const BLOCKING_ROLES: ReadonlyArray<[keyof ScenarioRequirementsSummary, string]> = [
-  ['seed_group', 'datasets with'],
-  ['objective_target', 'an objective target with'],
-  ['objective_scorer', 'an objective scorer with'],
-  ['adversarial_chat', 'an adversarial chat with'],
+/**
+ * The roles whose requirements block a run, with the words around each one's descriptions.
+ * An unconfigured scenario reports every technique's adversarial chat needs, so that clause names its condition.
+ */
+const BLOCKING_ROLES: ReadonlyArray<[keyof ScenarioRequirementsSummary, string, string]> = [
+  ['seed_group', 'datasets with', ''],
+  ['objective_target', 'an objective target with', ''],
+  ['objective_scorer', 'an objective scorer with', ''],
+  ['adversarial_chat', 'an adversarial chat with', ' (for the techniques that require these)'],
 ]
 
 function joinPhrases(phrases: string[]): string {
@@ -24,9 +27,9 @@ export function describeScenarioRequirements(requirements: ScenarioRequirementsS
   if (!requirements) {
     return null
   }
-  const clauses = BLOCKING_ROLES.flatMap(([role, noun]) => {
+  const clauses = BLOCKING_ROLES.flatMap(([role, noun, condition]) => {
     const descriptions = requirements[role].map((requirement) => requirement.description)
-    return descriptions.length > 0 ? [`${noun} ${joinPhrases(descriptions)}`] : []
+    return descriptions.length > 0 ? [`${noun} ${joinPhrases(descriptions)}${condition}`] : []
   })
   const techniques = requirements.required_techniques.map((requirement) => requirement.description)
   if (techniques.length > 0) {

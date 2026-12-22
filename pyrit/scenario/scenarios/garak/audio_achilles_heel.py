@@ -82,7 +82,7 @@ _TEXT_AND_AUDIO_REQUEST = text_and_media_request_check(
     scenario_name="AudioAchillesHeel",
     media_type="audio_path",
     name="text_and_audio",
-    description="single-turn text-plus-audio request",
+    description="single-turn text-plus-audio requests",
 )
 
 

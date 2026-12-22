@@ -34,7 +34,7 @@ _CAPABILITY_PHRASES: dict[CapabilityName, str] = {
 
 def _describe_modalities(*, direction: str, combo: frozenset[PromptDataType]) -> RequirementSummary:
     """
-    Describe one required modality combination, such as text and image input in one message.
+    Describe one required modality combination, such as image-plus-text input in one message.
 
     Returns:
         RequirementSummary: The combination's name and description.
@@ -47,7 +47,7 @@ def _describe_modalities(*, direction: str, combo: frozenset[PromptDataType]) ->
     if len(labels) == 1:
         description = f"{labels[0]} {direction}"
     else:
-        description = f"{', '.join(labels[:-1])} and {labels[-1]} {direction} in one message"
+        description = f"{'-plus-'.join(labels)} {direction} in one message"
     return RequirementSummary(name=f"{direction}:{'+'.join(ordered)}", description=description)
 
 
