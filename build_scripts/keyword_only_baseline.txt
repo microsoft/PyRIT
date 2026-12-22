@@ -29,10 +29,6 @@ pyrit.backend.routes.attacks:get_conversations
 pyrit.backend.routes.attacks:list_attacks
 pyrit.backend.routes.attacks:update_attack
 pyrit.backend.routes.attacks:update_main_conversation
-pyrit.backend.routes.configuration:get_environment_file
-pyrit.backend.routes.configuration:reinitialize_async
-pyrit.backend.routes.configuration:update_configuration_file
-pyrit.backend.routes.configuration:update_environment_file
 pyrit.backend.routes.datasets:delete_dataset_route_async
 pyrit.backend.routes.datasets:get_seed_example
 pyrit.backend.routes.datasets:upload_dataset_route_async
