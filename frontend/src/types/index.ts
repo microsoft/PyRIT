@@ -75,6 +75,8 @@ export interface ConverterInputPiece {
   name: string
   dataType: string
   value: string
+  /** Display-only URL for media `value` (signed for blob storage); never sent. `value` is what is sent. */
+  displayUrl?: string | undefined
   file?: File | undefined
 }
 
@@ -85,6 +87,8 @@ export interface PieceConversion {
   converterInstanceIds: string[]
   converterProvenance?: Array<string | null> | undefined
   convertedValue: string
+  /** Display URL for media output (signed for blob storage); `convertedValue` stays the stored reference. */
+  convertedValueUrl?: string | undefined
   originalValue: string
   convertedDataType: string
 }
@@ -320,6 +324,11 @@ export interface RequestGenerationInfo {
   readonly request_piece_ids: readonly string[]
 }
 
+export interface MessagePieceConverters {
+  pieceIndex: number
+  converters: string[]
+}
+
 export interface Message {
   /** Saved sequence used to keep a split turn stable across piece pages. */
   sequence?: number
@@ -348,6 +357,14 @@ export interface Message {
   originalContent?: string | undefined
   /** Original media attachments before conversion (when different from converted). */
   originalAttachments?: MessageAttachment[] | undefined
+  /**
+   * Converter class names applied to each saved piece, in application order,
+   * for pieces that carry converter identifiers. Kept per piece because one
+   * message can hold pieces converted by different pipelines; identifiers
+   * themselves (params, child targets) deliberately stay out of the frontend
+   * message so transcripts cannot leak them.
+   */
+  pieceConverters?: MessagePieceConverters[] | undefined
   /** Saved provider parameter evidence, not a new request option. */
   generationDescription?: string
   generationDetails?: string
@@ -438,6 +455,127 @@ export interface TargetPreferences {
 /** A saved Operation, or a name kept from before Operations were saved records. */
 export type OperationSelection = { readonly id: string } | { readonly name: string }
 
+/** Agent pane settings kept across refreshes. The draft is never saved. */
+export interface AgentPanePreferences {
+  readonly open: boolean
+  readonly width: number
+  readonly target: TargetReference | null
+  /** The open conversation, reopened after a refresh; null for a new one. */
+  readonly conversationId: string | null
+}
+
+export interface ExcludedAgentTarget {
+  readonly name: string
+  readonly reason: string
+}
+
+export interface AgentStatus {
+  readonly eligible_target_names: string[]
+  readonly excluded_targets: ExcludedAgentTarget[]
+}
+
+/**
+ * The attack, scan, or other page the operator is viewing. Attack and scan IDs are UUIDs; a page
+ * name is its navigation label. The agent gets only this and reads the record through lookups.
+ */
+export type AgentPageReference =
+  | { readonly kind: 'attack' | 'scan'; readonly id: string }
+  | { readonly kind: 'page'; readonly name: string }
+
+export interface AgentTurnRequest {
+  readonly message: string
+  readonly agent_target_registry_name: string
+  /** The labels bar's operator label, shown on a new conversation; the backend ignores it with sign-in. */
+  readonly operator: string | null
+  /** Left out when the operator removed it or the page has none. */
+  readonly page_reference?: AgentPageReference
+}
+
+export interface AgentTurnStarted {
+  readonly conversation_id: string
+  readonly turn_id: string
+}
+
+export interface AgentConversationSummary {
+  readonly id: string
+  readonly title: string
+  readonly operator: string | null
+  readonly created_at: string
+  readonly updated_at: string
+}
+
+/** A turn that's running, or how the last turn ended without a reply. */
+export type AgentLastState = 'responding' | AgentTurnOutcome
+
+export interface AgentConversationListItem extends AgentConversationSummary {
+  /** Null after a normal reply. */
+  readonly last_state: AgentLastState | null
+}
+
+/** A page of agent conversations, most recently updated first. */
+export interface AgentConversationListResponse {
+  readonly items: AgentConversationListItem[]
+  readonly pagination: PaginationInfo
+}
+
+export interface AgentLookup {
+  readonly name: string
+  readonly arguments: Record<string, unknown>
+  /** Whether the call didn't run, or ran and reported an error. */
+  readonly failed: boolean
+}
+
+/** How an agent turn ended without a reply. */
+export type AgentTurnOutcome = 'stopped' | 'failed' | 'interrupted'
+
+/** What a saved agent message means for the conversation, beyond its pieces. */
+export interface AgentMessageDetails {
+  /** The message's `turn_number`. */
+  readonly sequence: number
+  /** For the operator's message, the turn's agent target. */
+  readonly target_registry_name: string | null
+  /** For a turn end, how the turn ended. */
+  readonly turn_end: AgentTurnOutcome | null
+  /** Whether this operator message follows one cut off without a reply or a saved turn end, as after a crash. */
+  readonly follows_unanswered: boolean
+  /** The tool calls the message holds, in order. */
+  readonly lookups: AgentLookup[]
+}
+
+export interface ActiveAgentTurn {
+  readonly id: string
+  readonly target_registry_name: string
+  /** The lookups the turn has finished so far, oldest first; absent until the backend reports them. */
+  readonly lookups?: AgentLookup[]
+}
+
+export interface AgentConversationResponse {
+  readonly conversation: AgentConversationSummary
+  readonly messages: BackendMessage[]
+  /** One per message in `messages`, in order. */
+  readonly message_details: AgentMessageDetails[]
+  readonly active_turn: ActiveAgentTurn | null
+  /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
+  readonly interrupted: boolean
+  /** Whether the caller owns the conversation, so can send and stop. */
+  readonly can_continue: boolean
+}
+
+export type AgentConversationItem = { readonly key: string } & (
+  | { readonly kind: 'operator' | 'reply' | 'targetSwitch'; readonly text: string }
+  | {
+      /** A turn that ended without a reply; the outcome is null for an error reply the backend didn't classify. */
+      readonly kind: 'turnEnd'
+      readonly text: string
+      readonly outcome: AgentTurnOutcome | null
+    }
+  | {
+      /** All of one turn's tool calls, saved or still running, shown as one summary. */
+      readonly kind: 'lookups'
+      readonly lookups: readonly AgentLookup[]
+    }
+)
+
 export interface UserPreferences {
   readonly targets: Pick<TargetPreferences, 'adversarial'>
   readonly lastUsedTargets?: TargetPreferences
@@ -450,6 +588,7 @@ export interface UserPreferences {
   readonly chatMarkdown: boolean
   readonly chatScorer?: RegisteredComponentReference | null | undefined
   readonly sidebarExpanded?: boolean
+  readonly agentPane?: AgentPanePreferences
 }
 
 export interface RegisteredComponentReference {
@@ -546,8 +685,22 @@ export interface TargetInstance {
   private?: boolean
   /** True when the target's API key or request headers can be updated in place. */
   allow_credential_updates?: boolean
-  /** Whether the provider rejected the target's credentials on the last request; null until it is used. */
-  credentials_rejected?: boolean | null
+  /** What PyRIT last observed about whether the target can be used; null until something shows it. */
+  health?: TargetHealth | null
+}
+
+/** What PyRIT observed about whether a target can be used. */
+export interface TargetHealth {
+  status: 'healthy' | 'unhealthy' | 'inconclusive'
+  /** Why the target is unhealthy; null when it isn't. */
+  problem?: 'credentials_rejected' | 'not_found' | 'unreachable' | null
+  /** Why the target has its status, in one sentence. */
+  reason: string
+  /** The provider's HTTP status, when there was one. */
+  status_code?: number | null
+  /** What showed it: a request through the target, or a health check's test request. */
+  source?: 'request' | 'probe' | null
+  observed_at: string
 }
 
 export interface TargetListResponse {
@@ -904,6 +1057,7 @@ export interface ConverterPreviewStep {  converter_id: string
   input_data_type: string
   output_value: string
   output_data_type: string
+  output_value_url?: string | null
   source?: SourceInstanceSpec | null
   identifier?: ConverterIdentifier | null
   provenance?: string | null
@@ -914,6 +1068,7 @@ export interface ConverterPreviewResponse {
   original_value_data_type: string
   converted_value: string
   converted_value_data_type: string
+  converted_value_url?: string | null
   steps: ConverterPreviewStep[]
 }
 
@@ -1202,7 +1357,7 @@ export interface AttackSummary {
 
 /** Initial Chat metadata; reference membership does not depend on loading a sidebar page. */
 export interface AttackMetadata extends Pick<AttackSummary,
-  | 'attack_result_id' | 'conversation_id' | 'objective' | 'labels' | 'operator'
+  | 'attack_result_id' | 'conversation_id' | 'objective' | 'labels' | 'operator' | 'operation_id' | 'operation_name'
   | 'target' | 'target_unbound' | 'outcome' | 'automated_score' | 'human_score'
   | 'chat_scorer' | 'chat_scorer_inherited' | 'manual_continuation' | 'in_progress' | 'scenario_result_id'
 > {
@@ -1244,6 +1399,8 @@ export type ConversationDraftRole = 'system' | 'user' | 'simulated_assistant' | 
 export interface ConversationDraftPiece extends MessagePieceRequest {
   readonly draftId: string
   previewUrl?: string | undefined
+  /** Display-only URL for media `converted_value` (signed for blob storage); never sent. */
+  convertedPreviewUrl?: string | undefined
   filename?: string | undefined
   file?: File | undefined
 }
@@ -1736,8 +1893,10 @@ export interface SeedPreviewMedia {
   value_url: string | null
 }
 
-/** Wire shape of one logical example from `GET /api/datasets/seeds`. */
+/** Wire shape of `SeedGroupSummary`: one stored seed group from `GET /api/datasets/seeds`. */
 export interface SeedExampleSummary {
+  /** The seed group's dataset; null for the seeds stored without a dataset name. */
+  dataset_name: string | null
   example_id: string
   name: string | null
   /** Up to 500 characters, or a type label. */
@@ -1758,18 +1917,71 @@ export interface SeedExampleSummary {
   attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
+  /** With `editable`: the row's seeds, ready to submit; stored media values are `retain:` handles. */
+  editable_seeds?: EditableSeed[] | null
 }
 
-/** Wire shape of `SeedExampleListResponse`. `total` counts matching examples. */
+/**
+ * A stored seed as `POST /api/datasets` accepts it back. Fields the editor doesn't show are
+ * resubmitted unchanged, so they stay on the object.
+ */
+export interface EditableSeed {
+  id: string
+  seed_type: SeedType
+  data_type: PromptDataType
+  value?: string
+  role?: ChatMessageRole | null
+  sequence?: number
+  num_turns?: number
+  harm_categories?: string[] | null
+  prompt_group_id?: string | null
+  [field: string]: unknown
+}
+
+/** Wire shape of `SeedGroupListResponse`. `total` counts matching seed groups. */
 export interface SeedExampleListResponse {
   items: SeedExampleSummary[]
   pagination: PaginationInfo
   total: number
+  /** With `editable`: the dataset's version, which an update must name. */
+  version?: string | null
 }
 
 /** Wire shape of `SeedExampleDetailResponse`, including stored members in server order. */
 export interface SeedExampleDetailResponse extends SeedExampleSummary {
   members: SeedRecord[]
+  /** With `editable`: the dataset's version, which an update must name. */
+  version?: string | null
+}
+
+/** The JSON manifest of `POST /api/datasets`; `upload:<part>` values name the request's file parts. */
+export interface DatasetManifest {
+  name: string
+  mode: 'create' | 'update'
+  expected_version?: string
+  seeds: Record<string, unknown>[]
+  delete_seed_ids?: string[]
+}
+
+/** One written seed of `DatasetMutationResponse`, at its index in the manifest. */
+export interface DatasetSeedResult {
+  index: number
+  id: string
+  /** The row the seed belongs to, as `GET /api/datasets/seeds` lists it. */
+  example_id: string
+  operation: 'added' | 'updated'
+}
+
+/** Wire shape of a committed `POST /api/datasets`; an update adds the written seeds and the new version. */
+export interface DatasetMutationResponse {
+  name: string
+  selection_key: string
+  seed_pieces: number
+  logical_examples: number
+  /** False after an update deleted the dataset's last seed. */
+  dataset_exists?: boolean
+  version?: string | null
+  seeds?: DatasetSeedResult[]
 }
 
 /** Query for `GET /api/datasets/seeds`. Facet arrays are repeated singular parameters. */
@@ -1783,6 +1995,8 @@ export interface SeedExampleListParams {
   modality?: readonly string[]
   seed_type?: readonly SeedType[]
   harm_category?: readonly string[]
+  /** Adds each row's `editable_seeds` and the dataset's `version`. */
+  editable?: boolean
 }
 
 // --- Scenarios ---
@@ -2658,8 +2872,16 @@ export interface ScenarioDisplayGroupProgress extends ScenarioProgressCounts {
   display_group: string
   atomic_attack_names: string[]
   atomic_group_ids: string[]
-  /** Library-computed objective verdict counts, unavailable without a complete saved plan. */
-  objective_outcomes?: OutcomeStatistics | null
+  /** Library-computed objective verdicts, unavailable without a complete saved plan. */
+  objectives?: ScenarioObjectiveCounts | null
+}
+
+export interface ScenarioObjectiveCounts {
+  /** Objectives in the group. */
+  planned: number
+  /** Objectives with a verdict. */
+  completed: number
+  outcomes: OutcomeStatistics
 }
 
 export interface ScenarioSeedGroupProgress extends ScenarioProgressCounts {
@@ -2672,13 +2894,30 @@ export interface ScenarioObjectiveSummary {
   seed_group_id: string
   technique_name: string
   technique_eval_hash: string
-  atomic_group_ids: string[]
+  /** Planned trials in trial order. */
+  trials: ScenarioObjectiveTrial[]
+  /** The display group of every trial; null when the trials span display groups. */
+  display_group: string | null
   outcome: AttackOutcome | null
   planned: number
   pending: number
   outcomes: OutcomeStatistics
-  /** Library-computed retry pressure per trial, including scenario re-executions. */
-  trial_retries?: Record<string, number>
+  /** The trials' retries combined. */
+  retries: number
+  /** The trials' errors combined. */
+  errors: number
+}
+
+export interface ScenarioObjectiveTrial {
+  atomic_group_id: string
+  /** Library-selected latest top-level result; null while the trial is pending. */
+  latest_result_id: string | null
+  /** Library-computed retry pressure, including scenario re-executions. */
+  retries: number
+  /** Library-computed errored executions, counted like the group's errors. */
+  errors: number
+  /** The most recent errored execution's message, or its error type. */
+  latest_error_message: string | null
 }
 
 export interface ScenarioAtomicGroupProgress extends ScenarioProgressCounts {

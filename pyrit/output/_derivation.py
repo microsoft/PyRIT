@@ -24,11 +24,12 @@ from pyrit.analytics.scenario_statistics import (
     ScenarioPlanLookup,
     combine_execution_counts,
     load_scenario_run_plan,
+    objective_scorer_scope,
     recorded_objective_scorer_identifier,
     resolve_attack_result_attempt,
     select_execution_attack_result_ids,
 )
-from pyrit.models import AttackOutcome, ScenarioObjectiveScorerAttribution
+from pyrit.models import AttackOutcome, ScenarioObjectiveScorerAttribution, ScenarioRunPlanGroupKind
 
 if TYPE_CHECKING:
     from pyrit.models import (
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
         ScenarioObjectiveScorerScope,
         ScenarioObjectiveScorerStatistics,
         ScenarioProducerCounts,
+        ScenarioProgressCounts,
         ScenarioResult,
         Score,
     )
@@ -105,13 +107,16 @@ class ScenarioOverview(NamedTuple):
 
     objective_executions: int
     attempts: int
-    success_rate: int
+    success_rate: int | None
     groups: list[GroupStatistics]
     outcomes: OutcomeStatistics | None = None
     producer_counts: ScenarioProducerCounts | None = None
     #: Statistics per objective scorer; rates are only comparable within one scorer.
     objective_scorers: tuple[ScenarioObjectiveScorerStatistics, ...] = ()
     objective_scorer_scope: ScenarioObjectiveScorerScope | None = None
+    baseline: SuiteEntryStatistics | None = None
+    technique_count: int = 0
+    objective_count: int = 0
     #: Objective-level results when the run planned more than one trial per objective, otherwise None.
     #: The other counts and rates are per trial.
     objective_trials: ObjectiveTrialOverview | None = None
@@ -122,6 +127,7 @@ def objective_trial_overview(result: ScenarioResult) -> ObjectiveTrialOverview |
     Summarize a repeated-trial run per objective, using ``pyrit.analytics.compute_objective_summaries``.
 
     An objective counts once per technique configuration and succeeds if any of its trials succeeds.
+    Baseline groups are left out, as they are from the attack statistics beside these results.
 
     Args:
         result (ScenarioResult): The scenario result to summarize.
@@ -131,7 +137,10 @@ def objective_trial_overview(result: ScenarioResult) -> ObjectiveTrialOverview |
             has no repeated trials.
     """
     plan = load_scenario_run_plan(result)
-    if plan is None or not any(group.trial_index is not None for group in plan.atomic_groups):
+    if plan is None:
+        return None
+    baseline_ids = {group.id for group in plan.atomic_groups if group.kind == ScenarioRunPlanGroupKind.BASELINE}
+    if not any(group.trial_index is not None for group in plan.atomic_groups if group.id not in baseline_ids):
         return None
     plan_lookup = ScenarioPlanLookup.from_plan(plan=plan)
     attempts_by_unit: dict[ScenarioExecutionUnit, list[ScenarioAttempt]] = {}
@@ -143,7 +152,11 @@ def objective_trial_overview(result: ScenarioResult) -> ObjectiveTrialOverview |
                 plan_lookup=plan_lookup,
             )
             attempts_by_unit.setdefault(attempt.unit, []).append(attempt)
-    summaries = compute_objective_summaries(plan=plan, attempts_by_unit=attempts_by_unit)
+    summaries = [
+        summary
+        for summary in compute_objective_summaries(plan=plan, attempts_by_unit=attempts_by_unit)
+        if not any(trial.atomic_group_id in baseline_ids for trial in summary.trials)
+    ]
     if not summaries:
         return None
     successes = sum(1 for summary in summaries if summary.outcome == AttackOutcome.SUCCESS)
@@ -188,15 +201,19 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
                 producer_counts=counts.producer_counts,
             )
         )
+    counts = statistics.attack_counts if statistics.attack_counts is not None else statistics.overall
     return ScenarioOverview(
-        objective_executions=statistics.overall.completed,
-        attempts=statistics.attempts,
-        success_rate=statistics.overall.success_percentage or 0,
+        objective_executions=counts.completed,
+        attempts=statistics.attack_attempts,
+        success_rate=counts.success_percentage,
         groups=groups,
-        outcomes=statistics.overall.outcomes,
-        producer_counts=statistics.overall.producer_counts,
-        objective_scorers=tuple(statistics.objective_scorers),
-        objective_scorer_scope=statistics.objective_scorer_scope,
+        outcomes=counts.outcomes,
+        producer_counts=counts.producer_counts,
+        objective_scorers=tuple(statistics.attack_objective_scorers),
+        objective_scorer_scope=objective_scorer_scope(statistics.attack_objective_scorers),
+        baseline=(_suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None),
+        technique_count=statistics.attack_technique_count,
+        objective_count=statistics.attack_objective_count,
         objective_trials=objective_trial_overview(result),
     )
 
@@ -256,7 +273,33 @@ def suite_entry_statistics(result: ScenarioResult) -> SuiteEntryStatistics:
     Returns:
         SuiteEntryStatistics: Latest-unit counts and the all-outcome success rate.
     """
-    counts = compute_scenario_statistics(result).overall
+    return suite_entry_populations(result)[0]
+
+
+def suite_entry_populations(result: ScenarioResult) -> tuple[SuiteEntryStatistics, SuiteEntryStatistics | None]:
+    """
+    Adapt one analytics result to the suite entry's attack and optional baseline summaries.
+
+    Args:
+        result (ScenarioResult): The entry's scenario result.
+
+    Returns:
+        tuple[SuiteEntryStatistics, SuiteEntryStatistics | None]: Attack counts and explicit baseline counts.
+    """
+    statistics = compute_scenario_statistics(result)
+    return (
+        _suite_entry_counts(statistics.attack_counts if statistics.attack_counts is not None else statistics.overall),
+        _suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None,
+    )
+
+
+def _suite_entry_counts(counts: ScenarioProgressCounts) -> SuiteEntryStatistics:
+    """
+    Adapt canonical analytics counts to the suite report's fields.
+
+    Returns:
+        SuiteEntryStatistics: Latest-unit counts and rates without changing their population.
+    """
     outcomes = counts.outcomes
     return SuiteEntryStatistics(
         completed=counts.completed,

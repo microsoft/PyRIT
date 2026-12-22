@@ -71,7 +71,6 @@ class Cyber(Scenario):
     #: question; earlier versions never did. ``use_cached`` only matches prior runs at
     #: the current ``VERSION``.
     VERSION: int = 4
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
 
     @classmethod
     def _get_additional_scoring_questions(cls) -> list[Path]:
@@ -129,5 +128,4 @@ class Cyber(Scenario):
             build_matrix_atomic_attacks,
             context=context,
             objective_scorer=self._objective_scorer_input,
-            scorer_requirements=self._get_objective_scorer_requirements(),
         )

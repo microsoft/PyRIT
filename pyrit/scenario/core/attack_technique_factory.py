@@ -523,13 +523,10 @@ class AttackTechniqueFactory(Identifiable):
         seed_technique = AttackTechniqueSeedGroup(seeds=seeds)
         requirements = requirements or TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True))
         if use_target_tools:
-            target, tools = requirements.objective_target, cls._TARGET_TOOL_REQUIREMENTS
             requirements = replace(
                 requirements,
-                objective_target=replace(
-                    target,
-                    native_required=target.native_required | tools.native_required,
-                    required_input_modalities=target.required_input_modalities | tools.required_input_modalities,
+                objective_target=TargetRequirements.combine(
+                    requirements.objective_target, cls._TARGET_TOOL_REQUIREMENTS
                 ),
             )
         return cls(

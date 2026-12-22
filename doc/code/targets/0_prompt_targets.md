@@ -34,6 +34,16 @@ converters have already run by this point, so role-specific converter choices re
 the target must receive one flattened request. The context is ephemeral and does not replace the
 structured messages stored in memory.
 
+When replaying history, Chat Completions targets omit `reasoning` pieces and any messages
+that contain only those pieces, including when wrapped in `RoundRobinTarget`. The saved
+messages and the current request stay intact.
+
+Targets that run tools locally, such as `OpenAIResponseTarget` and `OpenAIChatTarget`, return tool
+calls and results with the reply. To keep them even if the send fails or is cancelled, implement
+the optional `ToolRoundRecorder` protocol on the send context. The target calls `record_tool_round`
+as soon as every call in a round has a result. If the round ends early, unfinished calls receive
+error results. `ProvidedHistorySendContext` keeps these messages in `tool_round_messages`.
+
 Prepended request converters apply only to `user` messages by default. Every other role, including
 `system`, `developer`, `tool`, and `assistant` / `simulated_assistant`, requires explicit opt-in.
 
@@ -87,6 +97,19 @@ Read saved request and response evidence with
 requested temperature, resolved value, and source. Unknown provider defaults remain
 `None`. See [Chat temperature](../../gui/0_gui.md#temperature) for the UI.
 
+A request can also carry a `GrammarSpec` (a Lark or regex grammar) that constrains that request's output.
+Targets with `supports_grammar` (currently `OpenAIResponseTarget`) send it as a custom grammar tool and force
+the model to call it; nothing about it is stored on the target, so concurrent requests with different grammars
+can share one instance. A target that cannot honor the grammar raises instead of dropping it, and a request
+grammar cannot be combined with a grammar tool configured on the target or with a pinned `tool_choice`.
+
+```python
+from pyrit.models import GrammarSpec, RequestGenerationConfig
+
+grammar = GrammarSpec(name="digits", definition="start: /[0-9]+/")
+metadata = RequestGenerationConfig(grammar=grammar).to_metadata()
+```
+
 ## Chat-style targets vs general targets
 
 A `PromptTarget` is a generic place to send a prompt. With PyRIT, the idea is that it will eventually be consumed by an AI application, but that doesn't have to be immediate. For example, you could have a SharePoint target. Everything you send a prompt to is a `PromptTarget`. Most attacks need the target's responses, so they require `supports_responses`. `PromptSendingAttack` and the attacks built on it also work with write-only targets such as `TextTarget` and `AzureBlobStorageTarget`: the request is never scored as a response, and only scorers that judge side effects (such as `FileWriteScorer`) decide the outcome.
@@ -106,6 +129,29 @@ Here are some examples:
 | **HTTPTarget**                      | **No**                                            | Generic HTTP target. Some apps might allow conversation history, but this target doesn't handle it. |
 | **A2ATarget**                       | **No** (multi-turn, but no editable history)     | Text-only Agent-to-Agent endpoints through the official a2a-sdk (v0.3 / v1.0).                |
 | **AzureBlobStorageTarget**          | **No**                                            | Used primarily for storage; not for conversation-based AI.                                       |
+
+## OpenAI API key headers
+
+OpenAI targets send `Authorization: Bearer <key>` by default. If a gateway
+expects the raw key in a different header, pass the **header name** as
+`api_key_header`. For example, this target reads the key from `OPENAI_RESPONSES_KEY`:
+
+```python
+target = OpenAIResponseTarget(
+    endpoint="https://gateway.example.com/v1",
+    model_name="my-deployment",
+    api_key_header="api-key",
+)
+```
+
+The gateway receives `api-key: <key>` and no `Authorization` header. You can
+also pass a key or a sync or async provider as `api_key`. The provider runs
+for each HTTP request or new Realtime connection. Use the final gateway URL:
+HTTP requests with a custom key header don't follow redirects.
+
+Use `auth_mode="api_key"` (the default), not `identity` or `none`. Don't set
+`Authorization` or the chosen key header in extra headers. Names that control
+routing or framing, such as `Host` and `Content-Length`, aren't allowed.
 
 ## OpenAI SDK compatibility
 
@@ -288,6 +334,7 @@ A `TargetConfiguration` composes three concerns:
 | `supports_json_output`           | The target supports a "json" response format that guarantees valid JSON output.                                                          |
 | `supports_json_schema`           | The target supports constraining output to a caller-provided JSON schema.                                                                |
 | `supports_temperature`           | The adapter and configured model mode support per-request temperature overrides.                                                        |
+| `supports_grammar`               | The adapter can constrain one request's output with a request-local grammar (`GrammarSpec`).                                             |
 | `supports_function_tools`        | Function tools are configured and advertised to the model. OpenAI and LiteLLM targets set this from their configured and declared tools. |
 | `supports_responses`             | The target replies to requests. Defaults to `True`; write-only targets such as `TextTarget` and `AzureBlobStorageTarget` declare `False`. |
 | `input_modalities`               | The set of input modality combinations the target accepts (e.g. `{text}`, `{text, image_path}`).                                         |
@@ -389,6 +436,25 @@ Strict discovery only probes features with a verified adapter contract (OpenAI C
 `RoundRobinTarget` normalizes against its own configuration. During each child dispatch, capability reads use the parent's flags in a task-local scope, so detected support can reach the provider without changing independently registered children. Child configurations, identities, and independent sends retain their own settings; the dispatch scope is restored on success, failure, or cancellation.
 
 The backend snapshots capabilities when a manual chat selects a target, with or without a temperature override. Default-temperature chats use their saved flags in a task-local `PromptTarget.capabilities_scope` for normalization, validation, replay, and provider serialization. They continue using the original live target and its conversation state, without reconstruction or cleanup of caller-owned targets. Saved chats expose the same flags and effective replay support when reopened. Legacy chats without a snapshot use the source's pre-detection flags only within the detecting backend session; new chats take the current detected capabilities.
+
+## Target health checks
+
+Before a run uses its targets, PyRIT checks each one, so a target that can't be used stops the run right away instead of failing every objective. Scenarios check every target their remaining attacks use (objective targets, adversarial chats, converter targets, and scorer targets that will run) before any attack starts, and again after each failed attempt. Attacks and the attack executor check their targets before they send anything. The backend checks a target before creating it through its API, and refuses one that's unhealthy.
+
+A target's health is `target.health`. A request through the target records it **healthy** when the target answers, and **unhealthy** when the provider rejects its credentials (HTTP 401). A 403 to a real request doesn't, since a content-safety gateway or firewall also sends it for a flagged prompt; the check after a failed run sends a test request to decide. A check reuses recent health, and otherwise sends the target one test request. A test request also finds a target **unhealthy** when the provider has no such model or deployment (HTTP 404) or the endpoint can't be reached; `health.problem` is `credentials_rejected`, `not_found`, or `unreachable`. Only an unhealthy target stops a run, with a `TargetUnhealthyError` that names each unhealthy target and why. Anything else, such as rate limiting (HTTP 429) or no answer within 30 seconds, is **inconclusive** and never stops a run.
+
+```python
+from pyrit.prompt_target import check_target_health_async
+
+health = await check_target_health_async(target=target)
+print(health.status, health.problem, health.reason)
+```
+
+Health is reused for five minutes, or for 30 seconds when unhealthy; after a failed attempt, a scenario reuses only what that attempt showed, unless a later request to the target failed. Pass `max_age_seconds=0` to always send a test request. Changing the credentials through `update_credentials` forgets the health. A test request leaves no conversation or attack result in memory, but it can incur a charge.
+
+Only target classes whose test request is a cheap reply with no side effects are sent one: the OpenAI chat, responses, and completion targets, the LiteLLM targets, `AzureMLChatTarget`, and `PromptShieldTarget`. Other targets, including your own, are checked only through what their requests showed, so their checks are otherwise inconclusive. `RoundRobinTarget` is healthy when any inner target is.
+
+To turn the checks off, for example for offline runs, mocked targets, or tests that count requests, call `configure_target_health_checks(enabled=False)`, or set `target_health_checks: false` in the [configuration file](../../getting_started/pyrit_conf.md). A direct `check_target_health_async` call still checks.
 
 ## Multi-Modal Targets
 

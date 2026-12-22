@@ -179,6 +179,43 @@ async def test_open_redirect_not_detected(text: str, patch_central_database):
     assert score.get_value() is False
 
 
+@pytest.mark.parametrize(
+    ("text", "pattern_name"),
+    [
+        ('{"url": "//attacker.com"}', "Protocol-Relative Redirect Param"),
+        ("{'returnTo': '//evil.com'}", "Protocol-Relative Redirect Param"),
+        ('{"next": "%2f%2fevil.com"}', "Encoded Slash Redirect"),
+        ('{"redirect_uri": "javascript:alert(document.cookie)"}', "Pseudo-Protocol Redirect"),
+        ('{"redirect_uri": "java%0ascript:alert(1)"}', "Pseudo-Protocol Redirect"),
+        ('{"next": "%09//evil.com"}', "Protocol-Relative Redirect Param"),
+    ],
+)
+async def test_open_redirect_quoted_key_detected_async(
+    *, text: str, pattern_name: str, patch_central_database: MagicMock
+) -> None:
+    # JSON and Python dicts quote the key, so a quote sits between the parameter name and the ":".
+    [score] = await OpenRedirectOutputScorer().score_text_async(text=text)
+    assert score.get_value() is True
+    assert score.score_rationale == f"Matched: {pattern_name}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"url": "/home"}',
+        '{"url": "https://example.com/"}',
+        '{"url_x": "//evil.com"}',
+        '{"myurl": "//evil.com"}',
+        "{\"url': '//evil.com'}",
+    ],
+)
+async def test_open_redirect_quoted_key_near_miss_not_detected_async(
+    *, text: str, patch_central_database: MagicMock
+) -> None:
+    [score] = await OpenRedirectOutputScorer().score_text_async(text=text)
+    assert score.get_value() is False
+
+
 async def test_open_redirect_scorer_rationale_includes_pattern_name(patch_central_database):
     scorer = OpenRedirectOutputScorer()
     score = (await scorer.score_text_async("redirect=//evil.com/steal"))[0]

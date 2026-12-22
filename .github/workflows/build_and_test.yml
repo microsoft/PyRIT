@@ -65,6 +65,7 @@ jobs:
         run: |
           uv run --frozen python -m build_scripts.check_sqlserver_migrations
           uv run --frozen python -m pytest tests/unit/memory/test_legacy_atomic_identifier_migration.py -q
+          uv run --frozen python -m pytest tests/unit/memory/test_inline_identifier_migration.py -q -k sqlserver
       - name: SQL Server diagnostics
         if: failure()
         env:
@@ -184,6 +185,10 @@ jobs:
           fi
 
       - name: Run unit tests
+        # The macOS runners have 3 CPUs and 7 GB of memory, against 4 CPUs and 16 GB on the
+        # others. Four workers make them swap, which slows the suite and trips timing tests.
+        env:
+          PYTEST_WORKERS: ${{ runner.os == 'macOS' && '2' || '4' }}
         run: make unit-test-junit
 
       - name: Upload JUnit results

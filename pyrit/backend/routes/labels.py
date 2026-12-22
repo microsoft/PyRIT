@@ -34,7 +34,7 @@ class LabelOptionsResponse(BaseModel):
     response_model_exclude_none=True,
 )
 async def get_label_options(  # pyrit-async-suffix-exempt
-    source: Literal["attacks", "scenarios"] = Query(
+    source: Literal["attacks", "scenarios", "agent_conversations"] = Query(
         "attacks",
         description="Source type to get labels from.",
     ),
@@ -78,6 +78,10 @@ async def get_label_options(  # pyrit-async-suffix-exempt
             {} if operator or operation or label_filters else await memory.get_unique_attack_attribution_async()
         )
         return LabelOptionsResponse(source=source, labels=labels, **attribution)
+
+    if source == "agent_conversations":
+        operators = await memory.get_copyrit_agent_conversation_operators_async()
+        return LabelOptionsResponse(source=source, labels={"operator": operators})
 
     labels = await memory.get_unique_scenario_labels_async()
     return LabelOptionsResponse(source=source, labels=labels)

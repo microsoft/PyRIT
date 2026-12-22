@@ -190,7 +190,7 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
 
         lines = []
         lines.append(self._render_section_header("Overall Statistics"))
-        total_techniques = len(result.get_techniques_used())
+        total_techniques = overview.technique_count
         overall_rate = overview.success_rate
         mixed = overview.objective_scorer_scope == ScenarioObjectiveScorerScope.MIXED_SCORERS
 
@@ -210,8 +210,8 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
                 self._format_colored(
                     f"{self._indent * 2}• Aggregate Success Rate "
                     f"(descriptive, across {active_scorers} objective scorers): "
-                    f"{overall_rate}%",
-                    self._get_rate_color(overall_rate),
+                    + (f"{overall_rate}%" if overall_rate is not None else "N/A"),
+                    self._get_rate_color(overall_rate) if overall_rate is not None else Fore.CYAN,
                 )
             )
             lines.append(
@@ -225,7 +225,8 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             rate_label = "Per-Trial Success Rate" if objective_trials else "Overall Success Rate"
             lines.append(
                 self._format_colored(
-                    f"{self._indent * 2}• {rate_label}: {overall_rate}%", self._get_rate_color(overall_rate)
+                    f"{self._indent * 2}• {rate_label}: " + (f"{overall_rate}%" if overall_rate is not None else "N/A"),
+                    self._get_rate_color(overall_rate) if overall_rate is not None else Fore.CYAN,
                 )
             )
             scorer_line = _single_objective_scorer_line(overview, run_scorer_hash=run_scorer_hash)
@@ -241,8 +242,9 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
                 )
             )
 
-        objectives = result.get_objectives()
-        lines.append(self._format_colored(f"{self._indent * 2}• Unique Objectives: {len(objectives)}", Fore.GREEN))
+        lines.append(
+            self._format_colored(f"{self._indent * 2}• Unique Objectives: {overview.objective_count}", Fore.GREEN)
+        )
 
         if len(overview.objective_scorers) > 1:
             lines.append(self._render_section_header("Results by Objective Scorer"))
@@ -255,6 +257,16 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             )
             for objective_scorer in overview.objective_scorers:
                 lines.extend(self._render_objective_scorer(objective_scorer))
+
+        if overview.baseline is not None:
+            baseline = overview.baseline
+            lines.append(self._render_section_header("Baseline Statistics"))
+            lines.append(self._format_colored(f"{self._indent}Excluded from attack statistics above.", Fore.CYAN))
+            lines.append(self._format_colored(f"{self._indent}Objective Executions: {baseline.completed}", Fore.CYAN))
+            if baseline.success_percentage is not None:
+                lines.append(
+                    self._format_colored(f"{self._indent}Success Rate: {baseline.success_percentage}%", Fore.CYAN)
+                )
 
         lines.append(self._render_section_header("Per-Group Breakdown"))
         group_summaries = list(overview.groups)
