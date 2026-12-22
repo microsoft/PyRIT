@@ -531,3 +531,31 @@ def test_combine_rejects_anything_but_exact_target_requirements(item: object) ->
     # A field-wise union would drop a subclass's own validate rule.
     with pytest.raises(TypeError, match="only TargetRequirements instances"):
         TargetRequirements.combine(CHAT_TARGET_REQUIREMENTS, item)
+
+
+def test_describe_lists_native_then_required_capabilities_then_modalities_and_file_types() -> None:
+    requirements = TargetRequirements(
+        native_required=frozenset({CapabilityName.SYSTEM_PROMPT, CapabilityName.MULTI_TURN}),
+        required=frozenset({CapabilityName.EDITABLE_HISTORY, CapabilityName.MULTI_TURN}),
+        required_input_modalities=frozenset({frozenset({"text", "image_path"}), frozenset({"binary_path"})}),
+        required_output_modalities=frozenset({frozenset({"text"})}),
+        required_input_file_types=frozenset({"application/pdf"}),
+    )
+
+    assert [(item.name, item.description) for item in requirements.describe()] == [
+        ("supports_multi_turn", "native support for multi-turn conversations"),
+        ("supports_system_prompt", "native support for system prompts"),
+        ("supports_editable_history", "editable conversation history"),
+        ("input:binary_path", "file input"),
+        ("input:image_path+text", "image and text input in one message"),
+        ("output:text", "text output"),
+        ("input_file_type:application/pdf", "application/pdf file input"),
+    ]
+    assert TargetRequirements().describe() == []
+
+
+@pytest.mark.parametrize("capability", list(CapabilityName))
+def test_describe_has_a_phrase_for_every_capability(capability: CapabilityName) -> None:
+    (summary,) = TargetRequirements(required=frozenset({capability})).describe()
+    assert summary.name == capability.value
+    assert summary.description

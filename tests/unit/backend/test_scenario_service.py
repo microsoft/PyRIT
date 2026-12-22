@@ -38,9 +38,11 @@ from pyrit.models import (
     AttackSeedGroup,
     DatasetSelectionMode,
     Parameter,
+    RequirementSummary,
     ScenarioDatasetSizeCap,
     ScenarioDatasetSummary,
     ScenarioModuleSummary,
+    ScenarioRequirementsSummary,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
@@ -191,6 +193,21 @@ def test_catalog_names_each_scenario_package() -> None:
     summary = _metadata_to_registered_scenario(metadata=replace(_make_scenario_metadata(), module="garak"))
     assert summary.module == "garak"
     assert _metadata_to_registered_scenario(metadata=_make_scenario_metadata()).module is None
+
+
+def test_catalog_carries_the_library_described_requirements() -> None:
+    requirements = ScenarioRequirementsSummary(
+        seed_group=[RequirementSummary(name="assert_generation", description="ASSERT generation metadata")]
+    )
+    summary = _metadata_to_registered_scenario(metadata=replace(_make_scenario_metadata(), requirements=requirements))
+    assert summary.model_dump(mode="json")["requirements"] == {
+        "objective_target": [],
+        "seed_group": [{"name": "assert_generation", "description": "ASSERT generation metadata"}],
+        "baseline_seed_group": [],
+        "objective_scorer": [],
+        "adversarial_chat": [],
+        "required_techniques": [],
+    }
 
 
 def test_catalog_does_not_invent_an_unconfigured_baseline_identity() -> None:

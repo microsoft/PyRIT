@@ -205,4 +205,37 @@ describe('ScenarioModuleCard', () => {
     expect(within(row).getByText('No default techniques')).toBeInTheDocument()
     expect(within(row).getByText('No default datasets')).toBeInTheDocument()
   })
+
+  it("words each role's requirements into one Requires line and leaves out the baseline's", () => {
+    const requirement = (description: string) => ({ name: description, description })
+    const row = renderRow(garakScenario('needy', {
+      requirements: {
+        seed_group: [requirement('ASSERT generation metadata'), requirement('policy taxonomy')],
+        baseline_seed_group: [requirement('a stored user prompt')],
+        objective_target: [requirement('multi-turn conversations')],
+        objective_scorer: [requirement('true/false verdicts')],
+        adversarial_chat: [requirement('editable history'), requirement('system prompts'), requirement('json output')],
+        required_techniques: [requirement("the 'prompt_sending' technique")],
+      },
+    }))
+
+    expect(within(row).getByText('Requires:').parentElement).toHaveTextContent(
+      'Requires: datasets with ASSERT generation metadata and policy taxonomy; '
+      + 'an objective target with multi-turn conversations; an objective scorer with true/false verdicts; '
+      + 'an adversarial chat with editable history, system prompts and json output; '
+      + "the 'prompt_sending' technique.",
+    )
+    expect(within(row).queryByText(/a stored user prompt/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['no summary', undefined],
+    ['only baseline requirements', {
+      seed_group: [], objective_target: [], objective_scorer: [], adversarial_chat: [], required_techniques: [],
+      baseline_seed_group: [{ name: 'required_user_prompt', description: 'a stored user prompt' }],
+    }],
+  ])('shows no Requires line for a scenario with %s', (_case, requirements) => {
+    const row = renderRow(garakScenario('free', { requirements }))
+    expect(within(row).queryByText('Requires:')).not.toBeInTheDocument()
+  })
 })

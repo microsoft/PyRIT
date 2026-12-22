@@ -2065,6 +2065,25 @@ export interface RegisteredScenario {
   /** All declared names, including opaque inputs with dedicated controls. */
   supported_parameter_names: string[]
   default_run_size: ScenarioRunSizeEstimateResponse
+  /** What the scenario requires from each role of a run, described by the library. */
+  requirements?: ScenarioRequirementsSummary
+}
+
+/** One requirement, described as a lowercase phrase that completes "with ...". */
+export interface RequirementSummary {
+  name: string
+  description: string
+}
+
+/** What a scenario requires from each role of a run; an empty list requires nothing. */
+export interface ScenarioRequirementsSummary {
+  objective_target: RequirementSummary[]
+  seed_group: RequirementSummary[]
+  /** Groups that fail these are left out of the baseline; they don't block a run. */
+  baseline_seed_group: RequirementSummary[]
+  objective_scorer: RequirementSummary[]
+  adversarial_chat: RequirementSummary[]
+  required_techniques: RequirementSummary[]
 }
 
 export interface ScenarioTechniqueSummary {

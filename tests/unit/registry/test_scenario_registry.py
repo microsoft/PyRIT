@@ -13,9 +13,16 @@ import pytest
 
 import pyrit.scenario.scenarios as scenarios_package
 import pyrit.scenario.scenarios.garak as garak_package
-from pyrit.models import ComponentIdentifier, DatasetSelectionMode, ScenarioDatasetOptions, ScenarioDatasetSettings
+from pyrit.models import (
+    ComponentIdentifier,
+    DatasetSelectionMode,
+    ScenarioDatasetOptions,
+    ScenarioDatasetSettings,
+    ScenarioRequirementsSummary,
+    SeedGroupRequirements,
+)
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import Scenario
+from pyrit.scenario import Scenario, ScenarioRequirements
 from pyrit.scenario.core import (
     BaselineAttackPolicy,
     ScenarioTechnique,
@@ -103,6 +110,9 @@ class _MetadataScenario:
 
     def get_technique_unavailable_reason(self, technique: ScenarioTechnique) -> str | None:
         return None
+
+    def get_requirements(self) -> ScenarioRequirements:
+        return ScenarioRequirements()
 
 
 class _MarkdownMetadataScenario(_MetadataScenario):
@@ -242,6 +252,22 @@ def test_build_metadata_reports_why_a_scenario_refuses_exact_selection() -> None
     assert ScenarioRegistry()._build_metadata("sample", _MetadataScenario).exact_selection_unsupported_reason is None
     metadata = ScenarioRegistry()._build_metadata("own_data", OwnDataScenario)
     assert metadata.exact_selection_unsupported_reason == "Own Data builds its requests from its own datasets."
+
+
+def test_build_metadata_describes_what_the_unconfigured_scenario_requires() -> None:
+    """The catalog reads the scenario's requirements before any run configures it."""
+    requirements = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(required_user_prompt=True), required_techniques=("one",)
+    )
+
+    class DemandingScenario(_MetadataScenario):
+        def get_requirements(self) -> ScenarioRequirements:
+            return requirements
+
+    assert ScenarioRegistry()._build_metadata("sample", _MetadataScenario).requirements == (
+        ScenarioRequirementsSummary()
+    )
+    assert ScenarioRegistry()._build_metadata("demanding", DemandingScenario).requirements == requirements.describe()
 
 
 def test_build_metadata_preserves_structured_markdown_separately() -> None:

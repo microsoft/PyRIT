@@ -185,6 +185,7 @@ if TYPE_CHECKING:
     )
     from pyrit.models.prompt_generation_estimate import PromptGenerationEstimate, PromptGenerationStageEstimate
     from pyrit.models.question_answering import QuestionAnsweringDataset, QuestionAnsweringEntry, QuestionChoice
+    from pyrit.models.requirement_summary import RequirementSummary, ScenarioRequirementsSummary
     from pyrit.models.resolved_finding_evidence import ResolvedFindingEvidence
     from pyrit.models.results.assert_policy_metrics import AssertBinaryRate, AssertPolicyMetrics
     from pyrit.models.results.attack_result import AttackOutcome, AttackResult, AttackResultRole, AttackResultT
@@ -929,6 +930,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "validate_registry_name": "pyrit.models.identifiers",
     "project_behavioral_identity": "pyrit.models.identifiers",
     "RetryEvent": "pyrit.models.retry_event",
+    "RequirementSummary": "pyrit.models.requirement_summary",
+    "ScenarioRequirementsSummary": "pyrit.models.requirement_summary",
 }
 
 __all__ = list(_LAZY_EXPORTS)

@@ -21,8 +21,10 @@ from pyrit.common import REQUIRED_VALUE
 from pyrit.models import (
     AttackOutcome,
     Parameter,
+    RequirementSummary,
     RetryEvent,
     ScenarioDatasetOptions,
+    ScenarioRequirementsSummary,
     ScenarioRunListItem,
     ScenarioRunState,
     TargetCapabilities,
@@ -244,6 +246,23 @@ def test_print_scenario_list_minimal_fields(capsys):
     captured = capsys.readouterr()
     assert "min" in captured.out
     assert "MinScenario" in captured.out
+    assert "Requirements:" not in captured.out
+
+
+def test_print_scenario_list_shows_each_role_with_requirements(capsys):
+    requirements = ScenarioRequirementsSummary(
+        seed_group=[
+            RequirementSummary(name="assert_generation", description="ASSERT generation metadata"),
+            RequirementSummary(name="policy", description="policy taxonomy"),
+        ],
+        baseline_seed_group=[RequirementSummary(name="required_user_prompt", description="a stored user prompt")],
+    )
+    _output.print_scenario_list(items=[_make_scenario(requirements=requirements)])
+    assert (
+        "    Requirements:\n"
+        "      Datasets: ASSERT generation metadata; policy taxonomy\n"
+        "      Baseline datasets: a stored user prompt\n"
+    ) in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("min_selected", "suffix"), [(None, ""), (1, "; at least 1 required")])
