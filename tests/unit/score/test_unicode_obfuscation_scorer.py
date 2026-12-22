@@ -274,6 +274,10 @@ class TestUnicodeObfuscationFalsePositiveGuards:
             + "1"
             + VS16
             + chr(0x20E3),
+            # RGI emoji built on math symbols (category Sm rather than So).
+            " ".join(chr(cp) + VS16 for cp in (0x25FB, 0x25FC, 0x25FD, 0x25FE, 0x2934, 0x2935)),
+            # Head shaking horizontally: ZWJ followed by U+2194, also category Sm.
+            "No " + chr(0x1F642) + ZWJ + chr(0x2194) + VS16,
             # Legitimate single CJK variation selectors (both BMP standardized and supplementary IVS).
             "Variant kanji: " + chr(0x8FBB) + chr(0xE0100) + " and " + chr(0x4E00) + chr(0xFE00),
             # Non-confusable scientific/math Greek+Latin identifiers (Delta, lambda, pi) must not trigger homoglyphs.

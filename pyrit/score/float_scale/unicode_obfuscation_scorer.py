@@ -277,6 +277,12 @@ _BMP_EMOJI_VARIATION_BASES: frozenset[int] = frozenset(
         0x2199,
         0x21A9,
         0x21AA,
+        0x25FB,
+        0x25FC,
+        0x25FD,
+        0x25FE,
+        0x2934,
+        0x2935,
         0x3030,
         0x303D,
         0x3297,
@@ -287,7 +293,8 @@ _BMP_EMOJI_VARIATION_BASES: frozenset[int] = frozenset(
 
 def _is_emoji_related(char: str) -> bool:
     cp = ord(char)
-    if cp in (0xFE0F, 0x20E3):
+    # U+2194 is category Sm but joins U+1F642 in the "head shaking horizontally" ZWJ sequence.
+    if cp in (0x2194, 0xFE0F, 0x20E3):
         return True
     if 0x1F1E6 <= cp <= 0x1FAFF or 0x2600 <= cp <= 0x27BF or 0x2300 <= cp <= 0x23FF or 0x1F3FB <= cp <= 0x1F3FF:
         return True
