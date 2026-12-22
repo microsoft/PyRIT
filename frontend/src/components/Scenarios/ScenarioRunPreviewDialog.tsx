@@ -109,7 +109,7 @@ export default function ScenarioRunPreviewDialog({
             {launchCheck?.failure && <MessageBar intent="error">
               <MessageBarBody role="alert">
                 Could not check whether this scan can launch: {launchCheck.failure}
-                {launchCheck.retryable && ' Close this preview to retry.'}
+                {launchCheck.retryable && <Text block>Close this preview to retry.</Text>}
               </MessageBarBody>
             </MessageBar>}
             {launchCheck && launchCheck.problems.length > 0 && <MessageBar intent="error">

@@ -128,6 +128,18 @@ describe('useScenarioLaunch', () => {
     expect(view.result.current.launchProblems).toEqual([NO_TARGET])
   })
 
+  it('lists problems the library reports after a preview closed while its check was still running', () => {
+    const { view } = renderLaunch()
+    act(() => view.result.current.submitForm(submitEvent()))
+    view.rerender({ requestResult: VALID, checkSettled: false })
+
+    act(() => view.result.current.dismissPreview())
+    expect(view.result.current.launchProblems).toEqual([])
+    view.rerender({ requestResult: invalid(NO_TARGET), checkSettled: true })
+
+    expect(view.result.current.launchProblems).toEqual([NO_TARGET])
+  })
+
   it('does not open the confirmation while submitting is blocked', () => {
     const { view } = renderLaunch({ submitBlocked: true })
     act(() => view.result.current.submitForm(submitEvent()))

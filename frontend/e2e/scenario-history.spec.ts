@@ -396,6 +396,11 @@ async function mockScenarioAPIs(
     });
   });
 
+  // The seeded backend does not know this test's target, so an unmocked readiness check would report it missing.
+  await page.route(new RegExp(`/api/scenarios/catalog/${SCENARIO_NAME.replace(".", "\\.")}/readiness$`), async (route) => {
+    await route.fulfill({ json: { bindings: [], issues: [] } });
+  });
+
   // Mock CI also runs a seeded backend, so an unmocked dataset request would reach it and change the form later.
   await page.route(new RegExp(`/api/scenarios/catalog/${SCENARIO_NAME.replace(".", "\\.")}/datasets(?:\\?|$)`), async (route) => {
     await route.fulfill({ json: { items: [compatibleDataset] } });

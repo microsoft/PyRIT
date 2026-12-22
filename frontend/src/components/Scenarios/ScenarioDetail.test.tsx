@@ -1591,6 +1591,33 @@ describe('ScenarioDetail', () => {
     expect(selected).toHaveFocus()
   })
 
+  it('lists a library issue again after an edit is rechecked, without another press', async () => {
+    const user = userEvent.setup()
+    const targetIssue = {
+      role: 'objective_target', component: 'foundry.red_team_agent',
+      reason: 'The target does not accept images.', remediation: 'Select an objective target with the required capabilities.',
+    }
+    mockGetReadiness.mockResolvedValue({ bindings: [], issues: [targetIssue] })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const target = await screen.findByRole('combobox', { name: 'Objective Target' })
+    await waitFor(() => expect(target).toHaveAttribute('aria-invalid', 'true'))
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+    expect(screen.getByTestId('launch-problems')).toHaveTextContent('The target does not accept images.')
+
+    let answer: (readiness: unknown) => void = () => undefined
+    mockGetReadiness.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    const checksBeforeEdit = mockGetReadiness.mock.calls.length
+    await user.click(screen.getByTestId('technique-crescendo'))
+    await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(checksBeforeEdit))
+    expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
+
+    await act(async () => {
+      answer({ bindings: [], issues: [targetIssue] })
+      await Promise.resolve()
+    })
+    expect(await screen.findByTestId('launch-problems')).toHaveTextContent('The target does not accept images.')
+  })
+
   it('offers no Retry when the library rejects the readiness request', async () => {
     mockGetReadiness.mockRejectedValue(
       { isAxiosError: true, response: { status: 400, data: { detail: 'Unknown technique.' } } })
