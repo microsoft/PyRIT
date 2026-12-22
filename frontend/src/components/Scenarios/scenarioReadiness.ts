@@ -31,6 +31,10 @@ function issueField(
   switch (issue.role) {
     case 'objective_target':
       return supportsParameter(scenario, 'objective_target') ? 'target' : null
+    case 'objective_scorer':
+      return scenario.supports_objective_scorer ? 'scorer' : null
+    case 'adversarial_target':
+      return scenario.uses_default_adversarial_target ? 'adversarialTarget' : null
     case 'datasets':
       return datasetsShown ? 'datasets' : null
     default:

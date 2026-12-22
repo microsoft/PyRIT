@@ -144,15 +144,30 @@ describe('useScenarioRunEstimate', () => {
   })
 
   it.each([
-    [400, 'Fix the configuration to request an estimate.'],
-    [422, 'Fix the configuration to request an estimate.'],
-    [503, 'The backend estimate could not be refreshed.'],
-  ])('labels a %i without an earlier estimate as %s', async (status, label) => {
+    [400, 'Run size is unavailable until this scan can launch.', 'Launch scan lists what to fix.'],
+    [422, 'Run size is unavailable until this scan can launch.', 'Launch scan lists what to fix.'],
+    [503, 'The backend estimate could not be refreshed.', 'Select a dataset.'],
+  ])('labels a %i without an earlier estimate as %s', async (status, label, note) => {
     estimateRun.mockRejectedValueOnce({ isAxiosError: true, response: { status, data: { detail: 'Select a dataset.' } } })
     const view = renderEstimate({ request: { techniques: ['a'] } })
     await settle()
 
-    expect(view.result.current.state).toMatchObject({ status: 'unavailable', label, note: 'Select a dataset.' })
+    // Readiness says why the configuration is rejected, so the estimate doesn't repeat the server's reason.
+    expect(view.result.current.state).toEqual({ status: 'unavailable', scope: 'request', label, note })
+  })
+
+  it('shows no earlier size once the configuration is rejected', async () => {
+    estimateRun
+      .mockResolvedValueOnce(response(4, 'all'))
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 400, data: { detail: 'Unknown technique.' } } })
+    const view = renderEstimate({ request: { techniques: ['a'] } })
+    await settle()
+    view.rerender({ request: { techniques: ['b'] } })
+    await settle()
+
+    expect(view.result.current.state).toMatchObject({
+      status: 'unavailable', label: 'Run size is unavailable until this scan can launch.',
+    })
   })
 
   it('reports why no request could be built instead of calling the backend', async () => {

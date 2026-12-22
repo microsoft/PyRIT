@@ -101,6 +101,7 @@ import {
   CONVERSATION_PARAMETER_NAMES,
   acceptsAnyNamedDataset,
   type LaunchProblem,
+  type LaunchProblemField,
   MAX_MAX_CONCURRENCY,
   MAX_MAX_RETRIES,
   MIN_MAX_CONCURRENCY,
@@ -667,7 +668,7 @@ function ScenarioLaunchForm({
   const prepareDatasetsInBackground = usesScenarioDatasets(scenario, datasetDefaults)
   const selectedDatasetNames = (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
   // The server enforces the scenario's declared minimum. Launch scan presents it on the required picker in the
-  // library's wording; the estimate's own rejection can be about another field, so it stays in the run estimate.
+  // library's wording.
   const minimumDatasets = scenario.dataset_options?.min_selected ?? 0
   const datasetPickerShown = supportsDatasets && datasetOptions.supports_overrides && datasetOptions.mode !== 'fixed'
   const datasetSelectionMessage = datasetPickerShown && selectedDatasetNames.length < minimumDatasets
@@ -690,11 +691,12 @@ function ScenarioLaunchForm({
       scenariosApi.getReadiness(scenario.scenario_name, request, signal),
     [scenario.scenario_name],
   )
+  // Too few datasets is the picker's own problem; readiness would report it again as a configuration issue.
   const { readiness, retry: retryReadiness } = useReadinessCheck({
     request: estimateRequest,
     requestKey: readinessKey,
     check: checkReadiness,
-    enabled: runtime.ready && !staleSelection,
+    enabled: runtime.ready && !staleSelection && datasetSelectionMessage === null,
     delayMs: ESTIMATE_DEBOUNCE_MS,
   })
   const datasetsShown = supportsDatasets || datasetDefaults.sources.length > 0
@@ -793,6 +795,9 @@ function ScenarioLaunchForm({
   const formScrollRef = useRef<HTMLElement>(null)
   const objectiveSectionRef = useRef<HTMLElement>(null)
   const targetSelectRef = useRef<HTMLSelectElement>(null)
+  const scorerSelectRef = useRef<HTMLSelectElement>(null)
+  const parametersSectionRef = useRef<HTMLElement>(null)
+  const adversarialSelectRef = useRef<HTMLSelectElement>(null)
   const techniqueSectionRef = useRef<HTMLElement>(null)
   const firstTechniqueRef = useRef<HTMLInputElement>(null)
   const datasetSectionRef = useRef<HTMLElement>(null)
@@ -823,10 +828,12 @@ function ScenarioLaunchForm({
   /** Scrolls a problem's section to the top of the form and focuses the control that owns the problem. */
   const goToProblem = ({ field, datasetControl }: LaunchProblem): void => {
     const [section, control] = field === 'target' ? [objectiveSectionRef.current, targetSelectRef.current]
-      : field === 'techniques' ? [techniqueSectionRef.current, firstTechniqueRef.current]
-        : field === 'datasets'
-          ? [datasetSectionRef.current, enabledDatasetControl(datasetControl) ?? datasetSectionRef.current]
-          : [null, null]
+      : field === 'scorer' ? [objectiveSectionRef.current, scorerSelectRef.current]
+        : field === 'adversarialTarget' ? [parametersSectionRef.current, adversarialSelectRef.current]
+          : field === 'techniques' ? [techniqueSectionRef.current, firstTechniqueRef.current]
+            : field === 'datasets'
+              ? [datasetSectionRef.current, enabledDatasetControl(datasetControl) ?? datasetSectionRef.current]
+              : [null, null]
     const scroller = formScrollRef.current
     if (section && scroller) {
       scroller.scrollTo({ top: scroller.scrollTop + section.getBoundingClientRect().top - formViewport(scroller).top })
@@ -885,11 +892,24 @@ function ScenarioLaunchForm({
       })
     },
   })
-  const targetProblem = launchProblems.find((problem) => problem.field === 'target')?.message ?? null
-  // Launch scan's list is the one live announcement, so the field's own message drops Fluent's default alert role.
-  const targetMessage = targetProblem ? { children: targetProblem, role: undefined } : undefined
+  // After a press, each field also shows what the list found there, other than what its control already shows.
+  const listedAt = (field: LaunchProblemField, shownByControl: readonly (string | null | undefined)[] = []): string[] => [
+    ...new Set(launchProblems
+      .filter((problem) => problem.field === field && !shownByControl.includes(problem.message))
+      .map((problem) => problem.message)),
+  ]
+  // Launch scan's list is the one live announcement, so a field's own message drops Fluent's default alert role.
+  const fieldMessage = (messages: readonly string[]) => messages.length > 0
+    ? { children: messages.join(' '), role: undefined }
+    : undefined
+  const targetMessage = fieldMessage(listedAt('target'))
+  // The picker already says why its scorer is loading or unavailable.
+  const scorerMessage = fieldMessage(listedAt('scorer', [scorerError]))
+  const adversarialTargetMessage = fieldMessage(listedAt('adversarialTarget'))
   // A listed press with too few datasets also marks the picker, as the target field is marked.
   const datasetPickerError = launchProblems.length > 0 ? datasetSelectionMessage : null
+  // The library's issues with the selected datasets show above them; the table shows its own setting problems.
+  const datasetIssues = listedAt('datasets', [datasetSelectionMessage, ...datasetProblems.map((problem) => problem.message)])
 
   const beginConversation = async (parameterName: string, edit: boolean): Promise<void> => {
     if (conversationBusy || previewOpen || isSubmitting()) return
@@ -979,6 +999,8 @@ function ScenarioLaunchForm({
   const techniqueSelectionOverLimit = supportsTechniques && scenario.max_concrete_techniques != null
     && selectedTechniques.length > scenario.max_concrete_techniques
   const techniqueSelectionError = techniqueSelectionProblem(scenario, selectedTechniques)
+  // The section already shows its own selection error.
+  const techniqueIssues = listedAt('techniques', [techniqueSelectionError])
   const selectedTechniqueCount = (supportsTechniques ? selectedTechniques.length : 0)
     + (supportsBaseline && baselineChecked && !isBaselineForbidden ? 1 : 0)
   const previewDatasets = (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
@@ -1126,6 +1148,7 @@ function ScenarioLaunchForm({
                 maxConcreteTechniques={scenario.max_concrete_techniques ?? null}
                 selectionOverLimit={techniqueSelectionOverLimit}
                 selectionError={techniqueSelectionError}
+                issues={techniqueIssues}
                 sectionRef={techniqueSectionRef}
                 focusRef={firstTechniqueRef}
                 disabled={submitting}
@@ -1148,7 +1171,7 @@ function ScenarioLaunchForm({
                 </Text>
                 {supportsObjectiveTarget && <>
                   <HelpField label="Objective Target" required help={HELP_DEFINITIONS.objectiveTarget}
-                    validationMessage={targetMessage} validationState={targetProblem ? 'error' : 'none'}>
+                    validationMessage={targetMessage} validationState={targetMessage ? 'error' : 'none'}>
                     <Select
                       ref={fluentRef(targetSelectRef)}
                       className={styles.control}
@@ -1181,6 +1204,7 @@ function ScenarioLaunchForm({
                   label="Objective scorer" usage="scenario" value={objectiveScorer}
                   scorers={scorers} loading={scorersLoading} error={scorersError}
                   disabled={submitting || previewOpen || !runtime.ready}
+                  validationMessage={scorerMessage} selectRef={scorerSelectRef}
                   onChange={(value) => { setObjectiveScorer(value); setSelectionGeneration(runtime.generation) }}
                 />}
               </section>
@@ -1248,6 +1272,9 @@ function ScenarioLaunchForm({
                   {datasetsLoadedAtLaunch.length === 1 ? ' loads' : ' load'}.
                 </Text>
               )}
+              {datasetIssues.map((issue) => (
+                <Text key={issue} block className={styles.errorText} data-testid="dataset-launch-issue">{issue}</Text>
+              ))}
               <ScenarioDatasetTable
                 request={datasetEdits} defaults={datasetDefaults} effective={effectiveDatasets}
                 options={supportsDatasets ? datasetOptions : { ...datasetOptions, mode: 'fixed', supports_overrides: false }}
@@ -1264,7 +1291,7 @@ function ScenarioLaunchForm({
 
             {(generalParameters.length > 0 || scenario.uses_default_adversarial_target
               || supportsConcurrency || supportsRetries) && (
-            <section className={styles.section} aria-labelledby="parameters-section-title">
+            <section ref={parametersSectionRef} className={styles.section} aria-labelledby="parameters-section-title">
               <Text id="parameters-section-title" as="h2" size={400} weight="semibold">
                 Parameters
               </Text>
@@ -1281,6 +1308,8 @@ function ScenarioLaunchForm({
                     help={HELP_DEFINITIONS.adversarialTarget}
                     placeholder="Use server default"
                     disabled={submitting}
+                    validationMessage={adversarialTargetMessage}
+                    selectRef={adversarialSelectRef}
                   />
                 )}
                 {supportsConcurrency && <HelpField label="Max concurrency" help={HELP_DEFINITIONS.maxConcurrency}>

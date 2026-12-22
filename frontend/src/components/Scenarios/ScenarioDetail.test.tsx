@@ -3993,6 +3993,53 @@ describe('ScenarioDetail', () => {
       expect(mockStartRun).not.toHaveBeenCalled()
     })
 
+    it('should show each readiness issue at its field and in the Launch scan list', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      const crescendo = "Technique 'crescendo' is incompatible: needs a multi-turn target. "
+        + 'Select a compatible target or technique.'
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+        { role: 'adversarial_target', component: 'adversarial_chat', reason: 'The attacker model is not multi-turn.',
+          remediation: 'Select another adversarial target.' },
+        { role: 'objective_scorer', component: 'foundry.red_team_agent', reason: 'No scorer can judge this run.',
+          remediation: 'Select another scorer.' },
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.',
+          remediation: 'Select another dataset.' },
+        { role: 'objective_target', component: 'crescendo',
+          reason: "Technique 'crescendo' is incompatible: needs a multi-turn target.",
+          remediation: 'Select a compatible target or technique.' },
+      ] })
+      renderDetail(LAUNCH_PATH)
+
+      const scorer = await screen.findByRole('combobox', { name: 'Objective scorer' })
+      const attacker = screen.getByRole('combobox', { name: 'Adversarial Target' })
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      expect(scorer).not.toHaveAttribute('aria-invalid', 'true')
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      const problems = await screen.findByTestId('launch-problems')
+      expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+        'No scorer can judge this run. Select another scorer.Go to Objective scorer',
+        `${crescendo}Go to techniques`,
+        'harmbench: No seed group can run. Select another dataset.Go to datasets',
+        'The attacker model is not multi-turn. Select another adversarial target.Go to Adversarial Target',
+      ])
+      expect(scorer).toHaveAttribute('aria-invalid', 'true')
+      expect(scorer).toHaveAccessibleDescription(expect.stringContaining('No scorer can judge this run.'))
+      expect(attacker).toHaveAccessibleDescription(expect.stringContaining('The attacker model is not multi-turn.'))
+      expect(screen.getByTestId('technique-launch-issue')).toHaveTextContent(crescendo)
+      expect(within(screen.getByRole('region', { name: 'Datasets' })).getByTestId('dataset-launch-issue'))
+        .toHaveTextContent('harmbench: No seed group can run. Select another dataset.')
+      // Launch scan's list stays the one live announcement.
+      expect(screen.getAllByRole('alert')).toHaveLength(1)
+
+      await user.click(within(problems).getByRole('button', { name: 'Go to Objective scorer' }))
+      expect(scorer).toHaveFocus()
+      await user.click(within(problems).getByRole('button', { name: 'Go to Adversarial Target' }))
+      expect(attacker).toHaveFocus()
+    })
+
     it('should show why readiness could not check and check again on Retry', async () => {
       const user = userEvent.setup()
       mockGetReadiness.mockRejectedValue({
@@ -4112,10 +4159,13 @@ describe('ScenarioDetail', () => {
       renderDetail(POLICY_PATH)
 
       const estimate = await screen.findByTestId('run-estimate')
-      await waitFor(() => expect(within(estimate).getByRole('status')).toHaveTextContent('Select a dataset.'))
-      // The 400 rejects the configuration, not the backend.
-      expect(within(estimate).getByRole('status')).toHaveTextContent('Fix the configuration to request an estimate.')
+      // The 400 rejects the configuration, not the backend; the estimate shows only that it has no size.
+      await waitFor(() => expect(within(estimate).getByRole('status'))
+        .toHaveTextContent('Run size is unavailable until this scan can launch.'))
+      expect(estimate).not.toHaveTextContent('Select a dataset.')
       expect(estimate).not.toHaveTextContent('The backend estimate could not be refreshed.')
+      // The picker owns too few datasets, so readiness isn't asked to report it again.
+      expect(mockGetReadiness).not.toHaveBeenCalled()
       const picker = screen.getByRole('combobox', { name: 'Add dataset' })
       expect(picker).toBeRequired()
       expect(picker).not.toHaveAttribute('aria-invalid', 'true')
@@ -4202,7 +4252,8 @@ describe('ScenarioDetail', () => {
       renderDetail(POLICY_PATH)
 
       const estimate = await screen.findByTestId('run-estimate')
-      await waitFor(() => expect(estimate).toHaveTextContent('max_turns must be at least 1.'))
+      await waitFor(() => expect(estimate).toHaveTextContent('Run size is unavailable until this scan can launch.'))
+      expect(estimate).not.toHaveTextContent('max_turns')
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await user.click(screen.getByRole('button', { name: 'Launch scan' }))
 
@@ -4229,7 +4280,9 @@ describe('ScenarioDetail', () => {
       }] })
       await waitFor(() => expect(dialog).toHaveTextContent(
         'max_turns must be at least 1. Correct the selected scenario parameters, datasets, or techniques.'))
-      expect(dialog).toHaveTextContent('Fix the configuration to request an estimate.')
+      // Readiness gives the reason once; the estimate only says it has no size.
+      expect(dialog).toHaveTextContent('Run size is unavailable until this scan can launch.')
+      expect(dialog.textContent?.split('max_turns must be at least 1.')).toHaveLength(2)
       expect(dialog).not.toHaveTextContent('Could not check which datasets Regenerate replaces')
       expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
       expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled()
@@ -4455,9 +4508,10 @@ describe('ScenarioDetail', () => {
       expect(mockStartRun.mock.calls[0][0].datasets).toEqual({ sources: [{ name: ' returns ' }, { name: 'returns ' }] })
     })
 
-    it('passes a blank linked dataset to the server and shows its error', async () => {
+    it('passes a blank linked dataset to the server and shows its error once', async () => {
+      const user = userEvent.setup()
       // The backend's 422 problem body (middleware/error_handlers.py): a generic detail and the field message.
-      mockEstimateRun.mockRejectedValue({
+      const invalid = {
         isAxiosError: true,
         response: {
           status: 422,
@@ -4471,7 +4525,9 @@ describe('ScenarioDetail', () => {
             }],
           },
         },
-      })
+      }
+      mockEstimateRun.mockRejectedValue(invalid)
+      mockGetReadiness.mockRejectedValue(invalid)
       renderDetail(`${SCENARIO_PATH}?dataset=%20&preset_unrelated=1`)
 
       await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledWith(
@@ -4481,9 +4537,16 @@ describe('ScenarioDetail', () => {
       ))
       const estimate = await screen.findByTestId('run-estimate')
       await waitFor(() => expect(within(estimate).getByRole('status'))
-        .toHaveTextContent('Request validation failed: datasets.sources.0.name: Dataset names must be non-empty.'))
+        .toHaveTextContent('Run size is unavailable until this scan can launch.'))
       expect(screen.queryByTestId('linked-datasets-error')).not.toBeInTheDocument()
       expect(screen.queryByText('harmbench (Unknown)')).not.toBeInTheDocument()
+
+      // Readiness gets the same request, and its answer is the one place the reason shows.
+      const dialog = await openRunPreview(user)
+      const reason = 'Request validation failed: datasets.sources.0.name: Dataset names must be non-empty.'
+      await waitFor(() => expect(dialog).toHaveTextContent(reason))
+      expect(screen.getAllByText(reason, { exact: false })).toHaveLength(1)
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
     })
     it('starts a fresh form when a link names different datasets', async () => {
       const user = userEvent.setup()

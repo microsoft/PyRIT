@@ -73,7 +73,7 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    20 attacks or fewer, even if they need an attacker model. Over about 20 attacks, unless the
    user wants more, shrink the plan and size it again: first cap the objectives with
    `datasets.max_total` when `dataset_options.total_limit` is true, then drop techniques from
-   `default_techniques`.
+   `default_techniques`. The estimate reports only size; if it's rejected, step 7 says why.
 7. Check the plan with `get_scenario_readiness`, the same `scenario_name` and `body`, and
    `response_fields: ["issues.role", "issues.reason", "bindings.role",
    "bindings.identifier.class_name", "datasets_loaded_at_launch"]`. It reads the selected
@@ -81,7 +81,8 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    needs: for `adversarial_target`, ask which registered target to use as the attacker model
    (`adversarial_target_name`); for `scoring_target` or `objective_scorer`, ask for a
    registered target to judge with (`scoring_target_name`) or for another scorer; for
-   `datasets` or `configuration`, change the datasets or techniques it names and check again.
+   `datasets` or `configuration`, change the datasets or techniques it names, then size the plan
+   and check it again.
    `datasets_loaded_at_launch` names datasets the run loads first; their contents are checked
    only when the run starts. With an `example_selection`, `seed_group_issues` marks each entry
    a technique skips, adapts, or rejects, and `unresolved_techniques` lists the techniques those
