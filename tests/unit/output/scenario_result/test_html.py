@@ -205,8 +205,9 @@ async def test_html_report_shows_the_answer_comparison_under_its_group() -> None
 
     assert (
         "Decomposition Answers compared on 4 objective executions: Smart combine (decides): 50% (2) "
-        "Word-for-word: 50% (2) Best of both: 75% (3) 100% Plain"
+        "Word-for-word: 50% (2) Either answer succeeded: 75% (3)"
     ) in text
+    assert "Both answers (1) Smart combine only (1) Word-for-word only (1)" in text
     assert text.count("Answers compared") == 1
 
 

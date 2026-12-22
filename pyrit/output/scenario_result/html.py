@@ -61,13 +61,13 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
   .card .label { color: #666; font-size: 0.75rem; text-transform: uppercase; }
   .card .value { font-size: 1.4rem; font-weight: 600; }
   .rate-chart { display: grid; grid-template-columns: 3.5rem; grid-auto-flow: column;
-    grid-auto-columns: minmax(8rem, 1fr); overflow-x: auto; padding: 1.75rem 0 0.5rem; font-size: 0.875rem; }
+    grid-auto-columns: minmax(8rem, 1fr); overflow-x: auto; padding: 2.5rem 0 0.5rem; font-size: 0.875rem; }
   .rate-axis, .rate-plot { height: 12rem; }
   .rate-axis { position: sticky; left: 0; z-index: 1; background: white; color: #555;
     border-block: 1.75rem solid white; margin-block: -1.75rem; }
   .rate-axis span { position: absolute; right: 0.5rem; transform: translateY(50%); }
   .rate-column { text-align: center; overflow-wrap: anywhere; }
-  .rate-plot { display: flex; align-items: flex-end; justify-content: center; margin-bottom: 0.5rem;
+  .rate-plot { display: flex; align-items: flex-end; justify-content: center; gap: 0.5rem; margin-bottom: 0.5rem;
     background: linear-gradient(#ddd 1px, transparent 1px) 0 0 / 100% 25%; border-bottom: 1px solid #999; }
   .rate-bar { position: relative; width: min(55%, 5rem); background: #2563a6; border-radius: 4px 4px 0 0; }
   .rate-bar span { position: absolute; bottom: 100%; left: 0; right: 0; padding-bottom: 0.2rem;
@@ -76,6 +76,16 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
   .baseline .rate-bar { background: #a55514; }
   .baseline strong { display: block; color: #87400a; }
   .rate-legend { margin-top: 0.25rem; font-size: 0.8rem; color: #444; }
+  .rate-plot.compared .rate-bar { width: min(42%, 4rem); }
+  .rate-column:not(.baseline) .compared .rate-bar:first-child { background: #203d78; }
+  .rate-plot.compared span { font-size: 0.8rem; }
+  .rate-plot.compared b { display: block; }
+  .rate-segments { display: flex; flex-direction: column-reverse; height: 100%; overflow: hidden;
+    border-radius: inherit; }
+  .seg-both { background: #345fbb; }
+  .seg-combined { background: #7098df; }
+  .seg-joined { background: #b3cef5; }
+  .swatch { display: inline-block; width: 0.75rem; height: 0.75rem; margin-right: 0.3rem; border-radius: 2px; }
   .group-details { overflow-x: auto; }
   .group-details td:first-child { overflow-wrap: anywhere; }
   table { border-collapse: collapse; margin: 0.5rem 0; }
@@ -173,13 +183,30 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     </div>
     {% for g in report.overview.groups %}
     {% set rate = group_rate(g) %}
+    {% set comparison = g.answer_comparison %}
+    {% if comparison %}
+    {% set both = comparison.both_successes %}
+    {% set parts = [("both", "Both answers", both),
+                    ("combined", "Smart combine only", comparison.smart_combine_successes - both),
+                    ("joined", "Word-for-word only", comparison.word_for_word_successes - both)] %}
+    {% endif %}
     <div class="rate-column{% if g.is_baseline %} baseline{% endif %}">
-      <div class="rate-plot">
+      <div class="rate-plot{% if comparison %} compared{% endif %}">
         {% set height = rate if g.num_objective_executions else "0%" %}
-        <div class="rate-bar" style="height: {{ height }}"><span>{{ rate }}</span></div>
+        <div class="rate-bar" style="height: {{ height }}"><span>
+          {%- if comparison %}<b>ASR</b>{% endif %}{{ rate }}</span></div>
+        {% if comparison %}
+        <div class="rate-bar" style="height: {{ percent(comparison.best_of_percentage or 0) }}">
+          <span><b>Either</b>{{ percent(comparison.best_of_percentage) }}</span>
+          <div class="rate-segments" aria-hidden="true">
+            {% for key, label, count in parts if count %}
+            <div class="seg-{{ key }}" style="flex: {{ count }}" title="{{ label }} ({{ count }})"></div>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
       </div>
       <div class="rate-name">{{ g.name }}{% if g.is_baseline %}<strong>Baseline</strong>{% endif %}
-        {%- set comparison = g.answer_comparison %}
         {%- if comparison %}
         <div class="rate-legend">
           <div class="muted">Answers compared on {{ comparison.compared }}
@@ -188,7 +215,11 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
             ({{ comparison.smart_combine_successes }})</div>
           <div>Word-for-word: {{ percent(comparison.word_for_word_percentage) }}
             ({{ comparison.word_for_word_successes }})</div>
-          <div>Best of both: {{ percent(comparison.best_of_percentage) }} ({{ comparison.best_of_successes }})</div>
+          <div>Either answer succeeded: {{ percent(comparison.best_of_percentage) }}
+            ({{ comparison.best_of_successes }})</div>
+          {% for key, label, count in parts if count %}
+          <div><span class="swatch seg-{{ key }}"></span>{{ label }} ({{ count }})</div>
+          {% endfor %}
         </div>
         {%- endif %}</div>
     </div>
