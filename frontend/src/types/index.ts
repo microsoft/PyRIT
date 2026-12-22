@@ -2302,26 +2302,10 @@ export interface ScenarioConfigurationIssue {
   source?: LaunchValueSource | null
 }
 
-/** How a scenario treats a passed seed group it won't run as given. */
-export type SeedGroupOutcome = 'skipped' | 'adapted' | 'rejected'
-
-/** One passed seed group that a technique, the baseline, or the scenario won't run as given. */
-export interface SeedGroupIssue {
-  index: number
-  /** The technique, 'baseline', or null for the scenario's own seed-group rules. */
-  technique: string | null
-  outcome: SeedGroupOutcome
-  reason: string
-}
-
 /** Resolved dependencies and every issue that keeps the run from starting. */
 export interface ScenarioReadiness {
   bindings: ScenarioRoleBinding[]
   issues: ScenarioConfigurationIssue[]
-  /** For a passed seed-group list, what the scenario does with each group, by position. */
-  seed_group_issues?: SeedGroupIssue[]
-  /** Selected techniques the seed-group issues leave out, because they resolve only when the run starts. */
-  unresolved_techniques?: string[]
   /** Datasets launch loads or refreshes first; the selection's contents are checked only then. */
   datasets_loaded_at_launch?: string[]
 }
