@@ -211,6 +211,19 @@ async def _missing_frontend_async(request: Request) -> PlainTextResponse:
     )
 
 
+def _print_startup_notice(message: str) -> None:
+    """
+    Print a startup notice, degrading to ASCII when stdout cannot encode it.
+
+    Spawned multi-worker processes on Windows can get a strict cp1252 stdout,
+    where printing emoji raises UnicodeEncodeError and aborts the lifespan.
+    """
+    try:
+        print(message, flush=True)
+    except UnicodeEncodeError:
+        print(message.encode("ascii", "replace").decode("ascii"), flush=True)
+
+
 def setup_frontend() -> bool:
     """
     Configure the root route.
@@ -222,20 +235,20 @@ def setup_frontend() -> bool:
 
     if DEV_MODE:
         # Development mode: frontend served separately by Vite
-        print("🔧 Running in DEVELOPMENT mode - frontend should be running on port 3000")
+        _print_startup_notice("🔧 Running in DEVELOPMENT mode - frontend should be running on port 3000")
     elif (frontend_path / "index.html").is_file():
         # Production mode: serve bundled frontend
-        print(f"✅ Serving frontend from {frontend_path}")
+        _print_startup_notice(f"✅ Serving frontend from {frontend_path}")
         app.mount("/", SPAStaticFiles(directory=str(frontend_path), html=True), name="frontend")
         return True
     else:
         # Production mode but no frontend found - warn but don't exit
         # This allows API-only usage
-        print("⚠️ WARNING: Frontend not found!")
-        print(f"   Expected location: {frontend_path}")
-        print("   The frontend must be built and included in the package.")
-        print(f"   Run: {_BUILD_FRONTEND}")
-        print("   API endpoints will still work but the UI won't be available.")
+        _print_startup_notice("⚠️ WARNING: Frontend not found!")
+        _print_startup_notice(f"   Expected location: {frontend_path}")
+        _print_startup_notice("   The frontend must be built and included in the package.")
+        _print_startup_notice(f"   Run: {_BUILD_FRONTEND}")
+        _print_startup_notice("   API endpoints will still work but the UI won't be available.")
 
         if not any(getattr(route, "name", None) == "missing_frontend" for route in app.routes):
             app.router.routes.append(Route("/", endpoint=_missing_frontend_async, name="missing_frontend"))

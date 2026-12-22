@@ -513,6 +513,21 @@ class TestSetupFrontend:
             assert client.get("/api/unknown").status_code == 404
             assert client.get("/unknown").status_code == 404
 
+    def test_startup_notice_falls_back_to_ascii_when_stdout_rejects_emoji(self) -> None:
+        """Multi-worker children on Windows can get a strict cp1252 stdout; emoji must not abort startup."""
+        from pyrit.backend.main import _print_startup_notice
+
+        printed: list[str] = []
+
+        def strict_cp1252_print(message: str, flush: bool = False) -> None:
+            printed.append(message)
+            message.encode("cp1252")
+
+        with patch("builtins.print", side_effect=strict_cp1252_print):
+            _print_startup_notice("⚠️ WARNING: Frontend not found!")
+
+        assert printed == ["⚠️ WARNING: Frontend not found!", "?? WARNING: Frontend not found!"]
+
 
 @pytest.fixture
 def spa_client(tmp_path: Path) -> TestClient:
