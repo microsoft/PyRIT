@@ -170,7 +170,10 @@ class HistorySquashNormalizer(MessageListNormalizer[Message], Identifiable):
             return self._format_default_context(messages=messages)
 
         messages_to_normalize = self._filter_live_non_text_pieces(messages=messages)
-        if isinstance(self._message_normalizer, ConversationContextNormalizer):
+        if (
+            isinstance(self._message_normalizer, ConversationContextNormalizer)
+            and not self._message_normalizer.include_system_messages
+        ):
             messages_to_normalize = await GenericSystemSquashNormalizer().normalize_async(messages_to_normalize)
         return await self._message_normalizer.normalize_string_async(messages_to_normalize)
 

@@ -3,7 +3,7 @@
 
 from pyrit.message_normalizer._helpers import format_message_piece_for_context
 from pyrit.message_normalizer.message_normalizer import MessageStringNormalizer
-from pyrit.models import Message, MessagePiece
+from pyrit.models import ComponentIdentifier, Message, MessagePiece
 
 
 class ConversationContextNormalizer(MessageStringNormalizer):
@@ -45,6 +45,26 @@ class ConversationContextNormalizer(MessageStringNormalizer):
             raise ValueError("max_turns must be a positive integer.")
         self._max_turns = max_turns
         self._include_system_messages = include_system_messages
+
+    @property
+    def include_system_messages(self) -> bool:
+        """Whether ``system`` role messages are preserved in formatted output."""
+        return self._include_system_messages
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the behavioral identity for this normalizer.
+
+        Returns:
+            ComponentIdentifier: The frozen identity including ``max_turns`` and ``include_system_messages``.
+        """
+        return ComponentIdentifier.of(
+            self,
+            params={
+                "max_turns": self._max_turns,
+                "include_system_messages": self._include_system_messages,
+            },
+        )
 
     async def normalize_string_async(self, messages: list[Message]) -> str:
         """
