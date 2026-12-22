@@ -20,6 +20,7 @@ jest.mock('@/services/api', () => ({
   scenariosApi: {
     listCatalog: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn().mockResolvedValue({ bindings: [], issues: [] }),
     getScenario: jest.fn(),
     listCompatibleDatasets: jest.fn(),
   },
