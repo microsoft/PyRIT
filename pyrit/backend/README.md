@@ -604,6 +604,11 @@ associations. For example, an objective and its follow-up prompt can be supplied
 ]}
 ```
 
+To create a decomposed objective, give each objective an `id` and use those IDs in
+`parent_objective_id` and `paths[].steps`. The links keep pointing at the same objectives
+after the server assigns new IDs. A tree must be uploaded whole; one with a missing parent,
+a repeated ID, or a step that isn't a direct child returns `422`.
+
 File-valued prompts (`image_path`, `audio_path`,
 `video_path`, `binary_path`) must use `upload:<part-name>`; server paths, remote
 file fetching, and base64 ingestion are not supported. Part names use 1-128 ASCII

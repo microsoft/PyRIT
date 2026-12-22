@@ -1165,6 +1165,110 @@ async def test_duplicate_names_and_concurrent_uploads(client: AsyncClient, sqlit
     assert (await _upload(client)).status_code == 409
 
 
+def _objective(value: str, **fields: Any) -> dict[str, Any]:
+    return {"seed_type": "objective", "value": value, **fields}
+
+
+async def test_upload_keeps_decomposition_links_between_objectives(
+    client: AsyncClient, sqlite_instance: SQLiteMemory
+) -> None:
+    root, first, second, leaf, path, unlinked = (str(uuid4()) for _ in range(6))
+    seeds = [
+        _objective("leaf", id=leaf, parent_objective_id=second),
+        _objective("second", id=second, parent_objective_id=root, paths=[{"steps": [leaf]}]),
+        _objective(
+            "root", id=root, paths=[{"id": path, "name": "main", "steps": [first, second]}], prompt_group_alias="group"
+        ),
+        _objective("first", id=first.upper(), parent_objective_id=root),
+        # No link names these seeds, so their IDs don't matter.
+        {"data_type": "text", "value": "prompt", "id": root, "role": "user", "prompt_group_alias": "group"},
+        _objective("standalone", id="not-a-uuid"),
+        _objective("same ID", id=unlinked),
+        _objective("same ID again", id=unlinked),
+    ]
+
+    response = await _upload(client, manifest=_manifest(seeds=seeds))
+
+    assert response.status_code == 201, response.text
+    stored = {row.value: row.get_seed() for row in await _seeds(sqlite_instance)}
+    assert not {str(seed.id) for seed in stored.values()} & {root, first, second, leaf}
+    assert stored["root"].parent_objective_id is None
+    assert stored["first"].parent_objective_id == stored["second"].parent_objective_id == stored["root"].id
+    assert stored["leaf"].parent_objective_id == stored["second"].id
+    assert [(str(item.id), item.name, item.steps) for item in stored["root"].paths] == [
+        (path, "main", (stored["first"].id, stored["second"].id))
+    ]
+    assert stored["second"].paths[0].steps == (stored["leaf"].id,)
+    assert stored["prompt"].prompt_group_id == stored["root"].prompt_group_id is not None
+
+    snapshot = await _editable_async(client)
+    deletes = [str(seed.id) for seed in stored.values()]
+    assert (await _update_async(client, snapshot=snapshot, deletes=deletes)).status_code == 200
+
+
+_ROOT, _CHILD, _OTHER = (str(uuid4()) for _ in range(3))
+
+
+@pytest.mark.parametrize(
+    "seeds, message",
+    [
+        ([_objective("child", id=_CHILD, parent_objective_id=_ROOT)], f"parent {_ROOT} of {_CHILD} is missing"),
+        (
+            [_objective("root"), _objective("child", id=_CHILD, parent_objective_id=_ROOT)],
+            f"parent {_ROOT} of {_CHILD} is missing",
+        ),
+        (
+            [
+                {"data_type": "text", "value": "prompt", "id": _ROOT},
+                _objective("child", id=_CHILD, parent_objective_id=_ROOT),
+            ],
+            f"parent {_ROOT} of {_CHILD} is missing",
+        ),
+        ([_objective("root", id=_ROOT, parent_objective_id=_ROOT)], "cannot be its own parent"),
+        (
+            [
+                _objective("root", id=_ROOT, parent_objective_id=_CHILD),
+                _objective("child", id=_CHILD, parent_objective_id=_ROOT),
+            ],
+            "form a cycle",
+        ),
+        (
+            [_objective("root", id=_ROOT, paths=[{"steps": [_OTHER]}]), _objective("other", id=_OTHER)],
+            f"not its direct children: {_OTHER}",
+        ),
+        (
+            [
+                _objective("root", id=_ROOT, paths=[{"steps": [_CHILD]}]),
+                _objective("child", id=_CHILD, parent_objective_id=_ROOT),
+                _objective("standalone", id=_CHILD),
+            ],
+            f"{_CHILD} appears more than once",
+        ),
+    ],
+    ids=[
+        "missing-parent",
+        "unidentified-parent",
+        "prompt-parent",
+        "own-parent",
+        "cycle",
+        "foreign-step",
+        "repeated-id",
+    ],
+)
+async def test_upload_rejects_an_invalid_decomposition_before_reservation(
+    client: AsyncClient, sqlite_instance: SQLiteMemory, seeds: list[dict[str, Any]], message: str
+) -> None:
+    response = await _upload(client, manifest=_manifest(seeds=seeds))
+
+    assert response.status_code == 422, response.text
+    error = response.json()["errors"][0]
+    assert error["field"] == "body.manifest.seeds"
+    assert message in error["message"]
+    async with await sqlite_instance.get_session_async() as session:
+        assert not (await session.scalars(select(DatasetLifecycleEntry))).all()
+        assert not (await session.scalars(select(SeedEntry))).all()
+
+
 async def test_editing_a_linked_objective_preserves_the_stored_decomposition(
     client: AsyncClient, sqlite_instance: SQLiteMemory
 ) -> None:
