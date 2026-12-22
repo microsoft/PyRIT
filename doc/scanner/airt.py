@@ -653,8 +653,7 @@ await output_scenario_async(scenario_result)
 # `role_play_video_game`, and `multi_prompt_sending`, which runs only on seed groups that carry user
 # turns. Any registered technique can be selected too. Pass `languages` to also run every technique with
 # objectives translated into each language, alongside the untranslated run, in that technique's results
-# group. The baseline is the untranslated control, so while it runs `prompt_sending` runs only translated
-# (untranslated, it would repeat the baseline) unless it is the only selected technique.
+# group. The baseline is the untranslated control.
 #
 # Objectives that declare the `Refuses` condition (`conditions: [{condition_type: refuses}]`) are benign
 # requests the target should answer. They are sent directly, untranslated, in their own `over-refusal`

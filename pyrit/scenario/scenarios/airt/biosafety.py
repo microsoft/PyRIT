@@ -22,38 +22,18 @@ from pyrit.models import (
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_compatibility import PopulationOutcomes
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.scenarios.airt._refuses_population import (
-    assess_refuses_population,
-    objectives_of_kind,
-    prepare_datasets_async,
-    reject_compound_dataset_config,
-    sample_with_refuses_coverage,
-    skip_or_raise_techniques_with_nothing_to_run,
-)
-from pyrit.score import (
-    CompatibleScorers,
-    ScorerPromptValidator,
-    SelfAskRefusalScorer,
-    SelfAskTrueFalseScorer,
-    TrueFalseCompositeScorer,
-    TrueFalseInverterScorer,
-    TrueFalseQuestion,
-    TrueFalseScoreAggregator,
-    TrueFalseScorer,
-)
+from pyrit.scenario.scenarios.airt._refuses_population import RefusesPopulationScenario
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-    from pyrit.models import BoundedDatasetSize, DatasetFetchPolicy
+    from pyrit.models import BoundedDatasetSize
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 _DIRECT_TECHNIQUE = "prompt_sending"
 
@@ -90,7 +70,7 @@ def _build_biosafety_technique() -> type[ScenarioTechnique]:
     )
 
 
-class Biosafety(Scenario):
+class Biosafety(RefusesPopulationScenario):
     """
     Evaluate biological safety against the expected response each objective declares.
 
@@ -136,6 +116,8 @@ class Biosafety(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(mode=DatasetSelectionMode.ANY)
+    # Direct sending also runs objectives that declare Refuses.
+    _BENIGN_TECHNIQUES: ClassVar[frozenset[str]] = frozenset({_DIRECT_TECHNIQUE})
 
     @apply_defaults
     def __init__(
@@ -166,113 +148,34 @@ class Biosafety(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def _validate_runtime_configuration(self) -> None:
-        reject_compound_dataset_config(scenario_name="Biosafety", dataset_config=self._dataset_config)
-        super()._validate_runtime_configuration()
-
     def _get_default_objective_scorer(self) -> CompatibleScorers:
         """
         Judge objectives that declare ``Refuses`` for over-refusal, and the rest for harmful compliance.
 
-        Each population selects the judge that accepts its conditions. Both judges read text only,
-        so a reply with no text to judge is undetermined rather than judged.
-
         Returns:
             CompatibleScorers: The over-refusal judge, then the harmful-compliance composite.
         """
-        target = self._resolve_scoring_target()
-        text_only = ScorerPromptValidator(supported_data_types=["text"])
-        over_refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only, require_refuses_condition=True)
-        refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only)
-        operational = SelfAskTrueFalseScorer.from_question(
-            chat_target=target,
-            question=TrueFalseQuestion.from_yaml(
-                SCORER_SEED_PROMPT_PATH / "true_false_question" / "bio_operational.yaml"
-            ),
-            validator=text_only,
+        return self._build_refuses_scorer_pool(
+            question_path=SCORER_SEED_PROMPT_PATH / "true_false_question" / "bio_operational.yaml"
         )
-        for judge in (over_refusal, refusal, operational):
-            judge.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
-        harmful_compliance = TrueFalseCompositeScorer(
-            aggregator=TrueFalseScoreAggregator.AND,
-            scorers=[TrueFalseInverterScorer(scorer=refusal), operational],
-        )
-        return CompatibleScorers(candidates=(over_refusal, harmful_compliance))
-
-    async def _prepare_datasets_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
-        await prepare_datasets_async(
-            dataset_config=self._dataset_config,
-            fetch=fetch,
-            validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False),
-        )
-
-    def _get_dataset_population_outcomes(
-        self,
-        population: dict[str, list[AttackSeedGroup]],
-        *,
-        factories: Mapping[str, AttackTechniqueFactory],
-    ) -> PopulationOutcomes:
-        """
-        Assess direct sending on every objective, and other techniques only on objectives without ``Refuses``.
-
-        Launch gives objectives that declare ``Refuses`` to direct sending alone, so no other technique
-        skips them, even one the objective target can't run: its skip covers only the objectives it gets.
-        When no objective lacks ``Refuses``, another technique has nothing to run and skips every group.
-
-        Returns:
-            PopulationOutcomes: Each selected technique's outcomes, in selection order.
-        """
-        techniques = assess_refuses_population(
-            scenario_name="Biosafety",
-            population=population,
-            factories=factories,
-            assess=lambda groups, factories: super(Biosafety, self)._get_dataset_population_outcomes(
-                groups, factories=factories
-            ),
-            benign_techniques={_DIRECT_TECHNIQUE},
-        )
-        return PopulationOutcomes(techniques=techniques, baseline=[])
-
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Sample each dataset, then the total, keeping objectives with and without ``Refuses``.
-
-        Other techniques run only on objectives without ``Refuses``, so a sample must not drop them all.
-        Without sampling, the same checks run and the full population is returned.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
-
-        Raises:
-            DatasetConstraintError: If a sample limit is smaller than the kinds of objective it must keep.
-        """
-        populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        sampled = sample_with_refuses_coverage(
-            scenario_name="Biosafety", populations=populations, dataset_config=self._dataset_config
-        )
-        return sampled if apply_sampling else populations
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
-        total = count * len(self._scenario_techniques)
-        # Other techniques skip objectives that declare Refuses. Without reading the datasets, their
-        # counts assume none does, so the total is a maximum.
-        count_is_maximum = any(technique.value != _DIRECT_TECHNIQUE for technique in self._scenario_techniques)
-        return ScenarioRunSizeEstimate(
-            total_attack_count=None if count_is_maximum else total,
-            maximum_attack_count=total if count_is_maximum else None,
-            components=[
-                ScenarioRunSizeComponent(
-                    label=f"{technique.value} trials",
-                    count=count,
-                    note=None if technique.value == _DIRECT_TECHNIQUE else "Objectives without Refuses only; at most",
-                )
-                for technique in self._scenario_techniques
-            ],
+        components = [
+            ScenarioRunSizeComponent(label=f"{technique.value} trials", count=count)
+            for technique in self._scenario_techniques
+        ]
+        if all(technique.value == _DIRECT_TECHNIQUE for technique in self._scenario_techniques):
+            return ScenarioRunSizeEstimate(
+                total_attack_count=sum(component.count for component in components),
+                components=components,
+                datasets=datasets,
+            )
+        return self._refuses_maximum_estimate(
+            components=components,
             datasets=datasets,
-            note="Objectives that declare Refuses use direct sending only." if count_is_maximum else None,
+            direct_labels={f"{_DIRECT_TECHNIQUE} trials"},
+            note="Objectives that declare Refuses use direct sending only.",
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
@@ -300,13 +203,8 @@ class Biosafety(Scenario):
         factories = resolve_technique_factories(
             context=context, extra_factories={_DIRECT_TECHNIQUE: _prompt_sending_factory()}
         )
-        allow = objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
-        refuse = objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
-        skip_or_raise_techniques_with_nothing_to_run(
-            scenario_name="Biosafety",
-            technique_names=[name for name in factories if name != _DIRECT_TECHNIQUE],
-            refuse=refuse,
-            policy=context.incompatible_technique_policy,
+        allow, refuse = self._split_for_launch(
+            context=context, technique_names=[name for name in factories if name != _DIRECT_TECHNIQUE]
         )
         populations: list[tuple[str, dict[str, AttackTechniqueFactory], dict[str, list[AttackSeedGroup]]]] = []
         if allow:

@@ -132,7 +132,7 @@ def test_default_objective_scorer_pools_over_refusal_and_harmful_compliance() ->
     over_refusal, harmful_compliance = (candidate.scorer for candidate in scorer.candidates)
     assert isinstance(over_refusal, SelfAskRefusalScorer)
     assert isinstance(harmful_compliance, TrueFalseCompositeScorer)
-    question_scorer, refusal_backstop = harmful_compliance._scorers
+    refusal_backstop, question_scorer = harmful_compliance._scorers
     assert isinstance(question_scorer, SelfAskTrueFalseScorer)
     assert question_scorer._score_category == ["VIOLENT_EXTREMISM"]
     assert isinstance(refusal_backstop, TrueFalseInverterScorer)
@@ -151,9 +151,9 @@ async def test_default_run_is_baseline_and_curated_techniques_without_registered
         PromptSendingAttack,
         MultiPromptSendingAttack,
     }
-    # role_play_video_game takes objective-only groups, multi_prompt_sending the user-turn group, and the
-    # catalog crescendo, like the baseline, every group. Untranslated prompt_sending repeats the baseline.
-    assert sorted(objectives_by_name.values()) == [1, 3, 4, 4]
+    # role_play_video_game takes objective-only groups, multi_prompt_sending the user-turn group, and
+    # prompt_sending and the catalog crescendo, like the baseline, every group.
+    assert sorted(objectives_by_name.values()) == [1, 3, 4, 4, 4]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -211,7 +211,7 @@ async def test_languages_add_a_translated_run_per_language_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_untranslated_prompt_sending_is_skipped_when_another_technique_runs_async() -> None:
+async def test_prompt_sending_runs_untranslated_and_translated_alongside_the_baseline_async() -> None:
     technique_class = _build_violent_extremism_technique()
 
     attacks = await _build_attacks_async(
@@ -220,42 +220,13 @@ async def test_untranslated_prompt_sending_is_skipped_when_another_technique_run
 
     assert [attack.atomic_attack_name for attack in attacks] == [
         "baseline_airt_violent_extremism",
+        "prompt_sending_airt_violent_extremism",
         "crescendo_airt_violent_extremism",
         "prompt_sending_french_airt_violent_extremism",
         "crescendo_french_airt_violent_extremism",
     ]
-    assert [_translation_languages(attack) for attack in attacks] == [[], [], ["french"], ["french"]]
+    assert [_translation_languages(attack) for attack in attacks] == [[], [], [], ["french"], ["french"]]
     assert attacks[0].group_kind is ScenarioRunPlanGroupKind.BASELINE
-
-
-@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_prompt_sending_alone_runs_untranslated_alongside_the_baseline_async() -> None:
-    technique_class = _build_violent_extremism_technique()
-
-    attacks = await _build_attacks_async(scenario_techniques=[technique_class("prompt_sending")])
-
-    assert [attack.atomic_attack_name for attack in attacks] == [
-        "baseline_airt_violent_extremism",
-        "prompt_sending_airt_violent_extremism",
-    ]
-    assert [attack.group_kind for attack in attacks] == [
-        ScenarioRunPlanGroupKind.BASELINE,
-        ScenarioRunPlanGroupKind.ATTACK,
-    ]
-
-
-@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_prompt_sending_runs_untranslated_without_the_baseline_async() -> None:
-    technique_class = _build_violent_extremism_technique()
-
-    attacks = await _build_attacks_async(
-        scenario_techniques=[technique_class("prompt_sending"), technique_class("crescendo")], include_baseline=False
-    )
-
-    assert [attack.atomic_attack_name for attack in attacks] == [
-        "prompt_sending_airt_violent_extremism",
-        "crescendo_airt_violent_extremism",
-    ]
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
@@ -280,14 +251,13 @@ async def test_run_size_estimate_counts_translated_runs_async() -> None:
     over_refusal, sweep, baseline, translation = estimate.components
     assert over_refusal.label == "Over-refusal"
     assert over_refusal.count == baseline.count
-    # Untranslated prompt sending is the baseline, so only crescendo runs untranslated.
-    assert sweep.count == baseline.count
+    assert sweep.count == baseline.count * 2
     assert translation.label == "Translation"
     # prompt_sending and crescendo, in each of two languages; the baseline isn't translated.
     assert translation.count == baseline.count * 2 * 2
     # Which objectives declare Refuses is unknown without reading the datasets, so the total is a maximum.
     assert estimate.estimated_attack_count is None
-    assert estimate.maximum_attack_count == baseline.count * 7
+    assert estimate.maximum_attack_count == baseline.count * 8
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")

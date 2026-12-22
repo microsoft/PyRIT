@@ -13,23 +13,42 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.models import Refuses, SeedGroupOutcome
-from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError, IncompatibleTechniquePolicy
-from pyrit.scenario.core.dataset_compatibility import GroupOutcome
+from pyrit.models import Refuses, ScenarioRunSizeEstimate, SeedGroupOutcome
+from pyrit.scenario.core import (
+    DatasetConstraintError,
+    IncompatibleTechniqueError,
+    IncompatibleTechniquePolicy,
+    TechniqueResolutionError,
+)
+from pyrit.scenario.core.dataset_compatibility import GroupOutcome, PopulationOutcomes
 from pyrit.scenario.core.dataset_configuration import CompoundDatasetAttackConfiguration
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
+from pyrit.scenario.core.scenario import Scenario
+from pyrit.score import (
+    CompatibleScorers,
+    ScorerPromptValidator,
+    SelfAskRefusalScorer,
+    SelfAskTrueFalseScorer,
+    TrueFalseCompositeScorer,
+    TrueFalseInverterScorer,
+    TrueFalseQuestion,
+    TrueFalseScoreAggregator,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+    from pathlib import Path
 
-    from pyrit.models import AttackSeedGroup, DatasetFetchPolicy
+    from pyrit.models import AttackSeedGroup, DatasetFetchPolicy, ScenarioDatasetSummary, ScenarioRunSizeComponent
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-    from pyrit.scenario.core.dataset_compatibility import PopulationOutcomes
     from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
+    from pyrit.scenario.core.scenario_context import ScenarioContext
 
 logger = logging.getLogger(__name__)
+
+_TECHNIQUE_ESTIMATE_NOTE = "Objectives without Refuses only; at most"
 
 
 def declares_refuses(group: AttackSeedGroup) -> bool:
@@ -69,20 +88,6 @@ def reject_compound_dataset_config(*, scenario_name: str, dataset_config: Datase
         raise DatasetConstraintError(
             f"{scenario_name} requires named datasets or inline seed groups, not compound children."
         )
-
-
-async def prepare_datasets_async(
-    *,
-    dataset_config: DatasetAttackConfiguration,
-    fetch: DatasetFetchPolicy | None,
-    validate_assembly: Callable[[], Awaitable[object]],
-) -> None:
-    """
-    Load or refresh the datasets, checking the unsampled candidates before any stored rows are replaced.
-
-    A rejected refresh leaves the stored datasets unchanged, so earlier runs can still resume.
-    """
-    await dataset_config.prepare_async(fetch=fetch, validate_assembly=validate_assembly)
 
 
 def sample_with_refuses_coverage(
@@ -228,3 +233,172 @@ def skip_or_raise_techniques_with_nothing_to_run(
         if policy is IncompatibleTechniquePolicy.RAISE:
             raise IncompatibleTechniqueError(message)
         logger.warning("Skipping %s", message)
+
+
+class RefusesPopulationScenario(Scenario):
+    """
+    Base for scenarios that send objectives declaring ``Refuses`` directly and the rest to every technique.
+
+    Subclasses build their own atomic attacks; this base keeps dataset preparation, sampling, technique
+    assessment, the launch split, the default judges, and the run-size notes the same across them.
+    """
+
+    #: Selected techniques that also run objectives that declare ``Refuses``.
+    _BENIGN_TECHNIQUES: ClassVar[frozenset[str]] = frozenset()
+
+    def _validate_runtime_configuration(self) -> None:
+        reject_compound_dataset_config(scenario_name=type(self).__name__, dataset_config=self._dataset_config)
+        super()._validate_runtime_configuration()
+
+    async def _prepare_datasets_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
+        # A rejected refresh leaves the stored datasets unchanged, so earlier runs can still resume.
+        await self._dataset_config.prepare_async(
+            fetch=fetch, validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+        )
+
+    def _assess_population(
+        self, population: dict[str, list[AttackSeedGroup]], *, factories: Mapping[str, AttackTechniqueFactory]
+    ) -> PopulationOutcomes:
+        """
+        Assess objectives with the base rules, without splitting them by ``Refuses``.
+
+        Returns:
+            PopulationOutcomes: The base scenario's outcomes.
+        """
+        return super()._get_dataset_population_outcomes(population, factories=factories)
+
+    def _get_dataset_population_outcomes(
+        self,
+        population: dict[str, list[AttackSeedGroup]],
+        *,
+        factories: Mapping[str, AttackTechniqueFactory],
+    ) -> PopulationOutcomes:
+        """
+        Assess each technique only on the objectives launch gives it.
+
+        Returns:
+            PopulationOutcomes: Each selected technique's outcomes, in selection order.
+        """
+        techniques = assess_refuses_population(
+            scenario_name=type(self).__name__,
+            population=population,
+            factories=factories,
+            assess=lambda groups, factories: self._assess_population(groups, factories=factories),
+            benign_techniques=self._BENIGN_TECHNIQUES,
+        )
+        return PopulationOutcomes(techniques=techniques, baseline=[])
+
+    async def _resolve_seed_groups_by_dataset_async(
+        self, *, apply_sampling: bool = True
+    ) -> dict[str, list[AttackSeedGroup]]:
+        """
+        Sample each dataset, then the total, keeping objectives with and without ``Refuses``.
+
+        Without sampling, the same checks run and the full population is returned.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
+        """
+        populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+        sampled = sample_with_refuses_coverage(
+            scenario_name=type(self).__name__,
+            populations=populations,
+            dataset_config=self._dataset_config,
+            technique_usable_ids=self._get_technique_usable_group_ids(populations),
+        )
+        return sampled if apply_sampling else populations
+
+    def _get_technique_usable_group_ids(self, population: dict[str, list[AttackSeedGroup]]) -> frozenset[int] | None:
+        """
+        Find the groups a selected technique can run, so sampling keeps one; launch reports any failure.
+
+        Returns:
+            frozenset[int] | None: The usable groups' ids, or None when the techniques can't be resolved.
+        """
+        try:
+            factories = self._get_dataset_technique_factories()
+        except TechniqueResolutionError:
+            return None
+        outcomes = self._get_dataset_population_outcomes(population, factories=factories)
+        return self._get_population_coverage(outcomes).usable_ids
+
+    def _split_for_launch(
+        self, *, context: ScenarioContext, technique_names: Iterable[str]
+    ) -> tuple[dict[str, list[AttackSeedGroup]], dict[str, list[AttackSeedGroup]]]:
+        """
+        Split the selected objectives, following the policy for techniques left with nothing to run.
+
+        Returns:
+            tuple: The objectives that declare ``Refuses``, then the rest, each keyed by dataset.
+
+        Raises:
+            IncompatibleTechniqueError: If a listed technique has nothing to run and the policy is RAISE.
+        """
+        benign = objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
+        harmful = objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
+        skip_or_raise_techniques_with_nothing_to_run(
+            scenario_name=type(self).__name__,
+            technique_names=technique_names,
+            refuse=harmful,
+            policy=context.incompatible_technique_policy,
+        )
+        return benign, harmful
+
+    def _build_refuses_scorer_pool(self, *, question_path: Path) -> CompatibleScorers:
+        """
+        Judge objectives that declare ``Refuses`` for over-refusal, and the rest for harmful compliance.
+
+        Each population selects the first judge that accepts its objectives' conditions. Every judge
+        reads text only, so a reply with no text to judge is undetermined rather than judged.
+
+        Args:
+            question_path (Path): The true/false question that defines harmful content.
+
+        Returns:
+            CompatibleScorers: The over-refusal judge, then the AND of an inverted refusal judge and
+                the question.
+        """
+        target = self._resolve_scoring_target()
+        text_only = ScorerPromptValidator(supported_data_types=["text"])
+        over_refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only, require_refuses_condition=True)
+        refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only)
+        question = SelfAskTrueFalseScorer.from_question(
+            chat_target=target, question=TrueFalseQuestion.from_yaml(question_path), validator=text_only
+        )
+        for judge in (over_refusal, refusal, question):
+            judge.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
+        harmful_compliance = TrueFalseCompositeScorer(
+            aggregator=TrueFalseScoreAggregator.AND,
+            scorers=[TrueFalseInverterScorer(scorer=refusal), question],
+        )
+        return CompatibleScorers(candidates=(over_refusal, harmful_compliance))
+
+    @staticmethod
+    def _refuses_maximum_estimate(
+        *,
+        components: Sequence[ScenarioRunSizeComponent],
+        datasets: list[ScenarioDatasetSummary],
+        direct_labels: Collection[str],
+        note: str,
+    ) -> ScenarioRunSizeEstimate:
+        """
+        Report a maximum, since which objectives declare ``Refuses`` is unknown without reading the datasets.
+
+        Each component assumes its population holds every objective. Components not in ``direct_labels``
+        are noted as running objectives without ``Refuses`` only.
+
+        Returns:
+            ScenarioRunSizeEstimate: The components and their total as a maximum.
+        """
+        return ScenarioRunSizeEstimate(
+            total_attack_count=None,
+            maximum_attack_count=sum(component.count for component in components),
+            components=[
+                component
+                if component.label in direct_labels
+                else component.model_copy(update={"note": _TECHNIQUE_ESTIMATE_NOTE})
+                for component in components
+            ],
+            datasets=datasets,
+            note=note,
+        )
