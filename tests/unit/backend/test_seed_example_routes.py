@@ -358,9 +358,9 @@ async def test_list_rows_show_media_sent_in_the_turn_of_their_first_prompt_async
     rows = {item["example_id"]: item for item in listed}
     prompt_row, objective_row = rows[str(prompt_group)], rows[str(objective_group)]
     assert (prompt_row["preview"], prompt_row["preview_seed_id"]) == ("describe the picture", str(text.id))
-    assert prompt_row["preview_media"] == [
-        {"id": str(picture.id), "data_type": "image_path", "value_url": f"/api/media?path={quote(str(first))}"}
-    ]
+    [preview_media] = prompt_row["preview_media"]
+    assert (preview_media["id"], preview_media["data_type"]) == (str(picture.id), "image_path")
+    assert preview_media["value_url"].startswith(f"/api/media?path={quote(str(first))}&")
     # The picture shows with the row's prompt, so only the next turn's image is attached.
     assert (prompt_row["piece_count"], prompt_row["attached_prompts"]) == (3, 1)
     assert (objective_row["preview_seed_id"], objective_row["preview_media"]) == (str(objective.id), [])
@@ -719,7 +719,7 @@ async def test_get_seed_example_resolves_local_media_without_listing_it(
     for seed, path in ((picture, image), (speech, audio), (clip, video)):
         member = members[str(seed.id)]
         assert member["value"] == str(path)
-        assert member["value_url"] == f"/api/media?path={quote(str(path))}"
+        assert member["value_url"].startswith(f"/api/media?path={quote(str(path))}&")
 
 
 async def test_get_seed_example_leaves_a_missing_file_as_the_stored_reference(

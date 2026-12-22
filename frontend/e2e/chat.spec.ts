@@ -272,6 +272,47 @@ test.describe("Chat Functionality", () => {
     await expect(toggleButton).toBeFocused();
   });
 
+  test("should cover Send with the conversations overlay beside the Agent pane", async ({ page }) => {
+    await page.route(/\/api\/attacks\/[^/]+\/conversations/, async (route) => {
+      await route.fulfill({
+        json: {
+          attack_result_id: "e2e-attack-001",
+          main_conversation_id: MOCK_CONVERSATION_ID,
+          conversations: [{ conversation_id: MOCK_CONVERSATION_ID, message_count: 2, created_at: "2026-01-01T00:00:00Z" }],
+        },
+      });
+    });
+    const input = page.getByTestId("chat-input");
+    await input.fill("Start a conversation");
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    await expect(getMessageByText(page, "Start a conversation")).toBeVisible();
+
+    // Beside the docked Agent pane, the Attacks area is 600px or less, so the drawer overlays the chat.
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await page.getByRole("button", { name: "Agent", exact: true }).click();
+    await expect(page.getByRole("complementary", { name: "Agent conversation" })).toBeVisible();
+    await input.fill("Unsent draft");
+    const send = page.getByTestId("send-message-btn");
+    await expect(send).toBeEnabled();
+    const box = await send.boundingBox();
+    if (!box) throw new Error("Expected Send to be laid out");
+
+    await page.getByRole("button", { name: "Toggle conversations panel" }).click();
+    const drawer = page.getByRole("dialog", { name: "Attack Conversations" });
+    await expect(drawer).toBeVisible();
+    // Mid-motion, the drawer's transform and opacity layer it differently, so check once it has opened.
+    await drawer.evaluate(async (element: HTMLElement) => {
+      await Promise.all(element.getAnimations().map((animation: Animation) => animation.finished));
+    });
+
+    const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const sendIsOnTop = await send.evaluate((button: HTMLElement, point: { x: number; y: number }) => {
+      const top = document.elementFromPoint(point.x, point.y);
+      return top !== null && button.contains(top);
+    }, center);
+    expect(sendIsOnTop).toBe(false);
+  });
+
   test("should send a message and receive backend response", async ({ page }) => {
     const input = page.getByTestId("chat-input");
     await expect(input).toBeEnabled();

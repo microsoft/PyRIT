@@ -875,7 +875,9 @@ conversation editor. For upgraded history without an ownership link, the lookup
 uses a verified main or pruned attack reference without changing stored rows.
 Missing IDs, standalone conversations, and internal conversations return 404.
 Saving from the scanner creates a copy through `POST /api/attacks/save-conversation`;
-it does not change the source or send to a target.
+it does not change the source or send to a target. A `save_id` that already names a
+conversation, such as another attack's or an agent conversation, returns 409; an identical
+retry returns the saved copy.
 
 For on-demand saved-result browsing, use
 `GET /api/attacks/{attack_result_id}/metadata?conversation_id={conversation_id}`
@@ -1278,13 +1280,72 @@ from `frontend`. Set `PYRIT_PYTHON` to this worktree's Python interpreter if Vit
 find `python` (for example, `<worktree>\.venv\Scripts\python.exe` on Windows).
 Stop these test-owned servers after the run.
 
+### Agent conversations
+
+The Agent pane talks to the agent through these endpoints. A registered target can act as
+the agent if its type runs tool calls itself, as `OpenAIResponseTarget` does. Its model must also be
+known to support tool calls, system prompts, and multi-turn conversations, and the backend
+must be able to copy it. The status endpoint lists each target that can't, with the reason.
+
+- `GET /api/agent/status` - Which targets can act as the agent, and why the others can't.
+- `POST /api/agent/conversations` - Start a conversation with its first message. The body
+  takes `message`, `agent_target_registry_name`, `operator`, and an optional `page_reference`
+  (the attack, scan, or page the operator is viewing), saved with the message and named to the
+  agent in a note before it. Returns **202** with `conversation_id` and `turn_id` before the
+  reply arrives, or **400**, with nothing saved, for a blank message or a target that can't act
+  as the agent, including one whose settings rule out a copy for the turn (such as `n` above 1).
+- `POST /api/agent/conversations/{id}/turns` - Send the next message, with the same body.
+  Returns **202**, or **409** while a reply is still running.
+- `GET /api/agent/conversations?operator=&limit=&cursor=` - Saved conversations, most recently
+  updated first, each with its `last_state`: `responding` while a turn runs; `stopped`, `failed`,
+  or `interrupted` when the last turn ended without a reply, including one cut off as after a
+  crash; and null otherwise. Repeat `operator` to list any of several operators' conversations.
+  A cursor works only with the operators it was listed with; another returns **400**.
+- `GET /api/agent/conversations/{id}?after=&wait_ms=` - The messages after sequence `after`,
+  in the same format as attack messages, plus the running turn (`active_turn`), `interrupted`,
+  and `can_continue`. `interrupted` is true if the last turn is no longer running and has
+  neither a final reply nor a saved turn end, even if it has completed lookups. `can_continue`
+  is true when the caller owns the conversation. `wait_ms` (0-1000) waits for the reply to
+  finish without cancelling it. Keep reading until `active_turn` is null.
+- `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
+  **204** once the turn has ended, or **404** if it already ended, for example because the
+  reply just finished. Read the conversation again to see how it ended.
+
+`message_details` has one entry per returned message, in order, with its sequence, agent target
+name, turn outcome, whether it follows an unanswered turn, and `lookups` as applicable.
+Each lookup contains the tool `name`, its `arguments`, and `failed`, which is true if the call
+didn't run, has no matching result, or returned an error. `active_turn.lookups` lists the calls
+in completed rounds while the reply is running.
+
+Anyone can list and read conversations, but only the owner can send a message or stop a reply
+(others get **403**). The owner is the signed-in user who started the conversation, or the local
+user in local mode. `operator` is only a label and is ignored with sign-in. Other readers see
+the calls, arguments, and replies as written, but only the tool name and status for each result,
+since results can include private registry entries. An agent conversation can't be branched
+into an attack or prepended to a scan.
+
+Each turn uses a copy of the agent target with only the server's read-only [REST tools](#rest-tools).
+The copy runs lookups in-process with the caller's `Authorization` header. Later turns replay the
+saved calls and results. Completed rounds remain in the [saved conversation](../../doc/code/memory/3_memory_data_types.md#agent-conversations)
+even when a turn stops, fails, or is interrupted. Exceeding five minutes or 10 tool rounds,
+or requesting tool calls the target can't read, ends the turn as failed. The message gives
+the reason. The backend logs failures with their tracebacks, including failures to save a turn end.
+
+Each conversation runs one turn at a time, inside this backend process. Live runtime
+reinitialization is refused while turns run, and shutdown saves them as interrupted. Nothing
+retries a turn. Which turns are running is known only to the process running them, and two
+processes saving to the same conversation at once could give two messages the same sequence
+number. Use worker affinity when running multiple workers, so each conversation's requests
+reach the same worker.
+
 ### REST tools
 
 MCP tools are generated from this server's OpenAPI document; none are hand-written. To offer
 another operation as a tool, add its route function's name to `RestToolset.OPERATIONS` in
-`pyrit/backend/rest_tools.py`. The list is curated because every tool schema is sent with each
-model request, and some operations, such as reading environment files, must not be given to a
-model.
+`pyrit/backend/rest_tools.py`. Set its `read_only` flag to `True` only for lookups. The Agent
+pane offers only those operations, while MCP offers the full set. The list is curated because
+every tool schema is sent with each model request, and some operations, such as reading
+environment files, must not be given to a model.
 
 ### MCP
 
@@ -1345,9 +1406,6 @@ uses them:
   only those URLs for display.
 - The configuration routes (`/api/config`), which read, change, and apply the server
   configuration and environment files, require an administrator.
-- Only an administrator can preview a `url` input (`POST /api/converters/preview`), because the
-  image converters download it from this server. Message sends still run converters on `url`
-  pieces for any caller, as described in the exceptions below.
 - Through the API, only an administrator can create `HuggingFaceChatTarget` with
   `trust_remote_code` enabled, which runs model repository code on the server, or
   `AzureBlobStorageTarget` in identity mode or without a `sas_token`, which writes with this
@@ -1388,10 +1446,11 @@ server by pointing its own host name at the loopback address.
 
 API callers are trusted operators, so these are intentional exceptions:
 
-- Callers choose target endpoints, headers, raw HTTP requests, and redirects, and converters
-  that accept `url` values download them. The backend has no network destination policy (no
-  host allow-list, private-network blocking, or DNS pinning); limit outbound network access in
-  the deployment instead.
+- Callers choose target endpoints, headers, raw HTTP requests, and redirects, and image
+  converters download `url` values in previews and message sends. Those image downloads connect
+  only to public addresses, with size and time limits. Otherwise the backend has no network
+  destination policy (no host allow-list, private-network blocking, or DNS pinning); limit
+  outbound network access in the deployment instead.
 - Some targets use this server's credentials when an administrator gives no key: an API key
   from the server's environment, sent even to an endpoint the administrator chose, or a token
   for the server's Azure identity, sent to the Azure endpoint or container the caller chose. For
@@ -1403,8 +1462,10 @@ API callers are trusted operators, so these are intentional exceptions:
 - Prompt content is not filtered; it is adversarial test data by design.
 - Any file type can be stored as a payload. `GET /api/media` renders only allow-listed image,
   audio, and video file extensions inline; everything else downloads as a file.
-- `GET /api/media` does not require authentication, so the browser can load media. It serves
-  only files from the media folders above.
+- `GET /api/media` serves only files from the media folders above. With Entra ID
+  authentication, it needs a bearer token or a signed media URL, which the API returns for
+  stored files and which expires within two hours, so the browser can load media. A backend
+  restart also invalidates these links; reload the conversation to get fresh URLs.
 - Initializers and custom initializer scripts are trusted Python. Uploading scripts requires
   an administrator and `allow_custom_initializers: true`.
 - `GitHubCopilotTarget.working_directory` and `HuggingFaceChatTarget.model_path` may name local

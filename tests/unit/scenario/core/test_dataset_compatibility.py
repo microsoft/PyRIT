@@ -25,6 +25,7 @@ from pyrit.models import (
     AttackSeedGroup,
     DatasetFetchPolicy,
     DatasetSelectionMode,
+    SatisfiesRubric,
     ScenarioDatasetOptions,
     ScenarioRunSizeEstimateStatus,
     SeedDataset,
@@ -50,7 +51,6 @@ from pyrit.scenario import (
 from pyrit.scenario.core import (
     DatasetConstraintError,
     ScenarioRequiredData,
-    TechniqueResolutionError,
     override_default_adversarial_target,
 )
 from pyrit.scenario.core.dataset_compatibility import assess_candidate_profiles
@@ -477,9 +477,7 @@ async def test_baseline_only_run_without_usable_inputs_says_so_async() -> None:
 
 async def test_estimate_checks_the_scenario_contract_but_not_unregistered_techniques_async() -> None:
     plain = AttackSeedGroup(seeds=[SeedObjective(value="Plain objective")])
-    with patch.object(
-        AssertPolicy, "_get_dataset_technique_factories", side_effect=TechniqueResolutionError("custom technique")
-    ):
+    with patch.object(AssertPolicy, "_get_readiness_factories", return_value={}):
         await _scenario(groups=_groups()).get_run_size_estimate_async()
         estimate = await _scenario(groups=[*_groups(), plain]).get_run_size_estimate_async()
     # The passed group that fails the contract is still rejected by position.
@@ -608,6 +606,7 @@ _POLICY = SeedGroupCheck(
     name="policy", description="policy metadata", validator=Mock(), objective_metadata_key="policy"
 )
 _UNKEYED = SeedGroupCheck(name="shape", description="case shape", validator=Mock())
+_RUBRIC = SeedGroupCheck(name="rubric", description="grading rubric", objective_condition_type=SatisfiesRubric)
 
 
 @pytest.mark.parametrize(
@@ -616,9 +615,20 @@ _UNKEYED = SeedGroupCheck(name="shape", description="case shape", validator=Mock
         (SeedGroupRequirements(checks=(_POLICY,)), {}, None),
         (SeedGroupRequirements(checks=(_POLICY,)), {"single_objective": False}, "exactly one objective"),
         (SeedGroupRequirements(checks=(_POLICY,)), {"metadata_keys": ()}, "Requires valid policy metadata"),
-        # A check that reads no objective metadata key can't rule a dataset out from stored facts.
+        (SeedGroupRequirements(checks=(_RUBRIC,)), {"condition_types": ("satisfies_rubric",)}, None),
+        (
+            SeedGroupRequirements(checks=(_RUBRIC,)),
+            {},
+            "Requires valid grading rubric (rubric): the objective has no SatisfiesRubric condition.",
+        ),
+        (
+            SeedGroupRequirements(checks=(_RUBRIC,)),
+            {"condition_types": ("satisfies_rubric",), "single_objective": False},
+            "exactly one objective",
+        ),
+        # A check that reads no objective metadata key or condition type can't rule a dataset out from stored facts.
         (SeedGroupRequirements(checks=(_UNKEYED,)), {"metadata_keys": (), "single_objective": False}, None),
-        # Only a metadata contract reads a group's single objective; other hints don't.
+        # Only a check with an objective hint reads a group's single objective; other hints don't.
         (SeedGroupRequirements(required_user_prompt=True), {"single_objective": False}, None),
         (SeedGroupRequirements(required_user_prompt=True), {"has_user_prompt": False}, "stored user prompt"),
         (SeedGroupRequirements(objective_only=True), {}, "objective-only inputs"),
@@ -733,7 +743,7 @@ async def test_compatible_listing_validates_stored_contents_of_both_case_forms_a
     with (
         patch.object(
             AssertPolicy,
-            "_get_dataset_technique_factories",
+            "_get_readiness_factories",
             side_effect=AssertionError("Dataset eligibility must not depend on delivery techniques."),
         ),
         patch.object(DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", record_async),

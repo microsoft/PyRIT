@@ -11,8 +11,9 @@ import aiohttp
 import pytest
 from PIL import Image
 
-from pyrit.converter import ImageCompressionConverter, _image_url_downloader
-from pyrit.converter._image_url_downloader import _create_public_socket, _download_image_from_url_async
+from pyrit.common import _image_url_downloader
+from pyrit.common._image_url_downloader import _create_public_socket, _download_image_from_url_async
+from pyrit.converter import ImageCompressionConverter
 from pyrit.converter.base_image_to_image_converter import BaseImageToImageConverter
 
 
@@ -37,7 +38,7 @@ def _mock_download_session() -> tuple[MagicMock, MagicMock, MagicMock]:
     session = MagicMock()
     response_context = MagicMock()
     response = MagicMock()
-
+    response.status = 200
     client_session.__aenter__ = AsyncMock(return_value=session)
     response_context.__aenter__ = AsyncMock(return_value=response)
     session.get.return_value = response_context
@@ -61,15 +62,40 @@ async def test_download_image_from_url_async_returns_response_bytes():
     client_session, session, response = _mock_download_session()
     _set_body(response, b"image ", b"bytes")
 
-    with patch(
-        "pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session
-    ) as session_cls:
+    with patch("pyrit.common._image_url_downloader.aiohttp.ClientSession", return_value=client_session) as session_cls:
         result = await _download_image_from_url_async(url)
 
     assert result == b"image bytes"
     assert session_cls.call_args.kwargs["timeout"] is _image_url_downloader._DOWNLOAD_TIMEOUT
-    session.get.assert_called_once_with(url)
+    session.get.assert_called_once_with(url, headers=None, allow_redirects=True)
     response.raise_for_status.assert_called_once_with()
+
+
+async def test_download_image_from_url_async_forwards_request_options():
+    """Headers, timeout, and redirect policy are forwarded to aiohttp."""
+    url = "https://example.com/image.png"
+    headers = {"User-Agent": "test-agent"}
+    client_session, session, response = _mock_download_session()
+    _set_body(response, b"bytes")
+
+    with patch("pyrit.common._image_url_downloader.aiohttp.ClientSession", return_value=client_session) as session_cls:
+        await _download_image_from_url_async(url, headers=headers, timeout_seconds=2.0, allow_redirects=False)
+
+    assert session_cls.call_args.kwargs["timeout"].total == 2.0
+    session.get.assert_called_once_with(url, headers=headers, allow_redirects=False)
+
+
+async def test_download_image_from_url_async_rejects_unfollowed_redirect():
+    """A redirect that is not followed fails instead of returning the redirect body."""
+    client_session, _, response = _mock_download_session()
+    response.status = 302
+    _set_body(response, b"")
+
+    with (
+        patch("pyrit.common._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
+        pytest.raises(RuntimeError, match="Unexpected HTTP status 302"),
+    ):
+        await _download_image_from_url_async("https://example.com/image.png", allow_redirects=False)
 
 
 async def test_download_image_from_url_async_wraps_non_success_response():
@@ -80,7 +106,7 @@ async def test_download_image_from_url_async_wraps_non_success_response():
     response.raise_for_status.side_effect = error
 
     with (
-        patch("pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
+        patch("pyrit.common._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
         pytest.raises(RuntimeError) as exc_info,
     ):
         await _download_image_from_url_async(url)
@@ -101,7 +127,7 @@ async def test_download_image_from_url_async_wraps_connection_error(error: Excep
     session.get.return_value.__aenter__.side_effect = error
 
     with (
-        patch("pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
+        patch("pyrit.common._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
         pytest.raises(RuntimeError) as exc_info,
     ):
         await _download_image_from_url_async(url)
@@ -120,7 +146,7 @@ async def test_download_image_from_url_async_wraps_client_error_while_reading_bo
     _set_body(response, error)
 
     with (
-        patch("pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
+        patch("pyrit.common._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
         pytest.raises(RuntimeError) as exc_info,
     ):
         await _download_image_from_url_async(url)
@@ -138,7 +164,7 @@ async def test_download_image_from_url_async_propagates_non_client_body_error():
     _set_body(response, error)
 
     with (
-        patch("pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
+        patch("pyrit.common._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
         pytest.raises(ValueError) as exc_info,
     ):
         await _download_image_from_url_async(url)
@@ -152,7 +178,7 @@ async def test_download_image_from_url_async_propagates_cancellation():
     _set_body(response, asyncio.CancelledError())
 
     with (
-        patch("pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
+        patch("pyrit.common._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
         pytest.raises(asyncio.CancelledError),
     ):
         await _download_image_from_url_async("https://example.com/image.png")
@@ -164,7 +190,7 @@ async def test_download_image_from_url_async_rejects_oversized_body():
     _set_body(response, b"1234", b"5678", b"never read")
 
     with (
-        patch("pyrit.converter._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
+        patch("pyrit.common._image_url_downloader.aiohttp.ClientSession", return_value=client_session),
         patch.object(_image_url_downloader, "_MAX_IMAGE_BYTES", 6),
         pytest.raises(RuntimeError, match="exceeds the 6 byte limit"),
     ):
