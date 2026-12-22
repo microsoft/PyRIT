@@ -208,11 +208,11 @@ async def get_cached_results_for_technique_async(
     via ``ObjectiveTargetEvaluationIdentifier``). Returned results are sorted
     newest-first by ``timestamp`` so the most recent is at index 0.
 
-    The technique hash excludes seeds, so without ``seed_group_ids`` the results can
-    come from any attack input. Pass it to reuse a result in place of running a seed
-    group. Results are matched on the seeds they recorded when they ran, not on their
-    attribution, which names the group a result counts toward. A seed group includes
-    its objective, so matching the group also matches the objective.
+    The technique hash excludes the seed group that ran, so without ``seed_group_ids``
+    the results can come from any attack input. Pass it to reuse a result in place of
+    running a seed group. Results are matched on the seeds they recorded when they ran,
+    not on their attribution, which names the group a result counts toward. A seed group
+    includes its objective, so matching the group also matches the objective.
 
     No scenario scoping is applied; this is a behavioral cache spanning every
     run that produced the same (technique × target) combination. Callers that
@@ -230,9 +230,10 @@ async def get_cached_results_for_technique_async(
             target, as produced by ``ObjectiveTargetEvaluationIdentifier.eval_hash``.
         seed_group_ids (Collection[str] | None): Return only results that ran one of
             these seed groups, given as ``AttackSeedGroup.logical_id`` values. That ID
-            omits each prompt's role and sequence, so groups that differ only in those
-            match each other. Results that recorded no seeds never match. Defaults to
-            None, which returns results for every seed group.
+            omits each prompt's role and sequence number, so groups with the same prompts
+            in the same order match even if their roles or turns differ. Results that
+            recorded no seeds never match. Defaults to None, which returns results for
+            every seed group.
         additional_filters (Sequence[IdentifierFilter] | None): Extra
             ``IdentifierFilter`` predicates appended to the SQL pre-filter.
             Defaults to None.
