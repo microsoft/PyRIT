@@ -42,11 +42,13 @@ class ScenarioRequirements:
         objective_scorer (ScorerRequirements): What the objective scorer must provide. Readiness, and
             so launch, checks its required capabilities and conditions against the scorer or every
             pool candidate. A required evaluation is checked by readiness, the estimate and launch for
-            scenarios that accept a scorer pool. At launch the matrix builder also checks the scorer,
-            or each pool candidate, per dataset and technique, combined with their own requirements.
-            The builder gets it as ``context.objective_scorer_requirements``.
-        adversarial_chat (TargetRequirements): What the default adversarial chat must support,
-            checked by readiness, and so at launch, when the scenario uses the default chat.
+            scenarios that accept a scorer pool. Readiness and the builders also check it per selected
+            technique and dataset, combined with their own requirements, under the incompatible
+            technique policy. The builder gets it as ``context.objective_scorer_requirements``.
+        adversarial_chat (TargetRequirements): What the default adversarial chat must support beyond
+            what the selected techniques' factories declare, such as an LLM converter's needs.
+            Readiness, and so launch, checks it and each factory's own chat needs when the scenario
+            uses the default chat.
         required_techniques (tuple[str, ...]): The names of the techniques every selection must
             include, because the scenario can't run without them. Readiness reports a missing one,
             and the run-size estimate and launch reject it. Readiness reads no datasets for it.

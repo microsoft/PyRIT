@@ -57,6 +57,7 @@ def mock_dataset_config(mock_memory_seeds):
     mock_config._filters = {}
     mock_config.get_attack_groups_by_dataset_async = AsyncMock(return_value={"airt_leakage": seed_groups})
     mock_config.dataset_names = ["airt_leakage"]
+    mock_config.get_scorer_requirements_by_dataset.return_value = {}
     return mock_config
 
 

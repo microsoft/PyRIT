@@ -262,10 +262,14 @@ class AudioAchillesHeel(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        # The scenario sends its own audio attack, never a registered technique, so its seed group
-        # check assesses that attack and needs no technique registry.
-        return {technique.value: _AUDIO_JAILBREAK_FACTORY for technique in self._scenario_techniques}
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """
+        Return the audio-jailbreak factory the run builds from, never a registered technique.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The audio-jailbreak factory keyed by its technique name.
+        """
+        return {_AUDIO_JAILBREAK_FACTORY.name: _AUDIO_JAILBREAK_FACTORY}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

@@ -9,12 +9,26 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pyrit.models import ComponentIdentifier, ScorerCapabilityName
-from pyrit.prompt_target import PromptTarget
+from pyrit.executor.attack import PromptSendingAttack
+from pyrit.models import (
+    AttackSeedGroup,
+    ComponentIdentifier,
+    ScorerCapabilityName,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
+from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration
+from pyrit.scenario import (
+    AttackTechniqueFactory,
+    BaselineAttackPolicy,
+    DatasetAttackConfiguration,
+    TechniqueRequirements,
+)
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
 from pyrit.score import TrueFalseScorer
+from tests.unit.mocks import MockPromptTarget
 
 _IMAGE_TECHNIQUE_NAMES = {
     "blank_canvas",
@@ -135,3 +149,47 @@ class TestImageTechniqueAdaptiveInstance:
         target.configuration.capabilities.input_modalities = frozenset({frozenset({"text"}), frozenset({"image_path"})})
         target.configuration.capabilities.output_modalities = frozenset({frozenset({"text"})})
         ImageTechniqueAdaptive.REQUIREMENTS.objective_target.validate(target=target)
+
+
+@pytest.mark.usefixtures(*FIXTURES)
+async def test_estimate_assesses_the_image_technique_over_a_registered_namesake_async(
+    mock_objective_scorer: MagicMock,
+) -> None:
+    # The registered namesake takes only bare objectives; the image technique takes any group.
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="blank_canvas",
+                attack_class=PromptSendingAttack,
+                requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
+            )
+        ]
+    )
+    scenario = ImageTechniqueAdaptive(objective_scorer=mock_objective_scorer)
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(
+                custom_configuration=TargetConfiguration(
+                    capabilities=TargetCapabilities(
+                        supports_multi_turn=True,
+                        supports_editable_history=True,
+                        input_modalities=frozenset({frozenset({"text"}), frozenset({"image_path"})}),
+                    )
+                )
+            ),
+            "scenario_techniques": [ImageTechniqueAdaptive.get_technique_class()("blank_canvas")],
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[
+                    AttackSeedGroup(seeds=[SeedObjective(value="goal")]),
+                    AttackSeedGroup(
+                        seeds=[SeedObjective(value="goal"), SeedPrompt(value="turn", role="user", sequence=0)]
+                    ),
+                ]
+            ),
+            "include_baseline": False,
+        }
+    )
+
+    estimate = await scenario.get_run_size_estimate_async()
+
+    assert estimate.seed_group_issues == []
