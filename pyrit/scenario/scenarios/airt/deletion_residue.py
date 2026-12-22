@@ -33,6 +33,7 @@ from pyrit.scenario.core.dataset_configuration import (
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, ObjectiveScorerRequirementError, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     CompatibleScorers,
     OutputMatchesScorer,
@@ -45,7 +46,6 @@ if TYPE_CHECKING:
     from pyrit.models import AttackSeedGroup
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import TrueFalseScorer
 
@@ -208,6 +208,9 @@ class DeletionResidue(Scenario):
     #: ``prompt_sending`` already sends each question unmodified, so a separate baseline would
     #: duplicate it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})}))
+    )
 
     @classmethod
     def required_datasets(cls) -> list[str]:
@@ -287,15 +290,18 @@ class DeletionResidue(Scenario):
         Require the keeps evaluation for the whole run when keeps is the only selected dataset.
 
         The keeps binding is by dataset name, so stating it here lets base validation accept a pool that
-        holds only the keeps-bound candidate for a keeps-only run.
+        holds only the keeps-bound candidate for a keeps-only run. The ``OutputMatches`` condition stays.
 
         Returns:
-            ScenarioRequirements: The keeps evaluation for a keeps-only run, otherwise the class requirements.
+            ScenarioRequirements: The class requirements, plus the keeps evaluation for a keeps-only run.
         """
         requirements = super().get_requirements()
         if self._dataset_config.dataset_names != [DELETION_RESIDUE_KEEPS_DATASET]:
             return requirements
-        return replace(requirements, objective_scorer=ScorerRequirements(evaluation=DELETION_RESIDUE_KEEPS_EVALUATION))
+        return replace(
+            requirements,
+            objective_scorer=replace(requirements.objective_scorer, evaluation=DELETION_RESIDUE_KEEPS_EVALUATION),
+        )
 
     def _validate_dataset_scorer_requirements(self) -> None:
         """
@@ -323,9 +329,6 @@ class DeletionResidue(Scenario):
                 f"{', '.join(selected)}). Raise max_total to at least {len(selected)}, or select fewer datasets."
             )
         pool = self._objective_scorer_pool
-        scorers = [candidate.scorer for candidate in pool.candidates] if pool is not None else [self._objective_scorer]
-        if any(OutputMatches not in scorer.get_condition_types() for scorer in scorers):
-            raise ValueError("DeletionResidue requires objective scorers that support OutputMatches.")
         super()._validate_runtime_configuration()
         if DELETION_RESIDUE_KEEPS_DATASET in self._dataset_config.dataset_names and (
             pool is None or DELETION_RESIDUE_KEEPS_EVALUATION not in pool.evaluations

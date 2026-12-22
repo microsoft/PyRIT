@@ -83,7 +83,6 @@ class Sweep(Scenario):
     VERSION: int = 1
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     _OBJECTIVE_SCORER_REMEDIATION: ClassVar[str] = "Select an objective scorer, or register a default objective scorer."
 
     @apply_defaults

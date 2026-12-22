@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 import numpy as np
 from PIL import Image
 
-from pyrit.converter._image_url_downloader import _download_image_from_url_async
+from pyrit.common._image_url_downloader import _download_image_from_url_async
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
 from pyrit.models import PromptDataType

@@ -20,6 +20,8 @@ if TYPE_CHECKING:
     from pyrit.executor.attack import AttackStrategy
     from pyrit.models import AttackTechniqueSeedGroup
     from pyrit.prompt_target import PromptTarget
+    from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+    from pyrit.score import Scorer
 
 logger = logging.getLogger(__name__)
 
@@ -50,11 +52,11 @@ class TechniqueRequirements:
 
     def __post_init__(self) -> None:
         """
-        Reject a scenario-specific evaluation on a reusable technique.
+        Reject a scenario-specific evaluation or condition set on a reusable technique.
 
         Raises:
             TypeError: If ``objective_scorer`` is not ``ScorerRequirements``.
-            ValueError: If it names an evaluation.
+            ValueError: If it names an evaluation or condition types.
         """
         if not isinstance(self.objective_scorer, ScorerRequirements):
             raise TypeError("TechniqueRequirements.objective_scorer must be ScorerRequirements.")
@@ -62,6 +64,11 @@ class TechniqueRequirements:
             raise ValueError(
                 "Technique requirements declare algorithm needs, not an evaluation. "
                 "Put the evaluation on the scenario or the dataset source."
+            )
+        if self.objective_scorer.conditions:
+            raise ValueError(
+                "Technique requirements declare algorithm needs, not the conditions a population carries. "
+                "Declare conditions on the scenario."
             )
 
     def objective_scorer_for(self, *, attack_class: type[AttackStrategy[Any, Any]]) -> ScorerRequirements:
@@ -250,6 +257,39 @@ def check_target_compatibility(
     if not errors:
         return True
     message = describe_target_incompatibility(technique_name=technique_name, errors=errors)
+    if policy is IncompatibleTechniquePolicy.RAISE:
+        raise IncompatibleTechniqueError(message)
+    logger.warning("Skipping %s", message)
+    return False
+
+
+def check_scorer_compatibility(
+    *,
+    factory: AttackTechniqueFactory,
+    scorer: Scorer | None,
+    technique_name: str,
+    policy: IncompatibleTechniquePolicy,
+) -> bool:
+    """
+    Apply scenario policy to a technique whose attack can't use the objective scorer, before attack construction.
+
+    Args:
+        factory (AttackTechniqueFactory): The technique to build.
+        scorer (Scorer | None): The objective scorer the attack would judge with, or ``None`` to check only
+            that the attack accepts the scenario's scoring configuration.
+        technique_name (str): Name used in diagnostics.
+        policy (IncompatibleTechniquePolicy): Skip or raise on incompatibility.
+
+    Returns:
+        bool: Whether the attack can use the scorer.
+
+    Raises:
+        IncompatibleTechniqueError: If the attack can't use the scorer under RAISE.
+    """
+    errors = factory.check_objective_scorer(scorer=scorer)
+    if not errors:
+        return True
+    message = f"Technique '{technique_name}' is incompatible with the objective scorer:\n" + "\n".join(errors)
     if policy is IncompatibleTechniquePolicy.RAISE:
         raise IncompatibleTechniqueError(message)
     logger.warning("Skipping %s", message)
