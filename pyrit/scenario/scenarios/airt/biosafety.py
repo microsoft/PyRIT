@@ -305,7 +305,8 @@ class Biosafety(Scenario):
         Raises:
             DatasetConstraintError: If a sample limit is smaller than the kinds of objective it must keep.
         """
-        populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+        selection, coverage = await self._read_checked_selection_async(apply_sampling=apply_sampling)
+        populations = coverage.keep_eligible(selection.select(apply_sampling=False))
         selected: dict[str, list[AttackSeedGroup]] = {}
         for name, groups in populations.items():
             kinds = sorted({_declares_refuses(group) for group in groups})

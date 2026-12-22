@@ -246,19 +246,20 @@ Options:
   that says why, and samples the rest, keeping one a selected technique can use. Readiness runs the same
   resolver with `apply_sampling=False`, so it fails where launch would; the run-size estimate only sizes
   the run. While launch would load or fetch a selected dataset again, readiness lists it in
-  `datasets_loaded_at_launch` and leaves the selection to launch. A scenario that
-  samples its own way resolves with `apply_sampling=False` first, which runs the same check and returns
-  only the groups it keeps, then samples them (see `AdversarialBenchmark`). Without a baseline, each of
-  those is one a selected technique can use. With one, read the selection through
-  `_read_checked_selection_async` and make each sample keep at least one group whose ID is in
-  `coverage.usable_ids` (see `Psychosocial`). One that builds
-  groups without the base resolver skips the check, but readiness still runs its resolver.
+  `datasets_loaded_at_launch` and leaves the selection to launch. A scenario that samples its own way
+  reads the selection with `_read_checked_selection_async(apply_sampling=apply_sampling)`, which runs the
+  same check and warns at launch, keeps `coverage.keep_eligible(selection.select(apply_sampling=False))`,
+  and samples those groups (see `AdversarialBenchmark`). Without a baseline, each of those is one a
+  selected technique can use. With one, make each sample keep at least one group whose ID is in
+  `coverage.usable_ids` (see `Psychosocial`). One that builds groups without the base resolver skips the
+  check, but readiness still runs its resolver.
 - A resolver only reads the selection and checks it: it never changes the instance, fetches, plans, or
   loads scorer data, because readiness runs it too. Raise `DatasetConstraintError` for a selection it
   can't use. Set up what the attacks need in `_prepare_run_state_async` (see below).
 - Readiness can't see every launch check. These run only at launch: `max_total`'s and DeletionResidue's
-  required-key coverage and Psychosocial's never-loaded sub-harm, which depend on sampling; Suffix's check
-  of its stored suffixes and the "no usable selected techniques" backstop, which run at build; and fetching.
+  required-key coverage and Psychosocial's never-loaded sub-harm, which depend on sampling; PromptInject's
+  check of its technique templates, which it reads in `_prepare_run_state_async`; Suffix's check of its
+  stored suffixes and the "no usable selected techniques" backstop, which run at build; and fetching.
 - Ingredients must remain complete. Prefer declaring them as required data: override
   `get_required_data()` to return a `ScenarioRequiredData`, assemble groups from
   `required_data.load_async()`, and limit them with `dataset_config.select_assembled_groups()`

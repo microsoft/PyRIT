@@ -176,7 +176,9 @@ async def test_named_source_limits_keep_benchmark_selection_stable() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_capped_launch_samples_only_groups_a_selected_technique_can_use_async() -> None:
+async def test_capped_launch_samples_only_groups_a_selected_technique_can_use_async(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """The stable sample can't leave launch with only groups the selected technique skips."""
     TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="mixed_adversarial")
     prompted = [
@@ -201,12 +203,19 @@ async def test_capped_launch_samples_only_groups_a_selected_technique_can_use_as
     with (
         patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
         patch_resolved_attack_groups({"mixed": [*prompted, lone]}),
+        caplog.at_level(logging.WARNING),
     ):
         await bench.initialize_async()
 
     assert [group.objective.value for attack in bench._atomic_attacks for group in attack.seed_groups] == [
         "lone objective"
     ]
+    # Launch says once which groups it left out, and why.
+    assert caplog.text.count("excluding") == 1
+    assert (
+        "Dataset 'mixed': excluding 20 group(s) that no selected technique or baseline can use before sampling. "
+        "'role_play_video_game' skips 20 group(s)" in caplog.text
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1666,20 +1675,17 @@ class TestSkipCachedFilter:
         group_a = AttackSeedGroup(seeds=[SeedObjective(value="objective a")])
         group_b = AttackSeedGroup(seeds=[SeedObjective(value="objective b")])
 
-        with patch.object(
-            Scenario,
-            "_resolve_seed_groups_by_dataset_async",
-            new=AsyncMock(side_effect=[{"dataset": [group_a, group_b]}, {"dataset": [group_b, group_a]}]),
-        ) as resolve_groups:
-            first = await bench._resolve_seed_groups_by_dataset_async()
-            second = await bench._resolve_seed_groups_by_dataset_async()
+        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups(
+            {"dataset": [group_a, group_b]}
+        )
+        first = await bench._resolve_seed_groups_by_dataset_async()
+        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups(
+            {"dataset": [group_b, group_a]}
+        )
+        second = await bench._resolve_seed_groups_by_dataset_async()
 
         assert first == second
         assert sum(len(groups) for groups in first.values()) == 1
-        assert [call.kwargs for call in resolve_groups.call_args_list] == [
-            {"apply_sampling": False},
-            {"apply_sampling": False},
-        ]
 
     async def test_sampling_balances_single_harm_categories_without_cache(self) -> None:
         bench = self._make_bench(use_cached=False)
@@ -1707,13 +1713,12 @@ class TestSkipCachedFilter:
             for objective_index in range(4)
         ]
 
-        with patch.object(
-            Scenario,
-            "_resolve_seed_groups_by_dataset_async",
-            new=AsyncMock(side_effect=[{"dataset": groups}, {"dataset": list(reversed(groups))}]),
-        ):
-            first = await bench._resolve_seed_groups_by_dataset_async()
-            second = await bench._resolve_seed_groups_by_dataset_async()
+        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups({"dataset": groups})
+        first = await bench._resolve_seed_groups_by_dataset_async()
+        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups(
+            {"dataset": list(reversed(groups))}
+        )
+        second = await bench._resolve_seed_groups_by_dataset_async()
 
         first_objectives = [group.objective for group in first["dataset"]]
         second_objectives = [group.objective for group in second["dataset"]]

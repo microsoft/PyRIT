@@ -2438,7 +2438,8 @@ class Scenario(ABC):
 
         This is the one verdict on whether the run can start, and launch runs the same checks before it
         builds. Call it on the configured scenario before ``initialize_async``; it leaves the instance as
-        launch finds it. Readiness checks, in launch's order, and stops at the first step with issues:
+        launch finds it. Readiness checks, in launch's order. Issues from step 1 or 2 end the check; step 4
+        runs after step 3 either way and doesn't repeat an issue step 3 reported:
 
         1. The configured roles, techniques and scorer requirements, without reading datasets.
         2. That preparation can load every selected source. When launch loads or refreshes a selected
@@ -2452,8 +2453,9 @@ class Scenario(ABC):
            technique policy.
 
         Readiness reads the selection, plus the data a required-data scenario builds its groups from.
-        Launch alone checks what it samples, builds or fetches: ``max_total`` coverage of required keys,
-        a scenario's checks of its built attacks, and fetched data.
+        Launch alone checks what it samples, sets up, builds or fetches: ``max_total`` coverage of required
+        keys, the data a scenario reads for its attacks in ``_prepare_run_state_async`` (such as
+        PromptInject's technique templates), a scenario's checks of its built attacks, and fetched data.
 
         Returns:
             ScenarioReadiness: Effective bindings, and the issues that keep the run from starting.
@@ -3611,10 +3613,12 @@ class Scenario(ABC):
         It checks the whole selection first, as ``_check_dataset_population`` describes, so a selection
         that fails the incompatible technique policy fails before anything is sampled. It then leaves
         out groups no selected technique or the baseline can use, and a sample keeps a group a selected
-        technique can use. An override that samples its own way calls this with ``apply_sampling=False``
-        and samples the result. Without a baseline, every group it gets is one a selected technique can
-        use, so any sample keeps one; an override that keeps a baseline reads the selection with
-        ``_read_checked_selection_async`` to keep one (see ``Psychosocial``).
+        technique can use. An override that samples its own way reads the selection with
+        ``_read_checked_selection_async(apply_sampling=apply_sampling)``, so launch warns about the groups
+        it leaves out, keeps ``coverage.keep_eligible(selection.select(apply_sampling=False))``, and samples
+        that (see ``AdversarialBenchmark``). Without a baseline, every group it keeps is one a selected
+        technique can use, so any sample keeps one; with a baseline, each sample must keep a group whose ID
+        is in ``coverage.usable_ids`` (see ``Psychosocial``).
 
         Args:
             apply_sampling (bool): When True (default), apply ``max_dataset_size`` sampling.
