@@ -78,7 +78,6 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
 
     With ``nest_sub_findings`` on, only a parent planned in the same run takes a sub-finding under its new item, so a
     sub-finding published again without its parent goes to the top level with a "Part of" note naming the parent.
-    Publication records, a listed follow-up, will let a later run nest it under the item an earlier run created.
     """
 
     PUBLISH_NOTE: str = "Published from PyRIT by {requester}. Run {run_id}, finding {finding_id}."

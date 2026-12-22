@@ -578,7 +578,7 @@ demonstrated. Evidence appears as links to the attacks in PyRIT, without transcr
 is redacted, so store and share exported files with care.
 
 **Publish findings** appears when the deployment registers a [work-item
-publisher](../code/output/0_output.ipynb), such as one that creates Azure DevOps
+publisher](../../pyrit/backend/README.md#publishing-findings), such as one that creates Azure DevOps
 work items. Select findings, name the existing item they go under, and select
 **Check** to see where each one will go: the item it goes under, any finding it is part of,
 the findings skipped because they weren't demonstrated, and any problems to fix
