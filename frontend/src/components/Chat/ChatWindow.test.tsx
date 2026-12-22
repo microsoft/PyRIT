@@ -479,6 +479,8 @@ describe("ChatWindow Integration", () => {
     expect(screen.queryByRole("button", { name: "Edit objective" })).not.toBeInTheDocument();
     expect(mockedAttacksApi.saveConversation).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: /^objective achieved outcome:/i }));
+    expect(screen.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
+    await user.click(screen.getByRole("radio", { name: "Success" }));
     expect(screen.getByRole("button", { name: "Add", exact: true })).toBeEnabled();
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Continue manually", exact: true }));
