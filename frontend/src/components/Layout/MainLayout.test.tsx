@@ -373,7 +373,7 @@ describe("MainLayout", () => {
       expect(agentButton.compareDocumentPosition(accountButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(agentButton).toHaveAttribute("aria-expanded", "false");
       expect(screen.queryByRole("complementary", { name: "Agent conversation" })).not.toBeInTheDocument();
-      await screen.findByText("Co-PyRIT 1.0.0");
+      await screen.findByText("CoPyRIT 1.0.0");
     });
 
     it("should dock at an app width of 751px and focus the message box", async () => {
@@ -453,7 +453,7 @@ describe("MainLayout", () => {
       expect(screen.getByRole("complementary", { name: "Agent conversation" })).toBeInTheDocument();
       expect(screen.getByRole("textbox", { name: "Message the agent" })).toHaveValue("");
       expect(screen.getByRole("textbox", { name: "Message the agent" })).not.toHaveFocus();
-      await screen.findByText("Co-PyRIT 1.0.0");
+      await screen.findByText("CoPyRIT 1.0.0");
     });
 
     it("should fit the docked pane to the workspace beside it", async () => {
@@ -521,7 +521,7 @@ describe("MainLayout", () => {
 
       expect(await screen.findByRole("dialog", { name: "Agent conversation" })).toBeInTheDocument();
       expect(mounts).toBe(1);
-      await screen.findByText("Co-PyRIT 1.0.0");
+      await screen.findByText("CoPyRIT 1.0.0");
     });
 
     it("should not move focus when another tab opens the pane", async () => {
@@ -548,7 +548,7 @@ describe("MainLayout", () => {
       expect(screen.getByText(/Something went wrong: Pane crash/)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Agent" })).toBeInTheDocument();
       expect(screen.getByText("Page")).toBeInTheDocument();
-      await screen.findByText("Co-PyRIT 1.0.0");
+      await screen.findByText("CoPyRIT 1.0.0");
     });
   });
 });
