@@ -130,7 +130,8 @@
 #
 # Available CLI parameter overrides:
 # - `--max-concurrency <int>`: Maximum number of concurrent attack executions
-# - `--max-retries <int>`: Maximum number of automatic retries if the scenario raises an exception
+# - `--max-retries <int>`: Budget of unplanned failures: how many objectives may end incomplete from
+#   unexpected exceptions (each trial counts separately) before the run stops and fails. Retries rerun only unfinished work
 # - `--memory-labels <json>`: Additional labels to apply to all attack runs (must be a JSON string with string keys and values)
 # - `--operation-id <UUID>`: Saved Operation ID for this run
 #
@@ -205,7 +206,7 @@
 #
 # #### Chain multiple converters (applied in order) and combine with plain techniques
 # ```shell
-# pyrit_scan run technique.sweep --target openai_chat --initializers load_default_datasets target scorer my_converters --datasets airt_hate --techniques role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
+# pyrit_scan run technique.sweep --target openai_chat --initializers load_datasets target scorer my_converters --datasets airt_hate --techniques role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
 # ```
 
 # %% [markdown]
@@ -334,6 +335,15 @@ MyCustomScenario()
 # ```
 #
 # `--keep-fresh` only replaces expiring `ant` tokens, and it stops when the target is gone or another target took its name, for example after the backend restarts.
+
+# %% [markdown]
+# ## Checking a Target
+#
+# Before a scan uses its targets, the backend checks them, and an unhealthy one, such as a target whose credentials are rejected, fails the scan with `TargetUnhealthyError` before any attack starts; the error names the target. `check-target` runs the same check on request, prints the result, and exits with 1 when the target is unhealthy. `list-targets` shows each target's latest result. See [target health checks](../code/targets/0_prompt_targets.md#target-health-checks).
+#
+# ```shell
+# pyrit_scan check-target openai_chat
+# ```
 
 # %% [markdown]
 # ## Stopping the Backend Server

@@ -949,7 +949,8 @@ async def test_stop_on_success_resume_reruns_only_unfinished_objectives_async(sq
     await interrupted.initialize_async()
     with pytest.raises(ScenarioPartialFailureException):
         await interrupted.run_async()
-    assert Counter(interrupted_target.prompt_sent) == Counter({"A": 1, "B": 1})
+    # B's second attempt raises; the sequence moves on to its third, which fails, so B is incomplete.
+    assert Counter(interrupted_target.prompt_sent) == Counter({"A": 1, "B": 2})
 
     target = _ScriptedTarget(achieve_on={"A": 1})
     resumed = _stop_on_success_sweep(
@@ -959,7 +960,8 @@ async def test_stop_on_success_resume_reruns_only_unfinished_objectives_async(sq
     result = await resumed.run_async()
 
     assert result.scenario_run_state == ScenarioRunState.COMPLETED
-    assert Counter(target.prompt_sent) == Counter({"B": 3})
+    # The resume reruns only B's errored attempt and reuses its two finished ones.
+    assert Counter(target.prompt_sent) == Counter({"B": 1})
     overall = compute_scenario_statistics(await _stored_async(sqlite_instance, resumed)).overall
     assert (overall.completed, overall.planned, overall.succeeded) == (2, 2, 1)
 
@@ -968,7 +970,7 @@ async def test_stop_on_success_resume_reruns_only_unfinished_objectives_async(sq
     )
     await again.initialize_async()
     assert (await again.run_async()).scenario_run_state == ScenarioRunState.COMPLETED
-    assert Counter(target.prompt_sent) == Counter({"B": 3})
+    assert Counter(target.prompt_sent) == Counter({"B": 1})
 
 
 async def test_finished_stop_on_success_run_reports_complete_progress_async(sqlite_instance: SQLiteMemory) -> None:

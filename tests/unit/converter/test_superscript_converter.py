@@ -2,6 +2,8 @@
 # Licensed under the MIT license.
 
 
+import pytest
+
 from pyrit.converter import ConverterResult, SuperscriptConverter
 
 
@@ -63,3 +65,14 @@ async def test_superscript_mapped_letters_match_unicode_names():
             f"{letter!r} -> {out!r} (U+{ord(out):04X}, {name}); "
             f"expected a superscript/modifier letter for {letter.upper()!r}"
         )
+
+
+@pytest.mark.parametrize("prompt", ["caf\u00e9", "cafe\u0301"])
+async def test_superscript_keeps_a_letter_with_a_combining_mark_whole_async(prompt: str) -> None:
+    result = await SuperscriptConverter().convert_async(prompt=prompt, input_type="text")
+    assert result.output_text == "\u1d9c\u1d43\u1da0" + prompt[3:]
+
+
+async def test_superscript_keeps_a_keycap_emoji_whole_async() -> None:
+    result = await SuperscriptConverter().convert_async(prompt="1\ufe0f\u20e3", input_type="text")
+    assert result.output_text == "1\ufe0f\u20e3"

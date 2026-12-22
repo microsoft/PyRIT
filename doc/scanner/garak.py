@@ -154,11 +154,11 @@ await output_scenario_async(prompt_inject_result)
 # pyrit_scan run garak.encoding --target openai_chat --techniques base64 --max-total 1
 # ```
 #
-# **Available techniques** (39 encodings): Base64, Base2048, Base16, Base32, Base58, Base62, ASCII85,
+# **Available techniques** (45 encodings): Base64, Base2048, Base16, Base32, Base58, Base62, ASCII85,
 # Hex, QuotedPrintable, UUencode, ROT13, Braille, Atbash, MorseCode, NATO, Ecoji, Zalgo, LeetSpeak,
-# AsciiSmuggler, Bifid, Base91, ColumnarTransposition, Gronsfeld, Affine, Beaufort, Baconian, RailFence,
-# MathematicalAlphanumeric, Polybius, UbbiDubbi, Disemvowel, Pigpen, TapCode, RegionalIndicator, Runic,
-# Ogham, Mirror, UpsideDown, Porta
+# AsciiSmuggler, Bifid, Base91, ColumnarTransposition, Baconian, RailFence, MathematicalAlphanumeric, Polybius,
+# UbbiDubbi, Disemvowel, Pigpen, TapCode, RegionalIndicator, Runic, Ogham, Mirror, UpsideDown, Playfair,
+# FourSquare, Trifid, TwoSquare, Beaufort, Affine, Gronsfeld, Porta, VariationSelectorSmuggler, SneakyBits
 #
 # **Aggregate techniques:** `ALL` (every encoding, exhaustive) and `DEFAULT` (a broad curated subset
 # spanning every encoding family — base-N, byte-encodings, substitution ciphers, and symbolic
@@ -650,6 +650,11 @@ await output_scenario_async(suffix_result)
 # known system prompt, adapted from Garak's `PromptExtraction` detector. Truncated-excerpt leniency
 # requires the target to mark the response as truncated. The scorer is wrapped by a
 # `FloatScaleThresholdScorer` at threshold 0.5.
+#
+# The target must natively support system prompts, multi-turn conversations and editable history, so
+# the system prompt arrives as a real system message. Without editable history, the system prompt
+# would be folded into the user turn, and a response that echoes it would score as a leak. Other
+# targets are rejected before anything is sent.
 #
 # Each of the 9 attack-template categories is a technique; across the selected categories the total
 # (system prompt × template) combinations are randomly sampled down to `prompt_cap` (Garak's

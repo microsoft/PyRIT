@@ -442,7 +442,10 @@ async def _seed_async(*, memory: SQLiteMemory, patches: ExitStack) -> None:
     from uuid import UUID
 
     from pyrit.models import SeedObjective, SeedOrigin
+    from pyrit.prompt_target import configure_target_health_checks
 
+    # The offline target records every prompt it gets in `sent`, so runs must not send it health check requests.
+    configure_target_health_checks(enabled=False)
     preset_mutations: list[dict[str, str]] = []
     await asyncio.to_thread(
         _configure_preset_storage, database_path=str(memory.db_path), patches=patches, mutations=preset_mutations

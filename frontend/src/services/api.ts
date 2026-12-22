@@ -6,6 +6,11 @@ import { compatibility, COMPATIBILITY_HEADER } from './compatibility'
 import { getGraphScopes } from '../auth/msalConfig'
 import { MAX_SEED_SEARCH_LENGTH } from './seedSearch'
 import type {
+  AgentConversationListResponse,
+  AgentConversationResponse,
+  AgentStatus,
+  AgentTurnRequest,
+  AgentTurnStarted,
   ApplyChatScorerRequest,
   ApplyChatScorerResponse,
   AssertPolicyMetrics,
@@ -140,6 +145,8 @@ import type {
 } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api'
+// The longest the server waits for a running send or agent turn to end before answering a progress read.
+const PROGRESS_WAIT_MS = 1_000
 /** Loading datasets from their providers can take minutes, for a scan's datasets or for one dataset. */
 const DATASET_LOAD_TIMEOUT_MS = 300_000
 
@@ -161,6 +168,25 @@ export const mediaApi = {
   upload: async (request: MediaUploadRequest): Promise<MediaUploadResponse> => {
     return (await apiClient.post<MediaUploadResponse>('/media/uploads', request)).data
   },
+  /**
+   * Fetch a media URL to download or export it. A same-origin media endpoint URL also
+   * carries the user's token, so it still works after its signature expires. Data URIs
+   * and signed storage URLs are fetched as-is, so the token never leaves this server.
+   */
+  fetchFile: async (url: string): Promise<Response> => {
+    const token = isMediaEndpointUrl(url) ? await getAccessToken() : null
+    return token ? fetch(url, { headers: { Authorization: `Bearer ${token}` } }) : fetch(url)
+  },
+}
+
+function isMediaEndpointUrl(url: string): boolean {
+  const origin = window.location.origin
+  try {
+    const parsed = new URL(url, origin)
+    return parsed.origin === origin && parsed.pathname === `${new URL(API_BASE_URL, origin).pathname.replace(/\/$/, '')}/media`
+  } catch {
+    return false
+  }
 }
 
 const operationPath = (operationId: string): string => `/operations/${encodeURIComponent(operationId)}`
@@ -355,7 +381,7 @@ apiClient.interceptors.response.use(
     const apiError = toApiError(error)
     const method = err?.config?.method?.toUpperCase() ?? '?'
     const url = err?.config?.url ?? '?'
-    const rawRequestId: unknown = err?.config?.headers?.['X-Request-ID']
+    const rawRequestId: unknown = err?.config?.headers['X-Request-ID']
     const requestId = typeof rawRequestId === 'string' ? rawRequestId : ''
 
     console.error(
@@ -469,9 +495,67 @@ export const configurationApi = {
   },
 }
 
+/** The query a registry delete sends, so an entry that changed since it was read isn't deleted. */
+function deleteParams(expectedHash?: string): { params: Record<string, string> } {
+  return { params: expectedHash ? { expected_hash: expectedHash } : {} }
+}
+
 export const runtimeApi = {
   getReadiness: async (): Promise<RuntimeReadiness> => {
     return (await apiClient.get<RuntimeReadiness>('/runtime')).data
+  },
+}
+
+export const agentApi = {
+  getStatus: async (): Promise<AgentStatus> => {
+    return (await apiClient.get<AgentStatus>('/agent/status')).data
+  },
+
+  startConversation: async (request: AgentTurnRequest): Promise<AgentTurnStarted> => {
+    return (await apiClient.post<AgentTurnStarted>('/agent/conversations', request)).data
+  },
+
+  startTurn: async (conversationId: string, request: AgentTurnRequest): Promise<AgentTurnStarted> => {
+    return (await apiClient.post<AgentTurnStarted>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/turns`, request,
+    )).data
+  },
+
+  /** Lists conversations of any of `operators`, or everyone's when there are none; a cursor works only with its operators. */
+  listConversations: async ({ operators, limit, cursor }: {
+    readonly operators?: readonly string[]
+    readonly limit?: number
+    readonly cursor?: string
+  } = {}): Promise<AgentConversationListResponse> => {
+    const response = await apiClient.get<AgentConversationListResponse>('/agent/conversations', {
+      params: { operator: operators, limit, cursor },
+      paramsSerializer: { indexes: null },
+    })
+    return response.data
+  },
+
+  /** Reads messages after `after` (all when null), waiting up to `waitMs` for a running turn to end; 0 answers at once. */
+  getConversation: async (
+    conversationId: string, after: number | null, signal?: AbortSignal, waitMs: number = PROGRESS_WAIT_MS,
+  ): Promise<AgentConversationResponse> => {
+    const response = await apiClient.get<AgentConversationResponse>(`/agent/conversations/${encodeURIComponent(conversationId)}`, withConfig({
+      params: after === null ? { wait_ms: waitMs } : { after, wait_ms: waitMs }, signal,
+    }))
+    return response.data
+  },
+
+  stopTurn: async (conversationId: string, turnId: string): Promise<void> => {
+    await apiClient.post(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/stop`,
+    )
+  },
+}
+
+/** The saved files the runtime lists as failed to restore; delete any other entry through its own kind. */
+export const savedEntriesApi = {
+  delete: async (kind: RegistryRecipeKind, name: string, expectedVersion: string | null): Promise<void> => {
+    const params = expectedVersion === null ? {} : { expected_version: expectedVersion }
+    await apiClient.delete(`/saved-entries/${kind}/${encodeURIComponent(name)}`, { params })
   },
 }
 
@@ -499,6 +583,10 @@ export const targetsApi = {
   getTarget: async (targetRegistryName: string): Promise<TargetInstance> => {
     const response = await apiClient.get<TargetInstance>(`/targets/${encodeURIComponent(targetRegistryName)}`)
     return response.data
+  },
+
+  deleteTarget: async (targetRegistryName: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/targets/${encodeURIComponent(targetRegistryName)}`, deleteParams(expectedHash))
   },
 
   createTarget: async (request: CreateTargetRequest): Promise<TargetInstance> => {
@@ -533,6 +621,11 @@ export const techniquesApi = {
     signal?: AbortSignal,
   ): Promise<SaveabilityResponse> =>
     (await apiClient.post<SaveabilityResponse>('/techniques/saveability', request, withConfig({ signal }))).data,
+  getTechnique: async (name: string): Promise<TechniqueInstance> =>
+    (await apiClient.get<TechniqueInstance>(`/techniques/${encodeURIComponent(name)}`)).data,
+  deleteTechnique: async (name: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/techniques/${encodeURIComponent(name)}`, deleteParams(expectedHash))
+  },
   getConfiguration: async (name: string): Promise<TechniqueConfiguration> =>
     (await apiClient.get<TechniqueConfiguration>(`/techniques/${encodeURIComponent(name)}/configuration`)).data,
   validateEdit: async (request: TechniqueOverride): Promise<TechniqueEditResponse> =>
@@ -571,8 +664,8 @@ export const convertersApi = {
     return response.data
   },
 
-  deleteConverter: async (converterId: string): Promise<void> => {
-    await apiClient.delete(`/converters/${encodeURIComponent(converterId)}`)
+  deleteConverter: async (converterId: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/converters/${encodeURIComponent(converterId)}`, deleteParams(expectedHash))
   },
 
   previewConversion: async (request: ConverterPreviewRequest): Promise<ConverterPreviewResponse> => {
@@ -686,7 +779,7 @@ export const attacksApi = {
   ): Promise<MessageSendStatus> => {
     const response = await apiClient.get<MessageSendStatus>(
       `/attacks/${encodeURIComponent(attackResultId)}/message-sends/${encodeURIComponent(sendId)}`,
-      withConfig({ params: { wait_ms: 1000 }, signal }),
+      withConfig({ params: { wait_ms: PROGRESS_WAIT_MS }, signal }),
     )
     return response.data
   },
@@ -767,6 +860,11 @@ export const scoresApi = {
 }
 
 export const scorersApi = {
+  getScorer: async (scorerRegistryName: string): Promise<import('@/types').ScorerInstance> =>
+    (await apiClient.get<import('@/types').ScorerInstance>(`/scorers/${encodeURIComponent(scorerRegistryName)}`)).data,
+  deleteScorer: async (scorerRegistryName: string, expectedHash?: string): Promise<void> => {
+    await apiClient.delete(`/scorers/${encodeURIComponent(scorerRegistryName)}`, deleteParams(expectedHash))
+  },
   listTypes: async (signal?: AbortSignal): Promise<{ items: import('@/types').ScorerTypeEntry[] }> => {
     const response = await apiClient.get<{ items: import('@/types').ScorerTypeEntry[] }>(
       '/scorers/types',
@@ -792,7 +890,7 @@ export const scorersApi = {
 
 export const labelsApi = {
   getLabels: async (
-    source: 'attacks' | 'scenarios' = 'attacks',
+    source: 'attacks' | 'scenarios' | 'agent_conversations' = 'attacks',
     filters?: {
       operator?: string[]
       operation?: string[]
@@ -1332,4 +1430,8 @@ export const promptGenerationsApi = {
   },
 }
 
-import type { RuntimeReadiness, RuntimeStatus } from '@/types'
+import type {
+  RegistryRecipeKind,
+  RuntimeReadiness,
+  RuntimeStatus,
+} from '@/types'

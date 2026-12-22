@@ -111,10 +111,10 @@ async def assert_search_contract_async(
             )
             seeds = await memory.get_seeds_async(dataset_name=token, **filters)
             assert {seed.value for seed in seeds} == expected
-        examples, total, _ = await memory.get_seed_examples_async(
-            dataset_name=token, limit=100, value_search=value, value_pattern=pattern
+        groups, total, _ = await memory.get_seed_group_page_async(
+            dataset_names=[token], limit=100, value_search=value, value_pattern=pattern
         )
-        assert {members[0].value for members in examples.values()} == expected
+        assert {members[0].value for members in groups.values()} == expected
         assert total == len(expected)
         findings = await memory.get_findings_async(
             operation_id=operation.id, limit=100, title_query=value, title_pattern=pattern

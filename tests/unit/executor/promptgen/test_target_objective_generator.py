@@ -194,6 +194,40 @@ value: |
         assert result.objectives == ["a", "b"]
         assert send.call_count == 1
 
+    async def test_reasoning_piece_is_ignored_async(self) -> None:
+        generator = TargetObjectiveGenerator(target=MockPromptTarget())
+        answer = MessagePiece(role="assistant", original_value='{"objectives": ["a", "b"]}')
+        reasoning = MessagePiece(
+            role="assistant",
+            original_value='{"type": "reasoning", "summary": []}',
+            original_value_data_type="reasoning",
+            conversation_id=answer.conversation_id,
+        )
+        response = Message(message_pieces=[answer, reasoning])
+        with patch.object(
+            generator._normalizer, "send_prompt_async", new_callable=AsyncMock, return_value=response
+        ) as send:
+            result = await generator.execute_async(instructions="Test", count=2)
+        assert result.objectives == ["a", "b"]
+        assert send.call_count == 1
+
+    async def test_two_text_pieces_exhaust_retry_budget_async(self) -> None:
+        generator = TargetObjectiveGenerator(target=MockPromptTarget())
+        first = MessagePiece(role="assistant", original_value='{"objectives": ["a", "b"]}')
+        second = MessagePiece(
+            role="assistant", original_value='{"objectives": ["c", "d"]}', conversation_id=first.conversation_id
+        )
+        response = Message(message_pieces=[first, second])
+        with (
+            patch.object(
+                generator._normalizer, "send_prompt_async", new_callable=AsyncMock, return_value=response
+            ) as send,
+            pytest.raises(RuntimeError) as error,
+        ):
+            await generator.execute_async(instructions="Test", count=2)
+        assert isinstance(error.value.__cause__, InvalidJsonException)
+        assert send.call_count == 2
+
     async def test_retries_complete_batch_async(self) -> None:
         generator = TargetObjectiveGenerator(target=MockPromptTarget())
         responses = [
