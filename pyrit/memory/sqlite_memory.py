@@ -16,7 +16,7 @@ from sqlite3 import Cursor as SQLiteCursor
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from sqlalchemy import and_, case, create_engine, event, exists, func, or_, select, text
+from sqlalchemy import and_, case, create_engine, event, func, or_, select, text
 from sqlalchemy.engine import AdaptedConnection, ExceptionContext
 from sqlalchemy.engine.base import Engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -463,12 +463,10 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
                 .correlate(AttackResultEntry)
                 .exists()
             )
+        # With a correlated EXISTS here, SQLite can search every attack in an operation once per message piece.
         return [
-            exists().where(
-                and_(
-                    AttackResultEntry.conversation_id == PromptMemoryEntry.conversation_id,
-                    *per_key_are_conditions,
-                )
+            PromptMemoryEntry.conversation_id.in_(
+                select(AttackResultEntry.conversation_id).where(*per_key_are_conditions)
             )
         ]
 

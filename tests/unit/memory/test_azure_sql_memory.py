@@ -426,7 +426,27 @@ def test_get_message_pieces_memory_label_conditions_bind_params(uninitialized_me
         memory_labels={"campaign": "test_op"}
     )
     params = conditions[0].compile().params
-    assert params == {"are_ml_path_0": '$."campaign"', "are_ml_0": "test_op"}
+    assert params == {"are_label_path_0": '$."campaign"', "are_label_0_0": "test_op"}
+
+
+@pytest.mark.parametrize("key", ["caf\u00e9", r"run\id", 'team"name', ""])
+def test_get_message_pieces_memory_label_conditions_match_literal_keys_with_attribution(
+    uninitialized_memory_interface: AzureSQLMemory, key: str
+) -> None:
+    """Keys that are unsafe in a JSON path are compared as bound names on the attack result the operator matches."""
+    conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
+        memory_labels={"operator": "roakey", key: "red", "team": "blue"}
+    )
+    assert len(conditions) == 1
+    compiled = conditions[0].compile()
+    assert str(compiled).count('FROM "AttackResultEntries"') == 1
+    assert compiled.params == {
+        "operator_1": "roakey",
+        "are_label_path_0": '$."team"',
+        "are_label_0_0": "blue",
+        "are_literal_key_0": key,
+        "are_literal_0_0": "red",
+    }
 
 
 def test_label_conditions_bind_whole_keys_with_dot_or_hyphen(uninitialized_memory_interface: AzureSQLMemory):
@@ -446,10 +466,10 @@ def test_label_conditions_bind_whole_keys_with_dot_or_hyphen(uninitialized_memor
         memory_labels={"team.name": "red", "run-id": "r1"}
     )[0]
     assert piece_condition.compile().params == {
-        "are_ml_path_0": '$."team.name"',
-        "are_ml_0": "red",
-        "are_ml_path_1": '$."run-id"',
-        "are_ml_1": "r1",
+        "are_label_path_0": '$."team.name"',
+        "are_label_0_0": "red",
+        "are_label_path_1": '$."run-id"',
+        "are_label_1_0": "r1",
     }
 
 

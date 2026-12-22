@@ -35,7 +35,7 @@ from pyrit.auth import AzureAuth
 from pyrit.auth.azure_auth import AsyncAzureAuth
 from pyrit.common import Singleton, default_values
 from pyrit.memory.analytics_sql import JsonScalar, text_match, validate_text_search
-from pyrit.memory.memory_interface import MemoryInterface
+from pyrit.memory.memory_interface import MemoryInterface, _AttackResultQuery
 from pyrit.memory.memory_models import (
     AtomicAttackSeedIdentifierEntry,
     AttackResultEntry,
@@ -469,9 +469,8 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         """
         Generate SQL conditions for filtering message pieces by memory labels.
 
-        Uses JSON_VALUE() function specific to SQL Azure to query label fields in JSON format.
-
-        Matches labels on an AttackResultEntry that shares the same conversation_id.
+        All labels must match one AttackResultEntry that shares the same conversation_id. Label names
+        that are unsafe in a JSON path are matched literally.
 
         Args:
             memory_labels (dict[str, str]): Dictionary of label key-value pairs to filter by.
@@ -479,38 +478,17 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         Returns:
             list: List containing a single SQLAlchemy OR condition with bound parameters.
         """
-        are_label_parts: list[str] = []
-        are_bindparams: dict[str, str] = {}
         # Attack results store operator and operation in their own columns, not in labels.
         attribution_conditions = [
             getattr(AttackResultEntry, key) == str(value)
             for key, value in memory_labels.items()
             if key in ATTRIBUTION_FIELDS
         ]
-
-        for key_index, (key, value) in enumerate(memory_labels.items()):
-            if key in ATTRIBUTION_FIELDS:
-                continue
-            path_param = f"are_ml_path_{key_index}"
-            are_param = f"are_ml_{key_index}"
-            are_label_parts.append(f'JSON_VALUE("AttackResultEntries".labels, :{path_param}) = :{are_param}')
-            are_bindparams[path_param] = f'$."{key}"'
-            are_bindparams[are_param] = str(value)
-
-        json_label_conditions: list[ColumnElement[bool]] = []
-        if are_label_parts:
-            combined_are = " AND ".join(are_label_parts)
-            json_label_conditions = [
-                AttackResultEntry.labels.isnot(None),
-                cast(
-                    "ColumnElement[bool]",
-                    text(f'ISJSON("AttackResultEntries".labels) = 1 AND {combined_are}').bindparams(**are_bindparams),
-                ),
-            ]
+        custom_labels = {key: str(value) for key, value in memory_labels.items() if key not in ATTRIBUTION_FIELDS}
         are_match = exists().where(
             and_(
                 AttackResultEntry.conversation_id == PromptMemoryEntry.conversation_id,
-                *json_label_conditions,
+                *self._build_attack_result_label_conditions(query=_AttackResultQuery(labels=custom_labels)),
                 *attribution_conditions,
             )
         )
