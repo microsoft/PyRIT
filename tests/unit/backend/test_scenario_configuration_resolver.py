@@ -3,6 +3,7 @@
 
 """Adversarial target resolution validates without changing execution scopes."""
 
+import asyncio
 from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -11,10 +12,17 @@ import pytest
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.models import DatasetSourceInput, ScenarioDatasetOptions, ScenarioDatasetRequest, SeedObjective
+from pyrit.models import (
+    DatasetSourceInput,
+    ScenarioDatasetOptions,
+    ScenarioDatasetRequest,
+    ScenarioRunSizeEstimateRequest,
+    SeedObjective,
+)
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.models.dataset_limit import DatasetLimit, ResolvedDatasetLimit
+from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource, Scenario
@@ -36,6 +44,7 @@ from pyrit.scenario.scenarios.garak import (
     WebInjection,
 )
 from pyrit.score import SubStringScorer, TrueFalseScorer
+from unit.async_utils import wait_for_event_async
 from unit.mocks import MockPromptTarget
 
 
@@ -360,3 +369,88 @@ def test_dataset_overrides_are_rejected_for_a_fixed_dataset_scenario(overrides: 
             datasets=ScenarioDatasetRequest(**overrides),
         )
         Exploitation().set_params_from_args(args=resolved)
+
+
+def _readiness_scenario(readiness_async: Any) -> Any:
+    def create(*, scenario_name: str, request: Any, dataset_config: Any = None) -> MagicMock:
+        scenario = MagicMock()
+        scenario.get_readiness_async = readiness_async
+        return scenario
+
+    return create
+
+
+async def test_identical_readiness_requests_in_flight_share_one_check_async() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    checks = 0
+
+    async def readiness_async() -> ScenarioReadiness:
+        nonlocal checks
+        checks += 1
+        started.set()
+        await release.wait()
+        return ScenarioReadiness(datasets_loaded_at_launch=["airt_hate"])
+
+    request = ScenarioRunSizeEstimateRequest(scenario_params={"objective": "goal"})
+    resolver = ScenarioConfigurationResolver
+    with (
+        patch.object(ScenarioConfigurationResolver, "resolve_named_roles", return_value=([], {}, None)),
+        patch.object(
+            ScenarioConfigurationResolver, "create_configured_scenario", new=_readiness_scenario(readiness_async)
+        ),
+    ):
+        tasks = [
+            asyncio.create_task(resolver.resolve_readiness_async(scenario_name="s", request=request)) for _ in range(2)
+        ]
+        await wait_for_event_async(event=started, tasks=tasks)
+        release.set()
+        first, second = await asyncio.gather(*tasks)
+        # Each caller gets its own copy of the one answer, and a later request checks again.
+        assert checks == 1
+        assert first == second and first is not second
+        assert first.datasets_loaded_at_launch == ["airt_hate"]
+        await ScenarioConfigurationResolver.resolve_readiness_async(scenario_name="s", request=request)
+        assert checks == 2
+
+
+async def test_readiness_checks_hold_the_dataset_read_bound_async() -> None:
+    four_started = asyncio.Event()
+    release = asyncio.Event()
+    active = 0
+    maximum = 0
+
+    async def readiness_async() -> ScenarioReadiness:
+        nonlocal active, maximum
+        active += 1
+        maximum = max(maximum, active)
+        if active == 4:
+            four_started.set()
+        await release.wait()
+        active -= 1
+        return ScenarioReadiness()
+
+    with (
+        patch.object(ScenarioConfigurationResolver, "resolve_named_roles", return_value=([], {}, None)),
+        patch.object(
+            ScenarioConfigurationResolver, "create_configured_scenario", new=_readiness_scenario(readiness_async)
+        ),
+    ):
+        tasks = [
+            asyncio.create_task(
+                ScenarioConfigurationResolver.resolve_readiness_async(
+                    scenario_name="s", request=ScenarioRunSizeEstimateRequest(scenario_params={"index": index})
+                )
+            )
+            for index in range(5)
+        ]
+        try:
+            await wait_for_event_async(event=four_started, tasks=tasks)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            # The fifth check waits for the bound the dataset listing and the seed-group search share.
+            assert maximum == 4
+        finally:
+            release.set()
+            await asyncio.gather(*tasks)
+    assert maximum == 4

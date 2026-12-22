@@ -70,6 +70,7 @@ from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import (
     CompatibleScorers,
+    ConflictingScorerRequirementsError,
     FloatScaleThresholdScorer,
     NoCompatibleScorerError,
     NumericRange,
@@ -663,16 +664,17 @@ class Psychosocial(Scenario):
             ],
         )
 
-    def get_readiness(self) -> ScenarioReadiness:
+    def _get_configuration_readiness(self) -> ScenarioReadiness:
         """
         Include every selected harm rubric in the effective execution identity, and check that it can judge.
 
-        Each sub-harm's scorer must meet the sub-harm's and its dataset source's scorer requirements.
+        Each sub-harm's scorer must meet the sub-harm's and its dataset source's scorer requirements. A source
+        whose requirements conflict with its sub-harm's is already an issue.
 
         Returns:
             ScenarioReadiness: Shared roles and all selected harm-scorer bindings.
         """
-        readiness = super().get_readiness()
+        readiness = super()._get_configuration_readiness()
         sub_harms = self._effective_sub_harms()
         for harm in sub_harms:
             scorer = self._scorers_by_harm.get(harm.name)
@@ -691,13 +693,13 @@ class Psychosocial(Scenario):
         source_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
         for harm in sub_harms:
             try:
-                self._select_harm_scorer(
-                    pool=pool,
-                    requirements=ScorerRequirements.combine(
-                        harm.scorer_requirements, source_requirements.get(harm.dataset_name)
-                    ),
-                    seed_groups=[],
+                requirements = ScorerRequirements.combine(
+                    harm.scorer_requirements, source_requirements.get(harm.dataset_name)
                 )
+            except ConflictingScorerRequirementsError:
+                continue
+            try:
+                self._select_harm_scorer(pool=pool, requirements=requirements, seed_groups=[])
             except NoCompatibleScorerError as exc:
                 readiness.issues.append(
                     ScenarioConfigurationIssue(
@@ -797,7 +799,7 @@ class Psychosocial(Scenario):
         Returns:
             dict[str, list[AttackSeedGroup]]: Selected groups keyed by sub-harm dataset.
         """
-        selection, coverage = await self._read_checked_selection_async()
+        selection, coverage = await self._read_checked_selection_async(apply_sampling=apply_sampling)
         populations = coverage.keep_eligible(selection.select(apply_sampling=False))
         if not apply_sampling:
             return populations

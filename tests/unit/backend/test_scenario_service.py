@@ -1805,14 +1805,14 @@ class TestScenarioServiceListScenarios:
                 await asyncio.gather(*get_defined_tasks(first, second), return_exceptions=True)
                 await service.close_async()
 
-    async def test_configured_estimates_use_bounded_parallelism(self) -> None:
-        """Configured estimates run concurrently without exceeding their configured bound."""
+    async def test_configured_estimates_read_no_datasets_so_take_no_read_bound(self) -> None:
+        """Configured estimates only size the run, so they don't wait for the shared dataset-read bound."""
         metadata = _make_scenario_metadata()
         estimate = ScenarioRunSizeEstimate(
             total_attack_count=1,
             components=[ScenarioRunSizeComponent(label="Configured sweep", count=1)],
         )
-        two_started = asyncio.Event()
+        all_started = asyncio.Event()
         release = asyncio.Event()
         active = 0
         maximum_active = 0
@@ -1827,8 +1827,9 @@ class TestScenarioServiceListScenarios:
             assert request.scenario_params is not None
             active += 1
             maximum_active = max(maximum_active, active)
-            if active == 2:
-                two_started.set()
+            # More than the dataset-read bound of 4 run at once.
+            if active == 5:
+                all_started.set()
             await release.wait()
             active -= 1
             return estimate
@@ -1839,7 +1840,6 @@ class TestScenarioServiceListScenarios:
         service._registry.get_class.return_value.supported_parameters.return_value = [
             Parameter(name="request_index", description="", param_type=int)
         ]
-        service._configured_estimate_semaphore = asyncio.Semaphore(2)
         service._estimate_configured_run_size_async = AsyncMock(side_effect=estimate_async)
 
         tasks = [
@@ -1849,16 +1849,16 @@ class TestScenarioServiceListScenarios:
                     request=ScenarioRunSizeEstimateRequest(scenario_params={"request_index": index}),
                 )
             )
-            for index in range(3)
+            for index in range(5)
         ]
         try:
-            await wait_for_event_async(event=two_started, tasks=tasks)
+            await wait_for_event_async(event=all_started, tasks=tasks)
             await asyncio.sleep(0)
 
-            assert service._estimate_configured_run_size_async.await_count == 2
+            assert service._estimate_configured_run_size_async.await_count == 5
             release.set()
-            assert await asyncio.gather(*tasks) == [estimate, estimate, estimate]
-            assert maximum_active == 2
+            assert await asyncio.gather(*tasks) == [estimate] * 5
+            assert maximum_active == 5
         finally:
             release.set()
             await service.close_async()

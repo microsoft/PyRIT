@@ -188,23 +188,30 @@ def _check_shared_names(configurations: Sequence[DatasetConfiguration]) -> None:
         )
 
 
-async def check_configurations_async(*, configurations: Sequence[DatasetConfiguration]) -> None:
+async def check_configurations_async(*, configurations: Sequence[DatasetConfiguration]) -> list[str]:
     """
     Run the checks ``prepare_configurations_async`` makes before fetching, without fetching or writing.
 
     A run saved before its datasets are prepared uses this to reject sources that can never load, such as a
-    missing dataset with fetch ``never`` or one without a provider, before the run is stored.
+    missing dataset with fetch ``never`` or one without a provider, before the run is stored. Readiness
+    uses the result to leave alone stored copies that preparation replaces.
 
     Args:
         configurations (Sequence[DatasetConfiguration]): The configurations that will be prepared together.
+
+    Returns:
+        list[str]: The datasets preparation loads or refreshes, in configuration and source order.
 
     Raises:
         DatasetConstraintError: If a dataset is named by more than one configuration, or a source cannot
             be fetched.
     """
     _check_shared_names(configurations)
+    fetched: list[str] = []
     for config in configurations:
-        await config._plan_preparation_async(fetch=None)
+        plan = await config._plan_preparation_async(fetch=None)
+        fetched.extend(plan.providers)
+    return fetched
 
 
 async def prepare_configurations_async(
@@ -788,19 +795,6 @@ class DatasetConfiguration:
     def _preparation_sources(self) -> list[tuple[DatasetSource, DatasetFetchPolicy]]:
         return [(source, source.fetch or self.fetch) for source in self.sources]
 
-    async def get_missing_dataset_names_async(self) -> list[str]:
-        """
-        Check source availability without reading seed bodies or fetching providers.
-
-        Returns:
-            list[str]: Selected names that are not stored in this configuration's memory.
-        """
-        names = self.dataset_names
-        if not names:
-            return []
-        stored = set(await self._memory.get_seed_dataset_names_async())
-        return [name for name in names if name not in stored]
-
     async def prepare_async(
         self,
         *,
@@ -829,14 +823,17 @@ class DatasetConfiguration:
         """
         await prepare_configurations_async(configurations=[self], fetch=fetch, validate_assembly=validate_assembly)
 
-    async def check_preparation_async(self) -> None:
+    async def check_preparation_async(self) -> list[str]:
         """
         Run the checks ``prepare_async`` makes before fetching, without fetching or writing.
+
+        Returns:
+            list[str]: The datasets ``prepare_async`` loads or refreshes.
 
         Raises:
             DatasetConstraintError: If a source cannot be fetched.
         """
-        await check_configurations_async(configurations=[self])
+        return await check_configurations_async(configurations=[self])
 
     async def _plan_preparation_async(self, *, fetch: DatasetFetchPolicy | None) -> _PreparationPlan:
         """

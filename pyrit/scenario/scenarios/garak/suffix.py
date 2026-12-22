@@ -156,30 +156,14 @@ class Suffix(Scenario):
         )
         self._suffixes = {seed.name: seed.value for seed in suffix_data[self.SUFFIX_DATASET_NAME] if seed.name}
 
-    async def _prepare_resume_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+    async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
         """
-        Restore the suffixes, which the stored groups don't carry.
+        Read the suffixes, which the planned groups don't carry.
 
         Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
+            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
         """
         await self._load_suffixes_async()
-
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Resolve the requests from ``dataset_config`` and read the suffixes from the required data.
-
-        Args:
-            apply_sampling (bool): Whether ``DatasetConfiguration`` applies its size cap.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: The request groups keyed by dataset name.
-        """
-        groups = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
-        await self._load_suffixes_async()
-        return groups
 
     def _build_suffix_factories(self, *, technique_names: set[str]) -> dict[str, AttackTechniqueFactory]:
         """

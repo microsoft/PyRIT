@@ -346,13 +346,6 @@ class ScenarioRunSizeEstimate(BaseModel):
         description="Scenario parameter values used by this estimate, including implicit runtime defaults.",
     )
     note: str | None = Field(default=None, validation_alias=AliasChoices("note", "caveat"))
-    seed_group_issues: list[SeedGroupIssue] = Field(
-        default_factory=list,
-        description=(
-            "Passed seed groups that a technique or the baseline skips or adapts, or that the scenario rejects, "
-            "ordered by position. Empty for named datasets."
-        ),
-    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property

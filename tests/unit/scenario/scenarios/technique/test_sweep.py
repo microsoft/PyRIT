@@ -5,6 +5,7 @@
 
 import asyncio
 import logging
+import re
 import threading
 from collections import Counter
 from collections.abc import Iterator
@@ -138,7 +139,7 @@ def test_missing_scorer_remediation_does_not_offer_a_rubric_scorer() -> None:
     TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="objective_scorer_chat")
     scenario = Sweep()
     _configure_inline(scenario=scenario, target=MockPromptTarget())
-    issues = [issue for issue in scenario.get_readiness().issues if issue.role == "objective_scorer"]
+    issues = [issue for issue in scenario._get_configuration_readiness().issues if issue.role == "objective_scorer"]
     assert [issue.remediation for issue in issues] == [
         "Select an objective scorer, or register a default objective scorer."
     ]
@@ -548,7 +549,7 @@ async def test_stop_on_success_refuses_to_start_when_no_selected_technique_can_r
     assert target.prompt_sent == []
 
 
-async def test_stop_on_success_estimate_refuses_a_stored_selection_no_technique_can_run_async(
+async def test_stop_on_success_readiness_refuses_a_stored_selection_no_technique_can_run_async(
     sqlite_instance: SQLiteMemory, catalog: AttackTechniqueRegistry
 ) -> None:
     _register_prompted_probe(catalog)
@@ -567,8 +568,9 @@ async def test_stop_on_success_estimate_refuses_a_stored_selection_no_technique_
     )
 
     expected = "No usable selected techniques.*'prompted_probe' skips 2 group"
-    with pytest.raises(IncompatibleTechniqueError, match=expected):
-        await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
+    assert [issue.role for issue in readiness.issues] == ["datasets"]
+    assert re.search(expected, readiness.issues[0].reason)
     with pytest.raises(IncompatibleTechniqueError, match=expected):
         await scenario.initialize_async()
     assert target.prompt_sent == []
@@ -937,7 +939,7 @@ def test_readiness_needs_only_the_targets_the_datasets_selected_judge_requires(
         }
     )
 
-    roles = {issue.role for issue in scenario.get_readiness().issues}
+    roles = {issue.role for issue in scenario._get_configuration_readiness().issues}
     assert ("adversarial_target" in roles) is not stop_on_success
 
 

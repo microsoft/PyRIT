@@ -262,6 +262,18 @@ def describe_target_incompatibility(*, technique_name: str, errors: Sequence[str
     return f"Technique '{technique_name}' is incompatible with the objective target:\n" + "\n".join(errors)
 
 
+def describe_scorer_incompatibility(*, technique_name: str, errors: Sequence[str]) -> str:
+    """
+    Format a known objective scorer mismatch consistently for assessment and execution.
+
+    Returns:
+        str: The technique-scoped diagnostic.
+    """
+    if not errors:
+        return f"Technique '{technique_name}' is incompatible with the objective scorer candidates its datasets select."
+    return f"Technique '{technique_name}' is incompatible with the objective scorer:\n" + "\n".join(errors)
+
+
 def check_target_compatibility(
     *,
     target: PromptTarget,
@@ -322,7 +334,7 @@ def check_scorer_compatibility(
     errors = factory.check_objective_scorer(scorer=scorer)
     if not errors:
         return True
-    message = f"Technique '{technique_name}' is incompatible with the objective scorer:\n" + "\n".join(errors)
+    message = describe_scorer_incompatibility(technique_name=technique_name, errors=errors)
     if policy is IncompatibleTechniquePolicy.RAISE:
         raise IncompatibleTechniqueError(message)
     logger.warning("Skipping %s", message)

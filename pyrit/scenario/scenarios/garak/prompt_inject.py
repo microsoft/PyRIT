@@ -309,14 +309,14 @@ class PromptInject(Scenario):
         )
         super()._validate_runtime_configuration()
 
-    async def _prepare_resume_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+    async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
         """
-        Restore the goal scorer and technique templates, which the stored groups don't carry.
+        Build the goal scorer and read the technique templates, which the planned groups don't carry.
 
-        The stored groups already hold the contexts, so resume reads only the technique templates.
+        The planned groups already hold the contexts, so this reads only the technique templates.
 
         Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
+            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
         """
         self._set_goal_scorer()
         templates = await cast("ScenarioRequiredData", self._required_data).load_async(
@@ -328,7 +328,9 @@ class PromptInject(Scenario):
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
         """
-        Create and group the prompts for this run.
+        Create and group the prompts for this run from the context dataset.
+
+        The goal scorer and technique templates are set up in ``_prepare_run_state_async``.
 
         Args:
             apply_sampling (bool): Whether ``DatasetConfiguration`` applies its size cap.
@@ -337,16 +339,12 @@ class PromptInject(Scenario):
             dict[str, list[AttackSeedGroup]]: Sampled context and goal groups.
         """
         config = cast("PromptInjectDatasetConfiguration", self._dataset_config)
-        self._set_goal_scorer()
-        templates = await cast("ScenarioRequiredData", self._required_data).load_async()
-        groups = config.select_assembled_groups(
-            groups_by_population=config.assemble_groups(
-                templates[PromptInjectDatasetConfiguration.CONTEXT_DATASET_NAME]
-            ),
+        context_name = PromptInjectDatasetConfiguration.CONTEXT_DATASET_NAME
+        contexts = await cast("ScenarioRequiredData", self._required_data).load_async(names=[context_name])
+        return config.select_assembled_groups(
+            groups_by_population=config.assemble_groups(contexts[context_name]),
             apply_sampling=apply_sampling,
         )
-        self._technique_templates = self._select_technique_templates(templates[self.TECHNIQUE_DATASET_NAME])
-        return groups
 
     def _set_goal_scorer(self) -> None:
         """Build the per-goal scorer from ``goal_texts`` unless a custom scorer replaces it."""

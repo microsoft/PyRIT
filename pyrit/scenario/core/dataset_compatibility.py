@@ -83,17 +83,14 @@ class PopulationOutcomes:
 @dataclass(frozen=True)
 class SeedGroupIssueReport:
     """
-    The passed seed groups' issues, the selected techniques the issues don't cover, and why launch fails.
+    The passed seed groups' issues, and the selected techniques the issues don't cover.
 
     ``unresolved_techniques`` names selected techniques that can't be resolved before the run is
-    initialized, so the issues leave out what they do with each group. ``launch_failure`` says why
-    launch fails on these groups, or is None when it can run them or an unresolved technique leaves
-    that to launch.
+    initialized, so the issues leave out what they do with each group.
     """
 
     issues: list[SeedGroupIssue]
     unresolved_techniques: list[str] = field(default_factory=list)
-    launch_failure: str | None = None
 
 
 def validate_scenario_groups(

@@ -49,11 +49,8 @@ from pyrit.models.catalog import (
 )
 from pyrit.registry import (
     AttackTechniqueRegistry,
-    ConverterRegistry,
     ScenarioMetadata,
     ScenarioRegistry,
-    ScorerRegistry,
-    TargetRegistry,
 )
 from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario.core import Scenario, override_default_adversarial_target
@@ -64,7 +61,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _ESTIMATE_CACHE_SIZE = 128
 _ESTIMATE_CONCURRENCY = 4
-_CONFIGURED_ESTIMATE_CONCURRENCY = 4
 _DEFAULT_ESTIMATE_TIMEOUT_SECONDS = 3.0
 _ESTIMATE_INFLIGHT_SIZE = 256
 _UNAVAILABLE_CACHE_TTL_SECONDS = 30.0
@@ -73,22 +69,6 @@ _EstimateCacheKey = tuple[str, int, tuple[object, int, str | None], _RegistryVie
 _EstimateCacheValue = tuple[ScenarioRunSizeEstimate, float | None]
 _EstimateTask = asyncio.Task[ScenarioRunSizeEstimate]
 _ConfiguredEstimateKey = tuple[str, type[Scenario], str, tuple[object, int, str | None], _RegistryView]
-
-
-def _registry_view() -> _RegistryView:
-    """
-    Describe which private entries the caller in scope sees in the registries a scenario resolves.
-
-    Callers who see the same entries get the same view, so they share estimates; callers who see
-    different entries never do. Private techniques are part of the technique ``catalog_revision``.
-
-    Returns:
-        _RegistryView: The visibility key of the target, scorer, and converter registries.
-    """
-    return tuple(
-        registry.get_registry_singleton().instances.visibility_key
-        for registry in (TargetRegistry, ScorerRegistry, ConverterRegistry)
-    )
 
 
 def _metadata_to_registered_scenario(
@@ -154,7 +134,6 @@ class ScenarioService:
         self._timed_out_estimate_workers: set[_EstimateTask] = set()
         self._configured_estimate_tasks: dict[_ConfiguredEstimateKey, _EstimateTask] = {}
         self._configured_estimate_task_lock = asyncio.Lock()
-        self._configured_estimate_semaphore = asyncio.Semaphore(_CONFIGURED_ESTIMATE_CONCURRENCY)
 
     def outstanding_estimates(self) -> int:
         """Return the number of owned background estimates still running."""
@@ -291,7 +270,7 @@ class ScenarioService:
                 # The estimate runs as the requesting caller. Its key holds what that caller can see, so it is
                 # shared only with callers who see the same entries.
                 task = asyncio.create_task(
-                    self._run_configured_estimate_with_capacity_async(
+                    self._estimate_configured_run_size_async(
                         scenario_name=scenario_name,
                         request=request,
                     )
@@ -361,7 +340,7 @@ class ScenarioService:
         scenario.set_params_from_args(args=kwargs)
         metadata = await get_dataset_service().list_datasets_async()
         named = [item for item in metadata.items if item.selection_key != "dataset:unnamed"]
-        async with self._configured_estimate_semaphore:
+        async with ScenarioConfigurationResolver.dataset_read_capacity():
             compatible = set(
                 await scenario.get_compatible_dataset_names_async(
                     dataset_names=[item.name for item in named],
@@ -376,10 +355,11 @@ class ScenarioService:
         """
         Find stored seed groups for an exact list for the scenario, marked with their issues.
 
-        The scenario is built once with the request's scan settings and checks them before any row is
-        read, so settings its requirements reject as a whole fail the search, as they fail the estimate.
-        By default the search reads the loaded datasets the scenario draws from under those settings;
-        requested ``dataset_names`` may name any loaded named dataset instead. The response names the
+        The scenario is built once with the request's scan settings and resolves them before any row is
+        read, so settings that don't resolve fail the search. Whether the settings can run, such as a
+        missing required technique, is readiness's answer. By default the search reads the loaded datasets
+        the scenario draws from under those settings; requested ``dataset_names`` may name any loaded named
+        dataset instead. The response names the
         datasets in catalog order. The page is the dataset service's seed-group listing, and its rows are
         built into seed groups from the members the page read, so the search reads them once. The
         scenario assesses those seed groups, so each row is marked with the issues an exact list of the
@@ -393,9 +373,8 @@ class ScenarioService:
         Raises:
             DatasetExampleSelectionError: ``unsupported`` if the scenario doesn't run exact seed-group lists.
             MemoryDataException: If a row's stored seeds are damaged.
-            ValueError: If the technique selection or objective target fails the scenario's requirements, a
-                requested dataset isn't loaded, the search would read more datasets than one read covers, or
-                the cursor is invalid.
+            ValueError: If the scan settings don't resolve, a requested dataset isn't loaded, the search would
+                read more datasets than one read covers, or the cursor is invalid.
         """
         try:
             scenario_class = self._registry.get_class(scenario_name)
@@ -459,7 +438,7 @@ class ScenarioService:
         ]
         if not groups:
             return issues, []
-        async with self._configured_estimate_semaphore:
+        async with ScenarioConfigurationResolver.dataset_read_capacity():
             report = await scenario.assess_seed_groups_async(
                 dataset_config=selected_groups_dataset_configuration(list(groups.values()))
             )
@@ -544,7 +523,7 @@ class ScenarioService:
             metadata.registry_name,
             metadata.scenario_version,
             AttackTechniqueRegistry.get_registry_singleton().catalog_revision,
-            _registry_view(),
+            ScenarioConfigurationResolver.registry_view(),
         )
         cache = getattr(self, "_estimate_cache", None)
         if cache is None:
@@ -751,28 +730,6 @@ class ScenarioService:
         if not task.cancelled():
             task.exception()
 
-    async def _run_configured_estimate_with_capacity_async(
-        self,
-        *,
-        scenario_name: str,
-        request: ScenarioRunSizeEstimateRequest,
-    ) -> ScenarioRunSizeEstimate:
-        """
-        Run one configured estimate within its independent capacity bound.
-
-        Returns:
-            ScenarioRunSizeEstimate: The configured scenario estimate.
-        """
-        semaphore = getattr(self, "_configured_estimate_semaphore", None)
-        if semaphore is None:
-            semaphore = asyncio.Semaphore(_CONFIGURED_ESTIMATE_CONCURRENCY)
-            self._configured_estimate_semaphore = semaphore
-        async with semaphore:
-            return await self._estimate_configured_run_size_async(
-                scenario_name=scenario_name,
-                request=request,
-            )
-
     def _clear_configured_estimate_task(
         self,
         *,
@@ -875,7 +832,7 @@ class ScenarioService:
             scenario_class,
             request_json,
             AttackTechniqueRegistry.get_registry_singleton().catalog_revision,
-            _registry_view(),
+            ScenarioConfigurationResolver.registry_view(),
         )
 
 

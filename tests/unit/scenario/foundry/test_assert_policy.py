@@ -1354,12 +1354,14 @@ def test_readiness_uses_the_execution_history_requirements(harness: _Harness, po
     }
     scenario = harness.scenario()
     scenario.set_params_from_args(args=args)
-    assert any(issue.role == "objective_target" for issue in scenario.get_readiness().issues)
+    assert any(issue.role == "objective_target" for issue in scenario._get_configuration_readiness().issues)
 
     scenario.set_params_from_args(
         args={**args, "scenario_techniques": [_technique("prompt_sending"), _technique("red_teaming")]}
     )
-    assert any(issue.role == "objective_target" for issue in scenario.get_readiness().issues) == (policy == "raise")
+    assert any(issue.role == "objective_target" for issue in scenario._get_configuration_readiness().issues) == (
+        policy == "raise"
+    )
 
 
 @pytest.mark.parametrize("policy", ["skip", "raise"])
@@ -1377,14 +1379,16 @@ def test_readiness_accepts_assert_package_when_its_prompt_cases_fit_the_target(h
             **_datasets("assert_a"),
         }
     )
-    assert not [issue for issue in scenario.get_readiness().issues if issue.role == "objective_target"]
+    assert not [issue for issue in scenario._get_configuration_readiness().issues if issue.role == "objective_target"]
 
 
 @pytest.mark.parametrize("technique", ["assert_package", "assert_package_spanish", "red_teaming"])
 def test_readiness_reports_a_missing_objective_target(harness: _Harness, technique: str) -> None:
     scenario = harness.scenario()
     scenario.set_params_from_args(args={"scenario_techniques": [_technique(technique)], **_datasets("assert_a")})
-    reasons = [issue.reason for issue in scenario.get_readiness().issues if issue.role == "objective_target"]
+    reasons = [
+        issue.reason for issue in scenario._get_configuration_readiness().issues if issue.role == "objective_target"
+    ]
     assert reasons == ["objective_target is required; no target selected."]
 
 
@@ -1417,7 +1421,7 @@ async def test_incompatible_scoring_config_uses_scenario_policy_async(harness: _
             **_datasets("assert_a"),
         }
     )
-    assert any(issue.role == "objective_scorer" for issue in scenario.get_readiness().issues)
+    assert any(issue.role == "objective_scorer" for issue in scenario._get_configuration_readiness().issues)
     scenario.set_params_from_args(
         args={
             "objective_target": harness.objective,
@@ -1427,7 +1431,9 @@ async def test_incompatible_scoring_config_uses_scenario_policy_async(harness: _
             **_datasets("assert_a"),
         }
     )
-    assert any(issue.role == "objective_scorer" for issue in scenario.get_readiness().issues) == (policy == "raise")
+    assert any(issue.role == "objective_scorer" for issue in scenario._get_configuration_readiness().issues) == (
+        policy == "raise"
+    )
 
 
 async def test_turn_settings_a_technique_sets_itself_are_kept_async(harness: _Harness) -> None:
@@ -1522,7 +1528,9 @@ async def test_selected_scoring_target_is_the_default_judge_async(harness: _Harn
     )
 
     assert scenario._objective_scorer.get_chat_target() is selected
-    bindings = [binding for binding in scenario.get_readiness().bindings if binding.role == "scoring_target"]
+    bindings = [
+        binding for binding in scenario._get_configuration_readiness().bindings if binding.role == "scoring_target"
+    ]
     assert [binding.identifier.hash for binding in bindings] == [selected.get_identifier().hash]
 
 
@@ -1533,7 +1541,7 @@ def test_readiness_reports_a_missing_default_judge_target(harness: _Harness) -> 
         "pyrit.scenario.core.scenario.get_default_scorer_target",
         side_effect=TargetRoleConfigurationError(role="objective_scorer_chat"),
     ):
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
     assert [issue.role for issue in readiness.issues] == ["scoring_target"]
 
 
@@ -1546,7 +1554,7 @@ async def test_supplied_scorer_needs_no_default_judge_target_async(harness: _Har
         side_effect=TargetRoleConfigurationError(role="objective_scorer_chat"),
     ):
         scenario.set_params_from_args(args={"objective_target": harness.objective, **_datasets("assert_a")})
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
         await harness.initialize_async(scenario, **_prompt_case(), **_datasets("assert_a"))
 
     assert not [issue for issue in readiness.issues if issue.role == "scoring_target"]

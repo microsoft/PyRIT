@@ -3,6 +3,7 @@
 
 """Tests for the Jailbreak class."""
 
+import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
@@ -147,7 +148,7 @@ FIXTURES = ["patch_central_database", "mock_runtime_env"]
 def _patch_seed_groups(seed_groups: list[AttackSeedGroup]) -> Generator[None, None, None]:
     with (
         patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
-        patch.object(DatasetAttackConfiguration, "check_preparation_async", new_callable=AsyncMock),
+        patch.object(DatasetAttackConfiguration, "check_preparation_async", new_callable=AsyncMock, return_value=[]),
         patch.object(
             Jailbreak,
             "_resolve_seed_groups_by_dataset_async",
@@ -1057,7 +1058,7 @@ class TestJailbreakMultiTurnDelivery:
             with pytest.raises(ValueError, match="no usable selected techniques"):
                 await scenario.initialize_async()
 
-    async def test_multi_turn_estimate_fails_a_stored_selection_as_launch_does(
+    async def test_multi_turn_readiness_fails_a_stored_selection_as_launch_does(
         self, mock_capable_target: MagicMock, mock_objective_scorer: MagicMock
     ) -> None:
         # Every stored group has a system prompt, which the multi-turn delivery can't send.
@@ -1082,8 +1083,9 @@ class TestJailbreakMultiTurnDelivery:
         )
 
         expected = f"No usable selected techniques.*'{_JAILBREAK_MULTI_TURN}' skips 2 group"
-        with pytest.raises(ValueError, match=expected):
-            await scenario.get_run_size_estimate_async()
+        readiness = await scenario.get_readiness_async()
+        assert [issue.role for issue in readiness.issues] == ["datasets"]
+        assert re.search(expected, readiness.issues[0].reason)
         with pytest.raises(ValueError, match=expected):
             await scenario.initialize_async()
 

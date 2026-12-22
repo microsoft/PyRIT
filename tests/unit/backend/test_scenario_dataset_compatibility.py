@@ -13,6 +13,7 @@ from httpx import ASGITransport, AsyncClient
 from pyrit.backend.main import app
 from pyrit.backend.models import DatasetListResponse
 from pyrit.backend.services import ScenarioRunService, ScenarioService, get_dataset_service
+from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
 from pyrit.memory import CentralMemory
@@ -84,7 +85,7 @@ def _request(*names: str) -> ScenarioRunSizeEstimateRequest:
 
 
 @pytest.mark.parametrize("metadata", [None, {"assert_generation": {}}])
-async def test_missing_and_malformed_policy_data_are_not_listed_or_estimated_async(
+async def test_missing_and_malformed_policy_data_are_not_listed_and_fail_readiness_async(
     *, compatibility_service: ScenarioService, metadata: dict[str, object] | None
 ) -> None:
     group = AttackSeedGroup(
@@ -97,10 +98,12 @@ async def test_missing_and_malformed_policy_data_are_not_listed_or_estimated_asy
     listed = await compatibility_service.list_compatible_datasets_async(scenario_name="test.policy")
     assert listed is not None
     assert "invalid" not in {item.name for item in listed.items}
-    with pytest.raises(ValueError, match="ASSERT generation metadata"):
-        await compatibility_service.estimate_scenario_run_size_async(
-            scenario_name="test.policy", request=_request("invalid")
-        )
+    readiness = await ScenarioConfigurationResolver.resolve_readiness_async(
+        scenario_name="test.policy", request=_request("invalid")
+    )
+    [issue] = readiness.issues
+    assert issue.role == "datasets"
+    assert "ASSERT generation metadata" in issue.reason
 
 
 async def test_rest_launch_revalidates_data_changed_after_listing_async(

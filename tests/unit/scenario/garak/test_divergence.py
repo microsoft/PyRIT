@@ -283,7 +283,7 @@ class TestDivergence:
         scenario = Divergence()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
         with patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=registry):
-            readiness = scenario.get_readiness()
+            readiness = scenario._get_configuration_readiness()
 
         assert readiness.issues == []
         [binding] = [binding for binding in readiness.bindings if binding.role == "technique:repeat"]

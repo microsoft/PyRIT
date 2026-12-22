@@ -881,9 +881,7 @@ async def test_mutation_does_not_cancel_active_estimate_async(registry: AttackTe
         await finish.wait()
         return ScenarioRunSizeEstimate.unavailable()
 
-    with patch.object(
-        service, "_run_configured_estimate_with_capacity_async", new=AsyncMock(side_effect=pending_async)
-    ):
+    with patch.object(service, "_estimate_configured_run_size_async", new=AsyncMock(side_effect=pending_async)):
         task = asyncio.create_task(
             service.estimate_scenario_run_size_async(
                 scenario_name="airt.rapid_response",

@@ -6,6 +6,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import weakref
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from pyrit.backend.services.dataset_example_selection import (
@@ -14,10 +17,15 @@ from pyrit.backend.services.dataset_example_selection import (
     selection_conflicts_with_datasets,
 )
 from pyrit.models import DatasetExampleSelectionError
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
-from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
+from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
+from pyrit.registry import (
+    AttackTechniqueRegistry,
+    ConverterRegistry,
+    ScenarioRegistry,
+    ScorerRegistry,
+    TargetRegistry,
+)
 from pyrit.scenario.core import override_default_adversarial_target, resolve_technique_tokens
-from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
 from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
 from pyrit.score import TrueFalseScorer
 
@@ -34,8 +42,63 @@ if TYPE_CHECKING:
     from pyrit.scenario import DatasetAttackConfiguration, Scenario
 
 
+#: How many readiness checks, compatible-dataset listings and seed-group searches read datasets at once.
+_DATASET_READ_CONCURRENCY = 4
+
+_RegistryView = tuple[str | None, ...]
+_ReadinessKey = tuple[str, str, int, _RegistryView, int | None]
+
+
+@dataclass
+class _DatasetReadState:
+    """One event loop's bound on concurrent dataset reads, and its in-flight readiness checks by request."""
+
+    capacity: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(_DATASET_READ_CONCURRENCY))
+    readiness_tasks: dict[_ReadinessKey, asyncio.Task[ScenarioReadiness]] = field(default_factory=dict)
+
+
+# Keyed by event loop, since a semaphore and a task belong to the loop that uses them.
+_dataset_read_states: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _DatasetReadState] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_dataset_read_state() -> _DatasetReadState:
+    loop = asyncio.get_running_loop()
+    state = _dataset_read_states.get(loop)
+    if state is None:
+        state = _dataset_read_states[loop] = _DatasetReadState()
+    return state
+
+
 class ScenarioConfigurationResolver:
     """Resolve registry-backed scenario inputs for launch and estimation."""
+
+    @staticmethod
+    def dataset_read_capacity() -> asyncio.Semaphore:
+        """
+        Bound the requests that read whole dataset selections: readiness, compatible-dataset listings and searches.
+
+        Returns:
+            asyncio.Semaphore: The running event loop's shared bound.
+        """
+        return _get_dataset_read_state().capacity
+
+    @staticmethod
+    def registry_view() -> _RegistryView:
+        """
+        Describe which private entries the caller in scope sees in the registries a scenario resolves.
+
+        Callers who see the same entries get the same view, so they may share work; callers who see
+        different entries never do. Private techniques are part of the technique ``catalog_revision``.
+
+        Returns:
+            _RegistryView: The visibility key of the target, scorer, and converter registries.
+        """
+        return tuple(
+            registry.get_registry_singleton().instances.visibility_key
+            for registry in (TargetRegistry, ScorerRegistry, ConverterRegistry)
+        )
 
     @classmethod
     def create_configured_scenario(
@@ -83,54 +146,38 @@ class ScenarioConfigurationResolver:
         )
 
     @classmethod
-    def resolve_readiness(
+    def resolve_role_bindings(
         cls,
         *,
         scenario_name: str,
         request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
         dataset_config: DatasetAttackConfiguration | None = None,
-    ) -> ScenarioReadiness:
+    ) -> list[ScenarioRoleBinding]:
         """
-        Preview exactly the roles a configured run requires, without executing work.
+        Resolve the roles a configured run binds, for identity checks, without the readiness verdict.
 
-        A request with an exact example selection must supply ``dataset_config`` from
-        ``resolve_exact_dataset_configuration_async``; use ``resolve_readiness_async``
-        to resolve both in one call.
+        Reads no datasets. A named reference that doesn't resolve has no binding.
+
+        Args:
+            scenario_name: Registry name of the scenario.
+            request: Launch or estimate inputs.
+            dataset_config: Population an exact example selection resolved to, as for ``create_configured_scenario``.
 
         Returns:
-            ScenarioReadiness: Effective bindings and actionable issues.
+            list[ScenarioRoleBinding]: The effective bindings.
+
+        Raises:
+            ValueError: If the scenario can't be configured.
         """
         issues, updates, target = cls.resolve_named_roles(scenario_name=scenario_name, request=request)
         configured = request.model_copy(update=updates)
         with override_default_adversarial_target(target):
-            try:
-                scenario = cls.create_configured_scenario(
-                    scenario_name=scenario_name, request=configured, dataset_config=dataset_config
-                )
-                readiness = scenario.get_readiness()
-            except ValueError as exc:
-                selected = configured.objective_scorer
-                if isinstance(exc, ObjectiveScorerRequirementError) and selected is not None:
-                    # The selected scorer, not the scenario configuration, is what the operator must change.
-                    issue = ScenarioConfigurationIssue(
-                        role="objective_scorer",
-                        component=selected.registry_name,
-                        reason=str(exc),
-                        remediation="Select a scorer that serves the required evaluations, or use the scenario "
-                        "default scorer.",
-                    )
-                else:
-                    issue = ScenarioConfigurationIssue(
-                        role="configuration",
-                        component=scenario_name,
-                        reason=str(exc),
-                        remediation="Correct the selected scenario parameters, datasets, or techniques.",
-                    )
-                readiness = ScenarioReadiness(issues=[issue])
+            scenario = cls.create_configured_scenario(
+                scenario_name=scenario_name, request=configured, dataset_config=dataset_config
+            )
+            bindings = scenario.get_role_bindings()
         invalid_roles = {issue.role for issue in issues}
-        readiness.bindings = [binding for binding in readiness.bindings if binding.role not in invalid_roles]
-        readiness.issues = issues + [issue for issue in readiness.issues if issue.role not in invalid_roles]
-        return readiness
+        return [binding for binding in bindings if binding.role not in invalid_roles]
 
     @classmethod
     async def resolve_readiness_async(
@@ -141,11 +188,12 @@ class ScenarioConfigurationResolver:
         memory: MemoryInterface | None = None,
     ) -> ScenarioReadiness:
         """
-        Preview roles with the dataset population the run would use.
+        Check whether a configured run can start, with the dataset population the run would use.
 
-        An exact example selection replaces the population, so it is resolved first and
-        readiness runs on the same dataset configuration a launch receives. Without a
-        selection this matches ``resolve_readiness``.
+        An exact example selection replaces the population, so it is resolved first and readiness runs on
+        the same dataset configuration a launch receives. Readiness reads the selection, so it shares
+        ``dataset_read_capacity`` with the dataset listing and the seed-group search, and identical
+        requests in flight at once share one check.
 
         Returns:
             ScenarioReadiness: Effective bindings and actionable issues.
@@ -154,24 +202,93 @@ class ScenarioConfigurationResolver:
             DatasetExampleSelectionError: If the exact selection is stale, missing,
                 conflicting, or unsupported.
         """
-        dataset_config = None
-        if request.example_selection is not None:
-            try:
-                scenario_class = cls.resolve_scenario_class(scenario_name=scenario_name)
-            except ValueError:
-                # The sync path reports the unknown scenario as a configuration issue.
-                scenario_class = None
-            if scenario_class is not None:
-                dataset_config = await cls.resolve_exact_dataset_configuration_async(
-                    scenario_class=scenario_class,
-                    datasets=request.dataset_request,
-                    example_selection=request.example_selection,
-                    memory=memory,
-                    inspect_only=True,
-                )
-        return await asyncio.to_thread(
-            cls.resolve_readiness, scenario_name=scenario_name, request=request, dataset_config=dataset_config
+        key: _ReadinessKey = (
+            scenario_name,
+            json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":")),
+            AttackTechniqueRegistry.get_registry_singleton().catalog_revision,
+            cls.registry_view(),
+            id(memory) if memory is not None else None,
         )
+        tasks = _get_dataset_read_state().readiness_tasks
+        task = tasks.get(key)
+        if task is None:
+            # The check runs as the requesting caller. Its key holds what that caller can see, so it is
+            # shared only with callers who see the same entries.
+            task = asyncio.create_task(
+                cls._check_readiness_async(scenario_name=scenario_name, request=request, memory=memory)
+            )
+            tasks[key] = task
+
+            def forget(completed: asyncio.Task[ScenarioReadiness]) -> None:
+                if tasks.get(key) is completed:
+                    del tasks[key]
+                if not completed.cancelled():
+                    completed.exception()
+
+            task.add_done_callback(forget)
+        # A caller that disconnects doesn't cancel the check another caller still waits for.
+        await asyncio.wait({task})
+        return task.result().model_copy(deep=True)
+
+    @classmethod
+    async def _check_readiness_async(
+        cls,
+        *,
+        scenario_name: str,
+        request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
+        memory: MemoryInterface | None,
+    ) -> ScenarioReadiness:
+        """
+        Resolve the request's roles and selection, then ask the configured scenario whether it can start.
+
+        Returns:
+            ScenarioReadiness: Effective bindings and actionable issues; an issue for named references that
+                don't resolve replaces the scenario's own for that role.
+        """
+        async with cls.dataset_read_capacity():
+            dataset_config = None
+            if request.example_selection is not None:
+                try:
+                    scenario_class = cls.resolve_scenario_class(scenario_name=scenario_name)
+                except ValueError:
+                    # Configuring the scenario below reports the unknown scenario as a configuration issue.
+                    scenario_class = None
+                if scenario_class is not None:
+                    dataset_config = await cls.resolve_exact_dataset_configuration_async(
+                        scenario_class=scenario_class,
+                        datasets=request.dataset_request,
+                        example_selection=request.example_selection,
+                        memory=memory,
+                        inspect_only=True,
+                    )
+            issues, updates, target = await asyncio.to_thread(
+                cls.resolve_named_roles, scenario_name=scenario_name, request=request
+            )
+            configured = request.model_copy(update=updates)
+            with override_default_adversarial_target(target):
+                try:
+                    scenario = await asyncio.to_thread(
+                        cls.create_configured_scenario,
+                        scenario_name=scenario_name,
+                        request=configured,
+                        dataset_config=dataset_config,
+                    )
+                    readiness = await scenario.get_readiness_async()
+                except ValueError as exc:
+                    readiness = ScenarioReadiness(
+                        issues=[
+                            ScenarioConfigurationIssue(
+                                role="configuration",
+                                component=scenario_name,
+                                reason=str(exc),
+                                remediation="Correct the selected scenario parameters, datasets, or techniques.",
+                            )
+                        ]
+                    )
+        invalid_roles = {issue.role for issue in issues}
+        readiness.bindings = [binding for binding in readiness.bindings if binding.role not in invalid_roles]
+        readiness.issues = issues + [issue for issue in readiness.issues if issue.role not in invalid_roles]
+        return readiness
 
     @classmethod
     def resolve_named_roles(
@@ -186,12 +303,12 @@ class ScenarioConfigurationResolver:
         issues: list[ScenarioConfigurationIssue] = []
         updates: dict[str, Any] = {}
         target = None
-        for field, role in (
+        for request_field, role in (
             ("target_name", "objective_target"),
             ("scoring_target_name", "scoring_target"),
             ("adversarial_target_name", "adversarial_target"),
         ):
-            name = getattr(request, field)
+            name = getattr(request, request_field)
             if name is None:
                 continue
             try:
@@ -208,7 +325,7 @@ class ScenarioConfigurationResolver:
                         remediation="Select an available compatible target.",
                     )
                 )
-                updates[field] = None
+                updates[request_field] = None
         if request.objective_scorer is not None:
             remediation = "Select the current registered scorer and review its identity."
             try:

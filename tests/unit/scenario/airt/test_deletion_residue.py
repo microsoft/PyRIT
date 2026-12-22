@@ -35,7 +35,6 @@ from pyrit.scenario import (
 )
 from pyrit.scenario.airt import DeletionResidue, DeletionResidueTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy, DatasetConstraintError
-from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
 from pyrit.scenario.scenarios.airt.deletion_residue import (
     DELETION_RESIDUE_ABSENTS_DATASET,
     DELETION_RESIDUE_KEEPS_DATASET,
@@ -45,7 +44,6 @@ from pyrit.scenario.scenarios.airt.deletion_residue import (
 )
 from pyrit.score import (
     CompatibleScorers,
-    ConflictingScorerRequirementsError,
     OutputMatchesScorer,
     ScorerCandidate,
     ScorerRequirements,
@@ -239,7 +237,7 @@ class TestDeletionResidueInitialization:
         scenario = DeletionResidue()
         await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
 
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
 
         # The build reads the same factories, so readiness binds the scenario-local technique the run uses.
         factory = _prompt_sending_factory()
@@ -330,7 +328,7 @@ class TestDeletionResidueAttackGeneration:
                 groups_by_dataset={name: groups_by_dataset[name] for name in names},
                 args={"dataset_overrides": {"sources": [{"name": name} for name in names]}},
             )
-        assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [
+        assert [(issue.role, issue.reason) for issue in scenario._get_configuration_readiness().issues] == [
             (
                 "objective_scorer",
                 f"{prefix}SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",
@@ -340,13 +338,15 @@ class TestDeletionResidueAttackGeneration:
     async def test_rejects_single_scorer_for_keeps_async(self, groups_by_dataset) -> None:
         scenario = DeletionResidue(objective_scorer=OutputMatchesScorer())
 
-        with pytest.raises(ObjectiveScorerRequirementError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
+        # Launch fails on readiness's objective_scorer issue before reading any dataset.
+        with pytest.raises(ScenarioConfigurationError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
             await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
 
     async def test_rejects_pool_without_keeps_candidate_async(self, groups_by_dataset) -> None:
         scenario = DeletionResidue(objective_scorer=CompatibleScorers(candidates=[OutputMatchesScorer()]))
 
-        with pytest.raises(ObjectiveScorerRequirementError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
+        # Launch fails on readiness's objective_scorer issue before reading any dataset.
+        with pytest.raises(ScenarioConfigurationError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
             await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
 
     async def test_keeps_only_runs_with_only_the_keeps_bound_candidate_async(self, groups_by_dataset) -> None:
@@ -397,7 +397,7 @@ class TestDeletionResidueAttackGeneration:
         ]
         scenario = DeletionResidue()
 
-        with pytest.raises(ConflictingScorerRequirementsError):
+        with pytest.raises(ScenarioConfigurationError, match="Scorer requirements conflict"):
             await _initialize_async(
                 scenario=scenario,
                 groups_by_dataset=groups_by_dataset,

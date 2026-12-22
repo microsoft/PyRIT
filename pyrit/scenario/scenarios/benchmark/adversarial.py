@@ -567,14 +567,14 @@ class AdversarialBenchmark(Scenario):
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         return {**super()._get_readiness_factories(), **(self._get_technique_factory_overrides() or {})}
 
-    def get_readiness(self) -> ScenarioReadiness:
+    def _get_configuration_readiness(self) -> ScenarioReadiness:
         """
         Resolve the benchmark-owned target axis before any dataset work.
 
         Returns:
             ScenarioReadiness: Common dependencies and each named benchmark generator.
         """
-        result = super().get_readiness()
+        result = super()._get_configuration_readiness()
         try:
             targets = self._resolve_configured_adversarial_targets()
         except ValueError as exc:

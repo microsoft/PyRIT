@@ -568,7 +568,9 @@ class TestTextAdaptiveAtomicAttacks:
 
         with (
             patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as mock_prepare,
-            patch.object(DatasetAttackConfiguration, "check_preparation_async", new_callable=AsyncMock),
+            patch.object(
+                DatasetAttackConfiguration, "check_preparation_async", new_callable=AsyncMock, return_value=[]
+            ),
             patch_resolved_attack_groups(groups) as mock_groups,
             patch.object(EpsilonGreedyTechniqueSelector, "select_async", _spy_select_async),
         ):

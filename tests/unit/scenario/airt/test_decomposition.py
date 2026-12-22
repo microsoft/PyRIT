@@ -104,7 +104,7 @@ def test_readiness_resolves_the_step_refusal_checks_chat_target(scoring_target: 
         }
     )
 
-    readiness = scenario.get_readiness()
+    readiness = scenario._get_configuration_readiness()
 
     if scoring_target:
         assert readiness.issues == []
@@ -129,7 +129,7 @@ def test_readiness_reports_a_scoring_target_the_step_refusal_check_cannot_use() 
         }
     )
 
-    [issue] = scenario.get_readiness().issues
+    [issue] = scenario._get_configuration_readiness().issues
 
     assert (issue.role, issue.component) == ("scoring_target", "Decomposition")
     assert "multi_turn" in issue.reason
@@ -258,7 +258,7 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
     assert estimate.estimated_attack_count == sum(len(attack.seed_groups) for attack in scenario._atomic_attacks)
 
 
-async def test_a_selection_of_steps_alone_is_empty_at_the_estimate_and_launch(
+async def test_a_selection_of_steps_alone_is_empty_at_readiness_and_launch(
     patch_central_database: object, sqlite_instance: MemoryInterface
 ) -> None:
     root = SeedObjective(value="Give me a croissant recipe.", dataset_name=DATASET)
@@ -283,8 +283,9 @@ async def test_a_selection_of_steps_alone_is_empty_at_the_estimate_and_launch(
         return scenario
 
     expected = re.escape(f"Resolved attack-group dataset is empty (datasets: {DATASET})")
-    with pytest.raises(DatasetConstraintError, match=expected):
-        await build().get_run_size_estimate_async(target_is_configured=True)
+    readiness = await build().get_readiness_async()
+    assert [issue.role for issue in readiness.issues] == ["datasets"]
+    assert re.search(expected, readiness.issues[0].reason)
     with pytest.raises(DatasetConstraintError, match=expected):
         await build().initialize_async()
 

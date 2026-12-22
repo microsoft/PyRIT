@@ -278,7 +278,7 @@ class DeletionResidue(Scenario):
         cap = self._dataset_config.max_total
         if not apply_sampling or cap == "all":
             return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
-        selection, coverage = await self._read_checked_selection_async()
+        selection, coverage = await self._read_checked_selection_async(apply_sampling=True)
 
         def sample(
             *, configuration: DatasetAttackConfiguration, groups: dict[str, list[AttackSeedGroup]]
@@ -342,8 +342,18 @@ class DeletionResidue(Scenario):
                 f"DeletionResidue max_total ({cap}) must cover every selected dataset ({len(selected)}: "
                 f"{', '.join(selected)}). Raise max_total to at least {len(selected)}, or select fewer datasets."
             )
-        pool = self._objective_scorer_pool
         super()._validate_runtime_configuration()
+
+    def _validate_required_evaluations(self) -> None:
+        """
+        Also require a candidate bound to the keeps evaluation when the keeps dataset is selected.
+
+        Raises:
+            ObjectiveScorerRequirementError: If the keeps dataset is selected and no candidate is bound to its
+                evaluation, or a required evaluation has no bound candidate.
+        """
+        super()._validate_required_evaluations()
+        pool = self._objective_scorer_pool
         if DELETION_RESIDUE_KEEPS_DATASET in self._dataset_config.dataset_names and (
             pool is None or DELETION_RESIDUE_KEEPS_EVALUATION not in pool.evaluations
         ):

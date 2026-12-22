@@ -453,13 +453,19 @@ class ScenarioRunService:
             raise ScenarioRunConflictError("The scenario version changed. Start a new configuration explicitly.")
         references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY)
         if isinstance(references, dict):
-            readiness = self._configuration_resolver.resolve_readiness(
-                scenario_name=request.scenario_name,
-                request=request,
-                dataset_config=dataset_config,
-            )
-            current_references = {f"{binding.role}_hash": binding.identifier.hash for binding in readiness.bindings}
-            if readiness.issues or current_references != references:
+            # Identity only: whether the run can start is the launch's own check.
+            try:
+                bindings = self._configuration_resolver.resolve_role_bindings(
+                    scenario_name=request.scenario_name,
+                    request=request,
+                    dataset_config=dataset_config,
+                )
+            except ValueError as exc:
+                raise ScenarioRunConflictError(
+                    "The saved scan dependencies changed or are unavailable. Review a new configuration explicitly."
+                ) from exc
+            current_references = {f"{binding.role}_hash": binding.identifier.hash for binding in bindings}
+            if current_references != references:
                 raise ScenarioRunConflictError(
                     "The saved scan dependencies changed or are unavailable. Review a new configuration explicitly."
                 )
@@ -526,10 +532,13 @@ class ScenarioRunService:
         identifier = metadata.default_objective_scorer_identifier
         if identifier is not None and isinstance(identifier.hash, str):
             return identifier.hash
-        readiness = self._configuration_resolver.resolve_readiness(scenario_name=request.scenario_name, request=request)
-        return next(
-            (binding.identifier.hash for binding in readiness.bindings if binding.role == "objective_scorer"), None
-        )
+        try:
+            bindings = self._configuration_resolver.resolve_role_bindings(
+                scenario_name=request.scenario_name, request=request
+            )
+        except ValueError:
+            return None
+        return next((binding.identifier.hash for binding in bindings if binding.role == "objective_scorer"), None)
 
     @staticmethod
     def _selected_launch_factories(
@@ -2040,10 +2049,8 @@ class ScenarioRunService:
         *,
         expected_references: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        readiness = scenario.get_readiness()
-        if readiness.issues:
-            raise ScenarioConfigurationError(issues=readiness.issues)
-        references = {f"{binding.role}_hash": binding.identifier.hash for binding in readiness.bindings}
+        # The library's launch raises any readiness issue; this records only the roles it binds.
+        references = {f"{binding.role}_hash": binding.identifier.hash for binding in scenario.get_role_bindings()}
         if expected_references is not None and references != expected_references:
             raise ScenarioRunConflictError(
                 "The scan dependencies changed after preflight or since the saved run. Review a new configuration."
