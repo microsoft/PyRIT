@@ -971,6 +971,20 @@ export const scenariosApi = {
     return response.data
   },
 
+  /** Ask the library whether this configuration can launch, without launching it. */
+  getReadiness: async (
+    scenarioName: string,
+    request: ScenarioRunSizeEstimateRequest,
+    signal?: AbortSignal,
+  ): Promise<ScenarioReadiness> => {
+    const response = await apiClient.post<ScenarioReadiness>(
+      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/readiness`,
+      request,
+      withConfig({ signal }),
+    )
+    return response.data
+  },
+
   getRun: async (scenarioResultId: string): Promise<ScenarioRunSummary> => {
     const response = await apiClient.get<ScenarioRunSummary>(`/scenarios/runs/${encodeURIComponent(scenarioResultId)}`)
     return response.data

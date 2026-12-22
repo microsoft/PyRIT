@@ -73,6 +73,7 @@ jest.mock('@/services/api', () => ({
     getScenario: jest.fn(),
     getRunHierarchy: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn(),
     startRun: jest.fn(),
     cancelRun: jest.fn(),
   },
@@ -158,7 +159,9 @@ async function launchScenario(user: ReturnType<typeof userEvent.setup>): Promise
   await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
   await user.click(screen.getByRole('button', { name: 'Launch scan' }))
   const dialog = await screen.findByRole('dialog')
-  await user.click(within(dialog).getByRole('button', { name: 'Launch scan' }))
+  const confirm = within(dialog).getByRole('button', { name: 'Launch scan' })
+  await waitFor(() => expect(confirm).toBeEnabled())
+  await user.click(confirm)
   await waitFor(() => expect(scenariosApi.startRun).toHaveBeenCalledTimes(1))
 }
 
@@ -212,6 +215,7 @@ describe('Shared new run labels', () => {
       items: [], pagination: { limit: 5, has_more: false },
     })
     jest.mocked(scenariosApi.estimateRun).mockResolvedValue(SCENARIO.default_run_size)
+    jest.mocked(scenariosApi.getReadiness).mockResolvedValue({ bindings: [], issues: [] })
     jest.mocked(scenarioPresetsApi.list).mockResolvedValue({ source: '', items: [] })
     jest.mocked(scenarioSuitesApi.list).mockResolvedValue({ source: '', items: [] })
     jest.mocked(scenariosApi.startRun).mockResolvedValue({

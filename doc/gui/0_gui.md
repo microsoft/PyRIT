@@ -171,9 +171,12 @@ it can't use and says so in the Datasets section.
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
 
-Review the run estimate, then launch the scan. **Launch scan** lists anything
-that blocks the launch above the button, each with a link to its field when it
-has one.
+Review the run estimate, then launch the scan. As you change the configuration,
+PyRIT checks whether the scan can launch: a target, scorer, adversarial target, or
+technique it can't use shows its reason at that field. **Launch scan** lists
+everything that blocks the launch above the button, including problems with no
+field such as a missing required technique, each with a link to its field when it
+has one. The run preview's **Launch scan** waits for the check to pass.
 The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,

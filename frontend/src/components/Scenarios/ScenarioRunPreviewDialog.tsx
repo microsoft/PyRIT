@@ -39,6 +39,15 @@ export interface DatasetSelectionPreview {
   dataTypes: string[]
 }
 
+/** Where the library's launch check stands for the configuration being previewed. */
+export interface LaunchCheckPreview {
+  checking: boolean
+  /** Why the check could not finish, or null. */
+  failure: string | null
+  /** What the library reports keeps this configuration from launching. */
+  problems: readonly string[]
+}
+
 interface ScenarioRunPreviewDialogProps {
   open: boolean
   submitting: boolean
@@ -47,6 +56,8 @@ interface ScenarioRunPreviewDialogProps {
   onCancel: () => void
   onConfirm: () => void
   refresh: DatasetRefreshPreview
+  /** The library's check that this configuration can launch; Confirm stays disabled until it passes. */
+  launchCheck?: LaunchCheckPreview
   /** The objective target name, or null when the scenario takes no target. */
   objectiveTarget: string | null
   /** The objective scorer label, or null when the scenario takes no objective scorer. */
@@ -72,6 +83,7 @@ export default function ScenarioRunPreviewDialog({
   onCancel,
   onConfirm,
   refresh,
+  launchCheck,
   objectiveTarget,
   objectiveScorer = null,
   adversarialTarget,
@@ -91,6 +103,16 @@ export default function ScenarioRunPreviewDialog({
         <DialogBody>
           <DialogTitle>Run preview</DialogTitle>
           <DialogContent className={styles.dialogContent}>
+            {launchCheck?.checking && <Text role="status">Checking whether this scan can launch...</Text>}
+            {launchCheck?.failure && <MessageBar intent="error">
+              <MessageBarBody role="alert">Could not check whether this scan can launch: {launchCheck.failure}</MessageBarBody>
+            </MessageBar>}
+            {launchCheck && launchCheck.problems.length > 0 && <MessageBar intent="error">
+              <MessageBarBody role="alert">
+                This scan can&apos;t launch yet. Close this preview to fix:
+                {launchCheck.problems.map((problem) => <Text key={problem} block>{problem}</Text>)}
+              </MessageBarBody>
+            </MessageBar>}
             {refresh.checking && <Text role="status">Checking dataset refresh policies...</Text>}
             {refresh.unconfirmed && <MessageBar intent="warning">
               <MessageBarBody role="alert">

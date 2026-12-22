@@ -1509,6 +1509,22 @@ describe("api service", () => {
       expect(result.estimated_attack_count).toBe(8);
     });
 
+    it("posts the launch form's request to the scenario's readiness check", async () => {
+      const readiness = { bindings: [], issues: [] };
+      (apiClient.post as jest.Mock).mockResolvedValueOnce({ data: readiness });
+      const controller = new AbortController();
+      const request = { target_name: "my-target", techniques: ["crescendo"] };
+
+      const result = await scenariosApi.getReadiness("airt/jailbreak", request, controller.signal);
+
+      expect(apiClient.post).toHaveBeenCalledWith(
+        "/scenarios/catalog/airt%2Fjailbreak/readiness",
+        request,
+        { signal: controller.signal }
+      );
+      expect(result).toEqual(readiness);
+    });
+
     it("posts the exact RunScenarioRequest payload to start a run", async () => {
       const mockResponse = {
         data: {

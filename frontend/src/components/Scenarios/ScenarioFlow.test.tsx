@@ -30,6 +30,7 @@ jest.mock('@/services/api', () => ({
     loadDatasets: jest.fn(),
     cancelRun: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn(),
     getRunHierarchy: jest.fn(() => new Promise(() => {})),
     getScenario: jest.fn(),
     listCatalog: jest.fn(),
@@ -50,6 +51,7 @@ jest.mock('@/services/api', () => ({
 const mockUseScenarioRunProgress = useScenarioRunProgress as jest.Mock
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
 const mockGetScenario = scenariosApi.getScenario as jest.Mock
+const mockGetReadiness = scenariosApi.getReadiness as jest.Mock
 const mockListCatalog = scenariosApi.listCatalog as jest.Mock
 const mockListModules = scenariosApi.listModules as jest.Mock
 const mockStartRun = scenariosApi.startRun as jest.Mock
@@ -212,6 +214,7 @@ describe('Scenario catalog-to-run integration', () => {
     mockListPresets.mockResolvedValue({ source: '', items: [] })
     mockGetScenario.mockResolvedValue(SCENARIO)
     mockEstimateRun.mockResolvedValue(ESTIMATE)
+    mockGetReadiness.mockResolvedValue({ bindings: [], issues: [] })
     mockStartRun.mockResolvedValue({ scenario_result_id: RUN_ID })
     mockUseScenarioRunProgress.mockReturnValue({
       state: RUN_STATE,

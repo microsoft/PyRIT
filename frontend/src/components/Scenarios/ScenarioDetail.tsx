@@ -9,6 +9,7 @@ import {
   DialogSurface,
   DialogTitle,
   MessageBar,
+  MessageBarActions,
   MessageBarBody,
   Select,
   Spinner,
@@ -40,6 +41,7 @@ import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { useScenarioDetail } from '@/hooks/useScenarioDetail'
 import { useScenarioPreset } from '@/hooks/useScenarioPreset'
 import { useScenarioLaunch } from '@/hooks/useScenarioLaunch'
+import { readinessRetryable, useScenarioReadiness } from '@/hooks/useScenarioReadiness'
 import { useScenarioRunEstimate } from '@/hooks/useScenarioRunEstimate'
 import ParameterField from '@/components/Parameters/ParameterField'
 import SingleStepSpinButton from '@/components/Parameters/SingleStepSpinButton'
@@ -74,6 +76,7 @@ import ScenarioEstimateSection from './ScenarioEstimateSection'
 import ScenarioLaunchProblems from './ScenarioLaunchProblems'
 import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
+import { readinessProblems, withReadinessProblems } from './scenarioReadiness'
 import {
   datasetCanRefresh, datasetLoadingChoice, datasetRegenerates, type DatasetSettingProblem, datasetsNeedingImport,
   datasetTotalLimit, scenarioDatasetDefaults, scenarioDatasetOptions,
@@ -98,6 +101,7 @@ import {
   CONVERSATION_PARAMETER_NAMES,
   acceptsAnyNamedDataset,
   type LaunchProblem,
+  type LaunchProblemField,
   MAX_MAX_CONCURRENCY,
   MAX_MAX_RETRIES,
   MIN_MAX_CONCURRENCY,
@@ -654,7 +658,12 @@ function ScenarioLaunchForm({
   })
   const estimateState = runEstimate.state
   const currentDatasetEstimate = runEstimate.current
-
+  const { readiness, retry: retryReadiness } = useScenarioReadiness({
+    scenarioName: scenario.scenario_name,
+    request: estimateRequest,
+    requestKey: estimateRequestKey,
+    enabled: runtime.ready && !staleSelection,
+  })
   const datasetProjection = runEstimate.datasetProjection
   const datasetDefaults: ScenarioDatasetSettings = datasetProjection?.dataset_defaults
     ?? scenarioDatasetDefaults(scenario)
@@ -670,13 +679,23 @@ function ScenarioLaunchForm({
   const datasetSelectionMessage = datasetPickerShown && selectedDatasetNames.length < minimumDatasets
     ? minimumSelectionMessage(minimumDatasets)
     : null
-  const requestResult = useMemo(
+  const formRequestResult = useMemo(
     () => buildRunRequest({
       ...launchInput, prepareDatasetsInBackground, datasetSelectionError: datasetSelectionMessage,
     }),
     [launchInput, prepareDatasetsInBackground, datasetSelectionMessage],
   )
   const datasetSelectionKey = JSON.stringify(selectedDatasetNames)
+  // The library decides what can launch; the form places each issue at the field it names.
+  const readinessIssues = readiness.state === 'ready'
+    ? readinessProblems({
+      scenario, issues: readiness.readiness.issues, targetName, datasetNames: selectedDatasetNames,
+    })
+    : []
+  const requestResult = withReadinessProblems(formRequestResult, readinessIssues)
+  // Launch scan stays enabled while the check runs or after it fails, so a press lists what blocks it; the preview's
+  // Confirm is what waits.
+  const launchCheckIncomplete = readiness.state === 'loading' || readiness.state === 'error'
   const reloadDatasetMetadata = datasetMetadata.reload
   const previousDatasetSelection = useRef(datasetSelectionKey)
   useEffect(() => {
@@ -762,6 +781,9 @@ function ScenarioLaunchForm({
   const formScrollRef = useRef<HTMLElement>(null)
   const objectiveSectionRef = useRef<HTMLElement>(null)
   const targetSelectRef = useRef<HTMLSelectElement>(null)
+  const scorerSelectRef = useRef<HTMLSelectElement>(null)
+  const parametersSectionRef = useRef<HTMLElement>(null)
+  const adversarialSelectRef = useRef<HTMLSelectElement>(null)
   const techniqueSectionRef = useRef<HTMLElement>(null)
   const firstTechniqueRef = useRef<HTMLInputElement>(null)
   const datasetSectionRef = useRef<HTMLElement>(null)
@@ -792,10 +814,12 @@ function ScenarioLaunchForm({
   /** Scrolls a problem's section to the top of the form and focuses the control that owns the problem. */
   const goToProblem = ({ field, datasetControl }: LaunchProblem): void => {
     const [section, control] = field === 'target' ? [objectiveSectionRef.current, targetSelectRef.current]
-      : field === 'techniques' ? [techniqueSectionRef.current, firstTechniqueRef.current]
-        : field === 'datasets'
-          ? [datasetSectionRef.current, enabledDatasetControl(datasetControl) ?? datasetSectionRef.current]
-          : [null, null]
+      : field === 'scorer' ? [objectiveSectionRef.current, scorerSelectRef.current]
+        : field === 'adversarialTarget' ? [parametersSectionRef.current, adversarialSelectRef.current]
+          : field === 'techniques' ? [techniqueSectionRef.current, firstTechniqueRef.current]
+            : field === 'datasets'
+              ? [datasetSectionRef.current, enabledDatasetControl(datasetControl) ?? datasetSectionRef.current]
+              : [null, null]
     const scroller = formScrollRef.current
     if (section && scroller) {
       scroller.scrollTo({ top: scroller.scrollTop + section.getBoundingClientRect().top - formViewport(scroller).top })
@@ -854,9 +878,23 @@ function ScenarioLaunchForm({
       })
     },
   })
-  const targetProblem = launchProblems.find((problem) => problem.field === 'target')?.message ?? null
-  // Launch scan's list is the one live announcement, so the field's own message drops Fluent's default alert role.
-  const targetMessage = targetProblem ? { children: targetProblem, role: undefined } : undefined
+  // A field shows what a listed press found there plus what the library reports about it now. Launch scan's list is
+  // the one live announcement, so a field's own message drops Fluent's default alert role.
+  const fieldMessages = (field: LaunchProblemField): string[] => [...new Set([
+    ...launchProblems.filter((problem) => problem.field === field).map((problem) => problem.message),
+    ...readinessIssues.filter((problem) => problem.field === field).map((problem) => problem.message),
+  ])]
+  const fieldMessage = (field: LaunchProblemField) => {
+    const messages = fieldMessages(field)
+    return messages.length > 0 ? { children: messages.join(' '), role: undefined } : undefined
+  }
+  const targetMessage = fieldMessage('target')
+  const scorerMessage = fieldMessage('scorer')
+  const adversarialTargetMessage = fieldMessage('adversarialTarget')
+  // The section already shows its own selection error, so it adds only what the library reports.
+  const techniqueIssues = readinessIssues
+    .filter((problem) => problem.field === 'techniques')
+    .map((problem) => problem.message)
   // A listed press with too few datasets also marks the picker, as the target field is marked.
   const datasetPickerError = launchProblems.length > 0 ? datasetSelectionMessage : null
 
@@ -1095,6 +1133,7 @@ function ScenarioLaunchForm({
                 maxConcreteTechniques={scenario.max_concrete_techniques ?? null}
                 selectionOverLimit={techniqueSelectionOverLimit}
                 selectionError={techniqueSelectionError}
+                issues={techniqueIssues}
                 sectionRef={techniqueSectionRef}
                 focusRef={firstTechniqueRef}
                 disabled={submitting}
@@ -1117,7 +1156,7 @@ function ScenarioLaunchForm({
                 </Text>
                 {supportsObjectiveTarget && <>
                   <HelpField label="Objective Target" required help={HELP_DEFINITIONS.objectiveTarget}
-                    validationMessage={targetMessage} validationState={targetProblem ? 'error' : 'none'}>
+                    validationMessage={targetMessage} validationState={targetMessage ? 'error' : 'none'}>
                     <Select
                       ref={fluentRef(targetSelectRef)}
                       className={styles.control}
@@ -1150,6 +1189,7 @@ function ScenarioLaunchForm({
                   label="Objective scorer" usage="scenario" value={objectiveScorer}
                   scorers={scorers} loading={scorersLoading} error={scorersError}
                   disabled={submitting || previewOpen || !runtime.ready}
+                  validationMessage={scorerMessage} selectRef={scorerSelectRef}
                   onChange={(value) => { setObjectiveScorer(value); setSelectionGeneration(runtime.generation) }}
                 />}
               </section>
@@ -1227,7 +1267,7 @@ function ScenarioLaunchForm({
 
             {(generalParameters.length > 0 || scenario.uses_default_adversarial_target
               || supportsConcurrency || supportsRetries) && (
-            <section className={styles.section} aria-labelledby="parameters-section-title">
+            <section ref={parametersSectionRef} className={styles.section} aria-labelledby="parameters-section-title">
               <Text id="parameters-section-title" as="h2" size={400} weight="semibold">
                 Parameters
               </Text>
@@ -1244,6 +1284,8 @@ function ScenarioLaunchForm({
                     help={HELP_DEFINITIONS.adversarialTarget}
                     placeholder="Use server default"
                     disabled={submitting}
+                    validationMessage={adversarialTargetMessage}
+                    selectRef={adversarialSelectRef}
                   />
                 )}
                 {supportsConcurrency && <HelpField label="Max concurrency" help={HELP_DEFINITIONS.maxConcurrency}>
@@ -1284,6 +1326,18 @@ function ScenarioLaunchForm({
 
             <ScenarioLaunchProblems problems={launchProblems} onGoTo={goToProblem} containerRef={launchProblemsRef}
               firstLinkRef={firstGoToRef} />
+            {readiness.state === 'error' && (
+              <MessageBar intent="error" data-testid="scenario-readiness-error">
+                <MessageBarBody>Could not check whether this scan can launch: {readiness.detail}</MessageBarBody>
+                {readinessRetryable(readiness) && (
+                  <MessageBarActions>
+                    <Button className={styles.touchTarget} appearance="secondary" type="button" onClick={retryReadiness}>
+                      Retry
+                    </Button>
+                  </MessageBarActions>
+                )}
+              </MessageBar>
+            )}
             <section className={styles.launchSection} aria-label="Launch scan">
               <Button
                 ref={fluentRef(launchButtonRef)}
@@ -1340,10 +1394,15 @@ function ScenarioLaunchForm({
             open={previewOpen}
             submitting={submitting}
             confirmDisabled={submitting || conversationBusy || !runtime.ready || !defaultsReady || !requestResult.ok
-              || checkingRefreshPolicies || runEstimate.rejection !== null}
+              || launchCheckIncomplete || checkingRefreshPolicies || runEstimate.rejection !== null}
             onOpenChange={changePreviewOpen}
             onCancel={dismissPreview}
             onConfirm={() => void confirmLaunch()}
+            launchCheck={{
+              checking: readiness.state === 'loading',
+              failure: readiness.state === 'error' ? readiness.detail : null,
+              problems: requestResult.ok ? [] : requestResult.problems.map((problem) => problem.message),
+            }}
             refresh={{
               checking: checkingRefreshPolicies,
               // A rejected request cannot launch, so its refresh effects do not apply.

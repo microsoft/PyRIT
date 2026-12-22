@@ -50,6 +50,7 @@ jest.mock('@/services/api', () => ({
     listCompatibleDatasets: jest.fn(),
     loadDatasets: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn(),
     getScenario: jest.fn(),
     startRun: jest.fn(),
   },
@@ -61,6 +62,7 @@ jest.mock('@/services/api', () => ({
 const mockGetPreset = scenarioPresetsApi.get as jest.Mock
 const mockGetScenario = scenariosApi.getScenario as jest.Mock
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
+const mockGetReadiness = scenariosApi.getReadiness as jest.Mock
 const mockStartRun = scenariosApi.startRun as jest.Mock
 const mockListTargets = targetsApi.listTargets as jest.Mock
 const mockUseRuntime = jest.mocked(useRuntime)
@@ -402,6 +404,7 @@ describe('ScenarioDetail', () => {
       items: [], settings: { sources: [], max_per_dataset: 5, max_total: 'all', fetch: 'if_missing', filters: {} },
     })
     mockEstimateRun.mockResolvedValue(makeEstimate(8))
+    mockGetReadiness.mockReset().mockResolvedValue({ bindings: [], issues: [] })
     mockStartRun.mockResolvedValue({ scenario_result_id: 'sr-default' })
     mockTechniques.getConfiguration.mockReset()
     mockTechniques.getConfiguration.mockImplementation(async (name: string) => techniqueConfiguration(name))
@@ -1458,6 +1461,118 @@ describe('ScenarioDetail', () => {
     // A later problem waits for the next Launch scan.
     await user.click(screen.getByTestId('technique-default_technique'))
     expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
+  })
+
+  it('shows the library readiness issues at their fields and lists them on Launch scan', async () => {
+    const user = userEvent.setup()
+    mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+    const scenarioIssue = (role: string, reason: string, remediation: string, component = 'foundry.red_team_agent') => (
+      { role, component, reason, remediation })
+    mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+      scenarioIssue('configuration', 'The scenario requires technique crescendo.', 'Select every technique this scenario requires.'),
+      scenarioIssue('adversarial_target', 'The adversarial target is not multi-turn.',
+        'Select a generation target compatible with the selected consumers.'),
+      scenarioIssue('objective_target', "Technique 'crescendo' is incompatible: needs multi-turn.",
+        'Select a compatible target or technique.', 'crescendo'),
+      scenarioIssue('objective_scorer', 'The scorer cannot judge images.',
+        'Select a scorer that meets this dataset\'s scorer requirements.', 'harmbench'),
+      scenarioIssue('objective_target', 'The target does not accept images.',
+        'Select an objective target with the required capabilities.'),
+    ] })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+
+    // Each issue shows at its field as soon as the library answers, before any press, without announcing itself.
+    const target = await screen.findByRole('combobox', { name: 'Objective Target' })
+    await waitFor(() => expect(target).toHaveAttribute('aria-invalid', 'true'))
+    expect(mockGetReadiness.mock.calls.at(-1)?.[0]).toBe('foundry.red_team_agent')
+    expect(mockGetReadiness.mock.calls.at(-1)?.[1]).toEqual(mockEstimateRun.mock.calls.at(-1)?.[1])
+    expect(target).toHaveAccessibleDescription(expect.stringContaining('The target does not accept images.'))
+    const scorer = screen.getByRole('combobox', { name: 'Objective scorer' })
+    expect(scorer).toHaveAttribute('aria-invalid', 'true')
+    expect(scorer).toHaveAccessibleDescription(expect.stringContaining('harmbench: The scorer cannot judge images.'))
+    const adversary = screen.getByRole('combobox', { name: 'Adversarial Target' })
+    expect(adversary).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByTestId('technique-readiness-issue'))
+      .toHaveTextContent("Technique 'crescendo' is incompatible: needs multi-turn. Select a compatible target or technique.")
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    // Launch scan stays enabled; a press lists every issue with the form's own, in form order, and opens no preview.
+    const launch = screen.getByRole('button', { name: 'Launch scan' })
+    expect(launch).toBeEnabled()
+    await user.click(launch)
+    const problems = screen.getByTestId('launch-problems')
+    expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'The target does not accept images. Select an objective target with the required capabilities.'
+        + 'Go to Objective Target',
+      "harmbench: The scorer cannot judge images. Select a scorer that meets this dataset's scorer requirements."
+        + 'Go to Objective scorer',
+      "Technique 'crescendo' is incompatible: needs multi-turn. Select a compatible target or technique.Go to techniques",
+      'The adversarial target is not multi-turn. Select a generation target compatible with the selected consumers.'
+        + 'Go to Adversarial Target',
+      'The scenario requires technique crescendo. Select every technique this scenario requires.',
+    ])
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.click(within(problems).getByRole('button', { name: 'Go to Objective scorer' }))
+    expect(scorer).toHaveFocus()
+    await user.click(within(problems).getByRole('button', { name: 'Go to Adversarial Target' }))
+    expect(adversary).toHaveFocus()
+  })
+
+  it('keeps Confirm disabled until the library finds the previewed scan ready', async () => {
+    const user = userEvent.setup()
+    let answer: (readiness: unknown) => void = () => undefined
+    mockGetReadiness.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    await user.click(await screen.findByTestId('technique-default_technique'))
+    await user.click(screen.getByTestId('technique-default_technique'))
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+
+    const dialog = await openRunPreview(user)
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Checking whether this scan can launch...')
+    expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+
+    await act(async () => {
+      answer({ bindings: [], issues: [{
+        role: 'scoring_target', component: 'foundry.red_team_agent',
+        reason: 'The default objective judge needs JSON output.', remediation: 'Select a scoring target.',
+      }] })
+      await Promise.resolve()
+    })
+    expect(await within(dialog).findByText(/This scan can't launch yet/)).toHaveTextContent(
+      'The default objective judge needs JSON output. Select a scoring target.')
+    expect(within(dialog).queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
+    expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+    expect(mockStartRun).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed readiness check, retries it, and then allows the launch', async () => {
+    const user = userEvent.setup()
+    mockGetReadiness.mockRejectedValueOnce(
+      { isAxiosError: true, response: { status: 503, data: { detail: 'Try again later.' } } })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+
+    const failure = await screen.findByTestId('scenario-readiness-error')
+    expect(failure).toHaveTextContent('Could not check whether this scan can launch: Try again later.')
+    const dialog = await openRunPreview(user)
+    expect(within(dialog).getByText(/Could not check whether this scan can launch/)).toBeInTheDocument()
+    expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    await user.click(within(failure).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(2))
+    expect(screen.queryByTestId('scenario-readiness-error')).not.toBeInTheDocument()
+    await confirmRunPreview(user)
+    await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
+  })
+
+  it('offers no Retry when the library rejects the readiness request', async () => {
+    mockGetReadiness.mockRejectedValue(
+      { isAxiosError: true, response: { status: 400, data: { detail: 'Unknown technique.' } } })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+
+    const failure = await screen.findByTestId('scenario-readiness-error')
+    expect(failure).toHaveTextContent('Could not check whether this scan can launch: Unknown technique.')
+    expect(within(failure).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
   })
 
   it('initializes objective and eligible adversarial defaults from supplied targets', async () => {

@@ -10,8 +10,10 @@ import type { LaunchProblem, LaunchProblemField } from './scenarioLaunchRequest'
 
 const GO_TO_LABELS: Readonly<Record<LaunchProblemField, string>> = {
   target: 'Go to Objective Target',
+  scorer: 'Go to Objective scorer',
   techniques: 'Go to techniques',
   datasets: 'Go to datasets',
+  adversarialTarget: 'Go to Adversarial Target',
 }
 
 interface ScenarioLaunchProblemsProps {
