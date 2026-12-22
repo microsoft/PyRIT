@@ -39,14 +39,15 @@ import { useRunTechniqueEditor } from '@/hooks/useRunTechniqueEditor'
 import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { useScenarioDetail } from '@/hooks/useScenarioDetail'
 import { useScenarioPreset } from '@/hooks/useScenarioPreset'
+import { readinessRetryable, useReadinessCheck } from '@/hooks/useReadinessCheck'
 import { useScenarioLaunch } from '@/hooks/useScenarioLaunch'
-import { useScenarioRunEstimate } from '@/hooks/useScenarioRunEstimate'
+import { ESTIMATE_DEBOUNCE_MS, useScenarioRunEstimate } from '@/hooks/useScenarioRunEstimate'
 import ParameterField from '@/components/Parameters/ParameterField'
 import SingleStepSpinButton from '@/components/Parameters/SingleStepSpinButton'
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
 import { PRESET_QUERY_PARAM, presetScannerRoutePath } from '@/components/ScenarioPresets/presetRoutes'
 import type { ViewName } from '@/components/Sidebar/Navigation'
-import { attacksApi } from '@/services/api'
+import { attacksApi, scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type {
   AddMessageResponse,
@@ -58,6 +59,7 @@ import type {
   ScenarioDatasetRequest,
   ScenarioDatasetSettings,
   ScenarioPresetResponse,
+  ScenarioRunSizeEstimateRequest,
   ScenarioRunSummary,
   ScorerInstance,
   TargetInstance,
@@ -73,6 +75,7 @@ import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import ScenarioEstimateSection from './ScenarioEstimateSection'
 import ScenarioLaunchProblems from './ScenarioLaunchProblems'
 import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
+import { readinessProblems, withReadinessProblems } from './scenarioReadiness'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
 import {
   datasetCanRefresh, datasetLoadingChoice, datasetRegenerates, type DatasetSettingProblem, datasetsNeedingImport,
@@ -676,6 +679,34 @@ function ScenarioLaunchForm({
     }),
     [launchInput, prepareDatasetsInBackground, datasetSelectionMessage],
   )
+  // Readiness is the library's verdict on whether the scan can launch. Loading a dataset changes what it reads, so
+  // each selected dataset's loaded state is part of the key.
+  const readinessKey = estimateRequestKey === null ? null : JSON.stringify([
+    estimateRequestKey,
+    selectedDatasetNames.map((name) => datasetMetadata.items.find((item) => item.name === name)?.loaded ?? null),
+  ])
+  const checkReadiness = useCallback(
+    (request: ScenarioRunSizeEstimateRequest, signal: AbortSignal) =>
+      scenariosApi.getReadiness(scenario.scenario_name, request, signal),
+    [scenario.scenario_name],
+  )
+  const { readiness, retry: retryReadiness } = useReadinessCheck({
+    request: estimateRequest,
+    requestKey: readinessKey,
+    check: checkReadiness,
+    enabled: runtime.ready && !staleSelection,
+    delayMs: ESTIMATE_DEBOUNCE_MS,
+  })
+  const datasetsShown = supportsDatasets || datasetDefaults.sources.length > 0
+  const readinessIssues = readiness.state === 'ready' ? readiness.readiness.issues : null
+  const launchRequestResult = useMemo(
+    () => withReadinessProblems(requestResult, readinessIssues === null ? [] : readinessProblems({
+      scenario, issues: readinessIssues, targetName, datasetNames: selectedDatasetNames, datasetsShown,
+    })),
+    [requestResult, readinessIssues, scenario, targetName, selectedDatasetNames, datasetsShown],
+  )
+  // The library loads these before it checks the selection, so readiness leaves their contents to launch.
+  const datasetsLoadedAtLaunch = readiness.state === 'ready' ? readiness.readiness.datasets_loaded_at_launch ?? [] : []
   const datasetSelectionKey = JSON.stringify(selectedDatasetNames)
   const reloadDatasetMetadata = datasetMetadata.reload
   const previousDatasetSelection = useRef(datasetSelectionKey)
@@ -837,14 +868,14 @@ function ScenarioLaunchForm({
     changePreviewOpen,
     confirmLaunch,
   } = useScenarioLaunch({
-    requestResult,
+    requestResult: launchRequestResult,
     revealProblems: revealLaunchProblems,
     submitBlocked: conversationBusy || Boolean(techniqueEditError),
     launchBlocked: conversationBusy || Boolean(techniqueEditError) || !runtime.ready || !defaultsReady
       || staleSelection || unavailableSelection || checkingRefreshPolicies,
     onLaunched: (summary: ScenarioRunSummary) => {
       // The launched request is the one this render built, so it is still current here.
-      if (requestResult.ok) rememberScanTargets(targets, requestResult.request)
+      if (launchRequestResult.ok) rememberScanTargets(targets, launchRequestResult.request)
       if (!compatibleDatasetsOnly) datasetMetadata.reload()
       void navigate(scenarioRunRoutePath(summary.scenario_result_id), {
         state: {
@@ -1211,6 +1242,12 @@ function ScenarioLaunchForm({
                   <MessageBarBody>{omittedLinkedDatasetsMessage(omittedLinkedNames)}</MessageBarBody>
                 </MessageBar>
               )}
+              {datasetsLoadedAtLaunch.length > 0 && (
+                <Text size={200} className={styles.hint} data-testid="datasets-loaded-at-launch">
+                  The dataset selection is checked when the scan starts, after {datasetsLoadedAtLaunch.join(', ')}
+                  {datasetsLoadedAtLaunch.length === 1 ? ' loads' : ' load'}.
+                </Text>
+              )}
               <ScenarioDatasetTable
                 request={datasetEdits} defaults={datasetDefaults} effective={effectiveDatasets}
                 options={supportsDatasets ? datasetOptions : { ...datasetOptions, mode: 'fixed', supports_overrides: false }}
@@ -1339,15 +1376,15 @@ function ScenarioLaunchForm({
           <ScenarioRunPreviewDialog
             open={previewOpen}
             submitting={submitting}
-            confirmDisabled={submitting || conversationBusy || !runtime.ready || !defaultsReady || !requestResult.ok
-              || checkingRefreshPolicies || runEstimate.rejection !== null}
+            confirmDisabled={submitting || conversationBusy || !runtime.ready || !defaultsReady
+              || !launchRequestResult.ok || checkingRefreshPolicies || readiness.state !== 'ready'}
             onOpenChange={changePreviewOpen}
             onCancel={dismissPreview}
             onConfirm={() => void confirmLaunch()}
             refresh={{
               checking: checkingRefreshPolicies,
-              // A rejected request cannot launch, so its refresh effects do not apply.
-              unconfirmed: unconfirmedRefreshPolicies && runEstimate.rejection === null,
+              // A request readiness refuses cannot launch, so its refresh effects do not apply.
+              unconfirmed: unconfirmedRefreshPolicies && launchRequestResult.ok,
               refreshed: refreshDatasets,
               regenerated: regeneratedDatasets,
               edited: editedRefreshDatasets,
@@ -1375,6 +1412,12 @@ function ScenarioLaunchForm({
               name, value: formatCarriedParameterPreview(carriedScenarioParams[name]),
             }))}
             estimateState={estimateState}
+            readiness={{
+              checking: readiness.state === 'loading',
+              error: readiness.state === 'error' ? readiness.detail : null,
+              issues: launchRequestResult.ok ? [] : launchRequestResult.problems.map((problem) => problem.message),
+              ...(readinessRetryable(readiness) ? { onRetry: retryReadiness } : {}),
+            }}
           />
         </div>
       </div>

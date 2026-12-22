@@ -1,14 +1,12 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useMemo } from 'react'
 
 import { scenarioSuitesApi } from '@/services/api'
-import { toApiError } from '@/services/errors'
 import type { ScenarioReadiness, ScenarioSuiteReadinessRequest } from '@/types'
 
+import { type Readiness, useReadinessCheck } from './useReadinessCheck'
+
 /** The library's readiness preview for one suite launch request. */
-export type SuiteReadiness =
-  | { state: 'loading' }
-  | { state: 'error'; detail: string; status: number | null }
-  | { state: 'ready'; readiness: ScenarioReadiness }
+export type SuiteReadiness = Exclude<Readiness, { state: 'idle' }>
 
 export interface SuiteReadinessCheck {
   readiness: SuiteReadiness
@@ -28,31 +26,12 @@ export function useSuiteReadiness(
   request: ScenarioSuiteReadinessRequest,
   enabled: boolean,
 ): SuiteReadinessCheck {
-  const [attempt, setAttempt] = useState(0)
-  const [answer, setAnswer] = useState<{
-    request: ScenarioSuiteReadinessRequest
-    attempt: number
-    readiness: SuiteReadiness
-  } | null>(null)
-
-  useEffect(() => {
-    if (!enabled) return
-    const controller = new AbortController()
-    scenarioSuitesApi.getReadiness(suiteName, request, controller.signal)
-      .then((readiness: ScenarioReadiness) => {
-        setAnswer({ request, attempt, readiness: { state: 'ready', readiness } })
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return
-        const error = toApiError(err)
-        setAnswer({ request, attempt, readiness: { state: 'error', detail: error.detail, status: error.status } })
-      })
-    return () => controller.abort()
-  }, [enabled, suiteName, request, attempt])
-
-  const retry = useCallback(() => {
-    setAttempt((value) => value + 1)
-  }, [])
-  const current = answer?.request === request && answer.attempt === attempt
-  return { readiness: current ? answer.readiness : LOADING, retry }
+  const check = useCallback(
+    (current: ScenarioSuiteReadinessRequest, signal: AbortSignal): Promise<ScenarioReadiness> =>
+      scenarioSuitesApi.getReadiness(suiteName, current, signal),
+    [suiteName],
+  )
+  const requestKey = useMemo(() => JSON.stringify([suiteName, request]), [suiteName, request])
+  const { readiness, retry } = useReadinessCheck({ request, requestKey, check, enabled })
+  return { readiness: readiness.state === 'idle' ? LOADING : readiness, retry }
 }

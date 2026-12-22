@@ -187,7 +187,7 @@ export type BuildRunRequestResult =
 const PROBLEM_FIELD_ORDER: readonly (LaunchProblemField | null)[] = ['target', 'techniques', 'datasets', null]
 
 /** Problems grouped by field in the list's order, keeping the order checks found them within each field. */
-function orderedProblems(problems: LaunchProblem[]): LaunchProblem[] {
+export function orderedProblems(problems: LaunchProblem[]): LaunchProblem[] {
   return [...problems].sort((left, right) =>
     PROBLEM_FIELD_ORDER.indexOf(left.field) - PROBLEM_FIELD_ORDER.indexOf(right.field))
 }
