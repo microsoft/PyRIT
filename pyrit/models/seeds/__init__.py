@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from pyrit.models.seeds.seed_dataset import SeedDataset
     from pyrit.models.seeds.seed_dataset_summary import SeedDatasetGroupProfile, SeedDatasetSummary
     from pyrit.models.seeds.seed_group import SeedGroup, SeedUnion
-    from pyrit.models.seeds.seed_group_requirements import SeedGroupRequirements, SeedMetadataRequirement
+    from pyrit.models.seeds.seed_group_requirements import SeedGroupCheck, SeedGroupRequirements
     from pyrit.models.seeds.seed_grouping import group_seeds_into_attack_groups
     from pyrit.models.seeds.seed_objective import SeedObjective, build_objective_decomposition_tree
     from pyrit.models.seeds.seed_origin import SeedOrigin
@@ -78,8 +78,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SeedDatasetSummary": "pyrit.models.seeds.seed_dataset_summary",
     "SeedDatasetGroupProfile": "pyrit.models.seeds.seed_dataset_summary",
     "SeedGroup": "pyrit.models.seeds.seed_group",
+    "SeedGroupCheck": "pyrit.models.seeds.seed_group_requirements",
     "SeedGroupRequirements": "pyrit.models.seeds.seed_group_requirements",
-    "SeedMetadataRequirement": "pyrit.models.seeds.seed_group_requirements",
     "SeedObjective": "pyrit.models.seeds.seed_objective",
     "SeedOrigin": "pyrit.models.seeds.seed_origin",
     "SeedPrompt": "pyrit.models.seeds.seed_prompt",

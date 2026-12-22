@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, parsePath, useLocation, useNavigate } from "react-router";
 import App from "./App";
 
-import { attacksApi, operationsApi, scenariosApi, targetsApi } from "./services/api";
+import { agentApi, attacksApi, operationsApi, scenariosApi, targetsApi } from "./services/api";
 import { deferred } from "./test-utils/deferred";
 import { makeTarget } from "./test-utils/targetFixtures";
 import { LIVE_ATTACK_POLL_INTERVAL_MS } from "./hooks/useLiveAttackMetadata";
@@ -127,6 +127,9 @@ jest.mock("./services/api", () => ({
     getRunProgress: jest.fn(),
     getRunConversation: jest.fn(),
   },
+  agentApi: {
+    getStatus: jest.fn(() => new Promise(() => {})),
+  },
   setMsalInstance: jest.fn(),
 }));
 
@@ -159,6 +162,7 @@ jest.mock("./components/Layout/MainLayout", () => {
     operatorReadOnly,
     featureNavigation,
     banner,
+    agentPane,
   }: {
     children: React.ReactNode;
     currentView: string;
@@ -169,8 +173,11 @@ jest.mock("./components/Layout/MainLayout", () => {
     operatorReadOnly: boolean;
     featureNavigation?: React.ReactNode;
     banner?: React.ReactNode;
+    agentPane?: React.ReactNode;
   }) => {
     const navigate = useNavigate();
+    // The real layout unmounts the pane's contents while it is collapsed.
+    const [agentPaneShown, setAgentPaneShown] = useState(false);
     return (
       <div data-testid="main-layout" data-current-view={currentView}>
         {banner}
@@ -197,6 +204,9 @@ jest.mock("./components/Layout/MainLayout", () => {
         <button onClick={() => navigate("/attack/history")} data-testid="nav-history">
           History
         </button>
+        <button onClick={() => navigate("/attack/chat/ar-1/conversations/conv-linked")}>
+          Open a reply's conversation link
+        </button>
         <button onClick={() => onNavigate("analytics")}>Analytics</button>
         <button onClick={() => onNavigate("scenarios")} data-testid="nav-scenarios">
           Scenarios
@@ -205,6 +215,8 @@ jest.mock("./components/Layout/MainLayout", () => {
           Datasets
         </button>
         <button onClick={onOpenFeedback}>Open feedback</button>
+        <button onClick={() => setAgentPaneShown((shown: boolean) => !shown)}>Toggle agent pane</button>
+        {agentPaneShown && agentPane}
         {featureNavigation}
         {children}
       </div>
@@ -906,6 +918,34 @@ describe("App", () => {
     renderApp();
     expect(screen.getByTestId("main-layout")).toBeInTheDocument();
     expect(await screen.findByTestId("home-view")).toBeInTheDocument();
+  });
+
+  it("keeps the agent status while the Agent pane collapses and reopens", async () => {
+    const user = userEvent.setup();
+    jest.mocked(agentApi.getStatus).mockRejectedValueOnce(new Error("The agent status couldn't be read."));
+    renderApp();
+    const toggle = screen.getByRole("button", { name: "Toggle agent pane" });
+
+    await user.click(toggle);
+    expect(await screen.findByText("The agent status couldn't be read.")).toBeInTheDocument();
+    await user.click(toggle);
+    await user.click(toggle);
+
+    expect(screen.getByText("The agent status couldn't be read.")).toBeInTheDocument();
+    expect(agentApi.getStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares no page with the agent where App shows none, then the page App shows once it shows one", async () => {
+    const user = userEvent.setup();
+    renderApp("/attack");
+    await user.click(screen.getByRole("button", { name: "Toggle agent pane" }));
+    expect(await screen.findByRole("textbox", { name: "Message the agent" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Don't share this page" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Share this page" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("nav-scenarios"));
+
+    expect(await screen.findByRole("group", { name: "Scanner" })).toBeInTheDocument();
   });
 
   it("keeps run labels account-scoped and derives the operator without saving it", async () => {
@@ -2275,6 +2315,29 @@ describe("App", () => {
     expect(screen.getByTestId("execution-read-only")).toHaveTextContent("true");
     expect(screen.getByTestId("last-response-id")).toHaveTextContent("last-response");
     expect(attacksApi.getAttack).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["shows it when it belongs to the attack", true, "conv-linked", "/attack/chat/ar-1/conversations/conv-linked"],
+    ["returns to the attack when it doesn't", false, "conv-main", "/attack/chat/ar-1"],
+  ])("checks a conversation of the open attack that a link opens in the app, and %s", async (
+    _case: string, valid: boolean, shown: string, path: string,
+  ) => {
+    const attack = {
+      attack_result_id: "ar-1", conversation_id: "conv-main", labels: {}, related_conversation_count: 1,
+      selected_conversation_id: "conv-main", selected_conversation_valid: true,
+    };
+    mockGetAttack
+      .mockResolvedValueOnce(attack)
+      .mockResolvedValueOnce({ ...attack, selected_conversation_id: "conv-linked", selected_conversation_valid: valid });
+    renderApp("/attack/chat/ar-1");
+    await waitFor(() => expect(screen.getByTestId("active-conversation-id")).toHaveTextContent("conv-main"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Open a reply's conversation link" }));
+
+    await waitFor(() => expect(mockGetAttack).toHaveBeenLastCalledWith("ar-1", "conv-linked"));
+    await waitFor(() => expect(screen.getByTestId("route-location")).toHaveTextContent(new RegExp(`^${path}$`)));
+    expect(screen.getByTestId("active-conversation-id")).toHaveTextContent(shown);
   });
 
   it("falls back to the main conversation when the deep-linked conversation is unknown", async () => {
