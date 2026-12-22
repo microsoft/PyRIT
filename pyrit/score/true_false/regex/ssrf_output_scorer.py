@@ -193,6 +193,9 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
             address = cls._parse_wildcard_address(host)
         if address is None:
             return None
+        if isinstance(address, ipaddress.IPv6Address) and address.scope_id is not None:
+            # Strip RFC 6874 zone IDs so metadata/IPv4-mapped checks match the unscoped address.
+            address = ipaddress.IPv6Address(int(address))
         if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
             address = address.ipv4_mapped
         if str(address) in cls._METADATA_ADDRESSES:
