@@ -86,6 +86,7 @@ async def save_entry_async(
     recipes_source: str | None,
     expected_version: str,
     check_health: bool = False,
+    require_same_identity: bool = False,
 ) -> SavedEntryWrite:
     """
     Save an entry with the API's create for its kind in place of the saved one read at ``expected_version``.
@@ -103,6 +104,8 @@ async def save_entry_async(
         expected_version (str): The version of the saved recipe it replaces, as the caller read it.
         check_health (bool): Whether a target is first sent one test request, as creating one is. Other kinds have no
             health check. Defaults to False.
+        require_same_identity (bool): Whether to refuse to change a running target's identity. Only targets are
+            checked, since chats are tied to a target's identity. Defaults to False.
 
     Returns:
         SavedEntryWrite: The recipe as written, with its new version, and whether the entry runs.
@@ -129,6 +132,7 @@ async def save_entry_async(
             expected_version=expected_version,
             build_unregistered=build_unregistered,
             check_health=check_health,
+            require_same_identity=require_same_identity,
         )
     if isinstance(request, CreateConverterRequest):
         return await get_converter_service().save_converter_async(

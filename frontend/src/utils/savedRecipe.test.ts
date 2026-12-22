@@ -1,4 +1,4 @@
-import { rebaseRecipe, type RecipeSettings } from './savedRecipe'
+import { LINKED_SETTINGS, rebaseRecipe, type RecipeSettings } from './savedRecipe'
 
 interface Entry extends RecipeSettings {
   readonly description: string
@@ -56,5 +56,22 @@ describe('rebaseRecipe', () => {
       .toEqual({ recipe: mode('lines', 2), alsoChanged: ['mode'] })
     expect(rebaseRecipe(mode('words', 1), mode('words', 2), mode('words', 3, false)))
       .toEqual({ recipe: mode('words', 2, false), alsoChanged: ['limit'] })
+  })
+
+  it("keeps a round robin's weights with the targets they were given for", () => {
+    const pool = (targets: string[], weights: number[]) => ({ params: { targets, weights } })
+
+    expect(rebaseRecipe(pool(['a', 'b'], [1, 1]), pool(['a', 'b'], [1, 5]), pool(['a', 'c'], [1, 1]), LINKED_SETTINGS))
+      .toEqual({ recipe: pool(['a', 'b'], [1, 5]), alsoChanged: ['targets'] })
+  })
+
+  it("keeps a target's address with the way it signs in there", () => {
+    const local = (endpoint: string, model: string) => ({ auth_mode: 'none', params: { endpoint, model_name: model } })
+    const listed = { auth_mode: 'api_key', server_credential: 'contoso', params: { endpoint: 'https://contoso', model_name: 'b' } }
+
+    expect(rebaseRecipe(local('http://one', 'a'), local('http://two', 'a'), listed, LINKED_SETTINGS))
+      .toEqual({ recipe: local('http://two', 'b'), alsoChanged: ['auth_mode', 'server_credential', 'endpoint'] })
+    expect(rebaseRecipe(local('http://one', 'a'), local('http://one', 'c'), listed, LINKED_SETTINGS))
+      .toEqual({ recipe: { ...listed, params: { ...listed.params, model_name: 'c' } }, alsoChanged: ['model_name'] })
   })
 })

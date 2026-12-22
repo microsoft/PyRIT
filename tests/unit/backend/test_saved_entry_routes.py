@@ -22,6 +22,7 @@ from pyrit.backend.routes import converters, saved_entries, targets
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
 from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
 from pyrit.backend.services.saved_entry_edit import SavedEntryNotFoundError
+from pyrit.backend.services.target_service import TargetIdentityChangeError
 from pyrit.converter import Base64Converter
 from pyrit.exceptions import TargetUnhealthyError
 from pyrit.models import TargetHealth, TargetHealthStatus
@@ -487,6 +488,21 @@ def test_put_of_a_target_a_test_request_shows_cant_be_used_says_why_it_wasnt_cha
         "(HTTP 401). If the check is wrong, whoever runs the server can turn health checks off with "
         "'target_health_checks: false' in its PyRIT configuration."
     )
+
+
+def test_put_of_a_target_says_when_the_new_settings_would_change_the_identity_it_must_keep(client: TestClient) -> None:
+    error = TargetIdentityChangeError("These settings change the identity of saved target 'chat'.")
+    body = {"expected_version": "v1", "recipe": _EDIT_ROUTES[0][2], "require_same_identity": True}
+    with patch(_UPDATE, AsyncMock(side_effect=error)) as update:
+        response = client.put("/api/targets/chat", json=body)
+        converter = client.put("/api/converters/cat_replace", json={**body, "recipe": _RECIPE})
+
+    assert response.status_code == 409
+    assert (response.json()["type"], response.json()["detail"]) == ("/errors/identity-change", str(error))
+    assert update.call_args.kwargs["require_same_identity"] is True
+    # Only chats' targets are tied to an identity, so the other kinds don't take it.
+    assert converter.status_code == 422
+    update.assert_awaited_once()
 
 
 def test_put_says_when_the_new_settings_cant_be_saved(client: TestClient) -> None:

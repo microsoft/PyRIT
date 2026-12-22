@@ -65,6 +65,18 @@ class UpdateSavedEntryRequest(BaseModel):
     )
 
 
+class UpdateSavedTargetRequest(UpdateSavedEntryRequest):
+    """A saved target's new recipe, which can be required to keep the target's identity."""
+
+    require_same_identity: bool = Field(
+        False,
+        description=(
+            "Refuse new settings that would change the target's identity, before anything is saved or a test request "
+            "is sent. An existing chat is tied to its target's identity, so it needs a new attack once that changes."
+        ),
+    )
+
+
 class SavedEntryUpdateResponse(SavedEntryResponse):
     """A saved entry after an edit."""
 

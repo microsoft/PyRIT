@@ -76,6 +76,7 @@ async def update_saved_entry_async(
     server_credentials: Sequence[ServerCredential],
     upload_directory: str | None = None,
     running_only: bool = False,
+    require_same_identity: bool = False,
 ) -> SavedEntryUpdateResponse:
     """
     Replace a saved entry's recipe, rebuilding the entry through the API that creates one.
@@ -99,6 +100,8 @@ async def update_saved_entry_async(
             None.
         running_only (bool): Whether to change only a running saved entry the caller can see, as each kind's route
             does. Defaults to False.
+        require_same_identity (bool): Whether to refuse settings that would change a running target's identity,
+            before anything is saved or a test request is sent. Defaults to False.
 
     Returns:
         SavedEntryUpdateResponse: The recipe as written, with its new version, and whether the entry was running.
@@ -115,6 +118,8 @@ async def update_saved_entry_async(
             ``running_only``, the entry isn't saved; the entries the recipe names would lead back to it; or a saved
             entry that names it couldn't be built with them.
         SavedEntryStorageError: If storage can't be read or written.
+        TargetIdentityChangeError: With ``require_same_identity``, if the new settings would change the running
+            target's identity.
         PermissionError: If the new settings need an administrator, as for a new entry.
         TargetUnhealthyError: With ``running_only``, if a test request shows the changed target can't be used. Nothing
             is saved or replaced.
@@ -155,6 +160,7 @@ async def update_saved_entry_async(
         recipes_source=recipes_source,
         expected_version=request.expected_version,
         check_health=running_only,
+        require_same_identity=require_same_identity,
     )
     return SavedEntryUpdateResponse(
         **_describe(kind=kind, name=name, stored=written.stored).model_dump(), running=written.running

@@ -188,9 +188,9 @@ allow_custom_initializers: false
 # target instead of typing one. Users see each entry's name and endpoint, never the
 # key or the variable. The key is only sent to the listed endpoint, and a saved
 # target stores the entry's name, not the key, and reads the key again each time
-# the backend starts. List a variable that holds only this key: a variable a
-# target reads on its own, such as OPENAI_CHAT_KEY, can still reach any endpoint
-# through a Temporary target created without a key.
+# the backend starts. List a variable that holds only this key: an administrator
+# can still send a variable a target reads on its own, such as OPENAI_CHAT_KEY, to
+# any endpoint with a Temporary target created without a key.
 #
 # Default: none
 # server_credentials:

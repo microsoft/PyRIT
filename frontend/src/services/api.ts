@@ -566,9 +566,16 @@ export const savedRecipesApi = {
     return response.data
   },
 
-  /** Replaces the whole recipe, if the file is still the version that was read. */
-  replace: async (kind: RegistryRecipeKind, name: string, expectedVersion: string, recipe: unknown): Promise<void> => {
-    await apiClient.put(`/${kind}/${encodeURIComponent(name)}`, { expected_version: expectedVersion, recipe })
+  /**
+   * Replaces the whole recipe, if the file is still the version that was read. A target can also be required to keep
+   * its identity, which chats are tied to.
+   */
+  replace: async (
+    kind: RegistryRecipeKind, name: string, expectedVersion: string, recipe: unknown, requireSameIdentity = false,
+  ): Promise<void> => {
+    await apiClient.put(`/${kind}/${encodeURIComponent(name)}`, {
+      expected_version: expectedVersion, recipe, ...(requireSameIdentity ? { require_same_identity: true } : {}),
+    })
   },
 }
 

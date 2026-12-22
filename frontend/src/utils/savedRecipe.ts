@@ -9,6 +9,14 @@ interface StructuredSetting {
   readonly parameters: object
 }
 
+/** Settings that only make sense together: whoever changed one keeps their own value of each after Look again. */
+export const LINKED_SETTINGS: ReadonlyArray<readonly string[]> = [
+  // A round robin's weights are in the order of its targets.
+  ['targets', 'weights'],
+  // Where a target sends its requests, and how it signs in there.
+  ['endpoint', 'auth_mode', 'server_credential', 'api_key_header'],
+]
+
 function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
@@ -34,18 +42,24 @@ export function isSameEntry(left: RecipeSettings, right: RecipeSettings): boolea
  * `opened` is the recipe the user started from and `edited` is that recipe with their changes; a setting they removed
  * is left out. Everything else stays as the newer recipe has it, each part of a structured setting included.
  * `alsoChanged` names what the newer recipe changed too, to something else; the user's value is kept, for them to check.
+ * A change to one of `linked` settings keeps the user's value of all of them, which takes whole recipes.
  */
 export function rebaseRecipe<Recipe extends RecipeSettings>(
   opened: Partial<Recipe> & RecipeSettings, edited: Partial<Recipe> & RecipeSettings, latest: Recipe,
+  linked: ReadonlyArray<readonly string[]> = [],
 ): { recipe: Recipe; alsoChanged: string[] } {
   const alsoChanged: string[] = []
+  const [openedSettings, editedSettings] = [opened, edited].map(({ params, ...fields }) =>
+    new Map<string, unknown>(Object.entries({ ...params, ...fields })))
+  const kept = new Set(linked.filter((names) => names.some((name) =>
+    !sameJson(openedSettings?.get(name), editedSettings?.get(name)))).flat())
   const rebase = <Settings extends object>(from: object, to: object, onto: Settings): Settings => {
     const before = new Map<string, unknown>(Object.entries(from))
     const after = new Map<string, unknown>(Object.entries(to))
     const result = new Map<string, unknown>(Object.entries(onto))
-    for (const name of new Set([...before.keys(), ...after.keys()])) {
+    for (const name of new Set([...before.keys(), ...after.keys(), ...kept])) {
       const [was, wanted, now] = [before.get(name), after.get(name), result.get(name)]
-      if (name === 'params' || sameJson(was, wanted) || sameJson(wanted, now)) continue
+      if (name === 'params' || (sameJson(was, wanted) && !kept.has(name)) || sameJson(wanted, now)) continue
       if (isStructured(was) && isStructured(wanted) && isStructured(now)
         && was.type === wanted.type && now.type === wanted.type) {
         result.set(name, { ...now, parameters: rebase(was.parameters, wanted.parameters, now.parameters) })

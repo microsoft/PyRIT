@@ -45,7 +45,7 @@ describe('useSavedEntryEdit', () => {
     await act(async () => { refusal = await result.current.save(recipe({ offset: 2 })) })
 
     expect(refusal).toBeNull()
-    expect(mockedApi.replace).toHaveBeenCalledWith('converters', 'caesar', 'v1', recipe({ offset: 2 }))
+    expect(mockedApi.replace).toHaveBeenCalledWith('converters', 'caesar', 'v1', recipe({ offset: 2 }), undefined)
   })
 
   it("says why a file can't be used, and reads it again on a retry", async () => {
@@ -71,7 +71,9 @@ describe('useSavedEntryEdit', () => {
     let refusal: SavedEntryRefusal | null = null
     await act(async () => { refusal = await result.current.save(recipe({ offset: 2 })) })
 
-    expect(refusal).toEqual({ message: "Uses temporary target 'chat', which won't exist after a restart." })
+    expect(refusal).toEqual({
+      message: "Uses temporary target 'chat', which won't exist after a restart.", identityChange: false,
+    })
     expect(result.current.outdated).toBe(false)
   })
 
@@ -98,7 +100,20 @@ describe('useSavedEntryEdit', () => {
       alsoChanged: ['offset'],
     })
     await act(async () => { await result.current.save(recipe({ offset: 2, suffix: '!' })) })
-    expect(mockedApi.replace).toHaveBeenLastCalledWith('converters', 'caesar', 'v2', recipe({ offset: 2, suffix: '!' }))
+    expect(mockedApi.replace).toHaveBeenLastCalledWith(
+      'converters', 'caesar', 'v2', recipe({ offset: 2, suffix: '!' }), undefined)
+  })
+
+  it("keeps a round robin's new weights with the targets they were given for", async () => {
+    mockedApi.read.mockResolvedValueOnce(file({ targets: ['a', 'b'], weights: [1, 1] }, 'v1'))
+      .mockResolvedValueOnce(file({ targets: ['a', 'c'], weights: [1, 1] }, 'v2'))
+    const { result } = renderHook(() => useSavedEntryEdit<ComponentRecipe>('targets', 'pool'))
+    await waitFor(() => { expect(result.current.reading).not.toBeNull() })
+
+    await act(async () => { await result.current.lookAgain(recipe({ targets: ['a', 'b'], weights: [1, 5] })) })
+
+    expect(result.current.reading?.draft.params).toEqual({ targets: ['a', 'b'], weights: [1, 5] })
+    expect(result.current.reading?.alsoChanged).toEqual(['targets'])
   })
 
   it.each([
@@ -137,7 +152,20 @@ describe('useSavedEntryEdit', () => {
     let refusal: SavedEntryRefusal | null = null
     await act(async () => { refusal = await result.current.save(recipe({ offset: 2 })) })
 
-    expect(refusal).toEqual({ message: "A newer PyRIT saved 'caesar'." })
+    expect(refusal).toEqual({ message: "A newer PyRIT saved 'caesar'.", identityChange: false })
+    expect(result.current.outdated).toBe(false)
+  })
+
+  it("tells a change of a target's identity apart, so the user can confirm it", async () => {
+    const detail = "These settings change the identity of saved target 'chat'."
+    mockedApi.replace.mockRejectedValueOnce(axiosError(409, { type: '/errors/identity-change', detail }))
+    const result = await renderReadEntry()
+
+    let refusal: SavedEntryRefusal | null = null
+    await act(async () => { refusal = await result.current.save(recipe({ offset: 2 }), true) })
+
+    expect(refusal).toEqual({ message: detail, identityChange: true })
+    expect(mockedApi.replace).toHaveBeenCalledWith('converters', 'caesar', 'v1', recipe({ offset: 2 }), true)
     expect(result.current.outdated).toBe(false)
   })
 })

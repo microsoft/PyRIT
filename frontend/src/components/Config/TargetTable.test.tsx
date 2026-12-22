@@ -180,6 +180,17 @@ describe('TargetTable', () => {
     expect(onTargetDetected).toHaveBeenCalledWith(sampleTargets[1], sampleTargets[1])
   })
 
+  it("shouldn't change a target while capabilities are detected", async () => {
+    const user = userEvent.setup()
+    detectCapabilities.mockReturnValue(new Promise(() => {}))
+    const saved = makeTarget({ target_registry_name: 'saved_chat', origin: 'saved' })
+    render(<TestWrapper><TargetTable {...defaultProps} targets={[saved]} onEditTarget={jest.fn()} /></TestWrapper>)
+    expect(screen.getByRole('button', { name: 'Edit target saved_chat' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Auto-detect capabilities' }))
+    await user.click(screen.getByRole('button', { name: 'Begin capability detection' }))
+    expect(screen.getByRole('button', { name: 'Edit target saved_chat' })).toBeDisabled()
+  })
+
   it('should detect only selected shown targets after hiding and filtering rows', async () => {
     const user = userEvent.setup()
     detectCapabilities.mockResolvedValue(sampleTargets[1])
@@ -521,6 +532,7 @@ describe('TargetTable', () => {
 
   it('should say in its identity whether each target comes back after a restart, and nothing for inner targets', async () => {
     const user = userEvent.setup()
+    const onEditTarget = jest.fn()
     const targets = [
       makeTarget({ target_registry_name: 'saved_chat', origin: 'saved' }),
       makeTarget({ target_registry_name: 'startup_chat', origin: 'configuration' }),
@@ -534,10 +546,15 @@ describe('TargetTable', () => {
     ]
     render(
       <TestWrapper>
-        <TargetTable {...defaultProps} targets={targets} onTargetDeleted={jest.fn()} />
+        <TargetTable {...defaultProps} targets={targets} onTargetDeleted={jest.fn()} onEditTarget={onEditTarget} />
       </TestWrapper>
     )
 
+    // Only a saved target has a file to change.
+    const edits = screen.getAllByRole('button', { name: /^Edit target/ })
+    expect(edits.map((button) => button.getAttribute('aria-label'))).toEqual(['Edit target saved_chat'])
+    await user.click(edits[0])
+    expect(onEditTarget).toHaveBeenCalledWith('saved_chat', edits[0])
     // Every registered target can be deleted; an inner target is part of its pool, and an unknown one isn't a registry entry.
     expect(screen.getAllByRole('button', { name: /^Delete target/ }).map((button) => button.getAttribute('aria-label')))
       .toEqual(['Delete target saved_chat', 'Delete target startup_chat', 'Delete target temp_pool'])

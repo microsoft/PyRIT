@@ -270,6 +270,43 @@ test("saves a target from the New Target dialog and still lists it as saved afte
   await expect(await openIdentity(page, name)).toContainText("saved_target");
 });
 
+test("changes a saved target from its row after confirming its new identity, and keeps the change after a reload @seeded", async ({ page, request }) => {
+  const headers = compatibilityHeaders();
+  const name = `changed_chat_${Date.now()}`;
+  const created = await request.post("/api/targets", {
+    headers,
+    data: {
+      name,
+      type: "OpenAIChatTarget",
+      params: { endpoint: "http://127.0.0.1:9/v1", model_name: "local-test" },
+      auth_mode: "none",
+      persist: true,
+    },
+  });
+  expect(created.ok(), await created.text()).toBe(true);
+
+  await page.goto("/registry/targets");
+  const edit = page.getByRole("button", { name: `Edit target ${name}` });
+  await edit.click();
+  const dialog = page.getByRole("dialog");
+  const model = dialog.getByRole("textbox", { name: "Model / Deployment Name" });
+  await expect(model).toHaveValue("local-test");
+  await model.fill("local-test-2");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  // Existing chats are tied to the target's identity, so nothing is saved until the user confirms.
+  await expect(dialog.getByText("This changes the target's identity")).toBeVisible();
+  const unchanged = await request.get(`/api/targets/${name}/recipe`, { headers });
+  expect((await unchanged.json()).recipe.params.model_name).toBe("local-test");
+  await dialog.getByRole("button", { name: "Save anyway" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(edit).toBeFocused();
+
+  await page.reload();
+  await edit.click();
+  await expect(model).toHaveValue("local-test-2");
+  await expect(dialog.getByRole("radio", { name: /^No key/ })).toBeChecked();
+});
+
 test("deletes a saved target from the Targets table so it doesn't come back @seeded", async ({ page, request }) => {
   const headers = compatibilityHeaders();
   const name = `deleted_chat_${Date.now()}`;

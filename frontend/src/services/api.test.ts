@@ -1019,6 +1019,18 @@ describe("api service", () => {
       expect(apiClient.get).toHaveBeenCalledWith("/converters/custom%2Fname/recipe");
       expect(apiClient.put).toHaveBeenCalledWith("/converters/custom%2Fname", { expected_version: "v1", recipe: file.recipe });
     });
+
+    it("should ask for a target's identity to be kept only when told to", async () => {
+      (apiClient.put as jest.Mock).mockResolvedValue({ data: {} });
+
+      await savedRecipesApi.replace("targets", "chat", "v1", { params: {} }, true);
+      await savedRecipesApi.replace("targets", "chat", "v1", { params: {} }, false);
+
+      expect((apiClient.put as jest.Mock).mock.calls).toEqual([
+        ["/targets/chat", { expected_version: "v1", recipe: { params: {} }, require_same_identity: true }],
+        ["/targets/chat", { expected_version: "v1", recipe: { params: {} } }],
+      ]);
+    });
   });
 
   describe("attacksApi", () => {

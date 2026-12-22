@@ -28,6 +28,7 @@ from pyrit.backend.services.saved_entry_edit import (
 )
 from pyrit.backend.services.saved_entry_restore import build_saved_entry_async, build_unregistered_entry_async
 from pyrit.backend.services.scorer_service import ScorerService, get_scorer_service
+from pyrit.backend.services.target_service import TargetIdentityChangeError
 from pyrit.backend.services.technique_service import TechniqueService, get_technique_service
 from pyrit.converter import SearchReplaceConverter, ToneConverter
 from pyrit.exceptions import TargetUnhealthyError
@@ -212,6 +213,7 @@ async def _edit(
     is_admin: bool = True,
     server_credentials: tuple[ServerCredential, ...] = (),
     running_only: bool = True,
+    require_same_identity: bool = False,
 ) -> Any:
     """Change a saved entry as the API does: a running one through its kind's route unless ``running_only`` is off."""
     edited = await update_saved_entry_async(
@@ -222,6 +224,7 @@ async def _edit(
         is_admin=is_admin,
         server_credentials=server_credentials,
         running_only=running_only,
+        require_same_identity=require_same_identity,
     )
     return SimpleNamespace(**edited.model_dump(mode="json"))
 
@@ -394,6 +397,142 @@ async def test_an_edit_keeps_a_number_a_browser_only_wrote_another_way(
 
     # 80 equals 80.0 in Python, so this compares how they're written.
     assert repr(edited.recipe["params"]) == repr(written)
+
+
+async def test_an_edit_that_must_keep_a_targets_identity_is_refused_before_anything_happens_if_it_would_change(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
+    assert (await _restore(tmp_path)).failures == []
+    instances = TargetRegistry.get_registry_singleton().instances
+    old = instances.get("saved_chat")
+    details = await _read(tmp_path, TARGETS, "saved_chat", running_only=True)
+    before = _file(tmp_path, TARGETS, "saved_chat").read_bytes()
+
+    release = AsyncMock(wraps=release_component_async)
+    with (
+        patch(_CHECK_HEALTH, AsyncMock()) as check,
+        patch("pyrit.backend.services.target_service.release_component_async", release),
+        pytest.raises(TargetIdentityChangeError, match="change the identity of saved target 'saved_chat'"),
+    ):
+        await _edit(
+            tmp_path,
+            TARGETS,
+            "saved_chat",
+            version=details.version,
+            recipe={**details.recipe, "params": {**details.recipe["params"], "model_name": "gpt-4o-mini"}},
+            require_same_identity=True,
+        )
+
+    assert _file(tmp_path, TARGETS, "saved_chat").read_bytes() == before
+    assert instances.get("saved_chat") is old
+    check.assert_not_awaited()
+    release.assert_awaited_once()
+    assert release.await_args.args[0]._model_name == "gpt-4o-mini"
+
+
+async def test_an_edit_that_must_keep_a_targets_identity_waits_for_an_edit_that_is_replacing_the_target(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
+    assert (await _restore(tmp_path)).failures == []
+    details = await _read(tmp_path, TARGETS, "saved_chat", running_only=True)
+    loop = asyncio.get_running_loop()
+    written, release = asyncio.Event(), threading.Event()
+    save_recipe, construct = RegistryRecipeStorage.save_recipe, TargetService._construct_async
+
+    def write_then_wait(storage: RegistryRecipeStorage, **kwargs: Any) -> str:
+        version = save_recipe(storage, **kwargs)
+        loop.call_soon_threadsafe(written.set)
+        release.wait(TEST_WATCHDOG_SECONDS)
+        return version
+
+    async def construct_then_release(service: TargetService, **kwargs: Any) -> Any:
+        target = await construct(service, **kwargs)
+        if written.is_set():
+            loop.call_later(0.05, release.set)
+        return target
+
+    with (
+        patch(_CHECK_HEALTH, AsyncMock()),
+        patch.object(RegistryRecipeStorage, "save_recipe", write_then_wait),
+        patch.object(TargetService, "_construct_async", construct_then_release),
+    ):
+        recipe = {**details.recipe, "params": {**details.recipe["params"], "model_name": "gpt-4o-mini"}}
+        first = asyncio.create_task(_edit(tmp_path, TARGETS, "saved_chat", version=details.version, recipe=recipe))
+        try:
+            await asyncio.wait_for(written.wait(), TEST_WATCHDOG_SECONDS)
+            # The file has the first edit's model, but the target with the old one still runs.
+            details = await _read(tmp_path, TARGETS, "saved_chat", running_only=True)
+            second = await _edit(
+                tmp_path,
+                TARGETS,
+                "saved_chat",
+                version=details.version,
+                recipe=details.recipe,
+                require_same_identity=True,
+            )
+        finally:
+            release.set()
+            await first
+
+    assert second.running is True
+    assert second.recipe["params"]["model_name"] == "gpt-4o-mini"
+
+
+async def test_an_edit_that_must_keep_a_targets_identity_has_to_look_again_if_the_target_is_replaced_meanwhile(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path, TARGETS, "saved_chat", _SAVED_CHAT)
+    assert (await _restore(tmp_path)).failures == []
+    registry = TargetRegistry.get_registry_singleton()
+    details = await _read(tmp_path, TARGETS, "saved_chat", running_only=True)
+    before = _file(tmp_path, TARGETS, "saved_chat").read_bytes()
+    other = registry.create_instance_from_external_input(
+        "OpenAIChatTarget", params={**_SAVED_CHAT["params"], "model_name": "gpt-4o-mini", "api_key": "test"}
+    )
+
+    # As when a round robin is saved again with the same settings, so the same file, after one of its targets changed.
+    async def register_other_async(_target: object) -> None:
+        running = registry.instances.get_entry("saved_chat")
+        assert running is not None
+        registry.instances.replace_expected(other, name="saved_chat", expected=running, metadata=running.metadata)
+
+    with (
+        patch(_CHECK_HEALTH, AsyncMock(side_effect=register_other_async)),
+        pytest.raises(RegistryEntryChangedError, match="Another save replaced target 'saved_chat' meanwhile"),
+    ):
+        await _edit(
+            tmp_path,
+            TARGETS,
+            "saved_chat",
+            version=details.version,
+            recipe=details.recipe,
+            require_same_identity=True,
+        )
+
+    assert _file(tmp_path, TARGETS, "saved_chat").read_bytes() == before
+    assert registry.instances.get("saved_chat") is other
+
+
+async def test_an_edit_that_must_keep_a_targets_identity_saves_settings_outside_it(tmp_path: Path) -> None:
+    other_key = ServerCredential(name="contoso_backup", env_var="CONTOSO_BACKUP_KEY", endpoint=_CONTOSO.endpoint)
+    with patch.dict("os.environ", {"CONTOSO_TEST_KEY": "listed-key", "CONTOSO_BACKUP_KEY": "backup-key"}):
+        await _save_listed_chat(tmp_path)
+        details = await _read(tmp_path, TARGETS, "contoso_chat")
+
+        await _edit(
+            tmp_path,
+            TARGETS,
+            "contoso_chat",
+            version=details.version,
+            recipe={**details.recipe, "server_credential": "contoso_backup"},
+            server_credentials=(_CONTOSO, other_key),
+            require_same_identity=True,
+        )
+
+    target = TargetRegistry.get_registry_singleton().instances.get("contoso_chat")
+    assert target._api_key == "backup-key"  # type: ignore[attr-defined]
 
 
 async def test_anyone_signed_in_changes_a_saved_copy_and_a_restart_rebuilds_it_from_its_source(tmp_path: Path) -> None:

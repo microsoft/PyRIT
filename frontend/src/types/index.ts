@@ -3115,6 +3115,10 @@ export interface ComponentRecipe {
   params: Record<string, unknown>
   /** The converter a saved copy copies; its params are the copy's changes. */
   source?: string
+  /** How a saved target signs in. */
+  auth_mode?: TargetAuthMode
+  /** The server credential a saved target uses; its key stays on the server. */
+  server_credential?: string
 }
 
 /** A saved entry's file. */

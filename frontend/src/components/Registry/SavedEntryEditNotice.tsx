@@ -6,10 +6,14 @@ interface SavedEntryEditNoticeProps {
   edit: Pick<SavedEntryEdit<unknown>, 'reading' | 'unavailable' | 'retry'>
   /** What the entry is, such as "converter". */
   singular: string
+  /** What the form calls a setting. Defaults to the setting's own name. */
+  settingLabel?: (name: string) => string
 }
 
 /** Says whether a saved entry can be changed, what changing it reaches, and after Look again, what to check. */
-export default function SavedEntryEditNotice({ edit, singular }: SavedEntryEditNoticeProps) {
+export default function SavedEntryEditNotice({
+  edit, singular, settingLabel = (name) => name,
+}: SavedEntryEditNoticeProps) {
   if (edit.unavailable !== null) {
     return (
       <MessageBar intent="error">
@@ -30,7 +34,7 @@ export default function SavedEntryEditNotice({ edit, singular }: SavedEntryEditN
         <MessageBar intent="warning">
           <MessageBarBody role="status">
             These are the latest settings, with your changes on top.
-            {alsoChanged.length > 0 && ` Also changed since you opened it: ${alsoChanged.join(', ')}.`} Check them, then
+            {alsoChanged.length > 0 && ` Also changed since you opened it: ${alsoChanged.map(settingLabel).join(', ')}.`} Check them, then
             save.
           </MessageBarBody>
         </MessageBar>

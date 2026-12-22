@@ -14,6 +14,7 @@ import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { useRuntime } from '@/hooks/useRuntime'
 import type { TargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
+import { useFocusFallback } from '@/hooks/useFocusFallback'
 import { toApiError } from '@/services/errors'
 import { listRegisteredTargets } from '@/services/targetRegistry'
 import type { TargetInstance } from '@/types'
@@ -59,6 +60,7 @@ export default function TargetConfig({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [edited, setEdited] = useState<{ name: string; button: HTMLButtonElement } | null>(null)
   const detecting = detection.running
   const detectionRef = useRef(detection)
   useEffect(() => { detectionRef.current = detection }, [detection])
@@ -66,7 +68,9 @@ export default function TargetConfig({
   const [refetchCount, setRefetchCount] = useState(0)
   const restoreFocusTarget = useRestoreFocusTarget()
   const newTargetButton = useRef<HTMLButtonElement>(null)
-  const [focusRestore, setFocusRestore] = useState(0)
+  // Which button gets the keyboard once a dialog has closed: New Target unless one is given that's still on the page.
+  const [focusRestore, setFocusRestore] = useState<{ button: HTMLButtonElement | null } | null>(null)
+  const watchFocus = useFocusFallback(loaded, newTargetButton)
 
   // Retry fetching targets a few times with backoff. The Vite dev proxy
   // returns 502 while the backend is still starting, so a single failed
@@ -117,12 +121,19 @@ export default function TargetConfig({
   useAutoRefresh(() => { if (!pending.current) fetchTargets() }, ready && !loading && !detecting)
 
   useEffect(() => {
-    if (focusRestore) newTargetButton.current?.focus()
+    if (!focusRestore) return
+    const button = focusRestore.button?.isConnected ? focusRestore.button : newTargetButton.current
+    button?.focus()
   }, [focusRestore])
+
+  const closeEdit = () => {
+    setFocusRestore({ button: edited?.button ?? null })
+    setEdited(null)
+  }
 
   const handleTargetDeleted = useCallback(() => {
     // The deleted target's row is about to unmount, so focus goes to New Target.
-    setFocusRestore((current) => current + 1)
+    setFocusRestore({ button: null })
     fetchTargets()
   }, [fetchTargets])
 
@@ -141,7 +152,7 @@ export default function TargetConfig({
             </ContextualHelpLabel>
           </Text>
           <Text size={300} style={{ color: tokens.colorNeutralForeground3 }}>
-            Manage targets and choose an adversarial default. Existing chats and runs are unchanged.
+            Manage targets and choose an adversarial default. A new default doesn&apos;t change existing chats and runs.
           </Text>
         </div>
         <div className={styles.headerActions}>
@@ -205,6 +216,7 @@ export default function TargetConfig({
           defaultAdversarialTarget={defaultAdversarialTarget}
           onSetDefaultAdversarialTarget={onSetDefaultAdversarialTarget}
           onTargetDeleted={handleTargetDeleted}
+          onEditTarget={(name, button) => { setEdited({ name, button }) }}
           detection={detection}
         />
       )}
@@ -215,6 +227,20 @@ export default function TargetConfig({
         onCreated={handleTargetCreated}
         existingTargets={targets}
       />
+      {edited && (
+        <CreateTargetDialog
+          open
+          savedName={edited.name}
+          onClose={closeEdit}
+          onCreated={() => { throw new Error('An edit must not register a target.') }}
+          onSaved={() => {
+            closeEdit()
+            watchFocus()
+            fetchTargets()
+          }}
+          existingTargets={targets}
+        />
+      )}
     </div>
   )
 }

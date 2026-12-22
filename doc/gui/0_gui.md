@@ -268,15 +268,21 @@ saved entry that couldn't be restored keeps PyRIT from becoming ready; an
 administrator can delete its file from the list on the **Configuration** page,
 then select **Reinitialize PyRIT** or restart the backend.
 
-The edit icon on a saved converter's row changes its settings, but not its name
-or type. Chats and runs that use the converter from then on get the new settings;
+The edit icon on a saved target's or converter's row changes its settings, but not
+its name or type. Chats and runs that use it from then on get the new settings;
 work already running, and other entries that use it, keep the old ones until PyRIT
 is reinitialized or the backend restarts. Clearing a setting puts it back to its
-default. A copy made with **Add to registry** still follows the converter it
-copies for each setting it doesn't change, and text cleared in it stays empty. If
-the converter changed since the dialog read it, **Look again** puts your changes on
-top of its latest settings and names any setting that both changed, so check them
-and save again.
+default. If it changed since the dialog read it, **Look again** puts your changes
+on top of its latest settings and names any setting that both changed, so check
+them and save again.
+
+A changed target is checked like a new one before it's saved. Settings such as its
+endpoint, model, and temperature are part of a target's identity, so the dialog asks
+before it changes that: existing chats that use the target then need a new attack,
+past scans that used it can't be run again with their saved settings, and anyone who
+made it their default adversarial target has to select it again. A converter copy made
+with **Add to registry** still follows the converter it copies for each setting it
+doesn't change, and text cleared in it stays empty.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
