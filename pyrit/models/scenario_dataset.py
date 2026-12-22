@@ -90,8 +90,8 @@ class ScenarioDatasetOptions(BaseModel):
     supports_overrides: bool = True
     filters: bool = True
     source_settings: bool = True
-    #: Whether the scenario checks stored dataset contents against its requirements, so only stored
-    #: datasets that pass can be selected.
+    #: Whether the scenario checks dataset contents against its requirements, so only its own datasets
+    #: and stored datasets that may meet them are offered.
     compatible_only: bool = False
 
     @model_validator(mode="after")

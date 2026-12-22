@@ -342,12 +342,12 @@ class ScenarioService:
 
     async def list_compatible_datasets_async(self, *, scenario_name: str) -> DatasetListResponse | None:
         """
-        List the catalog datasets the scenario can run, independently of launch-form settings.
+        List the catalog datasets to offer for the scenario, independently of launch-form settings.
 
         The scenario decides compatibility from stored catalog facts without fetching providers.
 
         Returns:
-            DatasetListResponse | None: The runnable catalog entries, or None for an unknown scenario.
+            DatasetListResponse | None: The offered catalog entries, or None for an unknown scenario.
         """
         try:
             scenario_class = self._registry.get_class(scenario_name)

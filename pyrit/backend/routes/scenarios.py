@@ -209,10 +209,10 @@ async def list_scenario_modules_async() -> ListScenarioModulesResponse:
 )
 async def list_compatible_scenario_datasets_async(scenario_name: IdentifierStr) -> DatasetListResponse:
     """
-    List verified scenario-compatible choices without fetching providers or starting a scan.
+    List the datasets to offer for a scenario, without reading their contents or fetching providers.
 
     Returns:
-        DatasetListResponse: Named datasets satisfying the scenario's data contract.
+        DatasetListResponse: Named datasets that the scenario permits and stored facts don't rule out.
     """
     try:
         result = await get_scenario_service().list_compatible_datasets_async(scenario_name=scenario_name)

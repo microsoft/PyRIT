@@ -83,9 +83,13 @@ def _request(*names: str) -> ScenarioRunSizeEstimateRequest:
     )
 
 
-@pytest.mark.parametrize("metadata", [None, {"assert_generation": {}}])
-async def test_missing_and_malformed_policy_data_are_not_listed_or_estimated_async(
-    *, compatibility_service: ScenarioService, metadata: dict[str, object] | None
+@pytest.mark.parametrize(("metadata", "listed_by_facts"), [(None, False), ({"assert_generation": {}}, True)])
+async def test_a_dataset_that_does_not_fit_is_refused_with_a_reason_whether_or_not_it_is_listed_async(
+    *,
+    compatibility_service: ScenarioService,
+    compatibility_headers: dict[str, str],
+    metadata: dict[str, object] | None,
+    listed_by_facts: bool,
 ) -> None:
     group = AttackSeedGroup(
         seeds=[
@@ -96,11 +100,20 @@ async def test_missing_and_malformed_policy_data_are_not_listed_or_estimated_asy
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=group.seeds, added_by="test")
     listed = await compatibility_service.list_compatible_datasets_async(scenario_name="test.policy")
     assert listed is not None
-    assert "invalid" not in {item.name for item in listed.items}
-    with pytest.raises(ValueError, match="ASSERT generation metadata"):
-        await compatibility_service.estimate_scenario_run_size_async(
-            scenario_name="test.policy", request=_request("invalid")
-        )
+    assert ("invalid" in {item.name for item in listed.items}) is listed_by_facts
+    body = _request("invalid").model_dump(mode="json")
+    with (
+        patch("pyrit.backend.routes.scenarios.get_scenario_service", return_value=compatibility_service),
+        patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=ScenarioRunService()),
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
+        ) as client:
+            estimate = await client.post("/api/scenarios/catalog/test.policy/estimate", json=body)
+            launch = await client.post("/api/scenarios/runs", json={"scenario_name": "test.policy", **body})
+    for refused in (estimate, launch):
+        assert refused.status_code == 400
+        assert "ASSERT generation metadata" in refused.json()["detail"]
 
 
 async def test_rest_launch_revalidates_data_changed_after_listing_async(

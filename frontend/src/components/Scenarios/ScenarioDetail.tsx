@@ -624,7 +624,7 @@ function ScenarioLaunchForm({
   )
   const datasetMetadata = useScenarioDatasets(scenario.scenario_name,
     supportsDatasets || scenarioDatasetDefaults(scenario).sources.length > 0)
-  // A compatible-only listing names every stored dataset this scenario can use, so a linked name it omits
+  // A compatible-only listing names every dataset this scenario may be able to use, so a linked name it omits
   // can't run. Once the first listing succeeds, leave those names out and say why, rather than keep a row
   // that only fails at launch. While the listing has failed, the Add picker is disabled but rows can
   // still be removed or limited; this filters the current selection, so those edits are kept and a row
@@ -687,7 +687,7 @@ function ScenarioLaunchForm({
   }, [datasetSelectionKey, reloadDatasetMetadata, compatibleDatasetsOnly])
   // Selected datasets that are missing and have a source load on their own under Cached, each name once per page
   // visit (scenario and runtime generation). Regenerate fetches every dataset again when the scan starts, so
-  // loading them now would fetch twice. Compatible-only choices are already stored, and the preset editor never
+  // loading them now would fetch twice. Launch loads a missing compatible-only choice, and the preset editor never
   // loads. A catalog reload that still omits or reports a tried name as missing starts nothing.
   const regeneratesDatasets = datasetLoadingChoice(datasetEdits, datasetDefaults) === 'always'
   const selectedDatasetSettings = (name: string) => effectiveDatasets.sources.find((source) => source.name === name)

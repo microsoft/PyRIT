@@ -863,18 +863,19 @@ shape. Copy updates and field filters accept either name.
 
 ### Scenario dataset compatibility
 
-`GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets the
-scenario can run, as a `DatasetListResponse`. It never fetches providers or calls a model. An
+`GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets to offer
+for the scenario, as a `DatasetListResponse`. It never fetches providers or calls a model. An
 unknown scenario returns 404, and a listing the scenario can't configure returns 400.
 
 - A scenario without seed group requirements gets every named dataset its source options allow:
   all of them for `ANY`, and only the permitted sources for `SUBSET` and `FIXED`.
 - A scenario with seed group requirements reports `dataset_options.compatible_only`, as
-  `foundry.assert_policy` does. It gets only the stored datasets whose full contents pass its
-  checks, plus any required ingredient datasets. Datasets that aren't stored are left out.
+  `foundry.assert_policy` does. It gets the stored datasets that stored facts, such as whether
+  objectives have a condition, don't rule out, plus any required ingredient datasets. Datasets
+  that aren't stored are listed only when its source options name them, as `garak.figstep`'s do.
 
-A listed name is not a launch guarantee. The run-size estimate and launch check the selected
-contents again, so data changed after the listing is rejected there with the reason.
+A listed name is not a launch guarantee, because the listing doesn't read dataset contents. The
+run-size estimate and launch check the selected contents and reject them with the reason.
 
 ### Manual attack creation
 
