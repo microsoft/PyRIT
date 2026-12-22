@@ -116,6 +116,31 @@ def _callable_replay_identifier(parser: Callable[[str], dict[str, Any]]) -> dict
     }
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """
+    Build a JSON object, rejecting repeated keys.
+
+    Plain ``json.loads`` keeps the last value of a repeated key, so a judge response such as
+    ``{"score_value": "false", ..., "score_value": "true"}`` would silently score ``true``.
+    The response is ambiguous, so it is rejected and goes through the judge-retry path.
+
+    Args:
+        pairs (list[tuple[str, Any]]): The decoded key/value pairs of one JSON object, in order.
+
+    Returns:
+        dict[str, Any]: The JSON object.
+
+    Raises:
+        InvalidJsonException: If a key appears more than once in the same object.
+    """
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise InvalidJsonException(message=f"Invalid JSON response, duplicate key: {key!r}")
+        result[key] = value
+    return result
+
+
 def _build_unvalidated_score(
     *,
     parsed_response: dict[str, Any],
@@ -490,7 +515,7 @@ class JsonSchemaResponseHandler(ResponseHandler):
         """
         response_json = remove_markdown_json(response_text)
         try:
-            parsed_response = json.loads(response_json)
+            parsed_response = json.loads(response_json, object_pairs_hook=_reject_duplicate_keys)
             if not isinstance(parsed_response, dict):
                 raise InvalidJsonException(
                     message=f"Invalid JSON response, expected a top-level object: {response_json}"
