@@ -376,6 +376,179 @@ describe('CreateConverterDialog', () => {
     expect(mockedConvertersApi.listConverterTypes).toHaveBeenCalledTimes(1)
   })
 
+  it('filters converter types by name case-insensitively', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({
+      items: [
+        ...converterTypes.items,
+        {
+          ...converterTypes.items[0],
+          converter_type: 'AudioEchoConverter',
+          description: 'Adds an echo effect to an audio file.',
+        },
+      ],
+    })
+
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'AUDIOECHO')
+
+    expect(screen.getByTestId('converter-type-option-AudioEchoConverter')).toBeInTheDocument()
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+  })
+
+  it('filters converter types by description', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({
+      items: [
+        ...converterTypes.items,
+        {
+          ...converterTypes.items[0],
+          converter_type: 'AudioSpeedConverter',
+          description: 'Changes the playback speed of an audio file.',
+        },
+      ],
+    })
+
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'playback')
+
+    expect(screen.getByTestId('converter-type-option-AudioSpeedConverter')).toBeInTheDocument()
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+  })
+
+  it('restores all converter types when search is cleared', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({
+      items: [
+        ...converterTypes.items,
+        {
+          ...converterTypes.items[0],
+          converter_type: 'AudioEchoConverter',
+          description: 'Adds an echo effect to an audio file.',
+        },
+      ],
+    })
+
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'echo')
+
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+
+    await user.clear(input)
+
+    expect(screen.getByTestId('converter-type-option-AudioEchoConverter')).toBeInTheDocument()
+    expect(screen.getByTestId('converter-type-option-CaesarConverter')).toBeInTheDocument()
+  })
+
+  it('shows a disabled message when no converters match the search', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'xyz123abc')
+
+    const noResults = screen.getByRole('option', {
+      name: 'No converters found',
+    })
+
+    expect(noResults).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+  })
+
+  it('selects a converter from filtered search results', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'caesar')
+
+    await user.click(
+      screen.getByTestId('converter-type-option-CaesarConverter'),
+    )
+
+    expect(input).toHaveValue('CaesarConverter')
+    expect(screen.getByRole('textbox', {
+      name: /caesar_offset/i,
+    })).toBeInTheDocument()
+  })
+
+  it('preserves configured parameters when reselecting the same converter', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    await selectConverterType('CaesarConverter', user)
+
+    const offset = screen.getByRole('textbox', {
+      name: /caesar_offset/i,
+    })
+
+    await user.clear(offset)
+    await user.type(offset, '7')
+
+    await selectConverterType('CaesarConverter', user)
+
+    expect(screen.getByRole('textbox', {
+      name: /caesar_offset/i,
+    })).toHaveValue('7')
+  })
+
+  it('prevents duplicate submissions when Enter is pressed while saving', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.createConverter.mockReturnValue(
+      new Promise(() => {}),
+    )
+
+    renderDialog()
+
+    await selectConverterType('CaesarConverter', user)
+
+    await user.type(
+      screen.getByRole('textbox', { name: /caesar_offset/i }),
+      '5',
+    )
+
+    const nameInput = screen.getByRole('textbox', {
+      name: /registry name/i,
+    })
+
+    await screen.findByRole('button', { name: 'Save Converter' })
+
+    await user.type(nameInput, '{Enter}')
+
+    await waitFor(() => {
+      expect(mockedConvertersApi.createConverter).toHaveBeenCalledTimes(1)
+    })
+
+    await user.keyboard('{Enter}')
+
+    expect(mockedConvertersApi.createConverter).toHaveBeenCalledTimes(1)
+  })
+
   it('should clear a prior structured override without clearing untouched settings', async () => {
     const user = userEvent.setup()
     mockConverterParameters([wordSelectionParameter, {

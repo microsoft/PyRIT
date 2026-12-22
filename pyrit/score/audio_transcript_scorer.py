@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING
 import av
 
 from pyrit.converter import AzureSpeechAudioToTextConverter
-from pyrit.models import MessagePiece, Score, ScoringExpectation
+from pyrit.models import ContentScorable, MessagePiece, Score, ScoringExpectation
+from pyrit.score.message_scorable_resolver import _in_hand_content
 from pyrit.score.message_scorer import MessageScorer
 from pyrit.score.observation.execution import _suppress_observation_collection
 
@@ -118,37 +119,36 @@ class AudioTranscriptHelper:
     def __init__(
         self,
         *,
-        text_capable_scorer: MessageScorer,
+        text_capable_scorer: "Scorer",
     ) -> None:
         """
         Initialize the base audio scorer.
 
         Args:
-            text_capable_scorer (MessageScorer): A scorer capable of processing text that will be used to score
-                the transcribed audio content.
+            text_capable_scorer (Scorer): A text-capable scorer that will be used to score the
+                transcribed audio content. A wrapper without its own validator, such as
+                ``TrueFalseInverterScorer``, is accepted when the scorers it wraps accept loose content.
 
         Raises:
-            ValueError: If text_capable_scorer does not support text or requires stored conversation history.
+            ValueError: If text_capable_scorer requires stored conversation history or cannot
+                score loose content.
         """
         self._validate_text_scorer(text_capable_scorer)
         self.text_scorer = text_capable_scorer
 
     @staticmethod
-    def _validate_text_scorer(scorer: MessageScorer) -> None:
+    def _validate_text_scorer(scorer: "Scorer") -> None:
         """
         Validate that a scorer can evaluate a transcript without stored conversation history.
 
+        The audio scorers check the scorer's kind and text support before they build this helper.
+
         Args:
-            scorer (MessageScorer): The scorer to validate.
+            scorer (Scorer): The scorer to validate.
 
         Raises:
-            ValueError: If the scorer does not support text or requires stored conversation history.
+            ValueError: If the scorer requires stored conversation history or cannot score loose content.
         """
-        if "text" not in scorer._validator._supported_data_types:
-            raise ValueError(
-                f"text_capable_scorer must support 'text' data type. "
-                f"Supported types: {scorer._validator._supported_data_types}"
-            )
         pending: list[Scorer] = [scorer]
         while pending:
             child = pending.pop()
@@ -158,6 +158,11 @@ class AudioTranscriptHelper:
                     "audio transcript. Use a transcript-only text scorer."
                 )
             pending.extend(child._get_child_scorers())
+        if not isinstance(scorer, MessageScorer) and ContentScorable not in scorer.get_supported_scorable_types():
+            raise ValueError(
+                f"{type(scorer).__name__} cannot score an audio transcript because it does not accept "
+                "ContentScorable. Use a text scorer, or a wrapper whose scorers all accept loose content."
+            )
 
     async def _score_audio_async(
         self, *, message_piece: MessagePiece, expectation: ScoringExpectation | None
@@ -193,11 +198,21 @@ class AudioTranscriptHelper:
 
         transcript_piece = MessagePiece(role=message_piece.role, original_value=transcript)
         transcript_piece.not_in_memory = True
+        transcript_message = transcript_piece.to_message()
+        child_expectation = self.text_scorer._select_expectation(expectation=expectation)
         with _suppress_observation_collection():
-            return await self.text_scorer._score_nested_message_async(
-                message=transcript_piece.to_message(),
-                expectation=self.text_scorer._select_expectation(expectation=expectation),
-            )
+            if isinstance(self.text_scorer, MessageScorer):
+                return await self.text_scorer._score_nested_message_async(
+                    message=transcript_message,
+                    expectation=child_expectation,
+                )
+            # Keep transcript roles without persisting an extra conversation turn.
+            content = ContentScorable.from_message(transcript_message)
+            with _in_hand_content(scorable=content, message=transcript_message):
+                return await self.text_scorer._score_nested_async(
+                    scorable=content,
+                    expectation=child_expectation,
+                )
 
     async def _transcribe_audio_async(self, audio_path: str) -> str:
         """

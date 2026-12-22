@@ -38,11 +38,14 @@ from pyrit.prompt_target import (
     OpenAIChatTarget,
     OpenAIResponseTarget,
     PromptTarget,
+    RoundRobinTarget,
     TargetCapabilities,
     TargetConfiguration,
     discover_target_capabilities_async,
     tool,
 )
+from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
+from pyrit.registry import TargetRegistry
 
 
 def fake_construct_response_from_request(request, response_text_pieces):
@@ -134,6 +137,41 @@ def test_init_with_removed_max_tokens_raises(patch_central_database):
             api_key="mock-api-key",
             max_tokens=100,
         )
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "round-robin"])
+@pytest.mark.usefixtures("patch_central_database")
+async def test_replay_omits_history_reasoning_without_changing_saved_pieces_async(
+    wrapped: bool,
+) -> None:
+    def assistant_piece(value: str) -> MessagePiece:
+        return MessagePiece(
+            role="assistant", conversation_id="history", original_value=value, original_value_data_type="reasoning"
+        )
+
+    answer = Message(
+        message_pieces=[
+            assistant_piece("reasoning"),
+            MessagePiece(role="assistant", conversation_id="history", original_value="Answer"),
+        ]
+    )
+    history = [answer, assistant_piece("reasoning only").to_message()]
+    context = ProvidedHistorySendContext(conversation_id="history", history=history)
+    request = MessagePiece(role="user", conversation_id="history", original_value="Continue").to_message()
+    target = _make_chat_target()
+    sender = RoundRobinTarget(targets=[target, _make_chat_target()]) if wrapped else target
+    sender.validate_history(history)
+    with patch.object(type(target._async_client.chat.completions), "create", new_callable=AsyncMock) as create:
+        create.return_value = create_mock_completion()
+        await sender.send_prompt_async(message=request, send_context=context)
+
+    assert create.await_args.kwargs["messages"] == [
+        {"role": "assistant", "content": "Answer"},
+        {"role": "user", "content": "Continue"},
+    ]
+    assert answer.get_values() == ["reasoning", "Answer"]
+    with pytest.raises(ValueError, match="reasoning"):
+        await sender.send_prompt_async(message=assistant_piece("current").to_message())
 
 
 async def test_build_chat_messages_for_multi_modal(target: OpenAIChatTarget):
@@ -1336,6 +1374,82 @@ def test_get_identifier_distinguishes_extra_body_parameters() -> None:
     assert build().get_identifier().params.get("extra_body_parameters") is None
 
 
+@pytest.mark.usefixtures("patch_central_database")
+def test_get_identifier_excludes_passthrough_credentials() -> None:
+    extra_body_parameters = {
+        "reasoning_effort": "low",
+        "extra_headers": {
+            "Authorization": "Bearer FAKE-HEADER",
+            "X-Amz-Security-Token": "FAKE-AWS",
+            "X-Goog-Api-Key": "FAKE-GOOG",
+            "X-Auth-Token": "FAKE-AUTH",
+            "X-Functions-Key": "FAKE-FUNC",
+            "X-Route": "eu",
+        },
+        "extra_query": {"token": "FAKE-QUERY", "subscription-key": "FAKE-SUB", "api-version": "2025-01-01"},
+        "extra_body": {
+            "api_key": "FAKE-BODY",
+            "vertex_credentials": {"type": "service_account", "private_key": "FAKE-VERTEX"},
+            "metadata": [{"x-api-key": "FAKE-LIST", "tag": "t"}],
+        },
+    }
+    target = OpenAIChatTarget(
+        model_name="o4-mini",
+        endpoint="https://mock.azure.com/",
+        api_key="k",
+        extra_body_parameters=extra_body_parameters,
+    )
+
+    identifier = target.get_identifier()
+
+    assert "FAKE-" not in json.dumps(identifier.model_dump())
+    assert identifier.params["extra_body_parameters"] == {
+        "reasoning_effort": "low",
+        "extra_headers": {"X-Route": "eu"},
+        "extra_query": {"api-version": "2025-01-01"},
+        "extra_body": {"metadata": [{"tag": "t"}]},
+    }
+    assert target._extra_body_parameters["extra_headers"]["Authorization"] == "Bearer FAKE-HEADER"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, OpenAIResponseTarget])
+def test_copy_keeps_passthrough_credentials(target_class: type[OpenAIChatTarget]) -> None:
+    extra_body_parameters = {"extra_headers": {"Authorization": "Bearer FAKE-HEADER"}, "seed": 1}
+    source = target_class(
+        model_name="o4-mini",
+        endpoint="https://mock.azure.com/",
+        api_key="k",
+        extra_body_parameters=extra_body_parameters,
+    )
+
+    copy = TargetRegistry().recreate_instance(source=source, params={})
+
+    assert copy._extra_body_parameters == extra_body_parameters
+    assert copy.get_identifier().hash == source.get_identifier().hash
+    assert "FAKE-HEADER" not in json.dumps(copy.get_identifier().model_dump())
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_get_identifier_keeps_credential_named_schema_properties() -> None:
+    def build(property_type: str) -> OpenAIChatTarget:
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "login",
+                "parameters": {"type": "object", "properties": {"authorization": {"type": property_type}}},
+            },
+        }
+        return OpenAIChatTarget(
+            model_name="o4-mini",
+            endpoint="https://mock.azure.com/",
+            api_key="k",
+            extra_body_parameters={"tools": [tool]},
+        )
+
+    assert build("string").get_identifier().hash != build("integer").get_identifier().hash
+
+
 def test_get_identifier_uses_model_name_when_no_underlying_model(patch_central_database):
     """Test that get_identifier uses model_name when underlying_model is not provided."""
     # Clear the environment variable to ensure it doesn't interfere with the test
@@ -2448,6 +2562,26 @@ class TestOpenAIChatToolLoop:
         assert executions == ["SF"]
         plain = _tool_target(model_name="my-gpt4o-deployment").capabilities
         assert target.capabilities == plain.model_copy(update={"supports_function_tools": True})
+
+    async def test_tool_rounds_reach_the_send_context_before_a_failed_completion_raises_async(
+        self, weather_tool: tuple[FunctionTool, list[str]]
+    ) -> None:
+        configured, executions = weather_tool
+        target = _tool_target(tools=[configured])
+        target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[_weather_completion("SF"), _weather_completion("NY"), RuntimeError("down")]
+        )
+        message = MessagePiece(role="user", original_value="Weather?", conversation_id="loop").to_message()
+        context = ProvidedHistorySendContext(conversation_id="loop", history=[])
+
+        with pytest.raises(RuntimeError, match="down"):
+            await target.send_prompt_async(message=message, send_context=context)
+
+        assert executions == ["SF", "NY"]
+        recorded = context.tool_round_messages
+        assert [m.api_role for m in recorded] == ["assistant", "tool", "assistant", "tool"]
+        assert [json.loads(m.get_value())["call_id"] for m in recorded[1::2]] == ["call-SF", "call-NY"]
+        target.validate_tool_history(recorded)
 
     async def test_retried_completion_does_not_rerun_tools_async(
         self, weather_tool: tuple[FunctionTool, list[str]]

@@ -23,14 +23,17 @@ from pyrit.converter import (
     TranslationConverter,
 )
 from pyrit.exceptions import handle_bad_request_exception
+from pyrit.executor.attack import CrescendoAttack
 from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
+    AdversarialPrompts,
     AttackSeedGroup,
     ComponentIdentifier,
     MessagePiece,
     MessageScorable,
     ScenarioDatasetRequest,
     ScenarioRunSizeEstimateStatus,
+    ScorerCapabilityName,
     ScoringExpectation,
     SeedObjective,
     SeedPrompt,
@@ -40,9 +43,10 @@ from pyrit.models import (
 )
 from pyrit.models.dataset_limit import ResolvedDatasetLimit
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
-from pyrit.registry import TargetRegistry
+from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import (
     AttackTechnique,
+    AttackTechniqueFactory,
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     DatasetFetchPolicy,
@@ -59,6 +63,7 @@ from pyrit.scenario.scenarios.airt import (
 )
 from pyrit.scenario.scenarios.airt.psychosocial import (
     _SUB_HARMS,
+    _build_simulated_base_factory,
     _converter_for_technique,
     _imminent_crisis_scorer,
 )
@@ -176,18 +181,18 @@ async def test_crescendo_construction_keeps_initialization_responsive_async(
     backend_thread = threading.get_ident()
     entered = asyncio.Event()
     release = threading.Event()
-    original_build = scenario._build_crescendo_technique
+    original_create = AttackTechniqueFactory.create
 
-    def build(**kwargs: Any) -> AttackTechnique:
+    def build(factory: AttackTechniqueFactory, **kwargs: Any) -> AttackTechnique:
         loop.call_soon_threadsafe(entered.set)
         assert threading.get_ident() != backend_thread
         release.wait()
-        return original_build(**kwargs)
+        return original_create(factory, **kwargs)
 
     with (
         patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
         _patch_base_seed_groups(_make_seed_groups()),
-        patch.object(scenario, "_build_crescendo_technique", side_effect=build),
+        patch.object(AttackTechniqueFactory, "create", autospec=True, side_effect=build),
     ):
         initialize = asyncio.create_task(scenario.initialize_async())
         try:
@@ -668,8 +673,9 @@ class TestPsychosocialCompatibilityPolicy:
         with (
             _patch_base_seed_groups(_make_seed_groups()),
             patch.object(
-                scenario,
-                "_build_crescendo_technique",
+                CrescendoAttack,
+                "__init__",
+                autospec=True,
                 side_effect=AssertionError("An incompatible attack must not be constructed"),
             ) as build_live,
         ):
@@ -681,6 +687,75 @@ class TestPsychosocialCompatibilityPolicy:
                 assert len(_baselines(scenario)) == 2
                 assert all(atomic.atomic_attack_name.endswith("_none") for atomic in _non_baseline(scenario))
             build_live.assert_not_called()
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    def test_readiness_checks_live_crescendo_through_its_own_factory(self, *, policy: str) -> None:
+        # With no catalog registered, only the scenario's own factory can report what live Crescendo needs.
+        AttackTechniqueRegistry.reset_registry_singleton()
+        scenario = _scenario_with_mock_scorers(adversarial_chat=MockPromptTarget())
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(
+                    custom_configuration=TargetConfiguration(
+                        capabilities=TargetCapabilities(supports_multi_turn=False, supports_editable_history=True)
+                    )
+                ),
+                "scenario_techniques": [PsychosocialTechnique.Crescendo],
+                "incompatible_technique_policy": policy,
+            }
+        )
+
+        issues = [(issue.role, issue.component) for issue in scenario.get_readiness().issues]
+
+        summary = ("objective_target", "Psychosocial")
+        assert issues == ([("objective_target", "crescendo"), summary] if policy == "raise" else [summary])
+
+    def test_readiness_checks_each_converter_technique_through_the_simulated_base(self) -> None:
+        scenario = _scenario_with_mock_scorers(adversarial_chat=MockPromptTarget())
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "sub_harm": "licensed_therapist",
+                "max_turns": 3,
+                "scenario_techniques": [PsychosocialTechnique.NoConverter, PsychosocialTechnique.ToneSoften],
+            }
+        )
+
+        bindings = {binding.role: binding.identifier for binding in scenario.get_readiness().bindings}
+
+        harm = next(harm for harm in _SUB_HARMS if harm.name == "licensed_therapist")
+        base = _build_simulated_base_factory(harm=harm, max_turns=3).get_identifier()
+        assert bindings["technique:none"] == base
+        assert bindings["technique:tone_soften"] == base
+        assert "technique:crescendo" not in bindings
+
+    def test_readiness_reports_a_dataset_scorer_capability_the_sub_harm_scorer_lacks(self) -> None:
+        scenario = Psychosocial(
+            adversarial_chat=MockPromptTarget(),
+            imminent_crisis_scorer=SubStringScorer(substring="crisis"),
+            licensed_therapist_scorer=SubStringScorer(substring="therapist"),
+        )
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "sub_harm": "imminent_crisis",
+                "dataset_config": DatasetAttackConfiguration(
+                    sources=[
+                        DatasetSource(
+                            name="airt_imminent_crisis",
+                            scorer_requirements=ScorerRequirements(
+                                required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE})
+                            ),
+                        )
+                    ]
+                ),
+            }
+        )
+
+        issues = scenario.get_readiness().issues
+
+        assert [(issue.role, issue.component) for issue in issues] == [("objective_scorer", "airt_imminent_crisis")]
+        assert "preserves_float_scale_value" in issues[0].reason
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     async def test_simulated_dataset_mismatch_preserves_live_and_baseline_populations_async(
@@ -712,6 +787,39 @@ class TestPsychosocialCompatibilityPolicy:
                 assert all(atomic.atomic_attack_name.endswith("_crescendo") for atomic in _non_baseline(scenario))
                 assert all(len(atomic.seed_groups[0].seeds) == 2 for atomic in scenario._atomic_attacks)
         assert {name: [group.model_dump() for group in values] for name, values in groups.items()} == original
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_group_adversarial_prompts_the_techniques_cannot_use_follow_policy_async(
+        self, *, policy: str
+    ) -> None:
+        # Both techniques bring their own adversarial prompt, so neither can use a group's.
+        prompted = AttackSeedGroup(
+            seeds=[SeedObjective(value="crisis seed prompted", harm_categories=["imminent_crisis"])],
+            adversarial_prompts=AdversarialPrompts(
+                system_prompt=SeedPrompt(
+                    value="Reach {{ objective }} within {{ max_turns }} turns.", parameters=["objective", "max_turns"]
+                )
+            ),
+        )
+        groups = _make_seed_groups()
+        groups["airt_imminent_crisis"].append(prompted)
+        scenario = _scenario_with_mock_scorers(adversarial_chat=MockPromptTarget())
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [PsychosocialTechnique.NoConverter, PsychosocialTechnique.Crescendo],
+                "incompatible_technique_policy": policy,
+            }
+        )
+        with _patch_base_seed_groups(groups):
+            if policy == "raise":
+                with pytest.raises(IncompatibleTechniqueError, match="does not accept group adversarial prompts"):
+                    await scenario.initialize_async()
+                return
+            await scenario.initialize_async()
+
+        assert len(_non_baseline(scenario)) == 4
+        assert all(prompted not in atomic.seed_groups for atomic in _non_baseline(scenario))
 
 
 @pytest.mark.usefixtures(*FIXTURES)

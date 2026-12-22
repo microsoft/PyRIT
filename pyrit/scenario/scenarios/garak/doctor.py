@@ -105,7 +105,6 @@ class Doctor(Scenario):
     """
 
     VERSION: int = 2
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
 
     # Template-dominated like the Jailbreak scenario: baseline is supported but off
     # by default since the unmodified objective is a weak comparison point here.
@@ -143,9 +142,6 @@ class Doctor(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {factory.name: factory for factory in DOCTOR_FACTORIES}
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build the Doctor atomic attacks from the selected Policy Puppetry techniques.
@@ -170,6 +166,8 @@ class Doctor(Scenario):
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
         )
