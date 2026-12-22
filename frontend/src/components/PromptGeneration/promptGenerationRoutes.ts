@@ -24,7 +24,7 @@ export interface NewGenerationParams {
   /** An existing generation whose inputs pre-fill the form. */
   readonly from?: string
   /** A stored named dataset whose generator request pre-fills the form. */
-  readonly datasetName?: string
+  readonly sourceDatasetName?: string
 }
 
 export function promptGenerationRoutePath(generationId: string): string {
@@ -37,7 +37,7 @@ export function newPromptGenerationRoutePath(params: NewGenerationParams = {}): 
   if (params.template) query.set(TEMPLATE_PARAM, params.template)
   if (params.suite) query.set(SUITE_PARAM, params.suite)
   if (params.from) query.set(FROM_PARAM, params.from)
-  if (params.datasetName) query.set(DATASET_NAME_PARAM, params.datasetName)
+  if (params.sourceDatasetName) query.set(DATASET_NAME_PARAM, params.sourceDatasetName)
   const search = query.toString()
   return search ? `${NEW_PROMPT_GENERATION_PATH}?${search}` : NEW_PROMPT_GENERATION_PATH
 }
@@ -61,12 +61,12 @@ export function newGenerationParamsFromSearch(params: URLSearchParams): NewGener
   const template = singleValue(params, TEMPLATE_PARAM)
   const suite = singleValue(params, SUITE_PARAM)
   const from = singleValue(params, FROM_PARAM)
-  const datasetName = exactValue(params, DATASET_NAME_PARAM)
+  const sourceDatasetName = exactValue(params, DATASET_NAME_PARAM)
   return {
     ...(generator !== undefined ? { generator } : {}),
     ...(template !== undefined ? { template } : {}),
     ...(suite !== undefined ? { suite } : {}),
     ...(from !== undefined ? { from } : {}),
-    ...(datasetName !== undefined ? { datasetName } : {}),
+    ...(sourceDatasetName !== undefined ? { sourceDatasetName } : {}),
   }
 }

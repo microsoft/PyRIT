@@ -1,7 +1,7 @@
 import type { ScenarioDatasetRequest, ScenarioDatasetSettings } from '@/types'
 
 import {
-  datasetCanRefresh, datasetLoadingChoice, datasetNameWithOrigin, datasetRegenerates, datasetTotalLimit,
+  datasetCanRefresh, datasetLoadingChoice, datasetNameWithOrigin, datasetRegenerates, datasetSize, datasetTotalLimit,
   withScanLevelLoading,
 } from './datasetPresentation'
 
@@ -38,6 +38,18 @@ describe('datasetNameWithOrigin', () => {
   })
   it('does not guess the origin of an unloaded dataset', () => {
     expect(datasetNameWithOrigin('sample', undefined)).toBe('sample (Unknown)')
+  })
+})
+
+describe('datasetSize', () => {
+  const dataset = {
+    name: 'sample', dataset_name: 'sample', loaded: true, provider_available: false,
+    seed_group_count: 1, seed_pieces: 1, objectives: 1, objective_rows: 1, prompt_rows: 0, attached_prompts: null,
+    seed_types: ['objective' as const], modalities: [], harm_categories: [], has_unlabeled_harm_categories: false,
+  }
+  it('counts a loaded dataset in seed groups without a limit', () => {
+    expect(datasetSize(dataset, 'all')).toBe('1 seed group')
+    expect(datasetSize({ ...dataset, seed_group_count: 1200 }, 'all')).toBe('1,200 seed groups')
   })
 })
 

@@ -43,7 +43,6 @@ import {
   seedQueryWithoutPaging,
   type SeedBrowserQuery,
 } from './seedGroupQuery'
-import { singleSeedGroupChoice } from './seedGroupSelection'
 import SeedTable from './SeedTable'
 import SeedUseMenu from './SeedUseMenu'
 import { useSeedGroupBrowserState, type SeedGroupBrowserState } from './useSeedGroupBrowserState'
@@ -161,9 +160,6 @@ export function SeedGroupBrowserView({
     query.groupRepeated,
     openRowRevision ? `${generation}#${openRowRevision}` : generation,
   )
-  const choice = query.groupId
-    ? singleSeedGroupChoice(datasetName, query.groupId)
-    : null
   const listRetryRef = useRef<HTMLButtonElement>(null)
   const cursorButtonRef = useRef<HTMLButtonElement>(null)
   const detailHeadingRef = useRef<HTMLHeadingElement>(null)
@@ -496,7 +492,7 @@ export function SeedGroupBrowserView({
           generation={generation}
           items={items}
           search={query.search}
-          selectedGroupId={choice?.groupId ?? null}
+          selectedGroupId={query.groupId}
           busy={pageState.loading}
           hasActiveAttack={hasActiveAttack}
           hasActiveConversation={hasActiveConversation}
@@ -513,7 +509,7 @@ export function SeedGroupBrowserView({
   }
 
   return (
-    <div className={styles.root} data-selected-seed-group={choice ? `${choice.datasetName} ${choice.groupId}` : ''}>
+    <div className={styles.root}>
       <div className={styles.toolbar} role="search" aria-label="Search and filter rows">
         <Input
           ref={fluentRef(searchInputRef)}

@@ -171,8 +171,7 @@ describe('useSeedGroups', () => {
     jest.clearAllMocks()
   })
 
-  it('does not request seeds before a dataset is chosen or for a repeated cursor', async () => {
-    renderHook(() => useSeedGroups(null, QUERY, 'gen-1'))
+  it('does not request seeds for a repeated cursor', async () => {
     renderHook(() => useSeedGroups('harmbench', { ...QUERY, cursorRepeated: true }, 'gen-1'))
     await act(async () => { await Promise.resolve() })
     expect(mockList).not.toHaveBeenCalled()
@@ -717,8 +716,7 @@ describe('useSeedGroupDetail', () => {
     expect(result.current.detail?.members[1]?.value_url).toBe(`${audio}?sig=fresh`)
   })
 
-  it('does not request a detail before a dataset is chosen or when the seed group id is repeated or absent', async () => {
-    renderHook(() => useSeedGroupDetail(null, 'seed-group-1', false, 'gen-1'))
+  it('does not request a detail when the seed group id is repeated or absent', async () => {
     renderHook(() => useSeedGroupDetail('harmbench', null, true, 'gen-1'))
     await act(async () => { await Promise.resolve() })
     expect(mockDetail).not.toHaveBeenCalled()

@@ -20,7 +20,6 @@ from pyrit.backend.models import (
     ProblemDetail,
 )
 from pyrit.backend.models.common import (
-    MAX_CURSOR_LENGTH,
     MAX_ITEMS,
     MAX_LABEL_VALUE_LENGTH,
     CursorStr,
@@ -36,6 +35,7 @@ from pyrit.backend.models.datasets import (
 from pyrit.backend.services import get_dataset_service
 from pyrit.backend.services.dataset_upload_service import upload_dataset_async
 from pyrit.models import PromptDataType, SeedType
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
@@ -122,7 +122,7 @@ async def upload_dataset_route_async(
 async def delete_dataset_route_async(
     response: Response,
     dataset_name: str = Query(
-        ..., max_length=MAX_CURSOR_LENGTH, description="The dataset_name of a named dataset from GET /datasets"
+        ..., max_length=MAX_DATASET_NAME_LENGTH, description="The dataset_name of a named dataset from GET /datasets"
     ),
 ) -> DatasetDeletionResponse:
     """
@@ -165,7 +165,7 @@ async def list_datasets(  # pyrit-async-suffix-exempt
     loaded_only: bool = False,
     dataset_name: str | None = Query(
         None,
-        max_length=MAX_CURSOR_LENGTH,
+        max_length=MAX_DATASET_NAME_LENGTH,
         description=(
             "Restricts the list to this dataset, counts its attached_prompts, and reads its authors, groups, "
             "and first_added_at, which are null in the full list. Send it empty (dataset_name=) for the seeds "
@@ -229,7 +229,7 @@ async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:
 )
 async def list_seed_groups(  # pyrit-async-suffix-exempt
     *,
-    dataset_name: str = Query(..., max_length=MAX_CURSOR_LENGTH, description=_DATASET_NAME_DESCRIPTION),
+    dataset_name: str = Query(..., max_length=MAX_DATASET_NAME_LENGTH, description=_DATASET_NAME_DESCRIPTION),
     limit: int = Query(20, ge=1, le=100, description="Maximum seed groups per page"),
     cursor: CursorStr | None = Query(
         None,
@@ -286,8 +286,9 @@ async def list_seed_groups(  # pyrit-async-suffix-exempt
     },
 )
 async def get_seed_group_detail(  # pyrit-async-suffix-exempt
+    *,
     group_id: UUID,
-    dataset_name: str = Query(..., max_length=MAX_CURSOR_LENGTH, description=_DATASET_NAME_DESCRIPTION),
+    dataset_name: str = Query(..., max_length=MAX_DATASET_NAME_LENGTH, description=_DATASET_NAME_DESCRIPTION),
     editable: bool = Query(False, description="Include submit-ready replacements and a snapshot-consistent version"),
 ) -> SeedGroupDetailResponse:
     """

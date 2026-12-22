@@ -66,8 +66,8 @@ function rowHarm(members: readonly SeedRecord[]): string[] {
   return [...new Set(members.flatMap((member) => member.harm_categories ?? []))].sort()
 }
 
-/** The member a row's group ID comes from; a row without one is a lone seed that others can't join. */
-function rowGroupId(base: RowBase): string | null {
+/** The members' prompt group ID; a row without one is a lone seed that others can't join. */
+function rowPromptGroupId(base: RowBase): string | null {
   return base.members.find((member) => member.prompt_group_id)?.prompt_group_id ?? null
 }
 
@@ -118,11 +118,11 @@ export function draftsEqual(left: RowDraft, right: RowDraft): boolean {
     })
 }
 
-export const CANT_GROW = "This row is one seed without a group ID, and the library doesn't give a stored seed one, so nothing can join it."
+export const CANT_GROW = "This row is one seed without a prompt group ID, and the library doesn't give a stored seed one, so nothing can join it."
 
 /** Whether new seeds can join the row: a lone stored seed has no group, and an edit can't give it one. */
 export function rowCanGrow(base: RowBase): boolean {
-  return base.groupId == null || rowGroupId(base) != null
+  return base.groupId == null || rowPromptGroupId(base) != null
 }
 
 /** Stored objectives stay: the library keeps an objective in a row that was stored with one. */
@@ -219,7 +219,7 @@ export function rowMutation({ name, base, draft }: { name: string; base: RowBase
   const members = byId(base.members)
   const editable = byId(base.editable)
   const harmChanged = !sameSet(draft.harm, rowHarm(base.members))
-  const promptGroupId = rowGroupId(base)
+  const promptGroupId = rowPromptGroupId(base)
   const canGrow = rowCanGrow(base)
   const kept = new Set(draft.seeds.map((seed) => seed.storedId))
   const files: Record<string, File> = {}

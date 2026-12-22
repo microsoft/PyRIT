@@ -21,7 +21,7 @@ from pydantic import (
 )
 
 from pyrit.models.dataset_limit import normalize_dataset_limit
-from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_TEXT_LENGTH
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH, MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_TEXT_LENGTH
 from pyrit.models.seeds.attack_seed_group import AttackSeedGroup
 from pyrit.models.seeds.seed_objective import SeedObjective
 from pyrit.models.seeds.seed_origin import SeedOrigin
@@ -30,8 +30,6 @@ from pyrit.models.seeds.seed_prompt import SeedPrompt
 if TYPE_CHECKING:
     from pyrit.models.literals import PromptDataType
 
-# Matches the browse ``dataset_name`` query limit (``MAX_CURSOR_LENGTH``).
-MAX_DATASET_NAME_LENGTH = 1_024
 _FINGERPRINT_PATTERN = r"^[0-9a-f]{64}$"
 _MAX_MEDIA_VALUE_LENGTH = 2_048
 STAGED_UPLOAD_PREFIX = "pyrit-upload:"

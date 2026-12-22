@@ -13,7 +13,7 @@ describe('promptGenerationRoutes', () => {
     expect(newPromptGenerationRoutePath()).toBe('/datasets/generate/new')
     expect(newPromptGenerationRoutePath({ generator: 'assert', template: 'sycophancy' }))
       .toBe('/datasets/generate/new?generator=assert&template=sycophancy')
-    expect(newPromptGenerationRoutePath({ suite: 'travel', from: 'gen-1', datasetName: 'a&b' }))
+    expect(newPromptGenerationRoutePath({ suite: 'travel', from: 'gen-1', sourceDatasetName: 'a&b' }))
       .toBe('/datasets/generate/new?suite=travel&from=gen-1&dataset_name=a%26b')
   })
 
@@ -25,15 +25,15 @@ describe('promptGenerationRoutes', () => {
       template: undefined,
       suite: undefined,
       from: 'gen-1',
-      datasetName: 'x',
+      sourceDatasetName: 'x',
     })
-    expect(newGenerationParamsFromSearch(new URLSearchParams('dataset_name=%20')).datasetName).toBeUndefined()
+    expect(newGenerationParamsFromSearch(new URLSearchParams('dataset_name=%20')).sourceDatasetName).toBeUndefined()
   })
 
   it('round-trips a dataset name exactly, so whitespace still names a different dataset', () => {
-    for (const datasetName of [' returns ', 'returns ', 'returns']) {
-      const search = new URL(newPromptGenerationRoutePath({ datasetName }), 'http://localhost').searchParams
-      expect(newGenerationParamsFromSearch(search).datasetName).toBe(datasetName)
+    for (const sourceDatasetName of [' returns ', 'returns ', 'returns']) {
+      const search = new URL(newPromptGenerationRoutePath({ sourceDatasetName }), 'http://localhost').searchParams
+      expect(newGenerationParamsFromSearch(search).sourceDatasetName).toBe(sourceDatasetName)
     }
   })
 })

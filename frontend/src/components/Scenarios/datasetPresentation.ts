@@ -1,3 +1,4 @@
+import { counted } from '@/components/Datasets/datasetFacts'
 import type {
   DatasetFetchPolicy,
   DatasetInfo,
@@ -134,7 +135,7 @@ export function datasetSize(
 ): string {
   const count = dataset?.loaded ? dataset.seed_group_count : null
   if (limit === 'all') return count != null
-    ? `${count.toLocaleString()} seed groups`
+    ? counted(count, 'seed group')
     : dataset?.loaded ? 'Loaded' : 'Not loaded'
   return count != null
     ? `Up to ${Math.min(limit, count).toLocaleString()} of ${count.toLocaleString()}`

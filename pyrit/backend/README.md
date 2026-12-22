@@ -375,9 +375,9 @@ dataset name) and `group_id`, so a 409 names all the changed and deleted rows at
 Resume keeps the saved selection: to continue a run, omit `seed_group_selection` or send the
 saved one; a different one returns 400 `conflicting_mode`. It runs the seed groups stored
 with the run without reading the selected rows again, so editing or deleting a selected
-row after launch doesn't stop it. A run saved with an exact list under the field's earlier
-name, `example_selection`, can't be resumed or rerun: resume, rerun, and a run API
-continuation return 409 instead of running the scenario's default datasets.
+row after launch doesn't stop it. A run saved with an exact list before seed groups were
+renamed can't be resumed or rerun: resume, rerun, and a run API continuation return 409
+instead of running the scenario's default datasets.
 Omit `seed_group_selection` to retain named-dataset behavior.
 
 ### Converters and scorers
@@ -653,8 +653,9 @@ files/registrations are not modified. The unnamed aggregate cannot be mutated.
 First browse `GET /api/datasets/seeds?dataset_name=my_dataset&editable=true`
 or the existing `/seeds/{group_id}` detail with `editable=true`. These responses
 include `version` and `editable_seeds`: submit-ready subtype replacements, not raw
-`members` storage records. Logical `group_id`/`prompt_group_id` identifies a
-seed group; **`editable_seeds[].id` is the record UUID** used for edits/deletions.
+`members` storage records. `group_id` (the `prompt_group_id`, or the seed ID of a seed
+without a group) identifies a seed group; **`editable_seeds[].id` is the record UUID**
+used for edits/deletions.
 Records, projections, and the version originate from one database snapshot.
 Ordinary listing/detail requests do not compute editing state or scan other
 datasets for content tokens.

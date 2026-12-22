@@ -17,7 +17,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from pyrit.backend.models.common import MAX_CURSOR_LENGTH, PaginationInfo
+from pyrit.backend.models.common import PaginationInfo
 from pyrit.models import (
     DatasetProviderInfo,
     Modality,
@@ -27,6 +27,7 @@ from pyrit.models import (
     SeedRecord,
     SeedType,
 )
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 
 
 class DatasetInfo(BaseModel):
@@ -97,7 +98,7 @@ class DatasetLoadRequest(BaseModel):
     """A dataset to load from its registered provider."""
 
     dataset_name: str = Field(
-        ..., max_length=MAX_CURSOR_LENGTH, description="The dataset_name of a named dataset from GET /datasets"
+        ..., max_length=MAX_DATASET_NAME_LENGTH, description="The dataset_name of a named dataset from GET /datasets"
     )
 
 

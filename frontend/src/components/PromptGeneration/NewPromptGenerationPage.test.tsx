@@ -193,7 +193,7 @@ describe('NewPromptGenerationPage', () => {
       request: { behavior_name: 'returns', behavior_description: 'Explain returns.' },
       source_dataset_name: ' returns ',
     })
-    renderPage(newPromptGenerationRoutePath({ generator: 'assert', datasetName: ' returns ' }))
+    renderPage(newPromptGenerationRoutePath({ generator: 'assert', sourceDatasetName: ' returns ' }))
 
     expect(await screen.findByTestId('assert-behavior-name')).toHaveValue('returns')
     expect(mockApi.getRequestFromDataset).toHaveBeenCalledWith(' returns ', expect.any(AbortSignal))

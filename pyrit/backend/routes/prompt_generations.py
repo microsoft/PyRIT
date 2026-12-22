@@ -17,7 +17,6 @@ from pydantic import BaseModel
 
 from pyrit.backend.middleware.auth import current_user_name
 from pyrit.backend.models import ProblemDetail
-from pyrit.backend.models.common import MAX_CURSOR_LENGTH
 from pyrit.backend.models.prompt_generations import (
     PromptGenerationBatchCreateRequest,
     PromptGenerationCreateRequest,
@@ -37,6 +36,7 @@ from pyrit.backend.services.prompt_generation_service import (
 )
 from pyrit.datasets import list_assert_behavior_presets, list_assert_suite_presets
 from pyrit.models import AssertBehaviorPreset, AssertSuitePreset, PromptGenerationEstimate, PromptGenerationRecord
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 
 T = TypeVar("T")
 
@@ -171,7 +171,8 @@ async def preflight_prompt_generation_async(
 )
 async def get_prompt_generation_request_from_dataset_async(
     dataset_name: Annotated[
-        str, Query(max_length=MAX_CURSOR_LENGTH, description="The dataset_name of a named dataset from GET /datasets")
+        str,
+        Query(max_length=MAX_DATASET_NAME_LENGTH, description="The dataset_name of a named dataset from GET /datasets"),
     ],
 ) -> PromptGenerationRequestFromDataset:
     """

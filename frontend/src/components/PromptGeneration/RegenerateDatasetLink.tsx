@@ -30,7 +30,7 @@ export default function RegenerateDatasetLink({ datasetName }: RegenerateDataset
   return (
     <Link
       className={styles.secondaryLink}
-      to={newPromptGenerationRoutePath({ generator: lookup.source.generator, ...(datasetName !== null ? { datasetName } : {}) })}
+      to={newPromptGenerationRoutePath({ generator: lookup.source.generator, ...(datasetName !== null ? { sourceDatasetName: datasetName } : {}) })}
       data-testid="regenerate-dataset-link"
     >
       <ArrowRepeatAllRegular aria-hidden /> Edit &amp; regenerate

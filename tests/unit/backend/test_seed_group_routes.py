@@ -17,7 +17,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.exc import OperationalError
 
 from pyrit.backend.main import app
-from pyrit.backend.models.common import MAX_CURSOR_LENGTH, MAX_LABEL_VALUE_LENGTH
+from pyrit.backend.models.common import MAX_LABEL_VALUE_LENGTH
 from pyrit.backend.services import get_dataset_service
 from pyrit.backend.services.seed_group_selection import resolve_seed_group_selection_async
 from pyrit.common.utils import to_sha256
@@ -37,6 +37,7 @@ from pyrit.models import (
     SeedSimulatedConversation,
     StoredSeedGroupReference,
 )
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 from test_support.text_search import LITERAL_CASES, PATTERN_CASES, TEXTS
 
 URL = "/api/datasets/seeds"
@@ -242,9 +243,9 @@ async def test_editable_and_ordinary_seed_browsing_share_text_search_async(
         ("", {"selection_key": f"dataset:named:{DATASET}"}, 422),
         ("", {"dataset_name": "", "editable": True}, 400),
         ("", {"dataset_name": DATASET, "limit": 0}, 422),
-        ("", {"dataset_name": "k" * (MAX_CURSOR_LENGTH + 1)}, 422),
+        ("", {"dataset_name": "k" * (MAX_DATASET_NAME_LENGTH + 1)}, 422),
         ("", {"dataset_name": DATASET, "harm_category": "h" * (MAX_LABEL_VALUE_LENGTH + 1)}, 422),
-        (f"/{MISSING_ID}", {"dataset_name": "k" * (MAX_CURSOR_LENGTH + 1)}, 422),
+        (f"/{MISSING_ID}", {"dataset_name": "k" * (MAX_DATASET_NAME_LENGTH + 1)}, 422),
         (f"/{MISSING_ID}", {"selection_key": f"dataset:named:{DATASET}"}, 422),
         (f"/{MISSING_ID}", {"dataset_name": "", "editable": True}, 400),
         (f"/{MISSING_ID}", {"dataset_name": DATASET}, 404),
