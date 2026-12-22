@@ -44,16 +44,16 @@ original outcome. This avoids short wall-clock deadlines expiring during unrelat
 
 Windows unit tests keep a native Proactor event loop for each test. On Windows,
 asyncio connects each loop's private wakeup channel over loopback TCP. Creating a
-loop then takes TCP ports, and a test fails before its body runs when Windows cannot
-bind or connect that socket.
+loop then takes TCP ports, and any test that starts a loop can fail when Windows
+cannot bind or connect that socket.
 
-A session fixture in `tests/unit/conftest.py` gives every Proactor loop a private
-named pipe instead, so creating a loop takes no port. This covers pytest-asyncio
-runners, `asyncio.run`, Starlette `TestClient` and anyio portals, and loops that
-product code creates, so new loop creators need no extra setup. Application sockets,
-subprocess support, cancellation, the event-loop policy, and function-scoped loop
-isolation stay unchanged. Do not share loops between tests or retry loop creation
-to hide allocation failures.
+While tests run, a session fixture in `tests/unit/conftest.py` gives every Proactor
+loop a private named pipe instead, so creating a loop takes no port. This covers
+pytest-asyncio runners, `asyncio.run`, Starlette `TestClient` and anyio portals,
+and loops that product code creates, so new loop creators need no extra setup.
+Application sockets, subprocess support, cancellation, the event-loop policy, and
+function-scoped loop isolation stay unchanged. Do not share loops between tests or
+retry loop creation to hide allocation failures.
 
 The fixture replaces a private asyncio method. `tests/test_support/event_loop.py`
 lists the asyncio members it uses, the Python versions they were compared on, and
