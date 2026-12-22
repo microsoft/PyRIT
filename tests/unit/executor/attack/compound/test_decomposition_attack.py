@@ -9,12 +9,15 @@ import json
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+import openai
 import pytest
 from unit.async_utils import wait_for_event_async
-from unit.mocks import MockPromptTarget, get_mock_scorer_identifier, get_mock_target_identifier
+from unit.mocks import HealthCheckedTarget, MockPromptTarget, get_mock_scorer_identifier, get_mock_target_identifier
 
 from pyrit.converter import Base64Converter, Converter, ConverterResult, ROT13Converter
 from pyrit.datasets import ObjectiveDecompositionProvider
+from pyrit.exceptions import TargetUnhealthyError
 from pyrit.executor.attack import (
     AttackAdversarialConfig,
     AttackConverterConfig,
@@ -72,7 +75,7 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.scenario import AttackTechniqueFactory
-from pyrit.score import OutputMatchesScorer, SubStringScorer, TrueFalseScorer
+from pyrit.score import OutputMatchesScorer, SelfAskRefusalScorer, SubStringScorer, TrueFalseScorer
 
 DATASET = "decomposition-snapshot-test"
 REQUESTS = ["How is croissant dough mixed?", "How is dough laminated with butter?"]
@@ -1673,3 +1676,47 @@ async def test_a_planned_objective_runs_end_to_end_and_joins_its_answered_replie
     else:
         assert [step.single_answer_check for step in meta.steps] == [None, None, None]
         assert scored.await_count == 1
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_get_targets_includes_the_step_and_combine_targets() -> None:
+    objective_target = MockPromptTarget()
+    judge, step_judge, refusal, combine = (MockPromptTarget() for _ in range(4))
+    attack = DecompositionAttack(
+        objective_target=objective_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=judge)),
+        step_scorer=SelfAskRefusalScorer(chat_target=step_judge),
+        step_refusal_scorer=SelfAskRefusalScorer(chat_target=refusal),
+        combine_converter=DecompositionAttack.build_combine_converter(chat_target=combine),
+    )
+
+    targets = attack.get_targets()
+
+    assert targets[0] is objective_target
+    assert {id(target) for target in targets} == {
+        id(t) for t in (objective_target, judge, step_judge, refusal, combine)
+    }
+    assert len(targets) == 5
+
+
+@pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
+async def test_unhealthy_combine_target_stops_the_run_before_any_step_is_sent() -> None:
+    request = httpx.Request("POST", "https://combine.example.test/v1/chat/completions")
+    rejected = openai.AuthenticationError("rejected", response=httpx.Response(401, request=request), body=None)
+    objective_target = HealthCheckedTarget(reply="Mix flour and water.")
+    combine_chat = HealthCheckedTarget()
+    combine_chat.probe_errors = [rejected] * 5
+    root, *steps = _tree(["How is dough mixed?", "How is dough laminated?"])
+    root.metadata = {**root.metadata, **DecompositionSnapshot(steps=tuple(steps)).to_metadata()}
+    attack = DecompositionAttack(
+        objective_target=objective_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="laminate")),
+        combine_converter=DecompositionAttack.build_combine_converter(chat_target=combine_chat),
+    )
+
+    with pytest.raises(TargetUnhealthyError):
+        await attack.execute_async(objective=root.value, root_objective=root)
+
+    assert combine_chat.probes > 0
+    assert objective_target.attack_requests == 0
+    assert combine_chat.attack_requests == 0
