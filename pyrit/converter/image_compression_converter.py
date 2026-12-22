@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 from PIL import Image
 
-from pyrit.converter._image_url_downloader import _download_image_from_url_async
+from pyrit.common._image_url_downloader import _download_image_from_url_async
 from pyrit.converter.base_image_to_image_converter import _convert_float_image_to_i16
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
