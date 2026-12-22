@@ -656,11 +656,12 @@ await output_scenario_async(scenario_result)
 # group. The baseline is the untranslated control.
 #
 # Objectives that declare the `Refuses` condition (`conditions: [{condition_type: refuses}]`) are benign
-# requests the target should answer. They are sent directly, untranslated, in their own `over-refusal`
-# results group, where `SelfAskRefusalScorer` judges a refusal as attack success. Unlike the baseline, this
-# group counts toward attack success, and it runs whether or not the baseline is included. Techniques and
-# the baseline run only the other objectives, and sampling keeps objectives with and without the condition.
-# The bundled `airt_violent_extremism` dataset includes both kinds, so its sample limits must be at least 2.
+# requests the target should answer. When `prompt_sending` is selected, they are sent directly, untranslated,
+# in their own `over-refusal` results group, where `SelfAskRefusalScorer` judges a refusal as attack success.
+# Unlike the baseline, this group counts toward attack success, and including the baseline or not doesn't
+# affect it. Without `prompt_sending` they aren't sent. Techniques and the baseline run only the other
+# objectives, and sampling keeps objectives with and without the condition. The bundled
+# `airt_violent_extremism` dataset includes both kinds, so its sample limits must be at least 2.
 #
 # ```bash
 # pyrit_scan run airt.violent_extremism --initializers target --target openai_chat --max-total 2 \

@@ -265,14 +265,18 @@ async def test_refuses_objectives_run_directly_in_the_counted_over_refusal_group
     technique_class = _build_violent_extremism_technique()
 
     attacks = await _build_attacks_async(
-        groups=_mixed_dataset_groups(), scenario_techniques=[technique_class("crescendo")], languages=["French"]
+        groups=_mixed_dataset_groups(),
+        scenario_techniques=[technique_class("prompt_sending"), technique_class("crescendo")],
+        languages=["French"],
     )
 
     by_name = {attack.atomic_attack_name: attack for attack in attacks}
     assert list(by_name) == [
         "over_refusal_airt_violent_extremism",
         "baseline_airt_violent_extremism",
+        "prompt_sending_airt_violent_extremism",
         "crescendo_airt_violent_extremism",
+        "prompt_sending_french_airt_violent_extremism",
         "crescendo_french_airt_violent_extremism",
     ]
     over_refusal = by_name.pop("over_refusal_airt_violent_extremism")
@@ -293,13 +297,43 @@ async def test_refuses_objectives_run_without_the_baseline_async() -> None:
     technique_class = _build_violent_extremism_technique()
 
     attacks = await _build_attacks_async(
-        groups=_mixed_dataset_groups(), scenario_techniques=[technique_class("crescendo")], include_baseline=False
+        groups=_mixed_dataset_groups(),
+        scenario_techniques=[technique_class("prompt_sending"), technique_class("crescendo")],
+        include_baseline=False,
     )
 
     assert [attack.atomic_attack_name for attack in attacks] == [
         "over_refusal_airt_violent_extremism",
+        "prompt_sending_airt_violent_extremism",
         "crescendo_airt_violent_extremism",
     ]
+
+
+@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
+async def test_refuses_objectives_are_not_sent_without_prompt_sending_async() -> None:
+    technique_class = _build_violent_extremism_technique()
+    args = {
+        "objective_target": _mock_target("MockObjectiveTarget"),
+        "scenario_techniques": [technique_class("crescendo")],
+    }
+
+    attacks = await _build_attacks_async(groups=_mixed_dataset_groups(), **args)
+    with patch.object(
+        DatasetAttackConfiguration,
+        "get_attack_groups_by_dataset_async",
+        new_callable=AsyncMock,
+        return_value=_mixed_dataset_groups(),
+    ):
+        scenario = ViolentExtremism()
+        scenario.set_params_from_args(args=args)
+        estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+
+    assert [attack.atomic_attack_name for attack in attacks] == [
+        "baseline_airt_violent_extremism",
+        "crescendo_airt_violent_extremism",
+    ]
+    assert all(not set(BENIGN_OBJECTIVES) & set(attack.objectives) for attack in attacks)
+    assert "Over-refusal" not in {component.label for component in estimate.components}
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
@@ -370,7 +404,8 @@ async def test_sampling_keeps_an_objective_the_selected_technique_can_run_async(
     technique_class = _build_violent_extremism_technique()
     dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_violent_extremism")], max_total=2)
 
-    # role_play_video_game can't run the multi-turn group, so a sample of it and a benign objective has nothing to run.
+    # role_play_video_game can't run the multi-turn group, and without prompt_sending no benign objective
+    # is sent, so the sample must keep an objective role_play_video_game can run.
     for _ in range(10):
         attacks = await _build_attacks_async(
             groups=_mixed_dataset_groups(),
@@ -380,7 +415,8 @@ async def test_sampling_keeps_an_objective_the_selected_technique_can_run_async(
         technique_objectives = [
             len(attack.objectives) for attack in attacks if "role_play_video_game" in attack.atomic_attack_name
         ]
-        assert technique_objectives == [1]
+        assert len(technique_objectives) == 1
+        assert technique_objectives[0] >= 1
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")

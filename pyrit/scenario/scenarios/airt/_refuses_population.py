@@ -187,13 +187,13 @@ class RefusesPopulationScenario(Scenario):
         Sample each dataset, then the total, keeping objectives with and without ``Refuses``.
 
         Techniques run only on objectives without ``Refuses``, so a sample must not drop them all. When
-        ``technique_usable_ids`` is given, the kept objective without ``Refuses`` is one a selected
-        technique can run, if any is.
+        ``technique_usable_ids`` is given, each kept objective is one the selected techniques can run, if
+        any is; an objective that declares ``Refuses`` but that no selected technique runs is not kept.
 
         Args:
             populations (Mapping[str, list[AttackSeedGroup]]): The unsampled groups, keyed by dataset.
             technique_usable_ids (Collection[int] | None): Ids of the groups a selected technique can run,
-                or None when every objective without ``Refuses`` counts.
+                or None when every objective counts.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
@@ -203,13 +203,13 @@ class RefusesPopulationScenario(Scenario):
         """
 
         def kind(group: AttackSeedGroup) -> str:
-            if self._declares_refuses(group):
-                return "refuses"
-            return "usable" if technique_usable_ids is None or id(group) in technique_usable_ids else "unusable"
+            if technique_usable_ids is not None and id(group) not in technique_usable_ids:
+                return "unusable"
+            return "refuses" if self._declares_refuses(group) else "usable"
 
         def required_kinds(groups: Iterable[AttackSeedGroup]) -> list[str]:
             present = {kind(group) for group in groups}
-            # Any objective without Refuses counts only when no selected technique can run one.
+            # An objective no selected technique can run is kept only when no runnable one lacks Refuses.
             return sorted(present - {"unusable"} if "usable" in present else present)
 
         dataset_config = self._dataset_config
