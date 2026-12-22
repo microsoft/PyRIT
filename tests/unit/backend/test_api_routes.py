@@ -57,13 +57,19 @@ from pyrit.backend.services import AttackService, get_converter_service
 from pyrit.backend.services.attack_service import AttackObjectiveConflictError
 from pyrit.backend.services.chat_scoring_service import ChatScoringError
 from pyrit.backend.services.manual_send_scheduler import ManualSendConflictError, ManualSendQueueFullError
-from pyrit.backend.services.saved_entries import SavedEntryRemovalError
 from pyrit.converter import SearchReplaceConverter
 from pyrit.memory import MemoryInterface
 from pyrit.memory.memory_interface import AttackStateConflictError
 from pyrit.models import AttackOutcome, ConverterIdentifier, MessagePiece, Score, TargetCapabilities, TargetIdentifier
 from pyrit.models.catalog import RegistryEntryOrigin, SavedEntryOwner, ServerCredential, TargetInstance
-from pyrit.registry import ConverterRegistry, NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.registry import (
+    ConverterRegistry,
+    NotSaveableError,
+    RegistryEntryChangedError,
+    RegistryEntryInUseError,
+    SavedEntryConflictError,
+    SavedEntryStorageError,
+)
 from pyrit.registry.instance_registry import registration_origin
 
 
@@ -2063,18 +2069,46 @@ class TestConverterRoutes:
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_delete_converter_refuses_a_saved_converter(self, client: TestClient) -> None:
-        refusal = SavedEntryRemovalError(
-            "Saved converter 'base64_converter' can't be removed yet, since it comes back from its saved file at "
-            "every start."
-        )
+    def test_delete_converter_passes_the_hash_it_read(self, client: TestClient) -> None:
+        with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
+            delete = mock_get_service.return_value.delete_converter_async = AsyncMock(return_value=True)
+
+            response = client.delete("/api/converters/base64_converter?expected_hash=abc123")
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert delete.call_args.kwargs["converter_id"] == "base64_converter"
+        assert delete.call_args.kwargs["expected_hash"] == "abc123"
+
+    @pytest.mark.parametrize(
+        ("refusal", "status_code", "problem_type"),
+        [
+            (
+                RegistryEntryInUseError("Converter 'tone' is used by saved technique 'send'."),
+                status.HTTP_409_CONFLICT,
+                None,
+            ),
+            (
+                RegistryEntryChangedError("Converter 'tone' changed since it was read."),
+                status.HTTP_409_CONFLICT,
+                "/errors/entry-changed",
+            ),
+            (
+                SavedEntryStorageError("Saved converters can't be deleted right now."),
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                None,
+            ),
+        ],
+    )
+    def test_delete_converter_says_why_it_was_refused(
+        self, client: TestClient, refusal: Exception, status_code: int, problem_type: str | None
+    ) -> None:
         with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
             mock_get_service.return_value.delete_converter_async = AsyncMock(side_effect=refusal)
 
-            response = client.delete("/api/converters/base64_converter")
+            response = client.delete("/api/converters/tone")
 
-        assert response.status_code == status.HTTP_409_CONFLICT
-        assert response.json()["detail"] == str(refusal)
+        assert response.status_code == status_code
+        assert (response.json()["detail"], response.json().get("type")) == (str(refusal), problem_type)
 
     @pytest.mark.parametrize(
         ("error", "status_code"),
@@ -2309,6 +2343,34 @@ class TestConverterRoutes:
             )
 
             assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+
+    def test_preview_conversion_url_input_allowed_for_non_admin(self, client: TestClient) -> None:
+        assert client.get("/api/config").status_code == status.HTTP_403_FORBIDDEN
+
+        with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.preview_conversion_async = AsyncMock(
+                return_value=ConverterPreviewResponse(
+                    original_value="https://example.com/image.png",
+                    original_value_data_type="url",
+                    converted_value="converted.png",
+                    converted_value_data_type="image_path",
+                    steps=[],
+                )
+            )
+            mock_get_service.return_value = mock_service
+
+            response = client.post(
+                "/api/converters/preview",
+                json={
+                    "original_value": "https://example.com/image.png",
+                    "original_value_data_type": "url",
+                    "converter_ids": ["conv-1"],
+                },
+            )
+
+            assert response.status_code == status.HTTP_200_OK
+            mock_service.preview_conversion_async.assert_awaited_once()
 
 
 # ============================================================================
@@ -3018,3 +3080,15 @@ class TestLabelsRoutes:
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"source": "scenarios", "labels": {"operator": ["alice"]}}
         mock_memory.get_unique_scenario_labels_async.assert_called_once_with()
+
+    async def test_get_agent_conversation_label_options(self, client: TestClient) -> None:
+        """Test that agent conversation labels list the operators of saved agent conversations."""
+        with patch("pyrit.backend.routes.labels.CentralMemory") as mock_central_memory:
+            mock_memory = MagicMock(spec=MemoryInterface)
+            mock_memory.get_copyrit_agent_conversation_operators_async = AsyncMock(return_value=["alice", "bob"])
+            mock_central_memory.get_memory_instance.return_value = mock_memory
+
+            response = client.get("/api/labels?source=agent_conversations")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {"source": "agent_conversations", "labels": {"operator": ["alice", "bob"]}}

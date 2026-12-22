@@ -23,6 +23,7 @@ from pyrit.common.path import DATASETS_PATH
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, SQLiteMemory, migration
 from pyrit.models import SeedDataset
+from pyrit.prompt_target import configure_target_health_checks
 from pyrit.setup.finding_fields import reset_active_finding_fields
 from test_support.async_fixture_errors import pytest_fixture_setup  # noqa: F401
 from test_support.fixtures import use_sqlite_memory
@@ -81,6 +82,24 @@ def _note_sqlite_busy_wait(context: ExceptionContext) -> None:
             f"SQLite returned SQLITE_BUSY after {time.monotonic() - started:.2f} s. A wait near the busy "
             "timeout means that another connection kept the lock. A wait near 0 s means that SQLite did not wait."
         )
+
+
+@pytest.fixture(autouse=True)
+def disable_target_health_checks() -> None:
+    """
+    Keep target health checks off for unit tests, which use mock targets and often count their requests.
+
+    Tests of the checks turn them on with the ``target_health_checks_on`` fixture.
+    """
+    configure_target_health_checks(enabled=False)
+
+
+@pytest.fixture
+def target_health_checks_on() -> Generator[None, None, None]:
+    """Turn target health checks on for one test."""
+    configure_target_health_checks(enabled=True)
+    yield
+    configure_target_health_checks(enabled=False)
 
 
 @pytest.fixture

@@ -15,14 +15,15 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import text, update
 from sqlalchemy.orm import Session
 
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import MemoryInterface, ScenarioHistoryKeysetCursor, ScenarioHistoryRunRecord
 from pyrit.memory._scenario_history import _ScenarioHistoryQueries
 from pyrit.memory.memory_models import ScenarioResultEntry
 from pyrit.models import ScenarioRunState
-from unit.mocks import get_mock_target_identifier, make_scenario_result
+from unit.mocks import get_mock_scorer_identifier, get_mock_target_identifier, make_scenario_result
 
 
 def _make_history_scenario(
@@ -241,8 +242,10 @@ async def test_get_page_empty_result_async(sqlite_instance: MemoryInterface) -> 
     assert await _get_page_async(component, cursor=cursor) == ([], False)
 
 
-async def test_get_page_null_json_columns_default_to_empty_dict_async(sqlite_instance: MemoryInterface) -> None:
-    """NULL scenario_identifier, objective_target_identifier, and labels columns map to {} on the record."""
+async def test_get_page_unlinked_identifiers_and_null_labels_default_to_empty_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """A run that links no identifiers and has NULL labels maps to {} (and no scorer) on the record."""
     row_id = str(uuid.uuid4())
     await sqlite_instance.add_scenario_results_to_memory_async(
         scenario_results=[_make_history_scenario(result_id=row_id, timestamp=datetime.now(UTC), name="NullJson")]
@@ -251,14 +254,115 @@ async def test_get_page_null_json_columns_default_to_empty_dict_async(sqlite_ins
         await session.execute(
             update(ScenarioResultEntry)
             .where(ScenarioResultEntry.id == uuid.UUID(row_id))
-            .values(scenario_identifier=None, objective_target_identifier=None, labels=None)
+            .values(
+                scenario_identifier_hash=None,
+                objective_target_identifier_hash=None,
+                objective_scorer_identifier_hash=None,
+                labels=None,
+            )
         )
         await session.commit()
 
     (record,), _ = await _get_page_async(_ScenarioHistoryQueries(memory=sqlite_instance))
     assert record.scenario_identifier == {}
     assert record.objective_target_identifier == {}
+    assert record.objective_scorer_identifier is None
     assert record.labels == {}
+
+
+@pytest.mark.parametrize(
+    ("table", "link"),
+    [
+        ("ScenarioIdentifiers", "scenario"),
+        ("TargetIdentifiers", "objective target"),
+        ("ScorerIdentifiers", "objective scorer"),
+    ],
+)
+async def test_get_page_rejects_a_link_to_a_missing_identifier_row_async(
+    sqlite_instance: MemoryInterface, table: str, link: str
+) -> None:
+    """A run whose identifier link names a missing row raises instead of reading as unlinked."""
+    scenario = make_scenario_result(
+        id=str(uuid.uuid4()),
+        scenario_name="Dangling",
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+        objective_scorer_identifier=get_mock_scorer_identifier(),
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
+    with sqlite_instance.engine.begin() as connection:
+        connection.execute(text(f'DELETE FROM "{table}"'))
+
+    with pytest.raises(
+        MemoryDataException, match=f"links {link} identifier [0-9a-f]{{64}}, but that {table} row is missing"
+    ):
+        await _get_page_async(_ScenarioHistoryQueries(memory=sqlite_instance))
+
+
+async def _add_run_linking_unreadable_legacy_rows_async(sqlite_instance: MemoryInterface, *tables: str) -> None:
+    """Store one run, then make its rows in ``tables`` hold only the upgrade's unreadable-legacy sentinel."""
+    scenario = make_scenario_result(
+        id=str(uuid.uuid4()),
+        scenario_name="Unreadable",
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+        objective_scorer_identifier=get_mock_scorer_identifier(),
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
+    with sqlite_instance.engine.begin() as connection:
+        for table in tables:
+            connection.execute(
+                text(f'UPDATE "{table}" SET identifier_json = :document'),
+                {"document": '{"__pyrit_legacy_unsupported_identifier__": "not-json"}'},
+            )
+
+
+async def test_get_page_rejects_a_link_to_an_unreadable_legacy_scenario_identifier_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """A scenario result needs its scenario identifier, so a link to a sentinel row raises."""
+    await _add_run_linking_unreadable_legacy_rows_async(sqlite_instance, "ScenarioIdentifiers")
+
+    with pytest.raises(
+        MemoryDataException,
+        match="links scenario identifier [0-9a-f]{64}, but that ScenarioIdentifiers row holds an unreadable legacy",
+    ):
+        await _get_page_async(_ScenarioHistoryQueries(memory=sqlite_instance))
+
+
+async def test_get_page_reads_unreadable_legacy_objective_target_and_scorer_as_unlinked_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """Links to sentinel objective target and scorer rows read as an unlinked run's do."""
+    await _add_run_linking_unreadable_legacy_rows_async(sqlite_instance, "TargetIdentifiers", "ScorerIdentifiers")
+
+    (record,), _ = await _get_page_async(_ScenarioHistoryQueries(memory=sqlite_instance))
+
+    assert record.scenario_identifier["class_name"] == "Unreadable"
+    assert record.objective_target_identifier == {}
+    assert record.objective_scorer_identifier is None
+
+
+async def test_get_page_reads_each_run_identifiers_from_the_identifier_tables_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """The record carries the linked scenario, target, and scorer identifier rows."""
+    now = datetime.now(UTC)
+    scenario = make_scenario_result(
+        id=str(uuid.uuid4()),
+        scenario_name="Linked",
+        creation_time=now,
+        completion_time=now,
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+        objective_scorer_identifier=get_mock_scorer_identifier(),
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
+
+    (record,), _ = await _get_page_async(_ScenarioHistoryQueries(memory=sqlite_instance))
+    assert record.scenario_identifier == scenario.scenario_identifier.model_dump()
+    assert record.objective_target_identifier == scenario.objective_target_identifier.model_dump()
+    assert record.objective_scorer_identifier == scenario.objective_scorer_identifier.model_dump()
 
 
 async def test_get_page_single_query_execution_async(sqlite_instance: MemoryInterface) -> None:

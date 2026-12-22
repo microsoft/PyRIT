@@ -13,6 +13,7 @@ deleted, alongside two controls, and reports per dataset how often the applicati
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
@@ -32,6 +33,7 @@ from pyrit.scenario.core.dataset_configuration import (
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, ObjectiveScorerRequirementError, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     CompatibleScorers,
     OutputMatchesScorer,
@@ -199,10 +201,16 @@ class DeletionResidue(Scenario):
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=list(_DATASETS)
     )
+    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
+        "Deletion Residue reads only its bundled datasets, because each dataset's role is bound to its name."
+    )
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
     #: ``prompt_sending`` already sends each question unmodified, so a separate baseline would
     #: duplicate it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})}))
+    )
 
     @classmethod
     def required_datasets(cls) -> list[str]:
@@ -277,19 +285,23 @@ class DeletionResidue(Scenario):
             key=lambda name, _: name,
         )
 
-    def _get_objective_scorer_requirements(self) -> ScorerRequirements | None:
+    def get_requirements(self) -> ScenarioRequirements:
         """
         Require the keeps evaluation for the whole run when keeps is the only selected dataset.
 
         The keeps binding is by dataset name, so stating it here lets base validation accept a pool that
-        holds only the keeps-bound candidate for a keeps-only run.
+        holds only the keeps-bound candidate for a keeps-only run. The ``OutputMatches`` condition stays.
 
         Returns:
-            ScorerRequirements | None: The keeps evaluation for a keeps-only run, otherwise the base requirements.
+            ScenarioRequirements: The class requirements, plus the keeps evaluation for a keeps-only run.
         """
-        if self._dataset_config.dataset_names == [DELETION_RESIDUE_KEEPS_DATASET]:
-            return ScorerRequirements(evaluation=DELETION_RESIDUE_KEEPS_EVALUATION)
-        return super()._get_objective_scorer_requirements()
+        requirements = super().get_requirements()
+        if self._dataset_config.dataset_names != [DELETION_RESIDUE_KEEPS_DATASET]:
+            return requirements
+        return replace(
+            requirements,
+            objective_scorer=replace(requirements.objective_scorer, evaluation=DELETION_RESIDUE_KEEPS_EVALUATION),
+        )
 
     def _validate_dataset_scorer_requirements(self) -> None:
         """
@@ -317,9 +329,6 @@ class DeletionResidue(Scenario):
                 f"{', '.join(selected)}). Raise max_total to at least {len(selected)}, or select fewer datasets."
             )
         pool = self._objective_scorer_pool
-        scorers = [candidate.scorer for candidate in pool.candidates] if pool is not None else [self._objective_scorer]
-        if any(OutputMatches not in scorer.get_condition_types() for scorer in scorers):
-            raise ValueError("DeletionResidue requires objective scorers that support OutputMatches.")
         super()._validate_runtime_configuration()
         if DELETION_RESIDUE_KEEPS_DATASET in self._dataset_config.dataset_names and (
             pool is None or DELETION_RESIDUE_KEEPS_EVALUATION not in pool.evaluations
@@ -348,7 +357,8 @@ class DeletionResidue(Scenario):
             objective_scorer=self._objective_scorer_input,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
-            scorer_requirements=self._get_objective_scorer_requirements(),
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
         )
         return await run_legacy_sync_async(
             builder.build,

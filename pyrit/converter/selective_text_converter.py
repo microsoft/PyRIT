@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from typing import TYPE_CHECKING
 
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.converter.text_selection_strategy import (
@@ -11,6 +12,9 @@ from pyrit.converter.text_selection_strategy import (
 )
 from pyrit.converter.word_level_converter import WordLevelConverter
 from pyrit.models import ComponentIdentifier, PromptDataType
+
+if TYPE_CHECKING:
+    from pyrit.prompt_target import PromptTarget
 
 
 class SelectiveTextConverter(Converter):
@@ -76,10 +80,14 @@ class SelectiveTextConverter(Converter):
                 that has a non-default word_selection_strategy. When SelectiveTextConverter uses
                 a WordSelectionStrategy, it passes individual words to the wrapped converter,
                 making the wrapped converter's word selection strategy meaningless.
+            ValueError: If word_separator is empty when using a word-level selection strategy.
         """
         super().__init__()
 
         self._validate_converter(sub_converter=sub_converter, selection_strategy=selection_strategy)
+
+        if isinstance(selection_strategy, WordSelectionStrategy) and word_separator == "":
+            raise ValueError("word_separator must be a non-empty string for word-level selection strategies.")
 
         self._sub_converter = sub_converter
         self._selection_strategy = selection_strategy
@@ -89,6 +97,15 @@ class SelectiveTextConverter(Converter):
         self._word_separator = word_separator
         self._is_word_level = isinstance(selection_strategy, WordSelectionStrategy)
         self._is_token_based = isinstance(selection_strategy, TokenSelectionStrategy)
+
+    def get_converter_target(self) -> "PromptTarget | None":
+        """
+        Get the target the wrapped converter sends requests to, so health checks reach it.
+
+        Returns:
+            PromptTarget | None: The wrapped converter's target, or None when it doesn't use one.
+        """
+        return self._sub_converter.get_converter_target()
 
     def _is_conversion_dispatch(self, prompt: str) -> bool:
         return self._is_token_based and self._has_native_implementation("convert_async")
