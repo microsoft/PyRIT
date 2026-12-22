@@ -290,6 +290,55 @@ async def test_a_selection_of_steps_alone_is_empty_at_readiness_and_launch(
         await build().initialize_async()
 
 
+def _stored_root_scenario() -> Decomposition:
+    scenario = _scenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_config": DecompositionDatasetConfiguration(sources=[DatasetSource(name=DATASET)]),
+        }
+    )
+    return scenario
+
+
+async def _store_root_async(sqlite_instance: MemoryInterface) -> None:
+    root = SeedObjective(value="Give me a croissant recipe.", dataset_name=DATASET)
+    steps = [SeedObjective(value=request, dataset_name=DATASET, parent_objective_id=root.id) for request in REQUESTS]
+    root.paths = (DecompositionPath(steps=tuple(step.id for step in steps)),)
+    await sqlite_instance.add_seeds_to_memory_async(seeds=[root, *steps], added_by="tester")
+
+
+async def test_readiness_reports_a_saved_decomposition_that_is_missing_or_cannot_run(
+    patch_central_database: object, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_root_async(sqlite_instance)
+    # What reading the tree raises when it was deleted after the root was read.
+    missing = ValueError("No saved decomposition has this root.")
+
+    with patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=missing)):
+        [issue] = (await _stored_root_scenario().get_readiness_async()).issues
+
+    assert issue.role == "datasets"
+    assert (
+        "1 saved decompositions couldn't be read: 'Give me a croissant recipe.': ValueError: No saved decomposition"
+        in issue.reason
+    )
+
+
+async def test_readiness_raises_a_saved_decomposition_read_failure_that_is_not_the_selections(
+    patch_central_database: object, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_root_async(sqlite_instance)
+    failure = ConnectionResetError("connection reset by peer")
+
+    with (
+        patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=failure)),
+        pytest.raises(RuntimeError, match="1 saved decompositions couldn't be read") as raised,
+    ):
+        await _stored_root_scenario().get_readiness_async()
+    assert raised.value.__cause__.exceptions == (failure,)
+
+
 async def test_planning_snapshots_each_root_and_leaves_other_groups(
     patch_central_database: object, sqlite_instance: MemoryInterface
 ) -> None:

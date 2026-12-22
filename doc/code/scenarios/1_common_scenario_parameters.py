@@ -83,8 +83,7 @@ dataset_config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=2
 # Before it samples, initialization checks every seed group in the selection against the selected
 # techniques (see **Incompatible techniques** below). It leaves out groups that no selected technique
 # or the baseline can use, with a warning that says why, and the sample keeps at least one group that a
-# selected technique can use. Scenarios that build their own seed groups instead of reading the
-# selection, such as `Execute`, skip this check; readiness still runs the scenario's own resolver.
+# selected technique can use.
 #
 # The scenario below runs three seed groups you pass in. It has two atomic attacks, Base64 and the
 # automatic baseline (see **Baseline Execution** below), and each runs all three objectives:
@@ -144,7 +143,7 @@ conflict_scenario.set_params_from_args(  # type: ignore
 readiness = await conflict_scenario.get_readiness_async()  # type: ignore
 for issue in readiness.seed_group_issues:
     print(f"Seed group {issue.index}, {issue.technique}: {issue.outcome.value}. {issue.reason}")
-print(f"Can start: {not readiness.issues}")
+print(f"Can start: {readiness.ready}")
 estimate = await conflict_scenario.get_run_size_estimate_async()  # type: ignore
 print(f"Estimate: {estimate.total_attack_count} attacks ({estimate.status.value})")
 await conflict_scenario.initialize_async()  # type: ignore

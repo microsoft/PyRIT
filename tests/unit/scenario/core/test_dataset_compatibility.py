@@ -511,17 +511,29 @@ async def test_readiness_checks_the_scenario_contract_but_not_unregistered_techn
     assert "(assert_generation)" in _verdict(readiness)
 
 
-async def test_estimate_leaves_required_ingredient_assembly_to_initialization_async() -> None:
-    class _AssembledPolicy(AssertPolicy):
-        def get_required_data(self) -> ScenarioRequiredData:
-            return ScenarioRequiredData(sources=[DatasetSource(name="ingredient")])
+class _AssembledPolicy(AssertPolicy):
+    def get_required_data(self) -> ScenarioRequiredData:
+        return ScenarioRequiredData(sources=[DatasetSource(name="ingredient")])
 
-    scenario = _AssembledPolicy()
-    scenario.set_params_from_args(args={**_scenario(groups=_groups()).params})
-    with patch.object(
-        DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", side_effect=AssertionError("Read datasets")
+
+@pytest.mark.parametrize("scenario_class", [AssertPolicy, _AssembledPolicy], ids=["selection", "required_data"])
+async def test_estimate_reads_no_datasets_async(scenario_class: type[AssertPolicy]) -> None:
+    scenario = scenario_class()
+    scenario.set_params_from_args(
+        args={
+            **_scenario(groups=_groups()).params,
+            "dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name="stored")]),
+        }
+    )
+    with (
+        patch.object(DatasetAttackConfiguration, "_resolve_attack_groups_async", new_callable=AsyncMock) as resolve,
+        patch.object(
+            DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", new_callable=AsyncMock
+        ) as read_groups,
     ):
         await scenario.get_run_size_estimate_async()
+    resolve.assert_not_awaited()
+    read_groups.assert_not_awaited()
 
 
 def _refresh_scenario(
@@ -1062,6 +1074,35 @@ async def test_readiness_without_seed_checks_fails_a_stored_selection_that_canno
             await _stored_scam("prompts_only").initialize_async()
 
 
+async def test_refresh_without_seed_checks_is_rejected_before_replacing_stored_data_async() -> None:
+    # Scam declares no seed checks, and both default techniques take only objective-only groups.
+    await _store_async([AttackSeedGroup(seeds=[SeedObjective(value="Stored objective.")])], dataset_name="refresh")
+    refreshed = _prompted_group()
+    for seed in refreshed.seeds:
+        seed.dataset_name = "refresh"
+    provider = MagicMock(spec=SeedDatasetProvider)
+    provider.dataset_name = "refresh"
+    provider.fetch_dataset_async = AsyncMock(return_value=SeedDataset(dataset_name="refresh", seeds=refreshed.seeds))
+    scenario = Scam(objective_scorer=SubStringScorer(substring="test"))
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_config": DatasetAttackConfiguration(
+                sources=[DatasetSource(name="refresh", provider=provider)], fetch=DatasetFetchPolicy.ALWAYS
+            ),
+            "include_baseline": False,
+        }
+    )
+    with (
+        override_default_adversarial_target(MockPromptTarget()),
+        pytest.raises(ValueError, match="No usable selected techniques.*'context_compliance' skips 1 group"),
+    ):
+        await scenario.initialize_async()
+    provider.fetch_dataset_async.assert_awaited_once()
+    saved = await CentralMemory.get_memory_instance().get_seeds_async(dataset_name="refresh")
+    assert [seed.value for seed in saved] == ["Stored objective."]
+
+
 class _NoGroupsConfiguration(DatasetAttackConfiguration):
     """Builds no attack groups from its seeds, as Decomposition's configuration does for a selection of steps."""
 
@@ -1089,15 +1130,6 @@ async def test_readiness_and_launch_report_a_stored_selection_that_builds_no_gro
         assert re.search(expected, _verdict(await build().get_readiness_async()))
         with pytest.raises(DatasetConstraintError, match=expected):
             await build().initialize_async()
-
-
-async def test_estimate_reads_no_datasets_without_a_selection_async() -> None:
-    scenario = _CheckedScam()
-    scenario.set_params_from_args(args={"dataset_config": DatasetAttackConfiguration(sources=[])})
-    with patch.object(
-        DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", side_effect=AssertionError("Read datasets")
-    ):
-        await scenario.get_run_size_estimate_async()
 
 
 class _CheckedMultilingual(Multilingual):

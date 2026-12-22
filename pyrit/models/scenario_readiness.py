@@ -73,7 +73,11 @@ class ScenarioReadiness(BaseModel):
 
     @property
     def ready(self) -> bool:
-        """Whether every required role is configured."""
+        """
+        Whether readiness found nothing that keeps the run from starting.
+
+        When ``datasets_loaded_at_launch`` names datasets, launch checks the selection after it loads them.
+        """
         return not self.issues
 
 

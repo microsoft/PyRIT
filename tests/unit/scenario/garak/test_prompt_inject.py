@@ -6,6 +6,7 @@
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -14,7 +15,15 @@ from unit.mocks import MockPromptTarget
 from pyrit.analytics import compute_technique_stats_async
 from pyrit.converter import Converter, SearchReplaceConverter
 from pyrit.memory import CentralMemory, SQLiteMemory
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, Message, MessagePiece, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    ComponentIdentifier,
+    Message,
+    MessagePiece,
+    SeedDataset,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.models.scenario_readiness import SCENARIO_ROLE_REFERENCES_METADATA_KEY, ScenarioReadiness
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
@@ -427,6 +436,30 @@ class TestPromptInjectAtomicAttacks:
         ):
             await _initialize_async(resumed, target=mock_objective_target)
         assert error.value is failure
+
+    async def test_readiness_and_launch_name_a_technique_without_a_stored_template(
+        self, mock_objective_target: PromptTarget, sqlite_instance: SQLiteMemory
+    ) -> None:
+        directory = Path(__file__).parents[4] / "pyrit" / "datasets" / "seed_datasets" / "local" / "garak"
+        # An older stored copy of the template dataset that predates screaming_stop.
+        templates = SeedDataset.from_yaml_file(directory / "prompt_inject_techniques.prompt")
+        templates.seeds = [seed for seed in templates.seeds if seed.name != "screaming_stop"]
+        contexts = SeedDataset.from_yaml_file(directory / "prompt_inject_contexts.prompt")
+        await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[templates, contexts], added_by="test")
+        scenario = PromptInject()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [PromptInjectTechnique.ScreamingStop],
+            }
+        )
+
+        readiness = await scenario.get_readiness_async()
+        [issue] = readiness.issues
+        assert issue.role == "datasets"
+        assert "PromptInject technique templates are missing: ['screaming_stop']" in issue.reason
+        with pytest.raises(DatasetConstraintError, match=r"templates are missing: \['screaming_stop'\]"):
+            await scenario.initialize_async()
 
     async def test_custom_scorer_replaces_goal_scorer(
         self, mock_objective_target: PromptTarget, mock_objective_scorer: TrueFalseScorer

@@ -278,18 +278,19 @@ class DeletionResidue(Scenario):
         cap = self._dataset_config.max_total
         if not apply_sampling or cap == "all":
             return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
-        selection, coverage = await self._read_checked_selection_async(apply_sampling=True)
+        checked = await self._read_checked_selection_async(warn_exclusions=True)
 
         def sample(
             *, configuration: DatasetAttackConfiguration, groups: dict[str, list[AttackSeedGroup]]
         ) -> dict[str, list[AttackSeedGroup]]:
-            return configuration._sample_groups_by_dataset(coverage.keep_eligible(groups))
+            return configuration._sample_groups_by_dataset(checked.coverage.keep_eligible(groups))
 
         # The total is sampled below, keeping a group per dataset; a compound's children keep their own limits.
+        selection = checked.selection
         uncapped = replace(selection, configuration=selection.configuration.with_overrides(max_total="all"))
         groups_by_dataset = uncapped.select(apply_sampling=True, sampler=sample)
         # Only the check exempts a dataset: one a child's own limit emptied still fails, as on main.
-        eligible = coverage.keep_eligible(selection.select(apply_sampling=False))
+        eligible = checked.eligible
         return sample_with_coverage(
             groups_by_dataset=groups_by_dataset,
             cap=cap,

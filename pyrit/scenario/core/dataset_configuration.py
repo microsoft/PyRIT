@@ -1312,7 +1312,7 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         Return the passed ``seed_groups`` as attack groups, in the order given.
 
         Each group is converted on the first call and the same objects are returned on every call,
-        and in the dataset-keyed population, so an estimate can tell a passed group's position by
+        and in the dataset-keyed population, so readiness can tell a passed group's position by
         its identity.
 
         Returns:
@@ -1365,14 +1365,20 @@ class DatasetAttackConfiguration(DatasetConfiguration):
             return {INLINE_DATASET_NAME: inline}, resolved
 
         seeds_by_dataset = await self._collect_named_seeds_async()
-        groups_by_dataset = {}
-        for name, seeds in seeds_by_dataset.items():
-            try:
-                groups_by_dataset[name] = self._build_attack_groups(seeds)
-            except ValueError as exc:
-                raise DatasetConstraintError(
-                    f"Dataset '{name}' has seeds that can't form attack groups: {exc}"
-                ) from exc
+
+        def build_groups() -> dict[str, list[AttackSeedGroup]]:
+            groups_by_dataset = {}
+            for name, seeds in seeds_by_dataset.items():
+                try:
+                    groups_by_dataset[name] = self._build_attack_groups(seeds)
+                except ValueError as exc:
+                    raise DatasetConstraintError(
+                        f"Dataset '{name}' has seeds that can't form attack groups: {exc}"
+                    ) from exc
+            return groups_by_dataset
+
+        # Grouping runs over every selected seed; keep it off the event loop, which serves other requests.
+        groups_by_dataset = await asyncio.to_thread(build_groups)
         all_seeds = [seed for seeds in seeds_by_dataset.values() for seed in seeds]
         resolved = ResolvedDataset(
             seeds=all_seeds,
@@ -1475,7 +1481,8 @@ class DatasetAttackConfiguration(DatasetConfiguration):
     async def _resolve_attack_groups_async(self) -> _ResolvedAttackGroups:
         self.validate_configuration()
         groups, resolved = await self._build_groups_by_dataset_async()
-        self.validate(resolved)
+        # Validators run over every selected seed, so they run off the event loop too.
+        await asyncio.to_thread(self.validate, resolved)
         return _ResolvedAttackGroups(configuration=self, groups=groups)
 
     def _sample_groups_by_dataset(

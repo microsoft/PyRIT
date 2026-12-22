@@ -804,12 +804,12 @@ async def test_search_filters_rows_and_keeps_their_issue_marks(
     assert sorted(marked) == sorted(objective for _, objective in expected if "conversation" in objective)
 
 
-async def test_search_marks_rows_exactly_as_the_estimate_of_those_rows(
+async def test_search_marks_rows_exactly_as_readiness_of_those_rows(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     await _store_two_datasets(sqlite_instance)
     group = uuid4()
-    # Members stored out of order still read in the order the estimate reads them, so the row's fingerprint holds.
+    # Members stored out of order still read in the order readiness reads them, so the row's fingerprint holds.
     await _store(
         sqlite_instance,
         *(

@@ -17,7 +17,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -118,7 +118,6 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSourceKind,
     MissingDatasetError,
     _without_fetch_deprecation,
-    prepare_configurations_async,
 )
 from pyrit.scenario.core.dataset_overrides import (
     apply_dataset_overrides,
@@ -178,6 +177,20 @@ _RESERVED_SCENARIO_PARAM_NAMES: frozenset[str] = frozenset({"version"})
 
 class ObjectiveScorerRequirementError(ValueError):
     """The configured objective scorer cannot serve an evaluation the scenario or a dataset requires."""
+
+
+@dataclass(frozen=True)
+class _CheckedSelection:
+    """
+    A whole selection, read and checked before sampling.
+
+    ``eligible`` keeps every dataset's key, without the groups that no selected technique or the
+    baseline can use. ``selection`` samples it with the configuration's limits.
+    """
+
+    selection: "_ResolvedAttackGroups"
+    coverage: PopulationCoverage
+    eligible: dict[str, list[AttackSeedGroup]]
 
 
 class BaselineAttackPolicy(Enum):
@@ -1444,10 +1457,10 @@ class Scenario(ABC):
 
     def _has_seed_group_requirements(self) -> bool:
         """
-        Whether the scenario constrains its seed groups, which turns on validated dataset handling.
+        Whether the scenario constrains its seed groups.
 
-        With seed group requirements, the picker offers only compatible datasets, and preparation validates
-        the stored contents it loads. Readiness and launch check the selection for every scenario.
+        With seed group requirements, the picker offers only compatible datasets and the selection check
+        runs them. Preparation, readiness and launch check the selection for every scenario.
 
         Returns:
             bool: True if ``get_requirements().seed_group`` declares any constraint.
@@ -1740,7 +1753,8 @@ class Scenario(ABC):
 
     def _check_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> PopulationCoverage:
         """
-        Validate a selected population, then find the groups each technique and the baseline can use.
+        Validate a selected population, find the groups each technique and the baseline can use, then
+        check that the objective scorer can judge them.
 
         Launch, readiness and refresh validation all use this one sequence. A scenario that builds its
         attacks from techniques without registered factories can't be assessed per technique, so every
@@ -1755,8 +1769,12 @@ class Scenario(ABC):
             factories = self._get_dataset_technique_factories()
         except TechniqueResolutionError:
             ids = frozenset(id(group) for groups in population.values() for group in groups)
-            return PopulationCoverage(usable_ids=ids, eligible_ids=ids)
-        return self._assess_dataset_population(population=population, factories=factories)
+            coverage = PopulationCoverage(usable_ids=ids, eligible_ids=ids)
+        else:
+            coverage = self._assess_dataset_population(population=population, factories=factories)
+        # Launch builds only the groups it keeps, so those are the ones a scorer must judge.
+        self._check_objectives_can_be_judged(coverage.keep_eligible(population))
+        return coverage
 
     def _assess_dataset_population(
         self, *, population: dict[str, list[AttackSeedGroup]], factories: Mapping[str, "AttackTechniqueFactory"]
@@ -1929,26 +1947,66 @@ class Scenario(ABC):
     ) -> None:
         """Check scenario-wide invariants of a selection beyond each group's own contract."""
 
+    def _check_objectives_can_be_judged(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+        """
+        Require an objective scorer that can judge every objective of each dataset, as building does.
+
+        A scenario that sets ``SUPPORTS_OBJECTIVE_SCORER_POOL`` builds with one scorer per dataset that
+        meets the scenario's and the dataset's scorer requirements and supports every objective's
+        conditions. This checks the conditions on every group launch keeps, before it samples, so
+        readiness reports the failure and no sample decides it. Requirements no candidate meets are the
+        configuration check's to report. Override it when the build judges a dataset's objectives apart
+        (see ``Biosafety``) or with its own scorers (see ``Psychosocial``).
+
+        Args:
+            population (dict[str, list[AttackSeedGroup]]): The groups launch keeps, by dataset.
+
+        Raises:
+            DatasetConstraintError: If no candidate that meets the requirements can judge a dataset's objectives.
+        """
+        if not type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
+            return
+        try:
+            pool = objective_scorer_pool(self._objective_scorer_input)
+        except ValueError:
+            # Readiness reports the unresolved scorer.
+            return
+        if pool is None:
+            return
+        scenario_requirements = self.get_requirements().objective_scorer
+        dataset_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
+        for dataset_name, groups in population.items():
+            requirements = ScorerRequirements.combine(scenario_requirements, dataset_requirements.get(dataset_name))
+            try:
+                select_dataset_objective_scorer(
+                    pool=pool, dataset_name=dataset_name, seed_groups=[], requirements=requirements
+                )
+            except ValueError:
+                continue
+            try:
+                select_dataset_objective_scorer(
+                    pool=pool, dataset_name=dataset_name, seed_groups=groups, requirements=requirements
+                )
+            except ValueError as exc:
+                raise DatasetConstraintError(str(exc)) from exc
+
     def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         if self._has_seed_group_requirements():
             validate_scenario_groups(population=population, requirements=self.get_requirements().seed_group)
 
-    async def _read_checked_selection_async(
-        self, *, apply_sampling: bool
-    ) -> tuple["_ResolvedAttackGroups", PopulationCoverage]:
+    async def _read_checked_selection_async(self, *, warn_exclusions: bool) -> _CheckedSelection:
         """
         Read the whole selection and check it, as ``_check_dataset_population`` describes, before sampling.
 
-        Every sample leaves out the groups that no selected technique or the baseline can use, so a launch
-        that samples warns once per dataset that has some, with the reasons. Readiness reads without
-        sampling and logs nothing.
+        Launch leaves out the groups that no selected technique or the baseline can use, so it warns once
+        per dataset that has some, with the reasons. Readiness logs nothing.
 
         Args:
-            apply_sampling (bool): Whether the caller samples the selection, as launch does.
+            warn_exclusions (bool): Whether to warn about the groups left out, as launch does.
 
         Returns:
-            tuple[_ResolvedAttackGroups, PopulationCoverage]: The selection, and which of its groups a
-                selected technique or the baseline can use.
+            _CheckedSelection: The selection, which of its groups a selected technique or the baseline can
+                use, and the groups launch keeps.
 
         Raises:
             DatasetConstraintError: If the selection builds no attack groups.
@@ -1957,26 +2015,21 @@ class Scenario(ABC):
         population = selection.configuration._require_selected_groups(selection.select(apply_sampling=False))
         # The checks run every technique's rules on every group; keep that work off the event loop.
         coverage = await asyncio.to_thread(self._check_dataset_population, population)
-        if not apply_sampling:
-            return selection, coverage
-        for name, groups in population.items():
-            excluded = sum(id(group) not in coverage.eligible_ids for group in groups)
-            if excluded:
-                logger.warning(
-                    "Dataset '%s': excluding %d group(s) that no selected technique or baseline can use "
-                    "before sampling. %s",
-                    name,
-                    excluded,
-                    " ".join(coverage.exclusion_reasons.get(name, [])),
-                )
-        return selection, coverage
+        if warn_exclusions:
+            for name, groups in population.items():
+                excluded = sum(id(group) not in coverage.eligible_ids for group in groups)
+                if excluded:
+                    logger.warning(
+                        "Dataset '%s': excluding %d group(s) that no selected technique or baseline can use "
+                        "before sampling. %s",
+                        name,
+                        excluded,
+                        " ".join(coverage.exclusion_reasons.get(name, [])),
+                    )
+        return _CheckedSelection(selection=selection, coverage=coverage, eligible=coverage.keep_eligible(population))
 
-    def _sample_dataset_population(
-        self,
-        *,
-        selection: "_ResolvedAttackGroups",
-        coverage: PopulationCoverage,
-    ) -> dict[str, list[AttackSeedGroup]]:
+    def _sample_dataset_population(self, checked: _CheckedSelection) -> dict[str, list[AttackSeedGroup]]:
+        selection, coverage = checked.selection, checked.coverage
         if all(
             id(group) in coverage.usable_ids
             for groups in selection.select(apply_sampling=False).values()
@@ -2053,27 +2106,22 @@ class Scenario(ABC):
         """
         Load or refresh the required data and the population together.
 
-        With required data, both halves are fetched first and the full unsampled assembly runs
-        against all candidates before any write, so a rejected refresh of either half leaves the
-        stored datasets unchanged and earlier runs can still resume.
+        Everything is fetched first, and the scenario's resolver checks the full unsampled selection
+        against the candidates before any write, as launch checks it. A rejected refresh of either half
+        leaves the stored datasets unchanged, and earlier runs can still resume.
 
         Args:
             fetch (DatasetFetchPolicy | None): Optional policy for this operation only.
         """
+
+        async def validate_assembly_async() -> object:
+            return await self._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+
         if self._required_data is None:
-            if not self._has_seed_group_requirements():
-                await self._dataset_config.prepare_async(fetch=fetch)
-            else:
-                await prepare_configurations_async(
-                    configurations=[self._dataset_config],
-                    fetch=fetch,
-                    validate_assembly=self._validate_prepared_population_async,
-                )
+            await self._dataset_config.prepare_async(fetch=fetch, validate_assembly=validate_assembly_async)
             return
         await self._required_data.prepare_async(
-            fetch=fetch,
-            population=self._dataset_config,
-            validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False),
+            fetch=fetch, population=self._dataset_config, validate_assembly=validate_assembly_async
         )
 
     async def _check_dataset_preparation_async(self) -> list[str]:
@@ -2089,10 +2137,6 @@ class Scenario(ABC):
         if self._required_data is None:
             return await self._dataset_config.check_preparation_async()
         return await self._required_data.check_preparation_async(population=self._dataset_config)
-
-    async def _validate_prepared_population_async(self) -> None:
-        population = await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=False)
-        await asyncio.to_thread(self._check_dataset_population, population)
 
     def _validate_runtime_configuration(self) -> None:
         """
@@ -2449,13 +2493,14 @@ class Scenario(ABC):
         3. For a passed seed-group list, what the scenario does with each group (``seed_group_issues``).
            These mark rows; they aren't the verdict.
         4. The selection, read by the scenario's own resolver without sampling and checked as launch
-           checks it: seed-group requirements, and the selected techniques under the incompatible
-           technique policy.
+           checks it: seed-group requirements, the selected techniques under the incompatible technique
+           policy, whether the objective scorer can judge the objectives' conditions, and the stored data
+           a scenario's resolver checks (such as PromptInject's technique templates).
 
-        Readiness reads the selection, plus the data a required-data scenario builds its groups from.
-        Launch alone checks what it samples, sets up, builds or fetches: ``max_total`` coverage of required
-        keys, the data a scenario reads for its attacks in ``_prepare_run_state_async`` (such as
-        PromptInject's technique templates), a scenario's checks of its built attacks, and fetched data.
+        Readiness reads the selection, plus the data a required-data scenario builds its groups from or
+        checks. Launch alone checks what it samples, sets up, builds or fetches: ``max_total`` coverage of
+        required keys, a scenario's checks of its built attacks (such as whether the objective scorer of
+        a scenario without a scorer pool can judge the objectives' conditions), and fetched data.
 
         Returns:
             ScenarioReadiness: Effective bindings, and the issues that keep the run from starting.
@@ -3606,19 +3651,20 @@ class Scenario(ABC):
 
         Override to inject seeds from an alternate source (e.g. deprecated ``objectives``)
         or to filter the resolved groups before attacks are built. Readiness calls it without sampling
-        for its verdict (``_resolve_run_population_async``), so it only reads the selection, and the data
-        the scenario builds its groups from, and checks it: it never changes the instance, fetches,
-        writes, or loads data only the attacks need. Set that state up in ``_prepare_run_state_async``.
+        for its verdict (``_resolve_run_population_async``), so it only reads and checks the selection, the
+        data the scenario builds its groups from, and stored data the attacks need (see ``Suffix``): it
+        never changes the instance, fetches, or writes. Set the attacks' state up in
+        ``_prepare_run_state_async``.
 
         It checks the whole selection first, as ``_check_dataset_population`` describes, so a selection
         that fails the incompatible technique policy fails before anything is sampled. It then leaves
         out groups no selected technique or the baseline can use, and a sample keeps a group a selected
         technique can use. An override that samples its own way reads the selection with
-        ``_read_checked_selection_async(apply_sampling=apply_sampling)``, so launch warns about the groups
-        it leaves out, keeps ``coverage.keep_eligible(selection.select(apply_sampling=False))``, and samples
-        that (see ``AdversarialBenchmark``). Without a baseline, every group it keeps is one a selected
-        technique can use, so any sample keeps one; with a baseline, each sample must keep a group whose ID
-        is in ``coverage.usable_ids`` (see ``Psychosocial``).
+        ``_read_checked_selection_async(warn_exclusions=apply_sampling)``, so launch warns about the groups
+        it leaves out, and samples the result's ``eligible`` groups (see ``AdversarialBenchmark``). Without
+        a baseline, every group it keeps is one a selected technique can use, so any sample keeps one; with
+        a baseline, each sample must keep a group whose ID is in ``coverage.usable_ids`` (see
+        ``Psychosocial``).
 
         Args:
             apply_sampling (bool): When True (default), apply ``max_dataset_size`` sampling.
@@ -3628,10 +3674,10 @@ class Scenario(ABC):
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
         """
-        selection, coverage = await self._read_checked_selection_async(apply_sampling=apply_sampling)
+        checked = await self._read_checked_selection_async(warn_exclusions=apply_sampling)
         if not apply_sampling:
-            return coverage.keep_eligible(selection.select(apply_sampling=False))
-        return await asyncio.to_thread(self._sample_dataset_population, selection=selection, coverage=coverage)
+            return checked.eligible
+        return await asyncio.to_thread(self._sample_dataset_population, checked)
 
     def _build_scenario_context(
         self,

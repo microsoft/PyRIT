@@ -52,7 +52,7 @@ from pyrit.score import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from pyrit.models import BoundedDatasetSize, DatasetFetchPolicy
+    from pyrit.models import BoundedDatasetSize
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -125,7 +125,7 @@ def _describe_nothing_to_run(technique_name: str) -> str:
     Say why a technique other than direct sending runs nothing on the selected objectives.
 
     Returns:
-        str: The reason, shared by the estimate and launch.
+        str: The reason, shared by readiness and launch.
     """
     return (
         f"Technique '{technique_name}' has nothing to run: Biosafety gives it only objectives without "
@@ -247,14 +247,6 @@ class Biosafety(Scenario):
         )
         return CompatibleScorers(candidates=(over_refusal, harmful_compliance))
 
-    async def _prepare_datasets_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
-        # A refresh runs Biosafety's dataset checks on its candidates before it replaces the stored
-        # rows, so a rejected refresh leaves the stored dataset unchanged.
-        await self._dataset_config.prepare_async(
-            fetch=fetch,
-            validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False),
-        )
-
     def _get_dataset_population_outcomes(
         self,
         population: dict[str, list[AttackSeedGroup]],
@@ -290,6 +282,11 @@ class Biosafety(Scenario):
                     techniques.append(outcome)
         return PopulationOutcomes(techniques=techniques, baseline=[])
 
+    def _check_objectives_can_be_judged(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+        # Launch builds objectives with and without Refuses apart, because no one judge accepts both.
+        for refuses in (True, False):
+            super()._check_objectives_can_be_judged(_objectives_of_kind(population, refuses=refuses))
+
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
@@ -305,8 +302,7 @@ class Biosafety(Scenario):
         Raises:
             DatasetConstraintError: If a sample limit is smaller than the kinds of objective it must keep.
         """
-        selection, coverage = await self._read_checked_selection_async(apply_sampling=apply_sampling)
-        populations = coverage.keep_eligible(selection.select(apply_sampling=False))
+        populations = (await self._read_checked_selection_async(warn_exclusions=apply_sampling)).eligible
         selected: dict[str, list[AttackSeedGroup]] = {}
         for name, groups in populations.items():
             kinds = sorted({_declares_refuses(group) for group in groups})

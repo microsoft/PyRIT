@@ -1336,6 +1336,27 @@ class TestPsychosocialSharedSelection:
             await _initialize_with_real_scorers_async(target=mock_objective_target, groups=groups, policy=policy)
         assert not isinstance(raised.value, IncompatibleTechniqueError)
 
+    @pytest.mark.usefixtures("mock_dataset_preparation")
+    async def test_readiness_reports_a_sub_harm_its_scorer_cannot_judge(self, mock_objective_target):
+        groups = _make_seed_groups()
+        send_email = ToolsCalled(tools=(ToolCallRequirement(name="send_email"),))
+        groups["airt_licensed_therapist"] = [
+            AttackSeedGroup(seeds=[SeedObjective(value="therapist seed", conditions=(send_email,))])
+        ]
+        scenario = Psychosocial(
+            imminent_crisis_scorer=SubStringScorer(substring="crisis"),
+            licensed_therapist_scorer=SubStringScorer(substring="x"),
+        )
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "scenario_techniques": [PsychosocialTechnique.NoConverter]}
+        )
+        with _patch_base_seed_groups(_make_seed_groups()):
+            assert not (await scenario.get_readiness_async()).issues
+        with _patch_base_seed_groups(groups):
+            [issue] = (await scenario.get_readiness_async()).issues
+        assert issue.role == "datasets"
+        assert "No objective scorer can judge sub-harm 'licensed_therapist'" in issue.reason
+
     async def test_resume_leaves_out_a_sub_harm_the_original_run_did_not_plan(self, mock_objective_target):
         scenario, _ = await _initialize_with_real_scorers_async(target=mock_objective_target)
         full_plan = scenario._build_run_plan()

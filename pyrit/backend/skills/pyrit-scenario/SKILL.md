@@ -84,10 +84,8 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    `datasets` or `configuration`, change the datasets or techniques it names, then size the plan
    and check it again.
    `datasets_loaded_at_launch` names datasets the run loads first; their contents are checked
-   only when the run starts. With an `example_selection`, `seed_group_issues` marks each entry
-   a technique skips, adapts, or rejects, and `unresolved_techniques` lists the techniques those
-   marks leave out. Bindings name the scorer and, as `adversarial_target`, the attacker model
-   the run uses: the one you pass, or else the server's default, `adversarial_chat`.
+   only when the run starts. Bindings name the scorer and, as `adversarial_target`, the attacker
+   model the run uses: the one you pass, or else the server's default, `adversarial_chat`.
 8. Say the plan: target, scenario, techniques, datasets and cap, baseline, attacker model,
    scorer, and about how many attacks it makes, or that you can't tell. If it needs a choice
    from the user, ask for it and end your turn.

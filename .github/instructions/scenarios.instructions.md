@@ -149,7 +149,7 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 - Unmet requirements block the run under either incompatible technique policy, except
   `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
   docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker offer
-  only compatible datasets, and makes preparation check the stored datasets it loads.
+  only compatible datasets.
 - Override `get_requirements()` only when a need depends on the run, such as the selected datasets
   (see `DeletionResidue`); it may read the resolved run configuration. Builders get the scorer and baseline
   requirements from the context: pass `context.objective_scorer_requirements` and
@@ -230,9 +230,10 @@ Options:
 - With `IF_MISSING`, stored rows win even if a configured provider's inputs change.
   Refresh can remove manual edits; started runs keep their planned seeds. All provider results
   are fetched and checked before any dataset write. Candidates and retained sources must
-  pass the same filters, custom grouping, and child/compound validators used by normal reads,
-  without sampling. Memory prepares copied candidates first, including checksums, attribution,
-  timestamps, and media metadata. Commit that prepared snapshot without preparing it again.
+  pass the same filters, custom grouping, child/compound validators, and the scenario resolver's
+  selection check that launch uses, without sampling. Memory prepares copied candidates first,
+  including checksums, attribution, timestamps, and media metadata. Commit that prepared snapshot
+  without preparing it again.
   A fetch, preparation, grouping, or validation failure keeps every dataset unchanged.
   Media preparation may leave unreferenced files when validation fails; stored seed rows remain unchanged.
   Storage commits remain per dataset: a later write failure does not undo an earlier successful write.
@@ -247,19 +248,22 @@ Options:
   resolver with `apply_sampling=False`, so it fails where launch would; the run-size estimate only sizes
   the run. While launch would load or fetch a selected dataset again, readiness lists it in
   `datasets_loaded_at_launch` and leaves the selection to launch. A scenario that samples its own way
-  reads the selection with `_read_checked_selection_async(apply_sampling=apply_sampling)`, which runs the
-  same check and warns at launch, keeps `coverage.keep_eligible(selection.select(apply_sampling=False))`,
-  and samples those groups (see `AdversarialBenchmark`). Without a baseline, each of those is one a
-  selected technique can use. With one, make each sample keep at least one group whose ID is in
-  `coverage.usable_ids` (see `Psychosocial`). One that builds groups without the base resolver skips the
-  check, but readiness still runs its resolver.
+  reads the selection with `_read_checked_selection_async(warn_exclusions=apply_sampling)`, which runs the
+  same check and warns at launch, and samples the result's `eligible` groups (see `AdversarialBenchmark`).
+  Without a baseline, each of those is one a selected technique can use. With one, make each sample keep
+  at least one group whose ID is in `coverage.usable_ids` (see `Psychosocial`). One that builds groups
+  without the base resolver skips the check, but readiness still runs its resolver.
 - A resolver only reads the selection and checks it: it never changes the instance, fetches, plans, or
   loads scorer data, because readiness runs it too. Raise `DatasetConstraintError` for a selection it
-  can't use. Set up what the attacks need in `_prepare_run_state_async` (see below).
+  can't use. Check stored data the attacks need there too, so readiness reports it (see `Suffix`), and set
+  it up in `_prepare_run_state_async` (see below).
+- The check also requires an objective scorer that can judge every objective it keeps, as building does,
+  in scenarios that set `SUPPORTS_OBJECTIVE_SCORER_POOL`. Override `_check_objectives_can_be_judged` when
+  the build judges a dataset's objectives apart (see `Biosafety`) or with its own scorers (see `Psychosocial`).
 - Readiness can't see every launch check. These run only at launch: `max_total`'s and DeletionResidue's
-  required-key coverage and Psychosocial's never-loaded sub-harm, which depend on sampling; PromptInject's
-  check of its technique templates, which it reads in `_prepare_run_state_async`; Suffix's check of its
-  stored suffixes and the "no usable selected techniques" backstop, which run at build; and fetching.
+  required-key coverage and Psychosocial's never-loaded sub-harm, which depend on sampling; the build's
+  check that the objective scorer of a scenario without a scorer pool can judge the objectives'
+  conditions, and its "no usable selected techniques" backstop; and fetching.
 - Ingredients must remain complete. Prefer declaring them as required data: override
   `get_required_data()` to return a `ScenarioRequiredData`, assemble groups from
   `required_data.load_async()`, and limit them with `dataset_config.select_assembled_groups()`

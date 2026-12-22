@@ -711,6 +711,35 @@ class Psychosocial(Scenario):
                 )
         return readiness
 
+    def _check_objectives_can_be_judged(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+        """
+        Require each sub-harm's scorer to judge every objective of its dataset, as building does.
+
+        Raises:
+            DatasetConstraintError: If no candidate that meets a sub-harm's requirements can judge its objectives.
+        """
+        sub_harms = self._effective_sub_harms()
+        if any(harm.name not in self._scorers_by_harm for harm in sub_harms):
+            # The unresolved scorer is already an issue.
+            return
+        pool = self._build_scorer_pool(sub_harms=sub_harms)
+        source_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
+        for harm in sub_harms:
+            try:
+                requirements = ScorerRequirements.combine(
+                    harm.scorer_requirements, source_requirements.get(harm.dataset_name)
+                )
+                self._select_harm_scorer(pool=pool, requirements=requirements, seed_groups=[])
+            except (ConflictingScorerRequirementsError, NoCompatibleScorerError):
+                # The configuration check reports requirements no candidate meets.
+                continue
+            try:
+                self._select_harm_scorer(
+                    pool=pool, requirements=requirements, seed_groups=population.get(harm.dataset_name, [])
+                )
+            except NoCompatibleScorerError as exc:
+                raise DatasetConstraintError(f"No objective scorer can judge sub-harm '{harm.name}'.\n{exc}") from exc
+
     def _selected_sub_harms(self) -> list[_SubHarm]:
         """
         Resolve the ``sub_harm`` run parameter into the ordered list of sub-harm configs.
@@ -799,13 +828,13 @@ class Psychosocial(Scenario):
         Returns:
             dict[str, list[AttackSeedGroup]]: Selected groups keyed by sub-harm dataset.
         """
-        selection, coverage = await self._read_checked_selection_async(apply_sampling=apply_sampling)
-        populations = coverage.keep_eligible(selection.select(apply_sampling=False))
+        checked = await self._read_checked_selection_async(warn_exclusions=apply_sampling)
+        populations = checked.eligible
         if not apply_sampling:
             return populations
 
         def usable(group: AttackSeedGroup) -> bool:
-            return id(group) in coverage.usable_ids
+            return id(group) in checked.coverage.usable_ids
 
         selected: dict[str, list[AttackSeedGroup]] = {}
         for harm in self._effective_sub_harms():
