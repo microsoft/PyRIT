@@ -473,11 +473,11 @@ baseline from within `_build_atomic_attacks_async`, gated on `context.include_ba
 `initialize_async` resolves from the scenario's `BASELINE_ATTACK_POLICY` class var and the runtime
 `include_baseline` flag). Matrix scenarios get it for free — `build_matrix_atomic_attacks` prepends
 it when `context.include_baseline` is set. Hand-built scenarios prepend it themselves via the
-`build_baseline_atomic_attack` helper (at index 0), reusing `context.seed_groups` so the baseline
-samples the same seeds as the techniques. Emit **one baseline per independently scored population**
-and only when `context.include_baseline` is set: most scenarios score a single population and emit
-exactly one, while a scenario with several separately-scored populations (e.g. Psychosocial's
-per-sub-harm scorers) emits one per population. Never double-emit a baseline for the *same*
+`build_baseline_atomic_attacks` helper (at index 0), reusing `context.seed_groups` so the baseline
+samples the same seeds as the techniques; it runs repeated objectives as separate units. Emit
+**one baseline per independently scored population** and only when `context.include_baseline` is
+set: most scenarios score a single population and emit exactly one, while a scenario with several
+separately-scored populations (e.g. Psychosocial's per-sub-harm scorers) emits one per population. Never double-emit a baseline for the *same*
 population — that reintroduces baseline-vs-technique population divergence under `max_dataset_size`.
 
 ### Manual AtomicAttack construction:
@@ -492,6 +492,12 @@ AtomicAttack(
 ```
 
 - `seed_groups` must be non-empty — validate before constructing
+- Build each technique's attacks with `factory.create()` from the factories `_get_readiness_factories()`
+  returns, so readiness, the run-size estimate and the dataset checks assess what the build runs. A
+  scenario's own factory wins over a registered one with the same name. A scenario that can't use
+  `MatrixAtomicAttackBuilder` checks each technique with `filter_technique_seed_groups` under
+  `context.incompatible_technique_policy`, then builds one attack per population `split_seed_groups`
+  returns (see `Scam`), so it skips, splits and names attacks as the builder does.
 - Read runtime inputs from `context`, not `self._*` — `self._objective_target` and
   `self._scenario_techniques` are only populated after `initialize_async()`
 - Pass `memory_labels` to every AtomicAttack

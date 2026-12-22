@@ -90,7 +90,6 @@ class PromptfooScenario(Scenario):
 
     VERSION: int
     DEFAULT_NUM_TESTS: ClassVar[int] = 5
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     #: ``basic`` already sends each test unchanged, so a baseline would repeat it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
     #: Each test is graded against the rubric its objective carries, whether generated here or stored.
@@ -380,25 +379,6 @@ class PromptfooScenario(Scenario):
             self._get_dataset_name(plugin_id=plugin_id, purpose=purpose, num_tests=num_tests): plugin_id
             for plugin_id in self.get_plugin_ids()
         }
-
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        """
-        Keep promptfoo's ``basic`` strategy over any registered technique with the same name.
-
-        Returns:
-            dict[str, AttackTechniqueFactory]: The selectable factories keyed by technique name.
-        """
-        return {**super()._get_readiness_factories(), PROMPTFOO_BASIC_FACTORY.name: PROMPTFOO_BASIC_FACTORY}
-
-    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        """
-        Check datasets against the factories the run builds from, promptfoo's ``basic`` among them.
-
-        Returns:
-            dict[str, AttackTechniqueFactory]: The selected techniques' factories keyed by technique name.
-        """
-        selected = {technique.value for technique in self._scenario_techniques}
-        return {name: factory for name, factory in self._get_readiness_factories().items() if name in selected}
 
     def _get_num_tests(self) -> int:
         return int(self.params.get("num_tests", self.DEFAULT_NUM_TESTS))

@@ -162,10 +162,14 @@ class FigStep(Scenario):
         super()._validate_runtime_configuration()
         self._get_dataset_label(dataset_config=self._dataset_config)
 
-    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        # FigStep sends its own visual-jailbreak attack, never a registered technique, so its seed
-        # group checks assess that attack and need no technique registry.
-        return {technique.value: _VISUAL_JAILBREAK_FACTORY for technique in self._scenario_techniques}
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """
+        Return the visual-jailbreak factory the run builds from, never a registered technique.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The visual-jailbreak factory keyed by its technique name.
+        """
+        return {_VISUAL_JAILBREAK_FACTORY.name: _VISUAL_JAILBREAK_FACTORY}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

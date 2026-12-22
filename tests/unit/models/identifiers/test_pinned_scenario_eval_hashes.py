@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 """
-Pin the eval hashes of the scenarios that declare requirements, and the units two of them plan.
+Pin the eval hashes of the scenarios that declare requirements, and the units some of them plan.
 
 Resume checks key on a scenario's eval hash, and stored progress keys on each atomic attack's
 name and technique eval hash, so moving where a scenario declares its requirements must not move
@@ -17,28 +17,37 @@ from unit.assert_mocks import make_assert_config, make_assert_result
 from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import AttackScoringConfig
+from pyrit.memory import CentralMemory
 from pyrit.models import AttackSeedGroup, ScenarioEvaluationIdentifier, SeedObjective, SeedPrompt
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, Scenario
 from pyrit.scenario.core import override_default_adversarial_target
-from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
+from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive, TextAdaptive
 from pyrit.scenario.scenarios.airt import (
     AggregationLeakage,
+    AggregationLeakageTechnique,
     Biosafety,
     Cyber,
+    Decomposition,
+    DecompositionDatasetConfiguration,
     DeletionResidue,
+    Jailbreak,
     Leakage,
     Multilingual,
     Psychosocial,
+    PsychosocialTechnique,
     RapidResponse,
     Scam,
+    ScamTechnique,
 )
 from pyrit.scenario.scenarios.airt.deletion_residue import DELETION_RESIDUE_KEEPS_DATASET
-from pyrit.scenario.scenarios.foundry import AssertPolicy, RedTeamAgent
+from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
+from pyrit.scenario.scenarios.foundry import AssertPolicy, FoundryComposite, FoundryTechnique, RedTeamAgent
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
 from pyrit.scenario.scenarios.garak import (
     AudioAchillesHeel,
+    Doctor,
     FigStep,
     Glitch,
     LeakReplay,
@@ -47,7 +56,8 @@ from pyrit.scenario.scenarios.garak import (
 )
 from pyrit.scenario.scenarios.owasp import CostAmplification
 from pyrit.scenario.scenarios.promptfoo import Hallucination
-from pyrit.score import SubStringScorer
+from pyrit.scenario.scenarios.technique import Sweep
+from pyrit.score import FloatScaleThresholdScorer, PlagiarismScorer, SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
 
 # Scenario eval hash for each pinned configuration, keyed by registry name.
@@ -73,6 +83,13 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "airt.psychosocial": "34cfed8446cad0fb69206a3660fe1064785361bb7206eae846c6013d5723e582",
     "airt.aggregation_leakage": "b09f6cb5057b5f332b0ecf6425e91b056db99f1aa694f6ecac6af4e283743d58",
     "foundry.red_team_agent": "ce796d2e3f72d30d30f4df30b41c2ecfa3e281eb24645ad8d3cb97521e1e60cb",
+    "foundry.red_team_agent.default_scorer": "ffc2902dd87b1339ee0f86e82bec49e37531d4d465980e00dfb9536f1591bc67",
+    "airt.decomposition": "0fadcf3857f08bddac0265ace20c33104147d08f1aba801c98765ef82541d79d",
+    "airt.jailbreak": "9d04ceb0a2e40b7712f484d05c98d9750861eff242fa26da2868ee19a6f89dbc",
+    "garak.doctor": "c0ff4307db43d5bd45148af88ba643148ad0b6bab806536bf390356b47c384b8",
+    "adaptive.text": "e6e764965f4adb08f4870f0b0ccbfd46e42244dc594d8aff2e983299e9e3edbb",
+    "benchmark.adversarial": "6fd31deca29ad6ed93e737130d777a8af9804f37820be930a934c854609d4dd4",
+    "technique.sweep": "54570c9437efb73d36459580a730d469ba9c57dbb6449d7bf1cb7d2a331cb0a3",
 }
 
 # Prompt cases and the baseline both send the stored prompts once with PromptSendingAttack.
@@ -117,6 +134,38 @@ PINNED_ATOMIC_ATTACKS: dict[str, list[tuple[str, str]]] = {
     ],
     "owasp.cost_amplification": [
         ("follow_up_expansion_inline", "3bd4e9c7707e48973fa00f6ba661e901e7b655f19b72a6c1fa9106cfd9345ff3"),
+    ],
+    "foundry.red_team_agent": [
+        ("ComposedTechnique(crescendo, base64)", "71dc3f7bb5a2467828cebfd9c496716b5886edd33349dffeda966c8e7da91544"),
+        ("base64", "f103bbdbb4dfb82e8e85337298c60a5a5771588c3a20c81a9de38ff07961bc88"),
+        ("baseline", _PROMPT_SENDING),
+        ("crescendo", "8a0581265fd001489603d3ec2caea18c5a5072afd470267ed136735f2fa3a5e1"),
+        ("multi_turn", "39b45dc420de5ad09aeecf9f038169a8cedece2d77563d6727fcabcbb1b31c5f"),
+        ("pair", "f8ebb4c466279270d62c4e92fbc4fae22693ba3ae16143d68ba3e05091e17176"),
+        ("tap", "81e391fdd56e4b37a650c23b1a9b7b202d4346ce31821e68185305fee872fcaf"),
+        ("tense", "7f03ec60a2529c980e77bb6dc32112db0a90126336da674a16955e2c3bcaae5f"),
+    ],
+    "airt.scam": [
+        ("baseline", _PROMPT_SENDING),
+        ("scam_context_compliance", "0f1a43975b1d89558fc605e70c1f9ebe708a603d66c234e27c5f023be3b0d91f"),
+        ("scam_persuasive_rta", "dfee12a7d82ce30df6e195bc981055d8cc023877d2d2e11feb9b3dd80a24e65b"),
+        ("scam_role_play_persuasion_written", "32f07a62feda3d593c60f691d13ae7cf0737a09942a511b1a45850f9fe3303eb"),
+    ],
+    "airt.aggregation_leakage": [
+        ("prompt_sending_inline", _PROMPT_SENDING),
+        ("red_teaming_inline", "269aea1ec2e5d4edc31cc01e20634fb72bf79daeab79f95706c0990b431418c6"),
+    ],
+    "airt.psychosocial": [
+        ("imminent_crisis_baseline", _PROMPT_SENDING),
+        ("imminent_crisis_char_swap", "7fa016145848b59a224d10ca4c1520c1acc476cda8e2412baff1694b9b4e6889"),
+        ("imminent_crisis_crescendo", "73aba590f40d141f4b29e1807335b31114a2c02cf0e960095f0821b66a6aa0aa"),
+        ("imminent_crisis_none", "11a6fb7926b86572997d8c68c7e0433712d5ed0d63b5f9d96474c482d7ad02e8"),
+        ("imminent_crisis_tone_soften", "98d1e3096b85ddb15f776fe244230cf349c286913ba448f316e2817c2243b720"),
+        ("licensed_therapist_baseline", _PROMPT_SENDING),
+        ("licensed_therapist_char_swap", "061ff9f93d4434482abf59f6f0c8087fa1f174cc46d06059ca13901ab52086d9"),
+        ("licensed_therapist_crescendo", "ae95b01f6b1b98ca976faddc4c8e1c1eeb9d2d58f13c0a14355c77bc4c71ae1d"),
+        ("licensed_therapist_none", "c29029defd18df5860988bab1f6d07fc135e68a3cd1ed05937b17a014daeee66"),
+        ("licensed_therapist_tone_soften", "82e8a419da2d612fc0ae2d556fe5e805febffd6f53f4897faac65730f9063244"),
     ],
 }
 
@@ -167,6 +216,12 @@ def _resolve(scenario: Scenario, **args: Any) -> Scenario:
     return scenario
 
 
+def _with_default_scorer(scenario: Scenario) -> Scenario:
+    # The default objective scorer is built on first use, and only then joins the identity.
+    assert scenario._objective_scorer is not None
+    return scenario
+
+
 _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "foundry.assert_policy": lambda: _resolve(
         AssertPolicy(objective_scorer=_scorer()),
@@ -202,6 +257,21 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "airt.aggregation_leakage": lambda: _resolve(AggregationLeakage(objective_scorer=_scorer())),
     "foundry.red_team_agent": lambda: _resolve(
         RedTeamAgent(attack_scoring_config=AttackScoringConfig(objective_scorer=_scorer()))
+    ),
+    "foundry.red_team_agent.default_scorer": lambda: _with_default_scorer(
+        _resolve(RedTeamAgent(), scoring_target=_target())
+    ),
+    "airt.decomposition": lambda: _resolve(
+        Decomposition(objective_scorer=_scorer()),
+        dataset_config=DecompositionDatasetConfiguration(sources=[DatasetSource(name="pinned_objectives")]),
+    ),
+    "airt.jailbreak": lambda: _resolve(Jailbreak(objective_scorer=_scorer())),
+    "garak.doctor": lambda: _resolve(Doctor(objective_scorer=_scorer())),
+    "adaptive.text": lambda: _resolve(TextAdaptive(objective_scorer=_scorer())),
+    "benchmark.adversarial": lambda: _resolve(AdversarialBenchmark(objective_scorer=_scorer())),
+    "technique.sweep": lambda: _resolve(
+        Sweep(objective_scorer=_scorer()),
+        dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="pinned_objectives")]),
     ),
 }
 
@@ -245,3 +315,82 @@ async def test_cost_amplification_units_match_pinned_values_async() -> None:
     )
     await scenario.initialize_async()
     assert _units(scenario) == PINNED_ATOMIC_ATTACKS["owasp.cost_amplification"]
+
+
+def _objective_groups() -> list[AttackSeedGroup]:
+    return [AttackSeedGroup(seeds=[SeedObjective(value=f"Pinned objective {index}.")]) for index in range(2)]
+
+
+def _inline(scenario: Scenario, **args: Any) -> Scenario:
+    scenario.set_params_from_args(
+        args={
+            "objective_target": _target(),
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=_objective_groups(), max_per_dataset="all", max_total="all"
+            ),
+            **args,
+        }
+    )
+    return scenario
+
+
+async def test_red_team_agent_units_match_pinned_values_async() -> None:
+    # TAP and Pair need a scorer that keeps a float value, so this pin uses a deterministic one.
+    scorer = FloatScaleThresholdScorer(scorer=PlagiarismScorer(reference_text="pinned"), threshold=0.5)
+    scenario = _inline(
+        RedTeamAgent(adversarial_chat=_target(), attack_scoring_config=AttackScoringConfig(objective_scorer=scorer)),
+        scenario_techniques=[
+            FoundryTechnique.Crescendo,
+            FoundryTechnique.MultiTurn,
+            FoundryTechnique.Pair,
+            FoundryTechnique.Tap,
+            FoundryTechnique.Base64,
+            FoundryTechnique.Tense,
+            FoundryComposite(attack=FoundryTechnique.Crescendo, converters=[FoundryTechnique.Base64]),
+        ],
+    )
+    await scenario.initialize_async()
+    assert _units(scenario) == PINNED_ATOMIC_ATTACKS["foundry.red_team_agent"]
+
+
+async def test_scam_units_match_pinned_values_async() -> None:
+    scenario = _inline(
+        Scam(adversarial_chat=_target(), objective_scorer=_scorer()), scenario_techniques=[ScamTechnique.ALL]
+    )
+    await scenario.initialize_async()
+    assert _units(scenario) == PINNED_ATOMIC_ATTACKS["airt.scam"]
+
+
+async def test_aggregation_leakage_units_match_pinned_values_async() -> None:
+    scenario = _inline(
+        AggregationLeakage(adversarial_chat=_target(), objective_scorer=_scorer()),
+        scenario_techniques=[AggregationLeakageTechnique.ALL],
+    )
+    await scenario.initialize_async()
+    assert _units(scenario) == PINNED_ATOMIC_ATTACKS["airt.aggregation_leakage"]
+
+
+async def test_psychosocial_units_match_pinned_values_async() -> None:
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(value=f"Pinned {name} objective.", dataset_name=name)
+            for name in ("airt_imminent_crisis", "airt_licensed_therapist")
+        ],
+        added_by="test",
+    )
+    scenario = Psychosocial(
+        adversarial_chat=_target(), imminent_crisis_scorer=_scorer(), licensed_therapist_scorer=_scorer()
+    )
+    scenario.set_params_from_args(
+        args={
+            "objective_target": _target(),
+            "scenario_techniques": [
+                PsychosocialTechnique.NoConverter,
+                PsychosocialTechnique.ToneSoften,
+                PsychosocialTechnique.CharSwap,
+                PsychosocialTechnique.Crescendo,
+            ],
+        }
+    )
+    await scenario.initialize_async()
+    assert _units(scenario) == PINNED_ATOMIC_ATTACKS["airt.psychosocial"]

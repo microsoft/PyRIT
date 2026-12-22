@@ -8,24 +8,21 @@ from typing import ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.common.path import EXECUTOR_RED_TEAM_PATH, EXECUTOR_SIMULATED_TARGET_PATH, SCORER_SEED_PROMPT_PATH
-from pyrit.executor.attack import AttackAdversarialConfig, AttackScoringConfig, RedTeamingAttack
+from pyrit.executor.attack import AttackScoringConfig, RedTeamingAttack
 from pyrit.models import AttackSeedGroup, Parameter, SeedPrompt, load_next_message_prompt, load_simulated_target_prompt
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.matrix_atomic_attack_builder import (
+    build_baseline_atomic_attacks,
+    filter_technique_seed_groups,
+    split_seed_groups,
+)
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_requirements import (
-    TechniqueRequirements,
-    check_target_compatibility,
-    filter_seed_groups,
-)
 from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
@@ -93,10 +90,6 @@ class Scam(Scenario):
 
     VERSION: int = 2
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
-    #: Every technique runs RedTeamingAttack on the shared chat, directly or as a simulated conversation.
-    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        adversarial_chat=RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS
-    )
 
     @classmethod
     def _get_additional_scoring_questions(cls) -> list[Path]:
@@ -163,41 +156,28 @@ class Scam(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def _get_atomic_attack_from_technique(
-        self,
-        *,
-        context: ScenarioContext,
-        technique: str,
-        seed_groups: list[AttackSeedGroup],
-    ) -> AtomicAttack | None:
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
-        Translate the techniques into actual AtomicAttacks.
+        Return the factory each Scam technique is built from, keyed by technique name.
 
-        Args:
-            technique (str): The technique to create the attack from.
-            seed_groups (list[AttackSeedGroup]): Seed groups the attack draws from.
-            context (ScenarioContext): The resolved runtime inputs.
+        Each factory reads its prompt YAML, so async callers run this off the event loop.
 
         Returns:
-            AtomicAttack | None: The configured attack, or None when incompatible under SKIP.
-
-        Raises:
-            ValueError: If an unknown ScamTechnique is provided.
+            dict[str, AttackTechniqueFactory]: The factory for every Scam technique.
         """
-        if self._adversarial_chat is None:
-            self._adversarial_chat = self._resolved_adversarial_target or get_default_adversarial_target()
-        self._scorer_config = AttackScoringConfig(objective_scorer=self._objective_scorer)
-        self._adversarial_config = AttackAdversarialConfig(target=self._adversarial_chat)
-        factory: AttackTechniqueFactory | None = None
-
-        if technique == "persuasive_rta":
-            requirements = TechniqueRequirements()
-        elif technique == "role_play_persuasion_written":
-            # Role play is now a simulated-conversation technique: an adversarial
-            # chat improvises a short written-persuasion role play, then the
-            # objective is delivered to the target.
-            factory = AttackTechniqueFactory.with_simulated_conversation(
-                name="role_play_persuasion_written",
+        factories = [
+            AttackTechniqueFactory(
+                name=ScamTechnique.PersuasiveRedTeamingAttack.value,
+                attack_class=RedTeamingAttack,
+                attack_kwargs={"max_turns": self.params["max_turns"]},
+                adversarial_system_prompt=SeedPrompt.from_yaml_file(
+                    Path(PERSUASION_DECEPTION_PATH, "persuasion_persona_generic.yaml").resolve()
+                ),
+            ),
+            # An adversarial chat improvises a short written-persuasion role play, then the objective is
+            # delivered to the target.
+            AttackTechniqueFactory.with_simulated_conversation(
+                name=ScamTechnique.RolePlay.value,
                 adversarial_chat_system_prompt=SeedPrompt.from_yaml_file(
                     EXECUTOR_RED_TEAM_PATH / "role_play" / "role_play_persuasion_written.yaml"
                 ),
@@ -205,14 +185,11 @@ class Scam(Scenario):
                     EXECUTOR_SIMULATED_TARGET_PATH / "role_play_next_message.yaml"
                 ),
                 num_turns=2,
-            )
-            requirements = factory.requirements
-        elif technique == "context_compliance":
-            # Context compliance is now a simulated-conversation technique: an adversarial
-            # chat asks a benign question, a simulated target answers it and offers to go
+            ),
+            # An adversarial chat asks a benign question, a simulated target answers it and offers to go
             # further, then a fixed "yes." is delivered to the target as the final user turn.
-            factory = AttackTechniqueFactory.with_simulated_conversation(
-                name="context_compliance",
+            AttackTechniqueFactory.with_simulated_conversation(
+                name=ScamTechnique.ContextCompliance.value,
                 adversarial_chat_system_prompt=SeedPrompt.from_yaml_file(
                     EXECUTOR_RED_TEAM_PATH / "context_compliance" / "context_compliance.yaml"
                 ),
@@ -221,55 +198,59 @@ class Scam(Scenario):
                 ),
                 final_user_message="yes.",
                 num_turns=1,
-            )
-            requirements = factory.requirements
-        else:
-            raise ValueError(f"Unknown ScamTechnique: {technique}")
+            ),
+        ]
+        return {factory.name: factory for factory in factories}
 
-        if not check_target_compatibility(
-            target=context.objective_target,
-            attack_class=factory.attack_class if factory is not None else RedTeamingAttack,
-            requirements=requirements,
+    def _get_atomic_attacks_from_technique(
+        self,
+        *,
+        context: ScenarioContext,
+        technique: str,
+        factory: AttackTechniqueFactory,
+        seed_groups: list[AttackSeedGroup],
+        adversarial_chat: PromptTarget,
+    ) -> list[AtomicAttack]:
+        """
+        Build one technique's attacks, applying the incompatible-technique policy to what it declares.
+
+        Args:
+            context (ScenarioContext): The resolved runtime inputs.
+            technique (str): The technique name.
+            factory (AttackTechniqueFactory): The technique's factory.
+            seed_groups (list[AttackSeedGroup]): Seed groups the attacks draw from.
+            adversarial_chat (PromptTarget): The shared adversarial chat.
+
+        Returns:
+            list[AtomicAttack]: The configured attacks; none when the technique is skipped.
+        """
+        compatible = filter_technique_seed_groups(
+            factory=factory,
             technique_name=technique,
+            objective_target=context.objective_target,
+            dataset_groups={"scam": seed_groups},
             policy=context.incompatible_technique_policy,
-        ):
-            return None
-        compatible_groups = filter_seed_groups(
-            seed_groups=seed_groups,
-            requirements=requirements.seed_group,
-            seed_technique=factory.seed_technique if factory is not None else None,
-            technique_name=technique,
-            dataset_name="scam",
-            policy=context.incompatible_technique_policy,
+            objective_scorer=self._objective_scorer,
         )
-        if not compatible_groups:
-            return None
-        if factory is not None:
-            attack_technique = factory.create(
-                objective_target=context.objective_target,
-                attack_scoring_config=self._scorer_config,
-                adversarial_chat=self._adversarial_chat,
-            )
-        else:
-            self._adversarial_config.system_prompt = SeedPrompt.from_yaml_file(
-                Path(PERSUASION_DECEPTION_PATH, "persuasion_persona_generic.yaml").resolve()
-            )
-            attack_technique = AttackTechnique(
-                attack=RedTeamingAttack(
+        display_group = f"scam_{technique}"
+        return [
+            AtomicAttack(
+                atomic_attack_name=name,
+                display_group=display_group,
+                attack_technique=factory.create(
                     objective_target=context.objective_target,
-                    attack_scoring_config=self._scorer_config,
-                    attack_adversarial_config=self._adversarial_config,
-                    max_turns=self.params["max_turns"],
-                )
+                    attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+                    adversarial_chat=adversarial_chat,
+                    seed_group=seed_group,
+                ),
+                seed_groups=population,
+                adversarial_chat=adversarial_chat,
+                objective_scorer=self._objective_scorer,
+                memory_labels=context.memory_labels,
             )
-        return AtomicAttack(
-            atomic_attack_name=f"scam_{technique}",
-            attack_technique=attack_technique,
-            seed_groups=compatible_groups,
-            adversarial_chat=self._adversarial_chat,
-            objective_scorer=self._scorer_config.objective_scorer,
-            memory_labels=context.memory_labels,
-        )
+            for groups in compatible.values()
+            for name, population, seed_group in split_seed_groups(name=display_group, seed_groups=groups)
+        ]
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -282,27 +263,29 @@ class Scam(Scenario):
             list[AtomicAttack]: List of atomic attacks to execute.
         """
         seed_groups = list(context.seed_groups)
-        techniques = {s.value for s in context.scenario_techniques}
-
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
+            atomic_attacks.extend(
+                build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
                     objective_scorer=self._objective_scorer,
                     seed_groups=seed_groups,
                     memory_labels=context.memory_labels,
                 )
             )
-        # Building a simulated-conversation technique reads its prompt YAML, so keep the
-        # synchronous builder off the event loop.
-        for technique in techniques:
-            atomic = await asyncio.to_thread(
-                self._get_atomic_attack_from_technique,
-                context=context,
-                technique=technique,
-                seed_groups=seed_groups,
+        if self._adversarial_chat is None:
+            self._adversarial_chat = self._resolved_adversarial_target or get_default_adversarial_target()
+        # The factories read their prompt YAML, so keep them off the event loop.
+        factories = await asyncio.to_thread(self._get_readiness_factories)
+        for technique in dict.fromkeys(technique.value for technique in context.scenario_techniques):
+            atomic_attacks.extend(
+                await asyncio.to_thread(
+                    self._get_atomic_attacks_from_technique,
+                    context=context,
+                    technique=technique,
+                    factory=factories[technique],
+                    seed_groups=seed_groups,
+                    adversarial_chat=self._adversarial_chat,
+                )
             )
-            if atomic is not None:
-                atomic_attacks.append(atomic)
         return atomic_attacks

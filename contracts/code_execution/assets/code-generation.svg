@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="202" viewBox="0 0 880 202" role="img" aria-labelledby="title description">
+  <title id="title">Which generated Python modules to use</title>
+  <desc id="description">Protobuf messages generate Python classes in modules ending in _pb2.py. The service in host.proto generates a client stub and a server base class in host_pb2_grpc.py.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#526477"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; fill: #172b4d; }
+      .heading { font-size: 19px; font-weight: 700; }
+      .body { font-size: 18px; }
+      .code { font-family: Consolas, "Liberation Mono", monospace; font-size: 18px; }
+      .line { fill: none; stroke: #526477; stroke-width: 2; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect width="880" height="202" rx="12" fill="#fff"/>
+  <g text-anchor="middle">
+    <text x="119" y="33" class="heading">Schema definition</text>
+    <text x="380" y="33" class="heading">Python module</text>
+    <text x="703" y="33" class="heading">What it provides</text>
+
+    <rect x="16" y="50" width="206" height="60" rx="8" fill="#eef5ff" stroke="#6697d5"/>
+    <text x="119" y="86" class="body">Protobuf messages</text>
+    <path d="M222 80H258" class="line"/>
+    <rect x="266" y="50" width="228" height="60" rx="8" fill="#f5f7fa" stroke="#bac8d6"/>
+    <text x="380" y="86" class="code">*_pb2.py</text>
+    <path d="M494 80H534" class="line"/>
+    <text x="703" y="86" class="body">Message classes</text>
+
+    <rect x="16" y="126" width="206" height="60" rx="8" fill="#eef5ff" stroke="#6697d5"/>
+    <text x="119" y="162" class="body">gRPC service</text>
+    <path d="M222 156H258" class="line"/>
+    <rect x="266" y="126" width="228" height="60" rx="8" fill="#f5f7fa" stroke="#bac8d6"/>
+    <text x="380" y="162" class="code">host_pb2_grpc.py</text>
+    <path d="M494 156H534" class="line"/>
+    <text x="703" y="162" class="body">Client stub and server base class</text>
+  </g>
+</svg>

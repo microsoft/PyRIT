@@ -468,8 +468,8 @@ _SHARED_CHAT_ARGS: dict[type[Scenario], dict[str, Any]] = {
 def test_readiness_checks_a_shared_chat_against_every_consumer_built_on_it(
     scenario_class: type[Scenario], missing: CapabilityName | None
 ) -> None:
-    # Catalog factories named like these scenarios' own techniques would report the chat themselves, so
-    # leave them out: only the scenario's declaration can report it here.
+    # Leave out catalog factories named like these scenarios' techniques: the scenario's own factories and
+    # declaration must report the chat.
     AttackTechniqueRegistry.reset_registry_singleton()
     AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
         [AttackTechniqueFactory(name="prompt_sending", attack_class=PromptSendingAttack)]

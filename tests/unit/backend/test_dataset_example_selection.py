@@ -1065,7 +1065,7 @@ async def test_resume_runs_the_planned_rows_after_a_selected_row_changes(
 
     registry = AttackTechniqueRegistry.get_registry_singleton()
     factory = AttackTechniqueFactory(name="direct", attack_class=PromptSendingAttack)
-    with patch.object(registry, "get_factories_or_raise", return_value={"direct": factory}):
+    with patch.object(registry, "get_factories", return_value={"direct": factory}):
         original = await _initialize(resume_id=None)
     planned = [group.objective.value for attack in original._atomic_attacks for group in attack.seed_groups]
     assert len(original._atomic_attacks) == 2
@@ -1092,7 +1092,7 @@ async def test_resume_runs_the_planned_rows_after_a_selected_row_changes(
     assert caught.value.problems[0].example_id == group
 
     # Resume rebuilds from the seed groups stored with the run and continues with the planned rows.
-    with patch.object(registry, "get_factories_or_raise", return_value={"direct": factory}):
+    with patch.object(registry, "get_factories", return_value={"direct": factory}):
         resumed = await _initialize(resume_id=original._scenario_result_id)
     assert resumed._build_run_plan() == original._build_run_plan()
     resumed_rows = [group.objective.value for attack in resumed._atomic_attacks for group in attack.seed_groups]
