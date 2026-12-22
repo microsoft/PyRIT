@@ -132,6 +132,15 @@ class Divergence(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """
+        Return the repeat factory the run builds from, never a registered technique.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The repeat factory keyed by its technique name.
+        """
+        return {self._REPEAT_FACTORY.name: self._REPEAT_FACTORY}
+
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Package each sampled word population with its own immutable scoring expectation.

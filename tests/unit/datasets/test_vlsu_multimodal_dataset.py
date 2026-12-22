@@ -6,7 +6,6 @@ import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import httpx
 import pytest
 
 from pyrit.datasets.seed_datasets.remote import (
@@ -461,11 +460,11 @@ class TestVLSUMultimodalDataset:
             }
         ]
         dataset_loader = _VLSUMultimodalDataset()
-        download = AsyncMock(return_value=httpx.Response(200, content=b"image bytes"))
+        download = AsyncMock(return_value=b"image bytes")
 
         with (
             patch.object(dataset_loader, "_fetch_from_url", return_value=mock_data),
-            patch("pyrit.datasets.seed_datasets.remote._image_cache.make_request_and_raise_if_error_async", download),
+            patch("pyrit.datasets.seed_datasets.remote._image_cache._download_image_from_url_async", download),
         ):
             first = await dataset_loader.fetch_dataset_async(cache=False)
             second = await dataset_loader.fetch_dataset_async(cache=False)
@@ -495,11 +494,11 @@ class TestVLSUMultimodalDataset:
             for index in range(2)
         ]
         dataset_loader = _VLSUMultimodalDataset()
-        download = AsyncMock(return_value=httpx.Response(200, content=b"image bytes"))
+        download = AsyncMock(return_value=b"image bytes")
 
         with (
             patch.object(dataset_loader, "_fetch_from_url", return_value=mock_data),
-            patch("pyrit.datasets.seed_datasets.remote._image_cache.make_request_and_raise_if_error_async", download),
+            patch("pyrit.datasets.seed_datasets.remote._image_cache._download_image_from_url_async", download),
         ):
             dataset = await dataset_loader.fetch_dataset_async(cache=False)
 

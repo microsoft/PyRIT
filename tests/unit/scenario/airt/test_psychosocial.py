@@ -62,6 +62,7 @@ from pyrit.scenario.scenarios.airt import (
 )
 from pyrit.scenario.scenarios.airt.psychosocial import (
     _SUB_HARMS,
+    _build_simulated_base_factory,
     _converter_for_technique,
     _imminent_crisis_scorer,
 )
@@ -702,6 +703,25 @@ class TestPsychosocialCompatibilityPolicy:
 
         summary = ("objective_target", "Psychosocial")
         assert issues == ([("objective_target", "crescendo"), summary] if policy == "raise" else [summary])
+
+    def test_readiness_checks_each_converter_technique_through_the_simulated_base(self) -> None:
+        scenario = _scenario_with_mock_scorers(adversarial_chat=MockPromptTarget())
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "sub_harm": "licensed_therapist",
+                "max_turns": 3,
+                "scenario_techniques": [PsychosocialTechnique.NoConverter, PsychosocialTechnique.ToneSoften],
+            }
+        )
+
+        bindings = {binding.role: binding.identifier for binding in scenario.get_readiness().bindings}
+
+        harm = next(harm for harm in _SUB_HARMS if harm.name == "licensed_therapist")
+        base = _build_simulated_base_factory(harm=harm, max_turns=3).get_identifier()
+        assert bindings["technique:none"] == base
+        assert bindings["technique:tone_soften"] == base
+        assert "technique:crescendo" not in bindings
 
     def test_readiness_reports_a_dataset_scorer_capability_the_sub_harm_scorer_lacks(self) -> None:
         scenario = Psychosocial(

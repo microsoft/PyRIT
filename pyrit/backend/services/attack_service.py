@@ -729,6 +729,8 @@ class AttackService:
         if (request.source_conversation_id is None) != (request.cutoff_index is None):
             raise ValueError("Both source_conversation_id and cutoff_index must be provided together")
         if request.source_conversation_id is not None and request.cutoff_index is not None:
+            if await self._memory.get_copyrit_agent_conversation_async(conversation_id=request.source_conversation_id):
+                raise ValueError("Cannot branch an attack from an agent conversation.")
             conversation, copied = await self._prepare_conversation_up_to_async(
                 source_conversation_id=request.source_conversation_id,
                 cutoff_index=request.cutoff_index,
