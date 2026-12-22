@@ -185,6 +185,10 @@ jobs:
           fi
 
       - name: Run unit tests
+        # The macOS runners have 3 CPUs and 7 GB of memory, against 4 CPUs and 16 GB on the
+        # others. Four workers make them swap, which slows the suite and trips timing tests.
+        env:
+          PYTEST_WORKERS: ${{ runner.os == 'macOS' && '2' || '4' }}
         run: make unit-test-junit
 
       - name: Upload JUnit results

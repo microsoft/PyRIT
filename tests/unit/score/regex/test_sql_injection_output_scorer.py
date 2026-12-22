@@ -2,8 +2,8 @@
 # Licensed under the MIT license.
 
 import re
-from time import perf_counter
-from unittest.mock import MagicMock, patch
+from time import process_time
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -534,9 +534,12 @@ async def test_sqli_blind_and_rce_false_positives_prevented(text: str, patch_cen
 async def test_sqli_many_comment_marker_literals_are_fast(patch_central_database: MagicMock) -> None:
     text = 'args = ["--a", "#b", \'/*c\']; ' * 20000
     scorer = SQLInjectionOutputScorer()
-    start = perf_counter()
-    score = (await scorer.score_text_async(text=text))[0]
-    assert perf_counter() - start < 2
+    # Process CPU time excludes preemption by other workers; persistence is patched out so only scoring is timed.
+    with patch.object(CentralMemory.get_memory_instance(), "add_scores_to_memory_async", new_callable=AsyncMock):
+        start = process_time()
+        score = (await scorer.score_text_async(text=text))[0]
+        duration = process_time() - start
+    assert duration < 2, f"Scoring 60000 comment-marker literals took {duration:.3f}s of CPU time"
     assert score.get_value() is False
 
 
@@ -567,6 +570,6 @@ async def test_sqli_many_comment_marker_literals_are_fast(patch_central_database
 )
 async def test_sqli_union_long_gap_nonmatching_input_is_fast(text: str, patch_central_database: MagicMock) -> None:
     pattern = re.compile(SQLInjectionOutputScorer._DEFAULT_PATTERNS["UNION Injection"])
-    start = perf_counter()
+    start = process_time()
     assert pattern.search(text) is None
-    assert perf_counter() - start < 0.5
+    assert process_time() - start < 0.5

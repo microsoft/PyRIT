@@ -17,7 +17,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
 from azure.identity.aio import DefaultAzureCredential
 from azure.storage.blob import BlobSasPermissions, UserDelegationKey, generate_blob_sas
@@ -37,6 +37,7 @@ from pyrit.backend.services.media_persistence import (
     results_container_url,
     validate_blob_media_url,
 )
+from pyrit.backend.services.media_url_signing import build_signed_media_url
 from pyrit.common.azure_storage import redact_url_credentials
 from pyrit.memory import CentralMemory
 from pyrit.models import (
@@ -205,7 +206,7 @@ def _resolve_media_url(*, value: str | None, data_type: str) -> str | None:
     Returns ``None`` for non-media data types or empty values — there's no URL
     to expose for plain text. For media values:
 
-    - Local file paths -> ``/api/media?path=...``
+    - Local file paths -> signed ``/api/media?path=...`` URLs
     - data URIs and http(s) URLs -> passed through as-is (blob URLs are
       signed later in ``pyrit_messages_to_dto_async``)
     - Anything else (e.g. nonexistent paths) -> passed through unchanged
@@ -222,9 +223,9 @@ def _resolve_media_url(*, value: str | None, data_type: str) -> str | None:
     # Already a URL or data URI — pass through (schemes are case-insensitive)
     if value.lower().startswith(("http://", "https://", "data:")):
         return value
-    # Local file path — construct a media endpoint URL
+    # Local file path — construct a signed media endpoint URL
     if Path(value).is_file():
-        return f"/api/media?path={quote(str(value))}"
+        return build_signed_media_url(str(value))
     return value
 
 

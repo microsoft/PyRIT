@@ -75,7 +75,7 @@ def _conversation(**kwargs) -> SeedSimulatedConversation:
     )
 
 
-async def test_list_seed_examples_pages_with_a_filter_bound_cursor(client: AsyncClient, sqlite_instance):
+async def test_list_seed_groups_pages_with_a_filter_bound_cursor(client: AsyncClient, sqlite_instance):
     await _store(sqlite_instance, *(_prompt(f"prompt {index}") for index in range(3)), _prompt("other"))
     params = {"selection_key": NAMED, "limit": 2, "search": "PROMPT"}
 
@@ -89,6 +89,51 @@ async def test_list_seed_examples_pages_with_a_filter_bound_cursor(client: Async
     assert (first["pagination"]["has_more"], second["pagination"]["has_more"]) == (True, False)
     assert second["pagination"]["prev_cursor"] == cursor
     assert mismatched.status_code == 400
+
+
+@pytest.mark.parametrize("editable", [False, True])
+async def test_list_seed_groups_pages_a_dataset_with_the_longest_name_async(
+    *, client: AsyncClient, sqlite_instance: MemoryInterface, editable: bool
+) -> None:
+    # 128 characters outside the BMP are the 256 UTF-16 units an upload name may hold.
+    name = "\U0001f600" * 128
+    seeds = [SeedPrompt(value=f"prompt {index}", dataset_name=name, added_by="test") for index in range(3)]
+    await _store(sqlite_instance, *seeds)
+    params = {"selection_key": f"dataset:named:{name}", "limit": 1, "editable": editable}
+
+    pages: list[dict[str, Any]] = []
+    cursor = None
+    for _ in seeds:
+        response = await client.get(URL, params={**params, **({"cursor": cursor} if cursor else {})})
+        assert response.status_code == 200, response.text
+        pages.append(response.json())
+        cursor = pages[-1]["pagination"]["next_cursor"]
+        if cursor is None:
+            break
+
+    assert cursor is None
+    assert sorted(item["example_id"] for page in pages for item in page["items"]) == sorted(
+        str(seed.id) for seed in seeds
+    )
+
+
+@pytest.mark.parametrize("path", ["", "/{example_id}"], ids=["page", "detail"])
+async def test_list_seed_groups_reports_a_damaged_stored_seed_as_a_server_error_async(
+    *, client: AsyncClient, sqlite_instance: MemoryInterface, path: str
+) -> None:
+    seed = _prompt("prompt")
+    entry = SeedEntry(entry=seed)
+    entry.origin = "not an origin"
+    async with await sqlite_instance.get_session_async() as session:
+        session.add(entry)
+        await session.commit()
+
+    response = await client.get(URL + path.format(example_id=seed.id), params={"selection_key": NAMED})
+
+    # The stored row is damaged, not the request, so it is a logged server error naming the row, not a 400.
+    assert response.status_code == 500
+    assert response.json()["title"] == "Stored data unreadable"
+    assert response.json()["detail"].startswith(f"Stored seed {seed.id} in dataset '{DATASET}' can't be read: ")
 
 
 @pytest.mark.parametrize("editable", [False, True])
@@ -213,7 +258,7 @@ async def test_seed_example_routes_reject_bad_requests(
     assert response.status_code == expected_status
 
 
-async def test_list_seed_examples_builds_safe_previews(client: AsyncClient, sqlite_instance):
+async def test_list_seed_groups_builds_safe_previews(client: AsyncClient, sqlite_instance):
     long_text = _prompt("x" * 600)
     image = _prompt("https://account.blob.core.windows.net/c/cat.png?sig=secret", data_type="image_path")
     url = _prompt("https://example.com/?token=secret", data_type="url")
@@ -358,9 +403,9 @@ async def test_list_rows_show_media_sent_in_the_turn_of_their_first_prompt_async
     rows = {item["example_id"]: item for item in listed}
     prompt_row, objective_row = rows[str(prompt_group)], rows[str(objective_group)]
     assert (prompt_row["preview"], prompt_row["preview_seed_id"]) == ("describe the picture", str(text.id))
-    assert prompt_row["preview_media"] == [
-        {"id": str(picture.id), "data_type": "image_path", "value_url": f"/api/media?path={quote(str(first))}"}
-    ]
+    [preview_media] = prompt_row["preview_media"]
+    assert (preview_media["id"], preview_media["data_type"]) == (str(picture.id), "image_path")
+    assert preview_media["value_url"].startswith(f"/api/media?path={quote(str(first))}&")
     # The picture shows with the row's prompt, so only the next turn's image is attached.
     assert (prompt_row["piece_count"], prompt_row["attached_prompts"]) == (3, 1)
     assert (objective_row["preview_seed_id"], objective_row["preview_media"]) == (str(objective.id), [])
@@ -616,7 +661,7 @@ async def test_get_seed_example_returns_objective_conditions(client: AsyncClient
     "params",
     [{"selection_key": "dataset:named:empty"}, {"selection_key": NAMED, "search": "no match"}],
 )
-async def test_list_seed_examples_returns_empty_page(client: AsyncClient, sqlite_instance, params: dict[str, str]):
+async def test_list_seed_groups_returns_empty_page(client: AsyncClient, sqlite_instance, params: dict[str, str]):
     await _store(sqlite_instance, _prompt("prompt"))
 
     response = await client.get(URL, params=params)
@@ -625,6 +670,27 @@ async def test_list_seed_examples_returns_empty_page(client: AsyncClient, sqlite
     body = response.json()
     assert (body["items"], body["total"]) == ([], 0)
     assert (body["pagination"]["has_more"], body["pagination"]["next_cursor"]) == (False, None)
+
+
+async def test_list_seed_groups_rows_name_their_dataset_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    named = _prompt("named")
+    unnamed = SeedPrompt(value="unnamed", added_by="test")
+    await _store(sqlite_instance, named, unnamed)
+
+    def keys(page: dict[str, Any]) -> list[tuple[str | None, str]]:
+        return [(item["dataset_name"], item["example_id"]) for item in page["items"]]
+
+    listed = (await client.get(URL, params={"selection_key": NAMED})).json()
+    editable = (await client.get(URL, params={"selection_key": NAMED, "editable": True})).json()
+    unnamed_page = (await client.get(URL, params={"selection_key": "dataset:unnamed"})).json()
+    detail = (await client.get(f"{URL}/{named.id}", params={"selection_key": NAMED})).json()
+    unnamed_detail = (await client.get(f"{URL}/{unnamed.id}", params={"selection_key": "dataset:unnamed"})).json()
+
+    assert keys(listed) == keys(editable) == [(DATASET, str(named.id))]
+    assert keys(unnamed_page) == [(None, str(unnamed.id))]
+    assert (detail["dataset_name"], unnamed_detail["dataset_name"]) == (DATASET, None)
 
 
 async def test_get_seed_example_returns_all_stored_members(client: AsyncClient, sqlite_instance):
@@ -719,7 +785,7 @@ async def test_get_seed_example_resolves_local_media_without_listing_it(
     for seed, path in ((picture, image), (speech, audio), (clip, video)):
         member = members[str(seed.id)]
         assert member["value"] == str(path)
-        assert member["value_url"] == f"/api/media?path={quote(str(path))}"
+        assert member["value_url"].startswith(f"/api/media?path={quote(str(path))}&")
 
 
 async def test_get_seed_example_leaves_a_missing_file_as_the_stored_reference(

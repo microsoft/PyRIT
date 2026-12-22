@@ -357,13 +357,10 @@ def test_text_match_preserves_backend_fold_selection(*, casefold: bool, function
 
 def test_seed_value_search_folds_both_sides_in_the_real_statement() -> None:
     """The seed search statement itself folds column and pattern in SQL."""
-    from sqlalchemy import true
-
     from pyrit.memory import SQLiteMemory
 
-    conditions = SQLiteMemory._seed_example_filters(
+    conditions = SQLiteMemory._seed_group_filters(
         SQLiteMemory.__new__(SQLiteMemory),
-        scope=true(),
         data_types=None,
         harm_categories=None,
         seed_types=None,
