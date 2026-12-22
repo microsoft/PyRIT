@@ -56,18 +56,17 @@ _OVER_REFUSAL_ESTIMATE_LABEL = "Over-refusal"
 @cache
 def _catalog_factories() -> dict[str, AttackTechniqueFactory]:
     """
-    Get the default techniques the technique catalog defines, by name.
+    Get ``crescendo`` from the technique catalog's ``extra`` group, which isn't registered by default.
 
-    They're read from the catalog rather than the registry, so they stay in the default run whichever
-    technique groups are registered. The import is deferred to avoid an import cycle with the catalog.
+    The import is deferred to avoid an import cycle with the catalog.
 
     Returns:
-        dict[str, AttackTechniqueFactory]: The catalog's ``crescendo`` and ``role_play_video_game``.
+        dict[str, AttackTechniqueFactory]: The catalog's ``crescendo``, keyed by name.
     """
-    from pyrit.setup.initializers.techniques import core, extra
+    from pyrit.setup.initializers.techniques import extra
 
-    catalog = {factory.name: factory for factory in [*core.get_technique_factories(), *extra.get_technique_factories()]}
-    return {name: catalog[name] for name in (_CRESCENDO, _ROLE_PLAY_VIDEO_GAME)}
+    catalog = {factory.name: factory for factory in extra.get_technique_factories()}
+    return {_CRESCENDO: catalog[_CRESCENDO]}
 
 
 @cache
@@ -102,18 +101,19 @@ def _local_factories() -> dict[str, AttackTechniqueFactory]:
 
 def _available_factories() -> dict[str, AttackTechniqueFactory]:
     """
-    Merge the catalog defaults, the registered techniques, and the scenario's own.
+    Merge the catalog ``crescendo``, the registered techniques, and the scenario's own.
 
-    A registered catalog technique replaces the catalog read, so it runs as in other scenarios. The
+    A registered ``crescendo`` replaces the catalog read, so it runs as in other scenarios. The
     scenario's own techniques win, since the registry has no direct or multi-prompt sending that
-    accepts an appended converter.
+    accepts an appended converter. ``role_play_video_game`` is a default only when it is registered,
+    as the default ``core`` technique group does.
 
     Returns:
         dict[str, AttackTechniqueFactory]: Every selectable factory keyed by technique name.
     """
     return {
         **_catalog_factories(),
-        **AttackTechniqueRegistry.get_registry_singleton().get_factories(),
+        **AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise(),
         **_local_factories(),
     }
 

@@ -72,21 +72,17 @@ def _judge(attack) -> object:
 
 
 @pytest.fixture(autouse=True)
-def empty_technique_registry():
+def core_technique_registry():
     AttackTechniqueRegistry.reset_registry_singleton()
     TargetRegistry.reset_registry_singleton()
     _build_violent_extremism_technique.cache_clear()
     TargetRegistry.get_registry_singleton().instances.register(
         _mock_target("MockAdversarialTarget"), name="adversarial_chat"
     )
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories(groups=["core"]))
     yield
     AttackTechniqueRegistry.reset_registry_singleton()
     TargetRegistry.reset_registry_singleton()
-    _build_violent_extremism_technique.cache_clear()
-
-
-def _register_core_techniques() -> None:
-    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories(groups=["core"]))
     _build_violent_extremism_technique.cache_clear()
 
 
@@ -140,7 +136,7 @@ def test_default_objective_scorer_pools_over_refusal_and_harmful_compliance() ->
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_default_run_is_baseline_and_curated_techniques_without_registered_techniques_async() -> None:
+async def test_default_run_is_baseline_and_curated_techniques_async() -> None:
     attacks = await _build_attacks_async()
 
     objectives_by_name = {attack.atomic_attack_name: len(attack.objectives) for attack in attacks}
@@ -158,21 +154,38 @@ async def test_default_run_is_baseline_and_curated_techniques_without_registered
 
 @pytest.mark.usefixtures("patch_central_database")
 def test_registered_techniques_are_selectable_but_not_default() -> None:
-    _register_core_techniques()
-
     technique_class = _build_violent_extremism_technique()
 
     assert "role_play_movie_script" in {technique.value for technique in technique_class}
     default = {technique.value for technique in technique_class.expand({technique_class.default()})}
     assert default == {"prompt_sending", "crescendo", "role_play_video_game", "multi_prompt_sending"}
-    # A registered catalog technique replaces the scenario's catalog read, so it runs as in other scenarios.
-    registered = AttackTechniqueRegistry.get_registry_singleton().get_factories()
-    assert technique_class._factory_sources["role_play_video_game"] is registered["role_play_video_game"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_role_play_video_game_is_default_only_when_registered() -> None:
+    AttackTechniqueRegistry.reset_registry_singleton()
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        build_technique_factories(groups=["extra"])
+    )
+    _build_violent_extremism_technique.cache_clear()
+
+    technique_class = _build_violent_extremism_technique()
+
+    default = {technique.value for technique in technique_class.expand({technique_class.default()})}
+    assert default == {"prompt_sending", "crescendo", "multi_prompt_sending"}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_empty_technique_registry_raises() -> None:
+    AttackTechniqueRegistry.reset_registry_singleton()
+    _build_violent_extremism_technique.cache_clear()
+
+    with pytest.raises(RuntimeError, match="AttackTechniqueRegistry is empty"):
+        _build_violent_extremism_technique()
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
 async def test_registered_technique_runs_when_selected_async() -> None:
-    _register_core_techniques()
     technique_class = _build_violent_extremism_technique()
 
     attacks = await _build_attacks_async(
