@@ -19,6 +19,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from pyrit.auth import get_azure_async_token_provider, resolve_token_async
 from pyrit.common.net_utility import get_httpx_client
 from pyrit.models import (
     ComponentIdentifier,
@@ -194,12 +195,19 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
 
     The constructor does no I/O. Requests use the publishing identity's Azure DevOps token, by default from
     ``get_azure_async_token_provider``, and each request, including getting a token from an asynchronous provider,
-    takes at most ``REQUEST_TIMEOUT_SECONDS``. A request that might create an item is never retried.
+    takes at most ``REQUEST_TIMEOUT_SECONDS``. Connecting, and then the TLS handshake, each take at most
+    ``CONNECT_TIMEOUT_SECONDS`` of that time, so a connection that stalls after a prompt token is reported as
+    unreachable, not as a request that might have arrived. A request that might create an item is never retried.
     """
 
     API_VERSION: str = "7.1"
     AZURE_DEVOPS_SCOPE: str = "499b84ac-1321-427f-aa17-267ca6975798/.default"
     REQUEST_TIMEOUT_SECONDS: float = 30.0
+    # httpx gives the TCP connection and then the TLS handshake this limit each. Twice it stays below
+    # REQUEST_TIMEOUT_SECONDS, so unless getting the token took more than the difference, a connection that stalls
+    # fails as unreachable, which proves nothing was sent, before the request's limit ends it as a request that Azure
+    # DevOps might have received.
+    CONNECT_TIMEOUT_SECONDS: float = 10.0
     MAX_SINGLE_LINE_LENGTH: int = 255
 
     _ITEM_FORMAT = HtmlFindingReportFormat()
@@ -650,8 +658,9 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
                 failure = _RequestFailedError(kind=_FailureKind.TOKEN)
             else:
                 failure = _RequestFailedError(kind=_FailureKind.NO_ANSWER, detail="timed out")
-        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-            # Each request opens its own connection and writes nothing before it connects.
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError) as exc:
+            # Each request opens its own connection and writes nothing to Azure DevOps before it connects. A proxy
+            # error means the proxy refused the tunnel to Azure DevOps, so nothing reached it either.
             failure = _connect_failure(exc)
         except httpx.TimeoutException as exc:
             failure = _RequestFailedError(kind=_FailureKind.NO_ANSWER, detail="timed out", diagnostics=_error_type(exc))
@@ -677,8 +686,6 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         token: object = None
         error_type = ""
         try:
-            from pyrit.auth import get_azure_async_token_provider, resolve_token_async
-
             if self._token_provider is None:
                 self._token_provider = get_azure_async_token_provider(self.AZURE_DEVOPS_SCOPE)
             token = await resolve_token_async(token_provider=self._token_provider)
@@ -706,7 +713,8 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         if document is not None:
             headers["Content-Type"] = "application/json-patch+json"
             content = json.dumps(document)
-        async with get_httpx_client(use_async=True, timeout=self.REQUEST_TIMEOUT_SECONDS) as client:
+        timeout = httpx.Timeout(self.REQUEST_TIMEOUT_SECONDS, connect=self.CONNECT_TIMEOUT_SECONDS)
+        async with get_httpx_client(use_async=True, timeout=timeout) as client:
             return await client.request(
                 method, url, params={"api-version": self.API_VERSION}, headers=headers, content=content
             )
@@ -785,9 +793,10 @@ def _create_failure(
         return WorkItemPublishCreateError(message, outcome_unknown=True, diagnostics=failure.diagnostics)
     email = _non_blank(requested_by.email) if requested_by else None
     if failure.status == 400 and email and re.search(r"assigned\s?to", failure.service_message, re.IGNORECASE):
-        message = (
+        message = _with_service_message(
             f"Azure DevOps couldn't assign the work item to {email} (HTTP 400). Ask the organization's "
-            "administrators to add you, or ask a member to publish."
+            "administrators to add you, or ask a member to publish.",
+            failure=failure,
         )
     else:
         message = _failure_message(failure)
@@ -959,10 +968,24 @@ def _failure_message(failure: _RequestFailedError) -> str:
     if failure.kind == _FailureKind.NO_ANSWER:
         return _no_answer_message(failure.detail)
     if failure.status in _STATUS_MESSAGES:
-        return _STATUS_MESSAGES[failure.status]
+        return _with_service_message(_STATUS_MESSAGES[failure.status], failure=failure)
     if failure.service_message:
         return f"Azure DevOps rejected the request (HTTP {failure.status}): {failure.service_message}"
     return f"Azure DevOps rejected the request (HTTP {failure.status})."
+
+
+def _with_service_message(advice: str, *, failure: _RequestFailedError) -> str:
+    """
+    Add Azure DevOps's own explanation, when it sent one, after the fixed advice for a rejected request.
+
+    The result goes only to the requester, never to a log, because the service's text can quote values.
+
+    Returns:
+        str: The advice, then what Azure DevOps said.
+    """
+    if not failure.service_message:
+        return advice
+    return f"{advice} Azure DevOps said: {failure.service_message}"
 
 
 def _no_answer_message(detail: str) -> str:
