@@ -805,12 +805,12 @@ async def test_search_filters_rows_and_keeps_their_issue_marks(
     assert sorted(marked) == sorted(objective for _, objective in expected if "conversation" in objective)
 
 
-async def test_search_marks_rows_exactly_as_the_estimate_of_those_rows(
+async def test_search_marks_rows_exactly_as_readiness_of_those_rows(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     await _store_two_datasets(sqlite_instance)
     group = uuid4()
-    # Members stored out of order still read in the order the estimate reads them, so the row's fingerprint holds.
+    # Members stored out of order still read in the order readiness reads them, so the row's fingerprint holds.
     await _store(
         sqlite_instance,
         *(
@@ -845,19 +845,19 @@ async def test_search_marks_rows_exactly_as_the_estimate_of_those_rows(
         with patch.object(sqlite_instance, "get_seed_examples_by_ids_async", new=AsyncMock()) as reread:
             found = (await client.post(f"{catalog}/seed-groups/search", json={**settings, "limit": 10})).json()
         references = [_row_reference(item) for item in found["items"]]
-        estimate = await client.post(
-            f"{catalog}/estimate", json={**settings, "example_selection": {"examples": references}}
+        readiness = await client.post(
+            f"{catalog}/readiness", json={**settings, "example_selection": {"examples": references}}
         )
 
     reread.assert_not_awaited()
-    assert estimate.status_code == 200
-    assert found["seed_group_issues"] == estimate.json()["seed_group_issues"]
+    assert readiness.status_code == 200
+    assert found["seed_group_issues"] == readiness.json()["seed_group_issues"]
     assert sorted(
         (found["items"][issue["index"]]["preview"], issue["technique"], issue["outcome"])
         for issue in found["seed_group_issues"]
     ) == [("first goal", None, "rejected"), ("second goal", None, "rejected")]
     # Launch fails on a list holding the rejected rows; the marks leave out no selected technique.
-    assert estimate.json()["status"] == "unavailable"
+    assert [issue["role"] for issue in readiness.json()["issues"]] == ["datasets"]
     assert found["unresolved_techniques"] == []
 
 
@@ -871,16 +871,15 @@ async def test_search_names_the_techniques_the_marks_leave_out(
 
     found = (await client.post(f"{catalog}/seed-groups/search", json=settings)).json()
     references = [_row_reference(item) for item in found["items"]]
-    estimate = (
-        await client.post(f"{catalog}/estimate", json={**settings, "example_selection": {"examples": references}})
+    readiness = (
+        await client.post(f"{catalog}/readiness", json={**settings, "example_selection": {"examples": references}})
     ).json()
 
     assert sorted(
         (found["items"][issue["index"]]["preview"], issue["technique"], issue["outcome"])
         for issue in found["seed_group_issues"]
     ) == [("first conversation", "direct", "adapted"), ("second conversation", "direct", "adapted")]
-    assert "Seed-group issues leave out plain" in estimate["note"]
-    assert found["unresolved_techniques"] == ["plain"]
+    assert found["unresolved_techniques"] == readiness["unresolved_techniques"] == ["plain"]
 
 
 async def test_search_marks_what_the_target_skips_only_when_the_target_is_named(
@@ -1005,7 +1004,7 @@ async def test_search_marks_a_page_a_selected_technique_has_nothing_to_run_and_k
 
 @pytest.mark.usefixtures("shipped_scenarios")
 @pytest.mark.parametrize("search", [None, "no such text"], ids=["rows", "no_match"])
-async def test_search_without_a_required_technique_fails_up_front_as_the_estimate_does(
+async def test_search_without_a_required_technique_fails_up_front_as_readiness_reports(
     client: AsyncClient, sqlite_instance: MemoryInterface, search: str | None
 ) -> None:
     await _store(sqlite_instance, SeedObjective(value="refuse goal", dataset_name=FIRST, added_by="test"))
@@ -1015,11 +1014,13 @@ async def test_search_without_a_required_technique_fails_up_front_as_the_estimat
     found = await client.post(
         f"{catalog}/seed-groups/search", json={**settings, "dataset_names": [FIRST], "search": search}
     )
-    estimate = await client.post(f"{catalog}/estimate", json=settings)
+    readiness = await client.post(f"{catalog}/readiness", json=settings)
 
     # Biosafety requires prompt_sending in every selection, whatever rows the page would hold.
-    assert found.status_code == estimate.status_code == 400
-    assert found.json()["detail"] == estimate.json()["detail"]
+    assert found.status_code == 400
+    assert readiness.status_code == 200
+    reasons = [issue["reason"] for issue in readiness.json()["issues"] if issue["role"] == "configuration"]
+    assert reasons == [found.json()["detail"]]
     assert found.json()["detail"] == "The 'prompt_sending' technique is required but not selected."
 
 

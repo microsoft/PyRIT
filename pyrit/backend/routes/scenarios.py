@@ -323,7 +323,7 @@ async def search_scenario_seed_groups_async(
     """
     Find stored seed groups for an exact list for this scenario, across several datasets.
 
-    Rows are newest first and marked, not hidden, with the issues the estimate of an exact list of
+    Rows are newest first and marked, not hidden, with the issues readiness of an exact list of
     them reports under the same scan settings. Read a row's members with GET /api/datasets/seeds/{example_id}.
 
     Returns:

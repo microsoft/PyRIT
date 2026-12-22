@@ -1506,8 +1506,8 @@ class Scenario(ABC):
         A passed group that fails ``get_requirements().seed_group``, or that a selected technique or the
         baseline skips or adapts, is reported by its position, not rejected: see ``_get_seed_group_issues``.
         A scenario that reads required data may assemble its population from it, so its passed groups aren't
-        assessed: the report names every selected technique as unresolved instead. The estimate reports its
-        own passed seed groups this way. Resolve the scan settings first, as an estimate or
+        assessed: the report names every selected technique as unresolved instead. Readiness reports its
+        own passed seed groups this way. Resolve the scan settings first, as readiness or
         ``validate_exact_selection_settings_async`` does.
 
         Args:
@@ -1731,7 +1731,7 @@ class Scenario(ABC):
         """
         Check that this scenario runs an exact seed-group list under its scan settings, and resolve them.
 
-        The settings are checked as the estimate and launch check them, before any seed group is read.
+        The settings are checked as readiness and launch check them, before any seed group is read.
         ``get_default_exact_selection_dataset_names`` and ``assess_seed_groups_async`` read the resolved
         settings.
 

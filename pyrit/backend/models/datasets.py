@@ -289,7 +289,7 @@ class ScenarioSeedGroupSearchResponse(SeedGroupListResponse):
         default_factory=list,
         description=(
             "Why a selected technique or the baseline would skip or adapt a row, or why the scenario rejects it, "
-            "by the row's position in items, as the estimate of an exact list of these rows gives them. "
+            "by the row's position in items, as readiness of an exact list of these rows gives them. "
             "Rows with issues stay listed"
         ),
     )

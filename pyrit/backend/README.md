@@ -288,7 +288,7 @@ The response is the page `GET /api/datasets/seeds` returns, with the same rows, 
 `dataset_names`, `seed_group_issues`, and `unresolved_techniques`. Each row is one stored
 seed group with its `dataset_name`, `example_id`, and `fingerprint`. `total` counts every
 match, and `dataset_names` lists the datasets searched, in catalog order. Rows are marked,
-not hidden: `seed_group_issues` gives the issues the estimate of an exact list of the page's
+not hidden: `seed_group_issues` gives the issues readiness of an exact list of the page's
 rows reports under the same settings, by position in `items`, and a row that can't be a seed
 group at all, such as one without an objective, is marked `rejected` with its reason. Marks
 that depend on the objective target appear when `target_name` is sent or a default objective
@@ -299,7 +299,7 @@ leave none out.
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Scan
 settings that fail the scenario's requirements as a whole, such as a technique selection
 that leaves out one the scenario requires (Biosafety without `prompt_sending`), return 400
-with the estimate's message before any row is read. A dataset that isn't loaded, a search
+with the message readiness reports for them, before any row is read. A dataset that isn't loaded, a search
 by default over more than 1,500 datasets, or a cursor from a search with other datasets or
 filters returns 400. More than 100 `dataset_names`, or a field the request doesn't define,
 returns 422. A found row with a stored seed that can't be read or fails its own checks

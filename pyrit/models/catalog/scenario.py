@@ -606,8 +606,8 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
     """
     Find stored seed groups for an exact list for a scenario, across several datasets.
 
-    The scan settings are the estimate's, so each found row is marked with the issues an exact
-    list of the page's rows would report. Unknown keys are refused, so a misspelled filter doesn't
+    The scan settings are the estimate's, so each found row is marked with the issues readiness of an
+    exact list of the page's rows would report. Unknown keys are refused, so a misspelled filter doesn't
     run a different search.
     """
 

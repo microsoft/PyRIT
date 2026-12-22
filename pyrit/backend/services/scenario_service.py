@@ -59,8 +59,9 @@ from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario.core import Scenario, override_default_adversarial_target
 
 if TYPE_CHECKING:
-    from pyrit.models.scenario_readiness import ScenarioReadiness
     from collections.abc import AsyncGenerator, Sequence
+
+    from pyrit.models.scenario_readiness import ScenarioReadiness
 
 logger = logging.getLogger(__name__)
 _ESTIMATE_CACHE_SIZE = 128
@@ -401,7 +402,7 @@ class ScenarioService:
         Find stored seed groups for an exact list for the scenario, marked with their issues.
 
         The scenario is built once with the request's scan settings and checks them before any row is
-        read, so settings its requirements reject as a whole fail the search, as they fail the estimate.
+        read, so settings its requirements reject as a whole fail the search; readiness reports them.
         By default the search reads the loaded datasets the scenario draws from under those settings;
         requested ``dataset_names`` may name any loaded named dataset instead. The response names the
         datasets in catalog order. The page is the dataset service's seed-group listing, and its rows are

@@ -556,7 +556,7 @@ async def test_readiness_names_the_techniques_an_empty_registry_leaves_unresolve
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("techniques", [("direct", "local"), ("direct", "unknown")])
-async def test_assessing_passed_seed_groups_reports_what_the_estimate_of_them_lists(
+async def test_assessing_passed_seed_groups_reports_what_readiness_of_them_lists(
     techniques: tuple[str, ...],
 ) -> None:
     estimated = _local_technique_scenario(*techniques)
@@ -572,11 +572,12 @@ async def test_assessing_passed_seed_groups_reports_what_the_estimate_of_them_li
     groups = DatasetAttackConfiguration(seed_groups=[_objective("goal"), _conversation("conversation goal")])
 
     with _registered(_OBJECTIVE_ONLY):
-        estimate = await estimated.get_run_size_estimate_async()
+        readiness = await estimated.get_readiness_async()
         await assessing.validate_exact_selection_settings_async()
         report = await assessing.assess_seed_groups_async(dataset_config=groups)
 
-    assert report.issues == estimate.seed_group_issues
+    assert report.issues == readiness.seed_group_issues
+    assert report.unresolved_techniques == readiness.unresolved_techniques
     # The conversation is the second group, and the objective-only technique skips it.
     assert (report.issues[0].index, report.issues[0].technique) == (1, "direct")
     assert report.unresolved_techniques == [name for name in techniques if name == "unknown"]
