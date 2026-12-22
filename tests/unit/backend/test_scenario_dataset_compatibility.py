@@ -1,9 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Scenario-aware dataset listing, estimate validation, and REST bypass regressions."""
+"""Scenario-aware dataset listing, readiness validation, and REST bypass regressions."""
 
 from collections.abc import Collection, Iterator, Sequence
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import quote
 
@@ -13,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 from pyrit.backend.main import app
 from pyrit.backend.models import DatasetListResponse
 from pyrit.backend.services import ScenarioRunService, ScenarioService, get_dataset_service
+from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
 from pyrit.memory import CentralMemory
@@ -21,12 +23,16 @@ from pyrit.models import (
     DatasetSourceInput,
     ScenarioDatasetRequest,
     ScenarioRunSizeEstimateRequest,
+    SeedGroupRequirements,
     SeedObjective,
     SeedOrigin,
     SeedPrompt,
 )
+from pyrit.prompt_target import PromptTarget, TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory, TechniqueRequirements
+from pyrit.scenario.core import get_default_adversarial_target
+from pyrit.scenario.scenarios.airt import Jailbreak
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
 from unit.assert_mocks import make_assert_config, make_assert_result
@@ -84,7 +90,7 @@ def _request(*names: str) -> ScenarioRunSizeEstimateRequest:
 
 
 @pytest.mark.parametrize("metadata", [None, {"assert_generation": {}}])
-async def test_missing_and_malformed_policy_data_are_not_listed_or_estimated_async(
+async def test_missing_and_malformed_policy_data_are_not_listed_and_readiness_says_why_async(
     *, compatibility_service: ScenarioService, metadata: dict[str, object] | None
 ) -> None:
     group = AttackSeedGroup(
@@ -97,10 +103,100 @@ async def test_missing_and_malformed_policy_data_are_not_listed_or_estimated_asy
     listed = await compatibility_service.list_compatible_datasets_async(scenario_name="test.policy")
     assert listed is not None
     assert "invalid" not in {item.name for item in listed.items}
-    with pytest.raises(ValueError, match="ASSERT generation metadata"):
-        await compatibility_service.estimate_scenario_run_size_async(
-            scenario_name="test.policy", request=_request("invalid")
+    readiness = await compatibility_service.check_readiness_async(
+        scenario_name="test.policy", request=_request("invalid")
+    )
+    [reason] = [issue.reason for issue in readiness.issues if issue.role == "datasets"]
+    assert "ASSERT generation metadata" in reason
+
+
+@pytest.mark.parametrize(
+    ("scenario_name", "overrides", "role", "reason"),
+    [
+        pytest.param(
+            "test.policy",
+            {"scenario_params": {"trials_per_objective": 0}},
+            "configuration",
+            "trials_per_objective must be at least 1",
+            id="bad_scenario_parameter",
+        ),
+        pytest.param("test.policy", {"techniques": ["missing"]}, "configuration", "missing", id="unknown_technique"),
+        pytest.param("test.policy", {"datasets": None}, "configuration", "Select a dataset.", id="too_few_datasets"),
+        pytest.param(
+            "test.policy",
+            {"techniques": ["objective_only"]},
+            "datasets",
+            "No usable selected techniques",
+            id="stored_dataset_no_technique_can_use",
+        ),
+        pytest.param(
+            "test.jailbreak",
+            {"techniques": ["jailbreak_system_prompt"], "target_name": "text_only", "datasets": None},
+            "objective_target",
+            "No compatible techniques support this target",
+            id="jailbreak_unsupported_target",
+        ),
+    ],
+)
+async def test_the_readiness_route_answers_every_problem_that_would_stop_launch_async(
+    *,
+    compatibility_service: ScenarioService,
+    compatibility_headers: dict[str, str],
+    scenario_name: str,
+    overrides: dict[str, Any],
+    role: str,
+    reason: str,
+) -> None:
+    # Every imported case has a user prompt, so this technique can run none of them.
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="objective_only",
+                attack_class=RedTeamingAttack,
+                requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
+            )
+        ]
+    )
+    await _store_imported_async()
+    ScenarioRegistry.get_registry_singleton().register_class(Jailbreak, name="test.jailbreak")
+    text_only = MockPromptTarget()
+    text_only.apply_capabilities(capabilities=TargetCapabilities())
+    TargetRegistry.get_registry_singleton().instances.register(text_only, name="text_only")
+    body = {**_request("imported").model_dump(mode="json", exclude_none=True), **overrides}
+
+    with patch("pyrit.backend.routes.scenarios.get_scenario_service", return_value=compatibility_service):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
+        ) as client:
+            response = await client.post(f"/api/scenarios/catalog/{scenario_name}/readiness", json=body)
+
+    # The estimate only reports size, so a problem readiness misses would reach nobody before launch.
+    assert response.status_code == 200
+    reasons = [issue["reason"] for issue in response.json()["issues"] if issue["role"] == role]
+    assert any(reason in text for text in reasons), response.json()["issues"]
+
+
+async def test_readiness_checks_stored_contents_with_the_chosen_adversarial_target_async(
+    compatibility_service: ScenarioService,
+) -> None:
+    await _store_imported_async()
+    chosen = TargetRegistry.get_registry_singleton().instances.get("offline")
+    with pytest.raises(ValueError, match="adversarial_chat"):
+        get_default_adversarial_target()
+    seen: list[PromptTarget] = []
+    check_async = AssertPolicy._check_selected_stored_datasets_async
+
+    async def record_async(self: AssertPolicy) -> Any:
+        seen.append(get_default_adversarial_target())
+        return await check_async(self)
+
+    with patch.object(AssertPolicy, "_check_selected_stored_datasets_async", record_async):
+        readiness = await ScenarioConfigurationResolver.resolve_readiness_async(
+            scenario_name="test.policy", request=_request("imported")
         )
+
+    assert readiness.issues == []
+    assert seen == [chosen]
 
 
 async def test_rest_launch_revalidates_data_changed_after_listing_async(

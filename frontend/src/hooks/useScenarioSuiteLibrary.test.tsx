@@ -14,13 +14,14 @@ installAutoRefreshTimers()
 jest.mock('@/services/api', () => ({
   scenarioSuitesApi: { list: jest.fn() },
   scenarioPresetsApi: { list: jest.fn() },
-  scenariosApi: { listCatalog: jest.fn(), estimateRun: jest.fn() },
+  scenariosApi: { listCatalog: jest.fn(), estimateRun: jest.fn(), getReadiness: jest.fn() },
 }))
 
 const mockListSuites = scenarioSuitesApi.list as jest.Mock
 const mockListPresets = scenarioPresetsApi.list as jest.Mock
 const mockListCatalog = scenariosApi.listCatalog as jest.Mock
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
+const mockGetReadiness = scenariosApi.getReadiness as jest.Mock
 
 const JAILBREAK = makeScenario({ scenario_name: 'airt.jailbreak' })
 const SMOKE = makePresetResponse({ name: 'smoke', scenario_name: 'airt.jailbreak', techniques: ['crescendo'] })
@@ -33,6 +34,7 @@ describe('useScenarioSuiteLibrary', () => {
     mockListPresets.mockResolvedValue({ source: 'presets', items: [SMOKE, UNUSED] })
     mockListCatalog.mockResolvedValue({ items: [JAILBREAK], pagination: { limit: 200, has_more: false } })
     mockEstimateRun.mockResolvedValue(makeRunSize(90))
+  mockGetReadiness.mockResolvedValue({ bindings: [], issues: [] })
   })
 
   it('loads presets, the scenarios they hold, and registered scenarios by name', async () => {

@@ -665,13 +665,6 @@ function ScenarioLaunchForm({
       scenariosApi.getReadiness(scenarioName, request, signal),
     [scenarioName],
   )
-  const { readiness, retry: retryReadiness } = useReadinessCheck({
-    request: estimateRequest,
-    requestKey: estimateRequestKey,
-    check: checkScenarioReadiness,
-    enabled: runtime.ready && !staleSelection,
-    delayMs: ESTIMATE_DEBOUNCE_MS,
-  })
   const datasetProjection = runEstimate.datasetProjection
   const datasetDefaults: ScenarioDatasetSettings = datasetProjection?.dataset_defaults
     ?? scenarioDatasetDefaults(scenario)
@@ -681,29 +674,42 @@ function ScenarioLaunchForm({
   const prepareDatasetsInBackground = usesScenarioDatasets(scenario, datasetDefaults)
   const selectedDatasetNames = (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
   // The server enforces the scenario's declared minimum. Launch scan presents it on the required picker in the
-  // library's wording; the estimate's own rejection can be about another field, so it stays in the run estimate.
+  // library's wording.
   const minimumDatasets = scenario.dataset_options?.min_selected ?? 0
   const datasetPickerShown = supportsDatasets && datasetOptions.supports_overrides && datasetOptions.mode !== 'fixed'
   const datasetSelectionMessage = datasetPickerShown && selectedDatasetNames.length < minimumDatasets
     ? minimumSelectionMessage(minimumDatasets)
     : null
+  const datasetSectionShown = supportsDatasets || datasetDefaults.sources.length > 0
   const formRequestResult = useMemo(
     () => buildRunRequest({
       ...launchInput, prepareDatasetsInBackground, datasetSelectionError: datasetSelectionMessage,
     }),
     [launchInput, prepareDatasetsInBackground, datasetSelectionMessage],
   )
+  // Readiness would report too few datasets again, so it waits until the picker's own problem is fixed.
+  const { readiness, retry: retryReadiness } = useReadinessCheck({
+    request: estimateRequest,
+    requestKey: estimateRequestKey,
+    check: checkScenarioReadiness,
+    enabled: runtime.ready && !staleSelection && datasetSelectionMessage === null,
+    delayMs: ESTIMATE_DEBOUNCE_MS,
+  })
   const datasetSelectionKey = JSON.stringify(selectedDatasetNames)
+  // A rejected request (4xx) is the library's answer that this configuration can't launch, not a failed check.
+  const readinessRejection = readiness.state === 'error' && !readinessRetryable(readiness) ? readiness.detail : null
+  const readinessFailure = readinessRetryable(readiness) && readiness.state === 'error' ? readiness.detail : null
   // The library decides what can launch; the form places each issue at the field it names.
-  const readinessIssues = readiness.state === 'ready'
+  const readinessIssues: LaunchProblem[] = readiness.state === 'ready'
     ? readinessProblems({
       scenario, issues: readiness.readiness.issues, targetName, datasetNames: selectedDatasetNames,
+      datasetsShown: datasetSectionShown,
     })
-    : []
+    : readinessRejection !== null ? [{ field: null, message: readinessRejection }] : []
   const requestResult = withReadinessProblems(formRequestResult, readinessIssues)
   // Launch scan stays enabled while the check runs or after it fails, so a press lists what blocks it; the preview's
   // Confirm is what waits.
-  const launchCheckIncomplete = readiness.state === 'loading' || readiness.state === 'error'
+  const launchCheckIncomplete = readiness.state === 'loading' || readinessFailure !== null
   // Set by Retry until the check it started answers.
   const [retryingReadiness, setRetryingReadiness] = useState(false)
   if (retryingReadiness && readiness.state !== 'loading') {
@@ -879,7 +885,7 @@ function ScenarioLaunchForm({
     submitBlocked: conversationBusy || Boolean(techniqueEditError),
     launchBlocked: conversationBusy || Boolean(techniqueEditError) || !runtime.ready || !defaultsReady
       || staleSelection || unavailableSelection || checkingRefreshPolicies,
-    checkSettled: readiness.state === 'ready',
+    checkSettled: readiness.state === 'ready' || readinessRejection !== null,
     onLaunched: (summary: ScenarioRunSummary) => {
       // The launched request is the one this render built, so it is still current here.
       if (requestResult.ok) rememberScanTargets(targets, requestResult.request)
@@ -910,6 +916,8 @@ function ScenarioLaunchForm({
   const techniqueIssues = readinessIssues
     .filter((problem) => problem.field === 'techniques')
     .map((problem) => problem.message)
+  // What the library reports about the selected datasets, shown above them.
+  const datasetIssues = readinessIssues.filter((problem) => problem.field === 'datasets').map((problem) => problem.message)
   // A listed press with too few datasets also marks the picker, as the target field is marked.
   const datasetPickerError = launchProblems.length > 0 ? datasetSelectionMessage : null
 
@@ -1246,7 +1254,7 @@ function ScenarioLaunchForm({
               </section>
             )}
 
-            {(supportsDatasets || datasetDefaults.sources.length > 0) && (
+            {datasetSectionShown && (
             <section ref={datasetSectionRef} className={styles.section} aria-labelledby="datasets-section-title"
               tabIndex={-1}>
               <div className={styles.sectionHeader}>
@@ -1264,6 +1272,11 @@ function ScenarioLaunchForm({
               {omittedLinkedNames !== null && omittedLinkedNames.length > 0 && (
                 <MessageBar intent="warning" data-testid="omitted-linked-datasets">
                   <MessageBarBody>{omittedLinkedDatasetsMessage(omittedLinkedNames)}</MessageBarBody>
+                </MessageBar>
+              )}
+              {datasetIssues.length > 0 && (
+                <MessageBar intent="error" data-testid="scenario-dataset-issues">
+                  <MessageBarBody>{datasetIssues.join(' ')}</MessageBarBody>
                 </MessageBar>
               )}
               <ScenarioDatasetTable
@@ -1341,21 +1354,19 @@ function ScenarioLaunchForm({
 
             <ScenarioLaunchProblems problems={launchProblems} onGoTo={goToProblem} containerRef={launchProblemsRef}
               firstLinkRef={firstGoToRef} />
-            {readiness.state === 'error' && (
+            {readinessFailure !== null && (
               <MessageBar intent="error" data-testid="scenario-readiness-error">
-                <MessageBarBody>Could not check whether this scan can launch: {readiness.detail}</MessageBarBody>
-                {readinessRetryable(readiness) && (
-                  <MessageBarActions>
-                    <Button className={styles.touchTarget} appearance="secondary" type="button" onClick={() => {
-                      // The bar leaves while the check runs, so focus moves to Launch scan, right below it.
-                      setRetryingReadiness(true)
-                      retryReadiness()
-                      launchButtonRef.current?.focus()
-                    }}>
-                      Retry
-                    </Button>
-                  </MessageBarActions>
-                )}
+                <MessageBarBody>Could not check whether this scan can launch: {readinessFailure}</MessageBarBody>
+                <MessageBarActions>
+                  <Button className={styles.touchTarget} appearance="secondary" type="button" onClick={() => {
+                    // The bar leaves while the check runs, so focus moves to Launch scan, right below it.
+                    setRetryingReadiness(true)
+                    retryReadiness()
+                    launchButtonRef.current?.focus()
+                  }}>
+                    Retry
+                  </Button>
+                </MessageBarActions>
               </MessageBar>
             )}
             {retryingReadiness && (
@@ -1419,20 +1430,20 @@ function ScenarioLaunchForm({
             open={previewOpen}
             submitting={submitting}
             confirmDisabled={submitting || conversationBusy || !runtime.ready || !defaultsReady || !requestResult.ok
-              || launchCheckIncomplete || checkingRefreshPolicies || runEstimate.rejection !== null}
+              || launchCheckIncomplete || checkingRefreshPolicies}
             onOpenChange={changePreviewOpen}
             onCancel={dismissPreview}
             onConfirm={() => void confirmLaunch()}
             launchCheck={{
               checking: readiness.state === 'loading',
-              failure: readiness.state === 'error' ? readiness.detail : null,
+              failure: readinessFailure,
               retryable: readinessRetryable(readiness),
               problems: requestResult.ok ? [] : requestResult.problems.map((problem) => problem.message),
             }}
             refresh={{
               checking: checkingRefreshPolicies,
               // A rejected request cannot launch, so its refresh effects do not apply.
-              unconfirmed: unconfirmedRefreshPolicies && runEstimate.rejection === null,
+              unconfirmed: unconfirmedRefreshPolicies && !runEstimate.rejected,
               refreshed: refreshDatasets,
               regenerated: regeneratedDatasets,
               edited: editedRefreshDatasets,

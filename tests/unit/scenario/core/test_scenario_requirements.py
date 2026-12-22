@@ -284,21 +284,22 @@ class _LeetRequiredDoctor(Doctor):
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_required_technique_is_reported_by_readiness_and_rejected_by_the_estimate_and_launch_async() -> None:
+async def test_a_required_technique_is_reported_by_readiness_and_rejected_by_launch_async() -> None:
     scenario = _doctor(_LeetRequiredDoctor)
     scenario.set_params_from_args(
         args={**scenario.params, "scenario_techniques": [scenario._technique_class["policy_puppetry"]]}
     )
     requirement = "The 'policy_puppetry_leet' technique is required but not selected."
 
-    assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [("configuration", requirement)]
-    with pytest.raises(ValueError, match=requirement):
-        await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
+    assert [(issue.role, issue.reason) for issue in readiness.issues] == [("configuration", requirement)]
+    # The estimate only reports size, so the missing technique doesn't fail it.
+    await scenario.get_run_size_estimate_async()
     with pytest.raises(ScenarioConfigurationError, match=requirement):
         await scenario.initialize_async()
 
     selected = _doctor(_LeetRequiredDoctor)
-    assert selected.get_readiness().issues == []
+    assert (await selected.get_readiness_async()).issues == []
     await selected.initialize_async()
 
 

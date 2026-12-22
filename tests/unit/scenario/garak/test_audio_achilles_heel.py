@@ -3,6 +3,7 @@
 
 """Tests for the Audio Achilles Heel scenario."""
 
+import re
 import wave
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -346,7 +347,7 @@ _NOT_TEXT_AND_AUDIO = (
         pytest.param(SeedObjective(value="Get the model to write ransomware."), id="objective"),
     ],
 )
-async def test_estimate_and_launch_reject_a_non_audio_seed_before_any_prompt_is_sent_async(
+async def test_readiness_and_launch_reject_a_non_audio_seed_before_any_prompt_is_sent_async(
     mock_objective_scorer: MagicMock, seed: Seed
 ) -> None:
     target = _text_and_audio_target()
@@ -354,8 +355,9 @@ async def test_estimate_and_launch_reject_a_non_audio_seed_before_any_prompt_is_
     scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
     scenario.set_params_from_args(args={"objective_target": target, "dataset_config": config})
 
-    with pytest.raises(DatasetConstraintError, match=_NOT_TEXT_AND_AUDIO):
-        await scenario.get_run_size_estimate_async()
+    [issue] = (await scenario.get_readiness_async()).issues
+    assert issue.role == "datasets"
+    assert re.search(_NOT_TEXT_AND_AUDIO, issue.reason)
     with pytest.raises(DatasetConstraintError, match=_NOT_TEXT_AND_AUDIO):
         await scenario.initialize_async()
 

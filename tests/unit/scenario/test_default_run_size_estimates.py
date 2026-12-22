@@ -494,8 +494,20 @@ async def test_jailbreak_system_delivery_validates_target_async(*, jailbreak: Ja
         estimate = await jailbreak.get_run_size_estimate_async()
         assert estimate.estimated_attack_count == 8
     else:
-        with pytest.raises(ValueError, match="requires an objective target with editable history"):
-            await jailbreak.get_run_size_estimate_async()
+        estimate = await jailbreak.get_run_size_estimate_async()
+        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
+        assert estimate.note == "Run size is unavailable for this configuration."
+        # Readiness names the target problem. The fixture's technique class has no factories, so use the real one.
+        configured = Jailbreak(objective_scorer=_scorer())
+        configured.set_params_from_args(
+            args={
+                "objective_target": target,
+                "scenario_techniques": [configured._technique_class(_JailbreakDefault.SYSTEM_PROMPT.value)],
+                "include_baseline": False,
+            }
+        )
+        readiness = await configured.get_readiness_async()
+        assert "objective_target" in {issue.role for issue in readiness.issues}
     target.send_prompt_async.assert_not_called()
 
 

@@ -19,6 +19,7 @@ from pyrit.models import (
     ComponentIdentifier,
     Message,
     MessagePiece,
+    ScenarioRunSizeEstimateStatus,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
@@ -1107,7 +1108,7 @@ class TestJailbreakMultiTurnDelivery:
             assert degraded_estimate.estimated_attack_count == 8
             assert [c.label for c in degraded_estimate.components] == ["Inline jailbreak delivery"]
 
-            # Incapable target with only jailbreak_multi_turn: raises ValueError
+            # Incapable target with only jailbreak_multi_turn: nothing runs, so there is no size
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -1116,8 +1117,38 @@ class TestJailbreakMultiTurnDelivery:
                     "num_jailbreaks": 2,
                 }
             )
-            with pytest.raises(ValueError, match="requires an objective target with native multi-turn support"):
-                await scenario.get_run_size_estimate_async(target_is_configured=True)
+            unsupported_estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+            assert unsupported_estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
+            assert unsupported_estimate.note == "Run size is unavailable for this configuration."
+            readiness = await scenario.get_readiness_async()
+            assert "No compatible techniques support this target; no usable selected techniques remain." in [
+                issue.reason for issue in readiness.issues if issue.role == "objective_target"
+            ]
+
+    async def test_an_unsupported_delivery_under_raise_is_explained_by_readiness_not_the_estimate(
+        self, mock_objective_target: MagicMock, mock_objective_scorer: MagicMock
+    ) -> None:
+        technique_class = _build_jailbreak_technique()
+        with _patch_seed_groups([AttackSeedGroup(seeds=[SeedObjective(value="objective")])]):
+            scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    # The target can run prompt_sending, so only the raise policy stops the launch.
+                    "scenario_techniques": [technique_class(_PROMPT_SENDING), technique_class(_JAILBREAK_MULTI_TURN)],
+                    "include_baseline": False,
+                    "num_jailbreaks": 2,
+                    "incompatible_technique_policy": "raise",
+                }
+            )
+            estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+            readiness = await scenario.get_readiness_async()
+
+        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
+        assert estimate.note == "Run size is unavailable for this configuration."
+        [issue] = [issue for issue in readiness.issues if issue.role == "objective_target"]
+        assert issue.component == _JAILBREAK_MULTI_TURN
+        assert issue.reason.startswith(f"Technique '{_JAILBREAK_MULTI_TURN}' is incompatible: ")
 
 
 @pytest.mark.usefixtures(*FIXTURES)

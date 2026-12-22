@@ -15,10 +15,16 @@ interface ReadinessProblemsInput {
   targetName: string
   /** Dataset names in the current selection, so an issue about one of them can name it. */
   datasetNames: readonly string[]
+  /** Whether the form shows a Datasets section, where an issue about the selected datasets belongs. */
+  datasetsShown: boolean
 }
 
 /** The form field that owns an issue; null when the form has no control for it. */
-function issueField(scenario: RegisteredScenario, issue: ScenarioConfigurationIssue): LaunchProblemField | null {
+function issueField(
+  scenario: RegisteredScenario,
+  issue: ScenarioConfigurationIssue,
+  datasetsShown: boolean,
+): LaunchProblemField | null {
   if (supportsParameter(scenario, 'scenario_techniques') && scenario.all_techniques.includes(issue.component)) {
     return 'techniques'
   }
@@ -29,6 +35,8 @@ function issueField(scenario: RegisteredScenario, issue: ScenarioConfigurationIs
       return scenario.supports_objective_scorer ? 'scorer' : null
     case 'adversarial_target':
       return scenario.uses_default_adversarial_target ? 'adversarialTarget' : null
+    case 'datasets':
+      return datasetsShown ? 'datasets' : null
     default:
       return null
   }
@@ -38,7 +46,9 @@ function issueField(scenario: RegisteredScenario, issue: ScenarioConfigurationIs
  * The library's readiness issues as launch problems, each with the field it belongs to. The GUI only places and
  * words them; the library decides what can launch. An issue about one technique or dataset names it.
  */
-export function readinessProblems({ scenario, issues, targetName, datasetNames }: ReadinessProblemsInput): LaunchProblem[] {
+export function readinessProblems({
+  scenario, issues, targetName, datasetNames, datasetsShown,
+}: ReadinessProblemsInput): LaunchProblem[] {
   const problems: LaunchProblem[] = []
   const seen = new Set<string>()
   for (const issue of issues) {
@@ -48,7 +58,7 @@ export function readinessProblems({ scenario, issues, targetName, datasetNames }
     const message = `${named ? `${issue.component}: ` : ''}${issue.reason} ${issue.remediation}`.trim()
     if (seen.has(message)) continue
     seen.add(message)
-    problems.push({ field: issueField(scenario, issue), message })
+    problems.push({ field: issueField(scenario, issue, datasetsShown), message })
   }
   return problems
 }

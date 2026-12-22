@@ -56,6 +56,7 @@ OWN_DATA_SCENARIO_NAME = "test.own_data_seed_groups"
 OWN_DATA_REASON = "Runs only the prompts it builds from its own corpus."
 TARGET_NAME = "seed-groups-target"
 ESTIMATE_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate"
+READINESS_URL = f"/api/scenarios/catalog/{SCENARIO_NAME}/readiness"
 UPLOAD = f"{STAGED_UPLOAD_PREFIX}6f0c9a52-1f3e-4d7a-9a51-0c2b8e7d4f13"
 PNG = b"\x89PNG\r\n\x1a\nimage"
 RESULTS_CONTAINER = "https://account.blob.core.windows.net/results"
@@ -173,7 +174,7 @@ async def test_catalog_says_whether_each_scenario_runs_an_exact_list(client: Asy
     }
 
 
-async def test_estimate_marks_stored_and_typed_rows_by_position(
+async def test_readiness_marks_stored_and_typed_rows_by_position(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     conversation = _conversation("stored conversation", dataset_name=FIRST)
@@ -199,13 +200,15 @@ async def test_estimate_marks_stored_and_typed_rows_by_position(
         }
     }
 
-    with patch.object(staged_media_store, "read_async", side_effect=AssertionError("an estimate never reads uploads")):
-        response = await client.post(ESTIMATE_URL, json={**body, "target_name": TARGET_NAME})
+    with patch.object(staged_media_store, "read_async", side_effect=AssertionError("a preview never reads uploads")):
+        readiness = await client.post(READINESS_URL, json={**body, "target_name": TARGET_NAME})
+        estimate = await client.post(ESTIMATE_URL, json={**body, "target_name": TARGET_NAME})
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["dataset_size"] == {"kind": "bounded", "value": 4}
-    assert _issues(payload) == [(0, "direct", "adapted"), (3, "direct", "adapted")]
+    assert readiness.status_code == 200
+    assert _issues(readiness.json()) == [(0, "direct", "adapted"), (3, "direct", "adapted")]
+    assert estimate.status_code == 200
+    assert estimate.json()["dataset_size"] == {"kind": "bounded", "value": 4}
+    assert "seed_group_issues" not in estimate.json()
 
 
 async def test_estimate_and_launch_list_every_changed_and_deleted_row(

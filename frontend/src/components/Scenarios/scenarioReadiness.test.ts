@@ -17,7 +17,7 @@ function issue(role: string, reason: string, component = 'airt.jailbreak'): Scen
 describe('readinessProblems', () => {
   it('keeps issues the form has no field for in the launch list only', () => {
     const problems = readinessProblems({
-      scenario: SCENARIO, targetName: 'target-a', datasetNames: ['harmbench'], issues: [
+      scenario: SCENARIO, targetName: 'target-a', datasetNames: ['harmbench'], datasetsShown: true, issues: [
         issue('objective_scorer', 'The scorer cannot judge images.', 'harmbench'),
         issue('adversarial_target', 'Not multi-turn.'),
         issue('scoring_target', 'The judge needs JSON output.'),
@@ -35,9 +35,19 @@ describe('readinessProblems', () => {
     const issues = [issue('configuration', 'Needs crescendo.'), issue('configuration', 'Needs crescendo.')]
 
     expect(readinessProblems({
-      scenario: SCENARIO, targetName: '', datasetNames: [],
+      scenario: SCENARIO, targetName: '', datasetNames: [], datasetsShown: true,
       issues: [issue('objective_target', 'No objective target is selected.'), ...issues],
     })).toEqual([{ field: null, message: 'Needs crescendo. Fix it.' }])
+  })
+
+  it.each([
+    [true, 'datasets'],
+    [false, null],
+  ])('places a datasets issue at the Datasets section only when the form shows it (%s)', (datasetsShown, field) => {
+    expect(readinessProblems({
+      scenario: SCENARIO, targetName: 'target-a', datasetNames: ['harmbench'], datasetsShown,
+      issues: [issue('datasets', 'No selected technique can use it.', 'harmbench')],
+    })).toEqual([{ field, message: 'harmbench: No selected technique can use it. Fix it.' }])
   })
 })
 

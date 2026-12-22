@@ -143,18 +143,31 @@ describe('useScenarioRunEstimate', () => {
     expect(view.result.current.datasetProjection?.effective_datasets?.max_total).toBe(7)
   })
 
-  it.each([
-    [400, 'Fix the configuration to request an estimate.', 'Select a dataset.'],
-    [422, 'Fix the configuration to request an estimate.', 'Select a dataset.'],
-    [503, 'The backend estimate could not be refreshed.', null],
-  ])('labels a %i without an earlier estimate as %s', async (status, label, rejection) => {
+  it.each([400, 422])('says a %i has no size without repeating why, which readiness reports', async (status) => {
     estimateRun.mockRejectedValueOnce({ isAxiosError: true, response: { status, data: { detail: 'Select a dataset.' } } })
     const view = renderEstimate({ request: { techniques: ['a'] } })
     await settle()
 
-    expect(view.result.current.state).toMatchObject({ status: 'unavailable', label, note: 'Select a dataset.' })
-    // Only a rejected configuration, not an unavailable backend, reports the server's rejection.
-    expect(view.result.current.rejection).toBe(rejection)
+    expect(view.result.current.state).toEqual({
+      status: 'unavailable',
+      scope: 'request',
+      label: 'Run size is unavailable until this scan can launch.',
+      note: 'Launch scan lists what to fix.',
+    })
+    expect(view.result.current.rejected).toBe(true)
+  })
+
+  it('reports why an unavailable backend gave no estimate', async () => {
+    estimateRun.mockRejectedValueOnce({ isAxiosError: true, response: { status: 503, data: { detail: 'Backend busy.' } } })
+    const view = renderEstimate({ request: { techniques: ['a'] } })
+    await settle()
+
+    expect(view.result.current.state).toMatchObject({
+      status: 'unavailable',
+      label: 'The backend estimate could not be refreshed.',
+      note: 'Backend busy.',
+    })
+    expect(view.result.current.rejected).toBe(false)
   })
 
   it('reports a rejection only for the request the server rejected', async () => {
@@ -163,15 +176,15 @@ describe('useScenarioRunEstimate', () => {
       .mockResolvedValueOnce(response(3))
     const view = renderEstimate({ request: { techniques: ['a'] } })
     await settle()
-    expect(view.result.current.rejection).toBe('Select a dataset.')
+    expect(view.result.current.rejected).toBe(true)
 
     view.rerender({ request: { techniques: ['a'], datasets: { sources: [{ name: 'ds_a' }] } } })
-    expect(view.result.current.rejection).toBeNull()
+    expect(view.result.current.rejected).toBe(false)
     await settle()
-    expect(view.result.current.rejection).toBeNull()
+    expect(view.result.current.rejected).toBe(false)
   })
 
-  it('reports why no request could be built instead of calling the backend', async () => {
+  it('reports why the form could not build a request instead of calling the backend', async () => {
     const view = renderEstimate({ request: null, invalidReason: 'Select a target.' })
     await settle()
 
@@ -181,7 +194,7 @@ describe('useScenarioRunEstimate', () => {
       label: 'Complete the required configuration to request an estimate.',
       note: 'Select a target.',
     })
-    expect(view.result.current.rejection).toBeNull()
+    expect(view.result.current.rejected).toBe(false)
   })
 
   it.each([

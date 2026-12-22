@@ -48,6 +48,7 @@ jest.mock('@/services/api', () => ({
     loadDatasets: jest.fn(),
     getScenario: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn(),
   },
 }))
 
@@ -55,6 +56,7 @@ const mockGet = scenarioPresetsApi.get as jest.Mock
 const mockUpdate = scenarioPresetsApi.update as jest.Mock
 const mockGetScenario = scenariosApi.getScenario as jest.Mock
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
+const mockGetReadiness = scenariosApi.getReadiness as jest.Mock
 const mockListGenerators = promptGeneratorsApi.list as jest.Mock
 
 const mockNavigate = jest.fn()
@@ -197,7 +199,7 @@ let restoreRouterRequest: (() => void) | null = null
 beforeEach(() => {
   restoreRouterRequest = installRouterTestRequest()
   jest.clearAllMocks()
-  for (const mock of [mockGet, mockUpdate, mockGetScenario, mockEstimateRun, mockListGenerators]) {
+  for (const mock of [mockGet, mockUpdate, mockGetScenario, mockEstimateRun, mockGetReadiness, mockListGenerators]) {
     mock.mockReset()
   }
   mockListGenerators.mockResolvedValue({ items: [] })
@@ -205,6 +207,7 @@ beforeEach(() => {
 
   mockGetScenario.mockResolvedValue(SCENARIO)
   mockEstimateRun.mockResolvedValue(SCENARIO.default_run_size)
+  mockGetReadiness.mockResolvedValue({ bindings: [], issues: [] })
   mockGet.mockResolvedValue({ preset: STORED_PRESET, version: 'v1', issues: [] })
   mockUpdate.mockResolvedValue({ preset: STORED_PRESET, version: 'v2', issues: [] })
 })
@@ -1283,6 +1286,29 @@ describe('ScenarioPresetEditor dataset projection', () => {
     )).toBeInTheDocument()
     await user.click(screen.getByTestId('save-preset-btn'))
     await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+  })
+
+  it('shows a problem readiness and the estimate both reject once, as a launch problem', async () => {
+    mockEstimateRun.mockRejectedValue({ isAxiosError: true, response: { status: 400, data: { detail: 'Seeds unusable.' } } })
+    mockGetReadiness.mockResolvedValue({
+      bindings: [],
+      issues: [
+        { role: 'objective_target', component: 'x', reason: 'No objective target is set.', remediation: 'Pick one.' },
+        { role: 'datasets', component: 'x', reason: 'Seeds unusable.', remediation: 'Pick other datasets.' },
+      ],
+    })
+
+    renderEdit()
+
+    expect(await screen.findByTestId('preset-launch-problems')).toHaveTextContent(
+      "This configuration can't launch: Seeds unusable. Pick other datasets.",
+    )
+    expect(screen.getByText('Dataset preview could not be updated.')).toBeInTheDocument()
+    expect(screen.getAllByText(/Seeds unusable\./)).toHaveLength(1)
+    expect(screen.queryByText(/No objective target is set/)).not.toBeInTheDocument()
+    expect(mockGetReadiness).toHaveBeenCalledWith(
+      mockEstimateRun.mock.calls[0][0], mockEstimateRun.mock.calls[0][1], expect.any(AbortSignal),
+    )
   })
 
   it('ignores a pending projection after the operator resets the datasets', async () => {

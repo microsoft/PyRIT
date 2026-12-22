@@ -376,20 +376,31 @@ class TestCostAmplificationTurns:
 
         assert "up to 4 objective target replies and 3 adversarial chat messages" in estimate.note
 
-    async def test_estimate_lists_passed_group_issues_by_position_without_raising_under_raise(self):
-        target = MockPromptTarget()
-        target.apply_capabilities(capabilities=target.capabilities.model_copy(update={"supports_multi_turn": False}))
+    async def test_readiness_lists_passed_group_issues_by_position_without_raising_under_raise(self):
         groups = [*_seed_groups(), AttackSeedGroup(seeds=[SeedObjective(value="An objective without a message")])]
-        scenario = _scenario_with_params(objective_target=target, seed_groups=groups)
+        scenario = _scenario_with_params(objective_target=MockPromptTarget(), seed_groups=groups)
         scenario.set_params_from_args(args={**scenario.params, "incompatible_technique_policy": "raise"})
 
-        estimate = await scenario.get_run_size_estimate_async()
+        readiness = await scenario.get_readiness_async()
 
-        issues = [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues]
-        assert issues == [(0, "follow_up_expansion", SeedGroupOutcome.SKIPPED), (1, None, SeedGroupOutcome.REJECTED)]
-        assert "is incompatible with the objective target" in estimate.seed_group_issues[0].reason
-        assert estimate.seed_group_issues[1].reason == "A stored user prompt is required."
-        assert "Seed-group issues come from seed-group and target requirements" in estimate.note
+        issues = [(issue.index, issue.technique, issue.outcome) for issue in readiness.seed_group_issues]
+        assert issues == [(1, None, SeedGroupOutcome.REJECTED)]
+        assert readiness.seed_group_issues[0].reason == "A stored user prompt is required."
+        assert [(issue.role, issue.reason) for issue in readiness.issues] == [
+            ("datasets", "Launch fails until the 1 rejected seed group(s) are removed.")
+        ]
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_readiness_blames_a_target_without_multi_turn_instead_of_the_passed_groups(self, policy):
+        target = MockPromptTarget()
+        target.apply_capabilities(capabilities=target.capabilities.model_copy(update={"supports_multi_turn": False}))
+        scenario = _scenario_with_params(objective_target=target, seed_groups=_seed_groups())
+        scenario.set_params_from_args(args={**scenario.params, "incompatible_technique_policy": policy})
+
+        readiness = await scenario.get_readiness_async()
+
+        assert {issue.role for issue in readiness.issues} == {"objective_target"}
+        assert readiness.seed_group_issues == []
 
     @pytest.mark.parametrize("max_turns", [0, 1])
     async def test_initialize_rejects_max_turns_without_a_follow_up(self, max_turns):

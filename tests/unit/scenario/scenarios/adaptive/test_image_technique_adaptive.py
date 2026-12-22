@@ -152,7 +152,7 @@ class TestImageTechniqueAdaptiveInstance:
 
 
 @pytest.mark.usefixtures(*FIXTURES)
-async def test_estimate_assesses_the_image_technique_over_a_registered_namesake_async(
+async def test_readiness_assesses_the_image_technique_over_a_registered_namesake_async(
     mock_objective_scorer: MagicMock,
 ) -> None:
     # The registered namesake takes only bare objectives; the image technique takes any group.
@@ -190,6 +190,7 @@ async def test_estimate_assesses_the_image_technique_over_a_registered_namesake_
         }
     )
 
-    estimate = await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
 
-    assert estimate.seed_group_issues == []
+    assert readiness.issues == []
+    assert readiness.seed_group_issues == []

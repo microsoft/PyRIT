@@ -29,7 +29,6 @@ from pyrit.models import (
     Message,
     MessagePiece,
     Refuses,
-    ScenarioRunSizeEstimateStatus,
     ScoringExpectation,
     SeedDataset,
     SeedGroupOutcome,
@@ -567,7 +566,7 @@ async def test_rejected_refresh_keeps_the_stored_dataset_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_assesses_other_techniques_only_on_objectives_without_refuses_async(
+async def test_readiness_assesses_other_techniques_only_on_objectives_without_refuses_async(
     catalog: AttackTechniqueRegistry,
 ) -> None:
     catalog.register_from_factories(
@@ -598,10 +597,10 @@ async def test_estimate_assesses_other_techniques_only_on_objectives_without_ref
         }
     )
 
-    estimate = await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
 
-    assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable
-    assert estimate.seed_group_issues == []
+    assert readiness.issues == []
+    assert readiness.seed_group_issues == []
     await scenario.initialize_async()
     assert sorted(atomic.atomic_attack_name for atomic in scenario._atomic_attacks) == [
         "inline_allow_prompt_sending",
@@ -611,7 +610,7 @@ async def test_estimate_assesses_other_techniques_only_on_objectives_without_ref
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_lists_a_technique_the_target_cannot_run_only_on_objectives_it_would_get_async(
+async def test_readiness_lists_a_technique_the_target_cannot_run_only_on_objectives_it_would_get_async(
     catalog: AttackTechniqueRegistry,
 ) -> None:
     audio_input = TargetRequirements(required_input_modalities=frozenset({frozenset({"audio_path"})}))
@@ -641,10 +640,11 @@ async def test_estimate_lists_a_technique_the_target_cannot_run_only_on_objectiv
         }
     )
 
-    estimate = await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
 
     # The target can't take audio, so the technique skips the REFUSE row; launch never gives it the ALLOW row.
-    assert [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues] == [
+    assert readiness.issues == []
+    assert [(issue.index, issue.technique, issue.outcome) for issue in readiness.seed_group_issues] == [
         (0, "audio_attack", SeedGroupOutcome.SKIPPED)
     ]
 
@@ -685,11 +685,11 @@ async def test_a_selection_without_direct_sending_is_rejected_whatever_its_objec
     assert Biosafety.REQUIREMENTS.required_techniques == ("prompt_sending",)
     scenario = _exact_list(["fixture_attack"], allows=allows)
 
-    readiness = scenario.get_readiness()
+    readiness = await scenario.get_readiness_async()
 
     assert [(issue.role, issue.reason) for issue in readiness.issues] == [("configuration", _DIRECT_SENDING_REQUIRED)]
-    with pytest.raises(ValueError, match=re.escape(_DIRECT_SENDING_REQUIRED)):
-        await scenario.get_run_size_estimate_async()
+    # The estimate only reports size, so the missing technique doesn't fail it.
+    await scenario.get_run_size_estimate_async()
     with pytest.raises(ScenarioConfigurationError, match=re.escape(_DIRECT_SENDING_REQUIRED)):
         await scenario.initialize_async()
 
@@ -701,10 +701,10 @@ async def test_an_exact_list_without_objectives_for_another_technique_gets_per_r
     # Every row declares Refuses, so 'fixture_attack' has nothing to run; direct sending still runs every row.
     scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True, True])
 
-    estimate = await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
 
-    assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable
-    assert [(issue.index, issue.technique, issue.outcome, issue.reason) for issue in estimate.seed_group_issues] == [
+    assert readiness.issues == []
+    assert [(issue.index, issue.technique, issue.outcome, issue.reason) for issue in readiness.seed_group_issues] == [
         (index, "fixture_attack", SeedGroupOutcome.SKIPPED, _NOTHING_TO_RUN) for index in (0, 1)
     ]
     with caplog.at_level(logging.WARNING, logger="pyrit.scenario.scenarios.airt.biosafety"):
@@ -717,12 +717,15 @@ async def test_an_exact_list_without_objectives_for_another_technique_gets_per_r
 async def test_raise_policy_fails_when_another_technique_has_nothing_to_run_async() -> None:
     scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True], policy="raise")
 
+    readiness = await scenario.get_readiness_async()
     estimate = await scenario.get_run_size_estimate_async()
 
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-    assert (estimate.note or "").startswith("The incompatible technique policy is 'raise'")
-    assert _NOTHING_TO_RUN in (estimate.note or "")
-    assert [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues] == [
+    [issue] = readiness.issues
+    assert issue.role == "datasets"
+    assert issue.reason.startswith("The incompatible technique policy is 'raise'")
+    assert _NOTHING_TO_RUN in issue.reason
+    assert _NOTHING_TO_RUN not in (estimate.note or "")
+    assert [(issue.index, issue.technique, issue.outcome) for issue in readiness.seed_group_issues] == [
         (0, "fixture_attack", SeedGroupOutcome.SKIPPED)
     ]
     with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):

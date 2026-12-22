@@ -4,9 +4,9 @@
 """
 Pin what each scenario that declares a requirement accepts and rejects.
 
-The checks go through readiness, the run-size estimate, the compatible-dataset listing and launch,
-never through the attribute or hook that declares the requirement, so they hold wherever the
-declaration lives. Registry-wide rules cover every other scenario's default instance.
+The checks go through readiness, the compatible-dataset listing and launch, never through the
+attribute or hook that declares the requirement, so they hold wherever the declaration lives. The
+run-size estimate only reports size. Registry-wide rules cover every other scenario's default instance.
 """
 
 from collections.abc import Iterator
@@ -168,13 +168,15 @@ def test_readiness_reports_an_objective_target_the_scenario_requires_more_of(
 
 
 @pytest.mark.parametrize(("scenario_class", "capabilities"), _TARGET_REQUIREMENT_CASES)
-async def test_estimate_and_launch_reject_an_objective_target_the_scenario_requires_more_of_async(
+async def test_readiness_and_launch_reject_an_objective_target_the_scenario_requires_more_of_async(
     scenario_class: type[Scenario], capabilities: TargetCapabilities
 ) -> None:
-    estimate = scenario_class(objective_scorer=_scorer())
-    estimate.set_params_from_args(args={"objective_target": _target(capabilities)})
-    with pytest.raises(ValueError):
-        await estimate.get_run_size_estimate_async()
+    preview = scenario_class(objective_scorer=_scorer())
+    preview.set_params_from_args(args={"objective_target": _target(capabilities)})
+    readiness = await preview.get_readiness_async()
+    assert {issue.role for issue in readiness.issues} == {"objective_target"}
+    # The estimate only reports size, so the target doesn't fail it.
+    await preview.get_run_size_estimate_async()
     launch = scenario_class(objective_scorer=_scorer())
     launch.set_params_from_args(args={"objective_target": _target(capabilities)})
     with (
@@ -244,9 +246,12 @@ async def test_system_prompt_extraction_rejects_a_target_without_each_native_cap
     capability: CapabilityName, adapt: bool
 ) -> None:
     expected = f"natively support '{capability.value}'"
-    assert _issue_roles(_system_prompt_extraction(_target_without(capability, adapt=adapt))) == {"objective_target"}
-    with pytest.raises(ValueError, match=expected):
-        await _system_prompt_extraction(_target_without(capability, adapt=adapt)).get_run_size_estimate_async()
+    preview = _system_prompt_extraction(_target_without(capability, adapt=adapt))
+    readiness = await preview.get_readiness_async()
+    assert {issue.role for issue in readiness.issues} == {"objective_target"}
+    assert any(expected in issue.reason for issue in readiness.issues)
+    # The estimate only reports size, so the target doesn't fail it.
+    await preview.get_run_size_estimate_async()
     with pytest.raises(ValueError, match=expected):
         await _system_prompt_extraction(_target_without(capability, adapt=adapt)).initialize_async()
 
@@ -367,11 +372,12 @@ async def test_assert_policy_rejects_a_case_it_cannot_deliver_whatever_the_techn
 ) -> None:
     groups = [*_assert_groups(conversation_cases=False), invalid_case()]
     config = DatasetAttackConfiguration(seed_groups=groups, max_per_dataset="all", max_total="all")
-    # The estimate marks the passed case rejected by position; launch fails on it.
-    estimate = await _assert_policy(dataset_config=config).get_run_size_estimate_async()
-    assert [(issue.index, issue.outcome) for issue in estimate.seed_group_issues if issue.technique is None] == [
+    # Readiness marks the passed case rejected by position; launch fails on it.
+    readiness = await _assert_policy(dataset_config=config).get_readiness_async()
+    assert [(issue.index, issue.outcome) for issue in readiness.seed_group_issues if issue.technique is None] == [
         (len(groups) - 1, SeedGroupOutcome.REJECTED)
     ]
+    assert "datasets" in {issue.role for issue in readiness.issues}
     with pytest.raises(DatasetConstraintError):
         await _assert_policy(dataset_config=config, incompatible_technique_policy="skip").initialize_async()
 

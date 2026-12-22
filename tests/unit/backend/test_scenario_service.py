@@ -1864,6 +1864,30 @@ class TestScenarioServiceListScenarios:
             await service.close_async()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def test_readiness_waits_for_configured_estimate_capacity(self) -> None:
+        """Readiness reads stored datasets, so it shares the configured estimates' bound."""
+        service = ScenarioService()
+        semaphore = asyncio.Semaphore(1)
+        service._configured_estimate_semaphore = semaphore
+        with patch.object(
+            ScenarioConfigurationResolver, "resolve_readiness_async", new_callable=AsyncMock
+        ) as resolve_async:
+            await semaphore.acquire()
+            check = asyncio.create_task(
+                service.check_readiness_async(scenario_name="test", request=ScenarioRunSizeEstimateRequest())
+            )
+            try:
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                resolve_async.assert_not_awaited()
+                semaphore.release()
+                assert await check is resolve_async.return_value
+                assert not semaphore.locked()
+            finally:
+                check.cancel()
+                await asyncio.gather(check, return_exceptions=True)
+                await service.close_async()
+
     async def test_metadata_catalog_remains_responsive_during_estimate(self) -> None:
         """Metadata-only catalog requests do not wait for running estimates."""
         metadata = _make_scenario_metadata()

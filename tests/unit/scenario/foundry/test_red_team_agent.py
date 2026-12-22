@@ -1336,11 +1336,13 @@ class TestFoundryTechniqueContracts:
             policy=policy,
         )
 
+        readiness = await scenario.get_readiness_async()
         estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
         await scenario.initialize_async()
 
         assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable, estimate.note
-        assert estimate.seed_group_issues == []
+        assert readiness.issues == []
+        assert readiness.seed_group_issues == []
         assert [atomic.seed_groups for atomic in scenario._atomic_attacks] == [[group] for group in groups]
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])

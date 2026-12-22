@@ -1618,14 +1618,47 @@ describe('ScenarioDetail', () => {
     expect(await screen.findByTestId('launch-problems')).toHaveTextContent('The target does not accept images.')
   })
 
-  it('offers no Retry when the library rejects the readiness request', async () => {
-    mockGetReadiness.mockRejectedValue(
-      { isAxiosError: true, response: { status: 400, data: { detail: 'Unknown technique.' } } })
+  it('lists a configuration the library rejects once, as a launch problem rather than a failed check', async () => {
+    const user = userEvent.setup()
+    const rejected = { isAxiosError: true, response: { status: 400, data: { detail: 'Unknown technique.' } } }
+    mockGetReadiness.mockRejectedValue(rejected)
+    mockEstimateRun.mockRejectedValue(rejected)
     renderDetail('/scanner/launch/foundry.red_team_agent')
 
-    const failure = await screen.findByTestId('scenario-readiness-error')
-    expect(failure).toHaveTextContent('Could not check whether this scan can launch: Unknown technique.')
-    expect(within(failure).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    const estimate = await screen.findByTestId('run-estimate')
+    await waitFor(() => expect(within(estimate).getByRole('status'))
+      .toHaveTextContent('Run size is unavailable until this scan can launch.'))
+    expect(screen.queryByTestId('scenario-readiness-error')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+    expect(within(await screen.findByTestId('launch-problems')).getAllByRole('listitem')
+      .map((item) => item.textContent)).toEqual(['Unknown technique.'])
+    expect(screen.getAllByText('Unknown technique.')).toHaveLength(1)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('shows a target problem at the target and in the launch list, not again in the run estimate', async () => {
+    const user = userEvent.setup()
+    const reason = 'The target does not accept images.'
+    mockEstimateRun.mockRejectedValue({ isAxiosError: true, response: { status: 400, data: { detail: reason } } })
+    mockGetReadiness.mockResolvedValue({ bindings: [], issues: [{
+      role: 'objective_target', component: 'foundry.red_team_agent', reason,
+      remediation: 'Select an objective target with the required capabilities.',
+    }] })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+
+    const target = await screen.findByRole('combobox', { name: 'Objective Target' })
+    await waitFor(() => expect(target).toHaveAccessibleDescription(expect.stringContaining(reason)))
+    const estimate = screen.getByTestId('run-estimate')
+    await waitFor(() => expect(estimate).toHaveTextContent('Run size is unavailable until this scan can launch.'))
+    expect(estimate).not.toHaveTextContent(reason)
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+    expect(within(screen.getByTestId('launch-problems')).getAllByRole('listitem').map((item) => item.textContent))
+      .toEqual([`${reason} Select an objective target with the required capabilities.Go to Objective Target`])
+    expect(screen.queryByTestId('scenario-readiness-error')).not.toBeInTheDocument()
   })
 
   it('initializes objective and eligible adversarial defaults from supplied targets', async () => {
@@ -4161,10 +4194,13 @@ describe('ScenarioDetail', () => {
       renderDetail(POLICY_PATH)
 
       const estimate = await screen.findByTestId('run-estimate')
-      await waitFor(() => expect(within(estimate).getByRole('status')).toHaveTextContent('Select a dataset.'))
-      // The 400 rejects the configuration, not the backend.
-      expect(within(estimate).getByRole('status')).toHaveTextContent('Fix the configuration to request an estimate.')
+      // The 400 rejects the configuration, not the backend, and the picker alone says why.
+      await waitFor(() => expect(within(estimate).getByRole('status'))
+        .toHaveTextContent('Run size is unavailable until this scan can launch.'))
+      expect(estimate).not.toHaveTextContent('Select a dataset.')
       expect(estimate).not.toHaveTextContent('The backend estimate could not be refreshed.')
+      // Readiness would report the same shortfall, so it waits until the picker's problem is fixed.
+      expect(mockGetReadiness).not.toHaveBeenCalled()
       const picker = screen.getByRole('combobox', { name: 'Add dataset' })
       expect(picker).toBeRequired()
       expect(picker).not.toHaveAttribute('aria-invalid', 'true')
@@ -4241,17 +4277,18 @@ describe('ScenarioDetail', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
 
-    it('should keep another field\'s estimate rejection off the dataset picker', async () => {
+    it('should keep another field\'s rejection off the dataset picker and list it once datasets are chosen', async () => {
       const user = userEvent.setup()
       mockGetScenario.mockResolvedValue(policyScenario())
       // The server checks parameters before the dataset count, so this rejection is not about datasets.
-      mockEstimateRun.mockRejectedValue({
-        isAxiosError: true, response: { status: 400, data: { detail: 'max_turns must be at least 1.' } },
-      })
+      const rejected = { isAxiosError: true, response: { status: 400, data: { detail: 'max_turns must be at least 1.' } } }
+      mockEstimateRun.mockRejectedValue(rejected)
+      mockGetReadiness.mockRejectedValue(rejected)
       renderDetail(POLICY_PATH)
 
       const estimate = await screen.findByTestId('run-estimate')
-      await waitFor(() => expect(estimate).toHaveTextContent('max_turns must be at least 1.'))
+      await waitFor(() => expect(estimate).toHaveTextContent('Run size is unavailable until this scan can launch.'))
+      expect(estimate).not.toHaveTextContent('max_turns')
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await user.click(screen.getByRole('button', { name: 'Launch scan' }))
 
@@ -4260,6 +4297,12 @@ describe('ScenarioDetail', () => {
       expect(picker).toHaveAccessibleDescription('Select a dataset.')
       expect(picker).not.toHaveAccessibleDescription(expect.stringContaining('max_turns'))
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      await user.click(picker)
+      await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
+      await waitFor(() => expect(within(screen.getByTestId('launch-problems')).getAllByRole('listitem')
+        .map((item) => item.textContent)).toEqual(['max_turns must be at least 1.']))
+      expect(screen.getAllByText('max_turns must be at least 1.')).toHaveLength(1)
     })
 
     it('should not offer Launch scan in the preview for a request the server rejected', async () => {
@@ -4268,14 +4311,46 @@ describe('ScenarioDetail', () => {
       mockEstimateRun.mockRejectedValue({
         isAxiosError: true, response: { status: 400, data: { detail: 'max_turns must be at least 1.' } },
       })
+      // A rejected configuration still answers what can't launch; the preview never offers it.
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [{
+        role: 'configuration', component: 'foundry.assert_policy',
+        reason: 'max_turns must be at least 1.', remediation: '',
+      }] })
       renderDetail(`${POLICY_PATH}?dataset=ds_a`)
 
-      const dialog = await openRunPreview(user)
-      await waitFor(() => expect(dialog).toHaveTextContent('max_turns must be at least 1.'))
-      expect(dialog).toHaveTextContent('Fix the configuration to request an estimate.')
-      expect(dialog).not.toHaveTextContent('Could not check which datasets Regenerate replaces')
-      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
-      expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled()
+      const estimate = await screen.findByTestId('run-estimate')
+      await waitFor(() => expect(estimate).toHaveTextContent('Run size is unavailable until this scan can launch.'))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent('max_turns must be at least 1.')
+      expect(screen.getAllByText(/max_turns must be at least 1\./)).toHaveLength(1)
+      expect(screen.queryByTestId('confirm-launch-scenario-btn')).not.toBeInTheDocument()
+    })
+
+    it('should show an unusable stored dataset above the datasets and in the launch list, sized as usual', async () => {
+      const user = userEvent.setup()
+      const reason = "No selected technique can use dataset 'ds_a'."
+      mockGetScenario.mockResolvedValue(policyScenario())
+      mockEstimateRun.mockResolvedValue(makeEstimate(25))
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [{
+        role: 'datasets', component: 'foundry.assert_policy', reason, remediation: 'Select a dataset it can use.',
+      }] })
+      renderDetail(`${POLICY_PATH}?dataset=ds_a`)
+
+      const issues = await screen.findByTestId('scenario-dataset-issues')
+      expect(issues).toHaveTextContent(`${reason} Select a dataset it can use.`)
+      expect(within(screen.getByRole('region', { name: 'Datasets' })).getByTestId('scenario-dataset-issues'))
+        .toBe(issues)
+      expect(screen.getByTestId('run-estimate')).not.toHaveTextContent(reason)
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      const problems = screen.getByTestId('launch-problems')
+      expect(within(problems).getAllByRole('listitem').map((item) => item.textContent))
+        .toEqual([`${reason} Select a dataset it can use.Go to datasets`])
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('scenario-readiness-error')).not.toBeInTheDocument()
     })
 
     it('should open Browse datasets in a new tab and the ASSERT generator from the Datasets header', async () => {
@@ -4498,9 +4573,10 @@ describe('ScenarioDetail', () => {
       expect(mockStartRun.mock.calls[0][0].datasets).toEqual({ sources: [{ name: ' returns ' }, { name: 'returns ' }] })
     })
 
-    it('passes a blank linked dataset to the server and shows its error', async () => {
+    it('passes a blank linked dataset to the server and shows its error once', async () => {
+      const user = userEvent.setup()
       // The backend's 422 problem body (middleware/error_handlers.py): a generic detail and the field message.
-      mockEstimateRun.mockRejectedValue({
+      const invalid = {
         isAxiosError: true,
         response: {
           status: 422,
@@ -4514,7 +4590,9 @@ describe('ScenarioDetail', () => {
             }],
           },
         },
-      })
+      }
+      mockEstimateRun.mockRejectedValue(invalid)
+      mockGetReadiness.mockRejectedValue(invalid)
       renderDetail(`${SCENARIO_PATH}?dataset=%20&preset_unrelated=1`)
 
       await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledWith(
@@ -4524,9 +4602,15 @@ describe('ScenarioDetail', () => {
       ))
       const estimate = await screen.findByTestId('run-estimate')
       await waitFor(() => expect(within(estimate).getByRole('status'))
-        .toHaveTextContent('Request validation failed: datasets.sources.0.name: Dataset names must be non-empty.'))
+        .toHaveTextContent('Run size is unavailable until this scan can launch.'))
       expect(screen.queryByTestId('linked-datasets-error')).not.toBeInTheDocument()
       expect(screen.queryByText('harmbench (Unknown)')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      const reason = 'Request validation failed: datasets.sources.0.name: Dataset names must be non-empty.'
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent(reason)
+      expect(screen.getAllByText(reason)).toHaveLength(1)
     })
     it('starts a fresh form when a link names different datasets', async () => {
       const user = userEvent.setup()

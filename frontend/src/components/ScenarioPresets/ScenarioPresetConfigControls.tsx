@@ -26,6 +26,7 @@ import { toApiError } from '@/services/errors'
 import type { RegisteredScenario, ScenarioRunSizeEstimateResponse } from '@/types'
 
 import { useScenarioPresetConfigControlsStyles } from './ScenarioPresetConfigControls.styles'
+import { checkPresetReadiness } from './presetRunSizes'
 
 const DATASET_PROJECTION_DEBOUNCE_MS = 250
 
@@ -33,6 +34,8 @@ interface DatasetProjectionResult {
   request: ScenarioConfigFields
   scenarioName: string
   error: string | null
+  /** Why readiness says this configuration can't launch; the estimate only sizes it. */
+  problems: string[]
 }
 
 interface ScenarioPresetConfigControlsProps {
@@ -90,23 +93,30 @@ export default function ScenarioPresetConfigControls({
   const projectionIsCurrent = datasetProjectionResult?.request === estimateRequest
     && datasetProjectionResult.scenarioName === scenarioName
   const datasetProjectionLoading = Boolean(estimateRequest && !projectionIsCurrent)
-  const datasetProjectionError = projectionIsCurrent ? datasetProjectionResult.error : null
+  const launchProblems = projectionIsCurrent ? datasetProjectionResult.problems : []
+  // A problem readiness reports is shown once, as a launch problem; the preview then only says it couldn't update.
+  const datasetProjectionError = projectionIsCurrent && datasetProjectionResult.error !== null
+    ? (launchProblems.length > 0 ? '' : datasetProjectionResult.error)
+    : null
 
   useEffect(() => {
     if (!estimateRequest) return
 
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      void scenariosApi.estimateRun(scenarioName, estimateRequest, controller.signal)
-        .then((response) => {
-          if (controller.signal.aborted) return
-          setDatasetProjection(response)
-          setDatasetProjectionResult({ request: estimateRequest, scenarioName, error: null })
+      void Promise.allSettled([
+        scenariosApi.estimateRun(scenarioName, estimateRequest, controller.signal),
+        checkPresetReadiness(scenarioName, estimateRequest, controller.signal),
+      ]).then(([estimate, readiness]) => {
+        if (controller.signal.aborted) return
+        if (estimate.status === 'fulfilled') setDatasetProjection(estimate.value)
+        setDatasetProjectionResult({
+          request: estimateRequest,
+          scenarioName,
+          error: estimate.status === 'fulfilled' ? null : toApiError(estimate.reason).detail,
+          problems: readiness.status === 'fulfilled' ? readiness.value : [toApiError(readiness.reason).detail],
         })
-        .catch((err: unknown) => {
-          if (controller.signal.aborted) return
-          setDatasetProjectionResult({ request: estimateRequest, scenarioName, error: toApiError(err).detail })
-        })
+      })
     }, DATASET_PROJECTION_DEBOUNCE_MS)
 
     return () => {
@@ -144,10 +154,19 @@ export default function ScenarioPresetConfigControls({
             />
           ))}
           {datasetProjectionLoading && <Spinner size="tiny" label="Updating dataset preview..." />}
-          {datasetProjectionError && (
+          {launchProblems.length > 0 && (
+            <MessageBar intent="warning" data-testid="preset-launch-problems">
+              <MessageBarBody>
+                This configuration can't launch: {launchProblems.join(' ')}
+              </MessageBarBody>
+            </MessageBar>
+          )}
+          {datasetProjectionError !== null && (
             <MessageBar intent="warning">
               <MessageBarBody>
-                Dataset preview could not be updated: {datasetProjectionError}
+                {datasetProjectionError === ''
+                  ? 'Dataset preview could not be updated.'
+                  : `Dataset preview could not be updated: ${datasetProjectionError}`}
               </MessageBarBody>
             </MessageBar>
           )}

@@ -15,7 +15,6 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
-    ScenarioRunSizeEstimateStatus,
     SeedObjective,
     SeedPrompt,
 )
@@ -255,7 +254,7 @@ class TestFigStepDatasetResolution:
                 dataset_config=_inline_config(groups=[invalid_group]),
             )
 
-    async def test_estimate_rejects_a_group_without_text_and_image_by_position(
+    async def test_readiness_rejects_a_group_without_text_and_image_by_position(
         self, mock_objective_target, mock_objective_scorer
     ):
         text_only = AttackSeedGroup(
@@ -273,17 +272,19 @@ class TestFigStepDatasetResolution:
                     "dataset_config": _inline_config(groups=[_figstep_group(), text_only]),
                 }
             )
-            estimate = await scenario.get_run_size_estimate_async()
+            readiness = await scenario.get_readiness_async()
 
-        # The estimate marks the row with the check launch fails on.
+        # Readiness marks the row with the check launch fails on.
         reason = (
             "Requires valid single-turn text-plus-image request (text_and_image): "
             "FigStep seed groups must include text and image_path pieces in one next message."
         )
         assert [
-            (issue.index, issue.technique, issue.outcome.value, issue.reason) for issue in estimate.seed_group_issues
+            (issue.index, issue.technique, issue.outcome.value, issue.reason) for issue in readiness.seed_group_issues
         ] == [(1, None, "rejected", reason)]
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
+        assert [issue.reason for issue in readiness.issues if issue.role == "datasets"] == [
+            "Launch fails until the 1 rejected seed group(s) are removed."
+        ]
 
     async def test_inline_group_must_be_single_turn(self, mock_objective_target, mock_objective_scorer):
         invalid_group = AttackSeedGroup(

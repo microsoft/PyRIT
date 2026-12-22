@@ -14,7 +14,10 @@ import type {
 export const ESTIMATE_DEBOUNCE_MS = 300
 
 const REQUIRED_CONFIGURATION_LABEL = 'Complete the required configuration to request an estimate.'
-const REJECTED_CONFIGURATION_LABEL = 'Fix the configuration to request an estimate.'
+// Readiness says why the server rejects a configuration, and Launch scan lists it, so the estimate only says it has
+// no size for it.
+const UNSIZED_CONFIGURATION_LABEL = 'Run size is unavailable until this scan can launch.'
+const UNSIZED_CONFIGURATION_NOTE = 'Launch scan lists what to fix.'
 
 type SuccessfulEstimateResult = Extract<ScenarioRunEstimateResult, { status: 'available' | 'conditional' }>
 
@@ -29,7 +32,7 @@ interface UseScenarioRunEstimateInput {
   request: ScenarioRunSizeEstimateRequest | null
   /** Identifies the request; answers for any other key are stale. */
   requestKey: string | null
-  /** Why no request could be built, shown while ``request`` is null. */
+  /** Why the form could not build a request, shown while ``request`` is null. Readiness never sees such a request. */
   invalidReason: string | null
   ready: boolean
   /** Pauses estimation, for example while a reinitialized runtime awaits review. */
@@ -42,11 +45,11 @@ export interface ScenarioRunEstimate {
   datasetProjection: ScenarioRunSizeEstimateResponse | null
   /** The backend answer for the current request, or null while it's pending. */
   current: EstimateRequestState | null
-  /** The server's message when it rejected the current request's configuration (HTTP 400 or 422), else null. */
-  rejection: string | null
+  /** Whether the server rejected the current request's configuration (HTTP 400 or 422); readiness says why. */
+  rejected: boolean
 }
 
-function isRejection(state: EstimateRequestState | null): state is Extract<EstimateRequestState, { status: 'error' }> {
+function isRejection(state: EstimateRequestState | null): boolean {
   // A 400 or 422 rejects the configuration itself; the backend is working.
   return state?.status === 'error' && (state.httpStatus === 400 || state.httpStatus === 422)
 }
@@ -127,7 +130,7 @@ export function useScenarioRunEstimate({
     state: estimateState({ invalidReason: request === null ? invalidReason : null, current, lastGoodEstimate }),
     datasetProjection,
     current,
-    rejection: isRejection(current) ? current.error : null,
+    rejected: isRejection(current),
   }
 }
 
@@ -148,6 +151,14 @@ function estimateState({
       note: invalidReason,
     }
   }
+  if (isRejection(current)) {
+    return {
+      status: 'unavailable',
+      scope: 'request',
+      label: UNSIZED_CONFIGURATION_LABEL,
+      note: UNSIZED_CONFIGURATION_NOTE,
+    }
+  }
   if (current?.status === 'resolved') {
     return current.result
   }
@@ -162,7 +173,7 @@ function estimateState({
       : {
           status: 'unavailable',
           scope: 'request',
-          label: isRejection(current) ? REJECTED_CONFIGURATION_LABEL : 'The backend estimate could not be refreshed.',
+          label: 'The backend estimate could not be refreshed.',
           note: current.error,
         }
   }

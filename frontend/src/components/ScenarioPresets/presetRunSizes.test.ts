@@ -10,10 +10,16 @@ import { estimatePresetRunSizes, retainPresetRunSizes } from './presetRunSizes'
 jest.mock('@/services/api', () => ({
   scenariosApi: {
     estimateRun: jest.fn(),
+    getReadiness: jest.fn(),
   },
 }))
 
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
+const mockGetReadiness = scenariosApi.getReadiness as jest.Mock
+
+function issue(role: string, reason: string) {
+  return { role, component: 'foundry.red_team_agent', reason, remediation: 'Fix it.' }
+}
 
 function makeItem(preset: Partial<ScenarioPreset> & { name: string }): ScenarioPresetResponse {
   return {
@@ -56,6 +62,8 @@ describe('estimatePresetRunSizes', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockEstimateRun.mockReset()
+    mockGetReadiness.mockReset()
+    mockGetReadiness.mockResolvedValue({ bindings: [], issues: [] })
   })
 
   it('resolves to no run sizes or failures for no presets', async () => {
@@ -116,6 +124,7 @@ describe('estimatePresetRunSizes', () => {
     )
 
     expect(mockEstimateRun).toHaveBeenCalledTimes(1)
+    expect(mockGetReadiness).toHaveBeenCalledTimes(1)
     expect(mockEstimateRun.mock.calls[0][0]).toBe('foundry.red_team_agent')
     expect(result.runSizes.has('retired_probe')).toBe(true)
     expect(result.runSizes.get('retired_probe')).toBeNull()
@@ -152,5 +161,46 @@ describe('estimatePresetRunSizes', () => {
       runSizes: new Map([['a', null], ['b', null]]),
       failures: ['a: Scenario service unavailable.', 'b: Scenario service unavailable.'],
     })
+  })
+
+  it('asks readiness with the same request and reports its dataset problem while keeping the size', async () => {
+    const controller = new AbortController()
+    mockEstimateRun.mockResolvedValueOnce(makeRunSize(7))
+    mockGetReadiness.mockResolvedValueOnce({
+      bindings: [],
+      issues: [
+        issue('objective_target', 'No objective target is set.'),
+        issue('datasets', 'No selected technique can use these seeds.'),
+      ],
+    })
+
+    const result = await estimatePresetRunSizes([makeItem({ name: 'a' })], controller.signal)
+
+    expect(mockGetReadiness).toHaveBeenCalledWith('foundry.red_team_agent', { techniques: ['crescendo'] }, controller.signal)
+    expect(result.runSizes.get('a')).toEqual(makeRunSize(7))
+    // A preset names no target, so only configuration and dataset problems belong to it.
+    expect(result.failures).toEqual(['a: No selected technique can use these seeds. Fix it.'])
+  })
+
+  it('reports a problem both checks reject once, with the reason from readiness', async () => {
+    mockEstimateRun.mockRejectedValueOnce(httpError(400, 'Invalid parameter max_turns.'))
+    mockGetReadiness.mockResolvedValueOnce({
+      bindings: [],
+      issues: [issue('configuration', 'Invalid parameter max_turns.')],
+    })
+
+    const result = await estimatePresetRunSizes([makeItem({ name: 'a' })], new AbortController().signal)
+
+    expect(result.runSizes.get('a')).toBeNull()
+    expect(result.failures).toEqual(['a: Invalid parameter max_turns. Fix it.'])
+  })
+
+  it('reports a readiness request the server rejects as the reason', async () => {
+    mockEstimateRun.mockResolvedValueOnce(makeRunSize(7))
+    mockGetReadiness.mockRejectedValueOnce(httpError(409, 'Dataset harmbench has too few examples.'))
+
+    const result = await estimatePresetRunSizes([makeItem({ name: 'a' })], new AbortController().signal)
+
+    expect(result.failures).toEqual(['a: Dataset harmbench has too few examples.'])
   })
 })
