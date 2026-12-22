@@ -36,7 +36,6 @@ from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import (
     DatasetConstraintError,
-    get_default_adversarial_target,
     resolve_technique_factories,
 )
 from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -594,17 +593,15 @@ class AssertPolicy(Scenario):
         prompt_case = technique_name in _ASSERT_PACKAGES and group.adversarial_prompts is None
         if technique_name in _ASSERT_PACKAGES:
             factory = self._get_assert_case_factory(factory=factory, group=group)
+        # Readiness resolved the run's chat, supplied or registered, before the build.
+        run_chat = self._resolved_adversarial_target
+        if run_chat is None:
+            raise ValueError("AssertPolicy builds its attacks only after readiness resolves the adversarial chat.")
         extra = list(context.technique_converters.get(technique_name) or [])
         if technique_name == _ASSERT_PACKAGE_SPANISH:
             # Translate the natural-language request first, like a technique's own converters, then apply the user's.
-            # During the build the default adversarial target is the run's chat, supplied or registered.
-            extra.insert(
-                0,
-                TranslationConverter(converter_target=get_default_adversarial_target(), language="Spanish"),
-            )
-        adversarial_chat = (
-            self._supplied_adversarial_target if factory.uses_adversarial and factory.adversarial_chat is None else None
-        )
+            extra.insert(0, TranslationConverter(converter_target=run_chat, language="Spanish"))
+        adversarial_chat = run_chat if factory.uses_adversarial and factory.adversarial_chat is None else None
         create_kwargs: dict[str, Any] = {
             "objective_target": context.objective_target,
             "attack_scoring_config": AttackScoringConfig(

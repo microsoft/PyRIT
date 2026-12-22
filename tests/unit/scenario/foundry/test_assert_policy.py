@@ -1222,7 +1222,7 @@ async def test_spanish_prompt_case_requires_an_explicitly_configured_translation
     await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
     with (
         patch(
-            "pyrit.scenario.scenarios.foundry.assert_policy.get_default_adversarial_target",
+            "pyrit.scenario.core.scenario.get_default_adversarial_target",
             side_effect=TargetRoleConfigurationError(role="adversarial_chat"),
         ),
         pytest.raises(ScenarioConfigurationError, match="adversarial_chat"),

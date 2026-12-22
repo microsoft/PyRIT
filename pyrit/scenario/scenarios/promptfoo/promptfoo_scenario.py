@@ -354,7 +354,7 @@ class PromptfooScenario(Scenario):
 
         The generator runs on the adversarial target that readiness resolved. An explicit dataset load
         skips readiness, so it resolves the supplied or registered adversarial target here, and the
-        generator checks the target when it is built.
+        generator checks the target before it sends anything.
 
         Args:
             dataset_names (set[str]): The selected datasets that have no provider yet.

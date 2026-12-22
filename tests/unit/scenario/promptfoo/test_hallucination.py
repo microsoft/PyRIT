@@ -27,7 +27,12 @@ from pyrit.models import (
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, IncompatibleTechniqueError
-from pyrit.scenario.core import AttackTechniqueFactory, DatasetConstraintError, TechniqueRequirements
+from pyrit.scenario.core import (
+    AttackTechniqueFactory,
+    DatasetConstraintError,
+    DatasetFetchError,
+    TechniqueRequirements,
+)
 from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.score import PromptfooRubricScorer, SubStringScorer
 
@@ -538,7 +543,8 @@ async def test_load_datasets_rejects_a_chat_test_generation_cannot_use_before_se
     scenario = Hallucination(adversarial_chat=chat)
     scenario.set_params_from_args(args={"scoring_target": _judge(passed=True), "purpose": PURPOSE, "num_tests": 2})
 
-    with pytest.raises(ValueError, match="supports_system_prompt"):
+    # Generation checks the chat before it sends; the load names the dataset it couldn't generate.
+    with pytest.raises(DatasetFetchError, match="supports_system_prompt"):
         await scenario.load_datasets_async()
 
     assert chat.prompt_sent == []

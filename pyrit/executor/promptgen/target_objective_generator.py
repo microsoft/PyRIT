@@ -61,33 +61,6 @@ class TargetObjectiveGeneratorResult(PromptGeneratorStrategyResult):
     conversation_id: str
 
 
-class _GenerationTargetRequirements(TargetRequirements):
-    """
-    Target requirements whose system prompt must be native when the target can't edit its history natively.
-
-    ``PromptTarget.set_system_prompt_async`` stores the system prompt in the conversation, which a target
-    takes only with a native system prompt or native editable history.
-    """
-
-    def validate(self, *, target: PromptTarget) -> None:
-        """
-        Validate the declared requirements, with a native system prompt on a target without editable history.
-
-        Args:
-            target (PromptTarget): The target to validate.
-        """
-        native_required = self.native_required
-        if not target.configuration.includes(capability=CapabilityName.EDITABLE_HISTORY):
-            native_required |= {CapabilityName.SYSTEM_PROMPT}
-        TargetRequirements(
-            required=self.required - native_required,
-            native_required=native_required,
-            required_input_modalities=self.required_input_modalities,
-            required_output_modalities=self.required_output_modalities,
-            required_input_file_types=self.required_input_file_types,
-        ).validate(target=target)
-
-
 class TargetObjectiveGenerator(
     PromptGeneratorStrategy[TargetObjectiveGeneratorContext, TargetObjectiveGeneratorResult]
 ):
@@ -98,9 +71,8 @@ class TargetObjectiveGenerator(
     GENERATION_ROLE: ClassVar[str] = "generation"
     OUTPUT_TOKENS_PER_OBJECTIVE: ClassVar[int] = 60
     #: What generation needs from its target: a native conversation to hold the system prompt it sets,
-    #: that system prompt (native, or adapted by the target's policy when the target natively edits its
-    #: history), and text in and out.
-    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = _GenerationTargetRequirements(
+    #: that system prompt, natively or adapted, and text in and out.
+    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
         native_required=frozenset({CapabilityName.MULTI_TURN}),
         required=frozenset({CapabilityName.SYSTEM_PROMPT}),
         required_input_modalities=frozenset({frozenset({"text"})}),
@@ -129,8 +101,7 @@ class TargetObjectiveGenerator(
 
         Raises:
             TypeError: If system_prompt is not a SeedPrompt.
-            ValueError: If the timeout, system prompt, or response schema is invalid, or the target
-                doesn't meet ``TARGET_REQUIREMENTS``.
+            ValueError: If the timeout, system prompt, or response schema is invalid.
         """
         if (
             isinstance(timeout_seconds, bool)
@@ -145,7 +116,6 @@ class TargetObjectiveGenerator(
         resolved_prompt = system_prompt.model_copy(deep=True) if system_prompt is not None else default_prompt
         if resolved_prompt.data_type != "text" or not resolved_prompt.value.strip():
             raise ValueError("system_prompt must contain non-empty text.")
-        self.TARGET_REQUIREMENTS.validate(target=target)
         super().__init__(context_type=TargetObjectiveGeneratorContext)
         self._target = target
         self._system_prompt = resolved_prompt
@@ -213,6 +183,9 @@ class TargetObjectiveGenerator(
             return await super().execute_with_context_async(context=context)
 
     def _validate_context(self, *, context: TargetObjectiveGeneratorContext) -> None:
+        # Generation checks the target before it sends, not at construction, so building a generator that
+        # never runs doesn't fail. Readiness checks ``TARGET_REQUIREMENTS`` before a run.
+        self.TARGET_REQUIREMENTS.validate(target=self._target)
         _validate_request(
             instructions=context.instructions, count=context.count, harm_categories=context.harm_categories
         )
