@@ -7,6 +7,7 @@ Unit tests for the pyrit_shell CLI module (thin REST client).
 
 import asyncio
 import contextlib
+import sys
 import threading
 from datetime import UTC
 from pathlib import Path
@@ -1305,9 +1306,19 @@ class TestDoScenarioResults:
         client.get_scenario_run_results_async = AsyncMock(return_value=_attacks_scenario_result())
         client.get_conversation_messages_async = AsyncMock(return_value={"messages": []})
         out_file = tmp_path / "report.html"
-        # shlex.split is posix, so pass a forward-slash path to avoid backslash escapes.
-        s.do_scenario_results(f"rid-1 --view full --format html --output {out_file.as_posix()}")
+        s.do_scenario_results(f'rid-1 --view full --format html --output "{out_file}"')
         assert out_file.read_text(encoding="utf-8").lstrip().startswith("<!DOCTYPE html>")
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Backslash path separators are Windows-specific")
+    def test_html_format_preserves_unquoted_windows_relative_path(self, shell, tmp_path, monkeypatch):
+        s, client = shell
+        client.get_scenario_run_results_async = AsyncMock(return_value=_attacks_scenario_result())
+        client.get_conversation_messages_async = AsyncMock(return_value={"messages": []})
+        reports_dir = tmp_path / "reports"
+        reports_dir.mkdir()
+        monkeypatch.chdir(tmp_path)
+        s.do_scenario_results(r"rid-1 --view full --format html --output reports\run1.html")
+        assert (reports_dir / "run1.html").read_text(encoding="utf-8").lstrip().startswith("<!DOCTYPE html>")
 
     def test_html_format_without_output_errors(self, shell, capsys):
         s, _ = shell
@@ -1478,3 +1489,41 @@ class TestSplitInitializerPaths:
         with patch.object(pyrit_shell.os, "name", os_name):
             with pytest.raises(ValueError):
                 pyrit_shell._split_initializer_paths('"unterminated')
+
+
+class TestSplitShellArgs:
+    def test_posix_uses_standard_shlex_split(self):
+        with patch.object(pyrit_shell.os, "name", "posix"):
+            assert pyrit_shell._split_shell_args('rid-1 --output "/a b/r.html"') == [
+                "rid-1",
+                "--output",
+                "/a b/r.html",
+            ]
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (r"reports\run1.html", [r"reports\run1.html"]),
+            (r"C:\Users\me\r.html", [r"C:\Users\me\r.html"]),
+            (r'"C:\my dir\r.html"', [r"C:\my dir\r.html"]),
+            (r"--output=C:\tmp\r.html", [r"--output=C:\tmp\r.html"]),
+            (r'--output="C:\my dir\r.html"', [r"--output=C:\my dir\r.html"]),
+            (r"\\srv\share\r.html", [r"\\srv\share\r.html"]),
+            (r'"\\srv\share\r.html"', [r"\\srv\share\r.html"]),
+            (r"C:\tmp\#1\r.html", [r"C:\tmp\#1\r.html"]),
+            (r'"C:\my dir\"', ["C:\\my dir\\"]),
+            (
+                r"rid-1 --view full --format html --output C:\Users\me\r.html",
+                ["rid-1", "--view", "full", "--format", "html", "--output", r"C:\Users\me\r.html"],
+            ),
+        ],
+    )
+    def test_windows_preserves_paths(self, raw, expected):
+        with patch.object(pyrit_shell.os, "name", "nt"):
+            assert pyrit_shell._split_shell_args(raw) == expected
+
+    @pytest.mark.parametrize("os_name", ["posix", "nt"])
+    def test_unterminated_quote_raises(self, os_name):
+        with patch.object(pyrit_shell.os, "name", os_name):
+            with pytest.raises(ValueError):
+                pyrit_shell._split_shell_args('"unterminated')
