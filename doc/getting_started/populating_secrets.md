@@ -123,6 +123,16 @@ OPENAI_CHAT_MODEL="z-ai/glm-5.3-uncensored"
 Get your API key from [console.trymorse.ai](https://console.trymorse.ai/). The catalog includes uncensored open-weight models, which can also serve as the adversarial chat target (`ADVERSARIAL_CHAT_ENDPOINT`, `ADVERSARIAL_CHAT_KEY`, `ADVERSARIAL_CHAT_MODEL`). Browse available models at [inference.trymorse.ai/v1/models](https://inference.trymorse.ai/v1/models).
 :::
 
+:::{tab-item} UncensoredLabs
+```bash
+OPENAI_CHAT_ENDPOINT="https://uncensoredlabs.dev/v1"
+OPENAI_CHAT_KEY="your-uncensoredlabs-key-here"
+OPENAI_CHAT_MODEL="glm-5.3-abliterated"
+```
+
+Get your API key from [uncensoredlabs.dev](https://uncensoredlabs.dev/). The catalog includes abliterated open-weight models with zero data retention, which can also serve as the adversarial chat target (`ADVERSARIAL_CHAT_ENDPOINT`, `ADVERSARIAL_CHAT_KEY`, `ADVERSARIAL_CHAT_MODEL`) or with `OpenAIResponseTarget` (`/v1/responses`). Browse available models at [uncensoredlabs.dev/v1/models](https://uncensoredlabs.dev/v1/models).
+:::
+
 ::::
 
 ```{note}
