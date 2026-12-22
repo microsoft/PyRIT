@@ -685,10 +685,10 @@ test('checks, then publishes findings with the registered publisher @seeded', as
   const check = dialog.getByRole('region', { name: 'Check' })
   await expect(check).toBeVisible()
   await expect(destination).toBeFocused()
-  await expect(check.getByText('Publish parent → under Folder inbox', { exact: true })).toBeVisible()
+  await expect(check.getByText('Publish parent', { exact: true })).toBeVisible()
   // The offline publisher publishes flat, as Azure DevOps does by default, so the step names its parent finding.
-  await expect(check.getByText('Publish step → under Folder inbox · Part of: Publish parent', { exact: true }))
-    .toBeVisible()
+  await expect(check.getByText('Publish step', { exact: true })).toBeVisible()
+  await expect(check.getByText('Part of: Publish parent', { exact: true })).toBeVisible()
   await expect(check.getByText('Publish draft · Not demonstrated', { exact: true })).toBeVisible()
   await publish.click()
 

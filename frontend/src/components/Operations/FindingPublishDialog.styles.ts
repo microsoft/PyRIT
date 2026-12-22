@@ -55,7 +55,8 @@ export const useFindingPublishDialogStyles = makeStyles({
   },
   term: { fontWeight: tokens.fontWeightSemibold },
   definition: { margin: 0, minWidth: 0, overflowWrap: 'anywhere' },
-  list: { margin: 0, padding: 0, listStyleType: 'none' },
+  // A small gap between rows, so a wrapped row doesn't read as the next one.
+  list: { margin: 0, padding: 0, listStyleType: 'none', display: 'grid', rowGap: tokens.spacingVerticalXS },
   note: { color: tokens.colorNeutralForeground3 },
   warning: { color: tokens.colorPaletteDarkOrangeForeground1 },
 })

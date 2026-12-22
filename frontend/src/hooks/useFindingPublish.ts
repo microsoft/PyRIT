@@ -5,10 +5,10 @@ import { operationsApi } from '@/services/api'
 import { apiErrorMessage, toApiError } from '@/services/errors'
 import type { WorkItemPublishPreview, FindingPublishPreviewRequest, WorkItemPublishResult } from '@/types'
 
-// The backend returns these problems only before a Publish creates anything; once it creates, every outcome is in
-// its 200 result. Its tests check the shared list against the problems its routes return.
+// The backend returns the problems in both lists only before a Publish creates anything; once it creates, every
+// outcome is in its 200 result. Its tests check the shared lists against the problems a Publish can return.
 /** Problems after which the same Check can be published again once the cause is fixed. */
-const NOTHING_CREATED_TYPES: ReadonlySet<string> = new Set(contract.problem_types.nothing_created)
+const PUBLISH_AGAIN_TYPES: ReadonlySet<string> = new Set(contract.problem_types.publish_again)
 /** Problems after which a Publish needs a different selection or a new Check. */
 const CHECK_AGAIN_TYPES: ReadonlySet<string> = new Set(contract.problem_types.check_again)
 // Any other failure, such as no response or a gateway's error, may follow a create, so it clears the Check and warns.
@@ -102,12 +102,12 @@ export function useFindingPublish(operationId: string, onNotFound?: () => void):
       }))
     } catch (cause: unknown) {
       const apiError = toApiError(cause)
-      const nothingCreated = apiError.type !== undefined && NOTHING_CREATED_TYPES.has(apiError.type)
+      const publishAgain = apiError.type !== undefined && PUBLISH_AGAIN_TYPES.has(apiError.type)
       const missing = apiError.type === NOT_FOUND_TYPE
-      if (!nothingCreated || missing) setCheck(null)
-      const known = nothingCreated || (apiError.type !== undefined && CHECK_AGAIN_TYPES.has(apiError.type))
+      if (!publishAgain || missing) setCheck(null)
+      const nothingCreated = publishAgain || (apiError.type !== undefined && CHECK_AGAIN_TYPES.has(apiError.type))
       const message = apiErrorMessage(apiError)
-      setError({ action: 'publish', message: known ? message : `${message} ${OUTCOME_UNKNOWN}` })
+      setError({ action: 'publish', message: nothingCreated ? message : `${message} ${OUTCOME_UNKNOWN}` })
       if (missing) notFound.current?.()
     } finally {
       publishing.current = false

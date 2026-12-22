@@ -5,9 +5,10 @@
 
 import logging
 import os
+from collections.abc import Awaitable
 from functools import partial
 from time import monotonic
-from typing import Any
+from typing import Any, TypeVar
 from uuid import UUID
 
 from pydantic import AnyHttpUrl, TypeAdapter
@@ -21,9 +22,11 @@ from pyrit.backend.models.finding_publishers import (
 from pyrit.backend.models.operations import require_origin
 from pyrit.backend.services.finding_export import conversation_link
 from pyrit.models import FindingFields, WorkItemPublishPreview, WorkItemPublishRequester, WorkItemPublishResult
-from pyrit.output import FindingSelection, WorkItemPublisher, build_finding_selection_async
+from pyrit.output import FindingSelection, WorkItemPublisher, WorkItemPublishError, build_finding_selection_async
 from pyrit.registry import WorkItemPublisherRegistry
 from pyrit.setup.finding_fields import get_active_finding_fields
+
+T = TypeVar("T")
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +50,8 @@ class PublicOriginUnavailableError(RuntimeError):
     def __init__(self) -> None:
         """Initialize the error with what an administrator must do."""
         super().__init__(
-            f"Publishing needs the deployment's public address. Ask an administrator to set {PUBLIC_ORIGIN_VARIABLE}."
+            "Publishing needs the deployment's public address. Ask an administrator to set "
+            f"{PUBLIC_ORIGIN_VARIABLE} to the deployment's origin, such as https://pyrit.example.com."
         )
 
 
@@ -66,9 +70,10 @@ def read_public_origin() -> AnyHttpUrl | None:
         return None
     try:
         return require_origin(_ORIGIN_ADAPTER.validate_python(value))
-    except ValueError:  # Includes pydantic's ValidationError.
+    except ValueError:  # Includes pydantic's ValidationError, whose message holds the value.
         logger.warning(
-            "%s is not an origin, such as https://pyrit.example.com, so publishing findings is unavailable.",
+            "%s is not an origin, so publishing findings is unavailable. An origin is an http or https scheme and a "
+            "host, with an optional port and no path, query, fragment or credentials, such as https://pyrit.example.com.",
             PUBLIC_ORIGIN_VARIABLE,
         )
         return None
@@ -106,6 +111,7 @@ async def preview_finding_publish_async(
         PublicOriginUnavailableError: If the deployment has no public origin.
         FindingSelectionNotFoundError: If the operation or a selected finding is missing.
         FindingSelectionTooLargeError: If the selection has more than ``MAX_PUBLISH_FINDINGS`` findings.
+        WorkItemPublishError: If the publisher fails; an error it doesn't classify is raised as this.
     """
     deadline = monotonic() + PUBLISH_BUDGET_SECONDS
     publisher = _require_publisher(request.publisher_name)
@@ -113,8 +119,8 @@ async def preview_finding_publish_async(
     _require_public_origin(public_origin)
     fields = get_active_finding_fields()
     selection = await _gather_async(operation_id=operation_id, request=request, fields=fields)
-    return await publisher.preview_async(
-        selection=selection, fields=fields, destination=request.destination, deadline=deadline
+    return await _call_publisher_async(
+        publisher.preview_async(selection=selection, fields=fields, destination=request.destination, deadline=deadline)
     )
 
 
@@ -142,21 +148,45 @@ async def publish_findings_async(
         PublicOriginUnavailableError: If the deployment has no public origin.
         FindingSelectionNotFoundError: If the operation or a selected finding is missing.
         FindingSelectionTooLargeError: If the selection has more than ``MAX_PUBLISH_FINDINGS`` findings.
+        WorkItemPublishError: If the publisher fails; an error it doesn't classify is raised as this.
     """
     deadline = monotonic() + PUBLISH_BUDGET_SECONDS
     publisher = _require_publisher(request.publisher_name)
     link_for = partial(conversation_link, dashboard_origin=_require_public_origin(public_origin))
     fields = get_active_finding_fields()
     selection = await _gather_async(operation_id=operation_id, request=request, fields=fields)
-    return await publisher.publish_async(
-        selection=selection,
-        fields=fields,
-        destination=request.destination,
-        link_for=link_for,
-        requested_by=requested_by,
-        expected_plan_digest=request.plan_digest,
-        deadline=deadline,
+    return await _call_publisher_async(
+        publisher.publish_async(
+            selection=selection,
+            fields=fields,
+            destination=request.destination,
+            link_for=link_for,
+            requested_by=requested_by,
+            expected_plan_digest=request.plan_digest,
+            deadline=deadline,
+        )
     )
+
+
+async def _call_publisher_async(call: Awaitable[T]) -> T:
+    """
+    Await a publisher's call, raising any error the publisher doesn't classify as a ``WorkItemPublishError``.
+
+    The route answers that error with a generic 500, because its message can hold tracker data or finding values. Errors
+    from reading the findings are raised before this call, so they reach the app's own handlers, as for an export.
+
+    Returns:
+        T: What the publisher returned.
+
+    Raises:
+        WorkItemPublishError: If the publisher fails, raised from the publisher's error when it isn't one already.
+    """
+    try:
+        return await call
+    except WorkItemPublishError:
+        raise
+    except Exception as exc:
+        raise WorkItemPublishError(f"The work-item publisher raised {type(exc).__name__}.") from exc
 
 
 def _require_publisher(name: str) -> WorkItemPublisher[Any]:

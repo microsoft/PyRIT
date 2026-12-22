@@ -14,6 +14,7 @@ import type {
 } from '@/types'
 import { findingChildren, findingTreeSelection } from '@/utils/findingTree'
 import { fluentRef } from '@/utils/fluentRef'
+import { removedFindingsNotice } from '@/utils/removedFindingsNotice'
 
 import { useFindingPublishDialogStyles } from './FindingPublishDialog.styles'
 import FindingSelectionTree from './FindingSelectionTree'
@@ -95,12 +96,22 @@ function FindingPublishSession({
   const { check, result, error, busy, runCheck, publish, clearCheck } = useFindingPublish(operation.id, () => {
     // A teammate deleted a selected finding. The reloaded list no longer has it, so it drops out of the selection.
     setBeforeReload(findings.filter(finding => selected.has(finding.id)))
+    // Keeping the selection leaves findings added meanwhile unchecked, as Export does.
+    setChosen(current => current ?? everyFinding)
     retry()
   })
   const listed = new Set(findings.map(finding => finding.id))
   const removedTitles = load.status === 'loaded'
     ? beforeReload.filter(finding => !listed.has(finding.id)).map(finding => finding.title)
     : []
+
+  useEffect(() => {
+    if (busy !== 'publishing') return
+    // Only this dialog shows the result, so the browser asks before the page reloads or closes during a Publish.
+    const holdPage = (event: BeforeUnloadEvent): void => { event.preventDefault() }
+    window.addEventListener('beforeunload', holdPage)
+    return () => { window.removeEventListener('beforeunload', holdPage) }
+  }, [busy])
   const request: FindingPublishPreviewRequest = {
     finding_ids: selectedIds, publisher_name: publisher.name, destination,
   }
@@ -173,12 +184,15 @@ function FindingPublishSession({
     <DialogBody>
       <DialogTitle>Publish findings</DialogTitle>
       <DialogContent className={styles.content}>
-        {error && <MessageBar className={styles.messageBar} intent="error" aria-live="polite"><MessageBarBody>
-          Could not {error.action} findings: {error.message}
-        </MessageBarBody></MessageBar>}
+        {/* Once the reload names the deleted findings, that notice replaces the not-found error, as in Export. */}
+        {error && removedTitles.length === 0 && (
+          <MessageBar className={styles.messageBar} intent="error" aria-live="polite"><MessageBarBody>
+            Could not {error.action} findings: {error.message}
+          </MessageBarBody></MessageBar>
+        )}
         {removedTitles.length > 0 && (
           <MessageBar className={styles.messageBar} intent="warning" aria-live="polite"><MessageBarBody>
-            {removedNotice(removedTitles)}
+            {removedFindingsNotice(removedTitles, 'check')}
           </MessageBarBody></MessageBar>
         )}
         <Text>Creates an item in {publisher.info.display_name} for each selected finding and sub-finding.</Text>
@@ -221,12 +235,6 @@ function FindingPublishSession({
   )
 }
 
-function removedNotice(titles: readonly string[]): string {
-  const names = titles.map(title => `"${title}"`).join(', ')
-  const verb = titles.length === 1 ? 'no longer exists and was' : 'no longer exist and were'
-  return `${names} ${verb} removed from your selection. Review the list and check again.`
-}
-
 function plural(count: number, noun: string): string {
   return `${count} ${count === 1 ? noun : `${noun}s`}`
 }
@@ -254,15 +262,33 @@ function FindingPublishCheckSummary({ preview }: { preview: WorkItemPublishPrevi
   const titles = new Map(preview.planned.map(item => [item.finding_id, item.title]))
   return (
     <section aria-label="Check" className={styles.content}>
+      {/* The verdict comes first, so it shows without scrolling past a long plan. */}
+      {preview.problems.length > 0 ? (
+        <MessageBar className={styles.messageBar} intent="error"><MessageBarBody>
+          {checkAgainNote(preview.problems.length)}
+        </MessageBarBody></MessageBar>
+      ) : (
+        <MessageBar className={styles.messageBar} intent="warning"><MessageBarBody>
+          Publishing again creates new items.
+        </MessageBarBody></MessageBar>
+      )}
       <dl className={styles.summary}>
         <dt className={styles.term}>Destination</dt>
         <dd className={styles.definition}><DestinationLink destination={preview.destination} /></dd>
         <dt className={styles.term}>Planned</dt>
         <dd className={styles.definition}>
+          {/* Each item goes under the destination unless a second line names its parent. */}
           <ReferenceList items={preview.planned} describe={item => {
             const parent = item.parent_finding_id === null ? undefined : titles.get(item.parent_finding_id)
-            const partOf = item.part_of === null ? '' : ` · Part of: ${item.part_of}`
-            return `${item.title} → under ${parent ?? preview.destination.title}${partOf}`
+            return (
+              <>
+                <Text block>{item.title}</Text>
+                {parent !== undefined && <Text block size={200} className={styles.note}>Under: {parent}</Text>}
+                {item.part_of !== null && (
+                  <Text block size={200} className={styles.note}>Part of: {item.part_of}</Text>
+                )}
+              </>
+            )
           }} />
         </dd>
         <dt className={styles.term}>Skipped</dt>
@@ -276,15 +302,6 @@ function FindingPublishCheckSummary({ preview }: { preview: WorkItemPublishPrevi
             keyOf={problem => `${problem.finding_id}:${problem.message}`} />
         </dd>
       </dl>
-      {preview.problems.length > 0 ? (
-        <MessageBar className={styles.messageBar} intent="error"><MessageBarBody>
-          {checkAgainNote(preview.problems.length)}
-        </MessageBarBody></MessageBar>
-      ) : (
-        <MessageBar className={styles.messageBar} intent="warning"><MessageBarBody>
-          Publishing again creates new items.
-        </MessageBarBody></MessageBar>
-      )}
     </section>
   )
 }
@@ -333,10 +350,9 @@ function FindingPublishOutcome({ result }: { result: WorkItemPublishResult }) {
         {result.failure !== null && <>
           <dt className={styles.term}>Failure</dt>
           <dd className={styles.definition}>
-            {/* The publisher's message says what happened, but not every message warns that the item might exist, so
-                the dialog always does. It stays short, because some messages say it too. */}
+            {/* The publisher's message says what happened and what to do; the label marks that the item might exist. */}
             {result.failure.outcome_unknown && <Text block weight="semibold" className={styles.warning}>
-              Outcome unknown: this item might exist anyway. Look for it before publishing again.
+              Outcome unknown
             </Text>}
             <Text block className={result.failure.outcome_unknown ? styles.warning : undefined}>
               {result.failure.title}: {result.failure.message}
@@ -358,7 +374,7 @@ function FindingPublishOutcome({ result }: { result: WorkItemPublishResult }) {
 
 interface ReferenceListProps<T extends WorkItemPublishReference> {
   items: readonly T[]
-  describe: (item: T) => string
+  describe: (item: T) => React.ReactNode
   /** Each row's key, for a list that can name a finding more than once; defaults to the finding ID. */
   keyOf?: (item: T) => string
 }

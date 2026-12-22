@@ -9,6 +9,7 @@ from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -29,7 +30,8 @@ from pyrit.backend.routes.common import work_item_publish_requester_from_request
 from pyrit.backend.services import finding_publish
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
 from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
-from pyrit.memory import SQLiteMemory
+from pyrit.exceptions.memory_exception import MemoryDataException
+from pyrit.memory import MemoryInterface, SQLiteMemory
 from pyrit.models import (
     AttackResult,
     ComponentIdentifier,
@@ -52,6 +54,7 @@ from pyrit.models import (
     WorkItemPublishSkip,
 )
 from pyrit.output import (
+    FindingSelection,
     WorkItemContent,
     WorkItemField,
     WorkItemFieldKind,
@@ -617,8 +620,50 @@ async def test_any_other_publisher_error_is_a_generic_500_that_hides_its_message
     )
     assert "ada@example.test" not in response.text
     logged = [record for record in caplog.records if record.name == operation_routes.__name__]
-    assert [record.exc_info[1] if record.exc_info else None for record in logged] == [error]
+    # The log keeps the publisher's own error as the cause of the one the route answers.
+    assert [record.exc_info[1].__cause__ if record.exc_info else None for record in logged] == [error]
     assert publisher.created == []
+
+
+@pytest.mark.usefixtures("public_origin")
+@pytest.mark.parametrize("endpoint", ["preview", "publish"])
+@pytest.mark.parametrize(
+    ("error", "problem_type", "detail"),
+    [
+        (
+            MemoryDataException(message="Score 7 links scorer abc, but that ScorerIdentifiers row is missing."),
+            "/errors/memory-data",
+            "Score 7 links scorer abc, but that ScorerIdentifiers row is missing.",
+        ),
+        (RuntimeError("The database connection was reset."), "/errors/internal-error", "An unexpected error occurred"),
+    ],
+    ids=["memory-data", "other"],
+)
+async def test_errors_reading_the_findings_reach_the_app_handlers_as_on_export(
+    registry: WorkItemPublisherRegistry,
+    compatibility_headers: dict[str, str],
+    seeded_async: _Seeded,
+    endpoint: str,
+    error: Exception,
+    problem_type: str,
+    detail: str,
+) -> None:
+    # Reading the findings fails before the publisher runs, so the error isn't the publisher's.
+    publisher = _FakePublisher()
+    _register(registry, publisher)
+    plan_digest = str(_check(seeded=seeded_async, headers=compatibility_headers).json()["plan_digest"])
+    publisher.deadlines.clear()
+
+    with patch.object(MemoryInterface, "get_resolved_finding_evidence_async", side_effect=error):
+        if endpoint == "preview":
+            response = _check(seeded=seeded_async, headers=compatibility_headers)
+        else:
+            response = _publish(seeded=seeded_async, headers=compatibility_headers, plan_digest=plan_digest)
+
+    assert response.status_code == 500, response.text
+    assert response.json()["type"] == problem_type
+    assert response.json()["detail"] == detail
+    assert publisher.deadlines == []
 
 
 @pytest.mark.usefixtures("public_origin")
@@ -735,8 +780,10 @@ async def test_publishing_needs_a_public_origin(
 
     assert response.status_code == 503
     assert response.json()["type"] == "/errors/public-origin"
+    # Unset or invalid, the value must become the deployment's origin.
     assert response.json()["detail"] == (
-        "Publishing needs the deployment's public address. Ask an administrator to set PYRIT_PUBLIC_ORIGIN."
+        "Publishing needs the deployment's public address. Ask an administrator to set PYRIT_PUBLIC_ORIGIN to the "
+        "deployment's origin, such as https://pyrit.example.com."
     )
     assert publisher.deadlines == []
 
@@ -774,8 +821,14 @@ def test_read_public_origin_warns_about_a_value_that_is_not_an_origin(
         origin = finding_publish.read_public_origin()
 
     assert origin is None
-    expected = "PYRIT_PUBLIC_ORIGIN is not an origin, such as https://pyrit.example.com, so publishing findings is "
-    assert [record.getMessage() for record in caplog.records] == [f"{expected}unavailable."]
+    # The warning names the rules an origin follows, without the value.
+    assert [record.getMessage() for record in caplog.records] == [
+        (
+            "PYRIT_PUBLIC_ORIGIN is not an origin, so publishing findings is unavailable. An origin is an http or "
+            "https scheme and a host, with an optional port and no path, query, fragment or credentials, such as "
+            "https://pyrit.example.com."
+        )
+    ]
 
 
 def test_runtime_publishes_the_public_origin_when_it_applies_its_configuration(tmp_path: Path) -> None:
@@ -823,9 +876,21 @@ async def test_each_request_gets_one_deadline_from_admission(
         operation_id=operation_id, request=preview_request, public_origin=ORIGIN
     )
     publisher.deadlines.clear()
+    # Reading the findings takes a minute, which counts against the budget, since it starts with the request.
+    now = 1_000.0
+    load_findings = finding_publish.build_finding_selection_async
+
+    async def load_findings_slowly_async(**kwargs: Any) -> FindingSelection:
+        nonlocal now
+        now += 60
+        return await load_findings(**kwargs)
 
     # The publisher compares the deadline with the same clock.
-    with patch(CLOCK, return_value=1_000.0), patch(PUBLISHER_CLOCK, return_value=1_000.0):
+    with (
+        patch(CLOCK, side_effect=lambda: now),
+        patch(PUBLISHER_CLOCK, side_effect=lambda: now),
+        patch.object(finding_publish, "build_finding_selection_async", side_effect=load_findings_slowly_async),
+    ):
         if endpoint == "preview":
             await finding_publish.preview_finding_publish_async(
                 operation_id=operation_id, request=preview_request, public_origin=ORIGIN
@@ -891,13 +956,17 @@ def test_contract_fixture_matches_the_api_types() -> None:
 
 def test_contract_fixture_classifies_every_problem_a_publish_can_return() -> None:
     contract = json.loads(CONTRACT.read_text(encoding="utf-8"))["problem_types"]
-    check_again, nothing_created = set(contract["check_again"]), set(contract["nothing_created"])
-    # Each problem the routes map, all raised before anything is created, and FastAPI's invalid-request problem. The
-    # app's catch-all types for unexpected errors stay unclassified, because such an error could follow a create.
-    classified = {problem.type for problem in operation_routes._PUBLISH_PROBLEMS} | {"/errors/validation-error"}
+    check_again, publish_again = set(contract["check_again"]), set(contract["publish_again"])
+    # Each problem the routes map, FastAPI's invalid-request problem and the app's unreadable stored data, which
+    # reading the findings raises before the publisher runs: all are returned before anything is created. The app's
+    # catch-all types for unexpected errors stay unclassified, because such an error could follow a create.
+    classified = {problem.type for problem in operation_routes._PUBLISH_PROBLEMS} | {
+        "/errors/validation-error",
+        "/errors/memory-data",
+    }
 
-    assert check_again.isdisjoint(nothing_created)
-    assert check_again | nothing_created == classified
+    assert check_again.isdisjoint(publish_again)
+    assert check_again | publish_again == classified
     assert {"/errors/internal-error", "/errors/bad-request"}.isdisjoint(classified)
     # These need a different selection or a new Check; the rest can be published again once the cause is fixed.
     assert check_again == {

@@ -13,6 +13,7 @@ import type { FindingExportFormat, FindingFields, FindingListItem, Operation } f
 import { downloadFile } from '@/utils/downloadFile'
 import { findingExportFilename } from '@/utils/findingExportFilename'
 import { findingChildren, findingDescendantIds, findingTreeSelection } from '@/utils/findingTree'
+import { removedFindingsNotice } from '@/utils/removedFindingsNotice'
 
 import { useFindingExportDialogStyles } from './FindingExportDialog.styles'
 import { MAX_EXPORT_FINDINGS } from './findingExportLimits'
@@ -36,12 +37,6 @@ type FindingsLoad =
 interface SelectionRecovery {
   selected: readonly FindingListItem[]
   detail: string
-}
-
-function removedNotice(titles: readonly string[]): string {
-  const names = titles.map(title => `"${title}"`).join(', ')
-  const verb = titles.length === 1 ? 'no longer exists and was' : 'no longer exist and were'
-  return `${names} ${verb} removed from your selection. Review the list and download again.`
 }
 
 interface FindingExportDialogProps {
@@ -234,7 +229,7 @@ export default function FindingExportDialog({ operation, fields, fieldsRevision 
             </MessageBarBody></MessageBar>}
             {removedTitles.length > 0 && (
               <MessageBar className={styles.messageBar} intent="warning" aria-live="polite"><MessageBarBody>
-                {removedNotice(removedTitles)}
+                {removedFindingsNotice(removedTitles, 'download')}
               </MessageBarBody></MessageBar>
             )}
             {tooMany && (

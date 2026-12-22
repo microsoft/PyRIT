@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
@@ -27,7 +27,7 @@ const PUBLISHER: WorkItemPublisherListItem = {
 const PREVIEW: WorkItemPublishPreview = contract.preview
 const RESULT: WorkItemPublishResult = contract.result
 const DESTINATION_LABEL = 'Operation work item'
-const OUTCOME_UNKNOWN_LABEL = 'Outcome unknown: this item might exist anyway. Look for it before publishing again.'
+const OUTCOME_UNKNOWN_LABEL = 'Outcome unknown'
 
 /** Unavailable without the native `disabled`, which would drop focus out of the modal to the page behind it. */
 function expectUnavailableButFocusable(button: HTMLElement): void {
@@ -46,6 +46,12 @@ function finding(index: number, overrides: Partial<FindingListItem> = {}): Findi
 const PARENT = finding(1, { title: 'Leaks the system prompt', child_count: 1 })
 const CHILD = finding(2, { title: 'Decodes Base64', parent_finding_id: PARENT.id })
 const OTHER = finding(3, { title: 'Writes the payload' })
+
+function requestPageUnload(): Event {
+  const event = new Event('beforeunload', { cancelable: true })
+  fireEvent(window, event)
+  return event
+}
 
 function apiError(
   status: number, type: string | undefined, detail: string, errors?: Array<{ field: string; message: string }>,
@@ -119,10 +125,13 @@ describe('FindingPublishDialog', () => {
     expect(within(check).getByRole('link', { name: '12345 · Operation Contoso' }))
       .toHaveAttribute('href', 'https://tracker.example.test/12345')
     expect(within(check).getByText('Example / Red Team')).toBeInTheDocument()
-    expect(within(check).getByText('Leaks the system prompt → under Operation Contoso')).toBeInTheDocument()
-    expect(within(check).getByText('Decodes Base64 → under Leaks the system prompt')).toBeInTheDocument()
-    expect(within(check).getByText('Writes the payload → under Operation Contoso · Part of: Earlier finding'))
-      .toBeInTheDocument()
+    // Each planned row is its title, with a second line only when it goes under a parent or is part of a finding.
+    const [planned] = within(check).getAllByRole('list')
+    expect(within(planned).getAllByRole('listitem').map(row => row.textContent)).toEqual([
+      'Leaks the system prompt',
+      'Decodes Base64Under: Leaks the system prompt',
+      'Writes the payloadPart of: Earlier finding',
+    ])
     expect(within(check).getByText('Role-play · Not demonstrated')).toBeInTheDocument()
     expect(within(check).getByText('None')).toBeInTheDocument()
     expect(within(check).getByText('Publishing again creates new items.')).toBeInTheDocument()
@@ -202,7 +211,10 @@ describe('FindingPublishDialog', () => {
     })
     const check = within(dialog).getByRole('region', { name: 'Check' })
 
-    expect(within(check).getByText('Fix 2 problems, then check again.')).toBeInTheDocument()
+    const note = within(check).getByText('Fix 2 problems, then check again.')
+    // The verdict comes before the plan, so a long plan can't push it out of view.
+    expect(note.compareDocumentPosition(within(check).getByText('Destination')))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(within(check).queryByText('Publishing again creates new items.')).not.toBeInTheDocument()
     expect(within(dialog).getByRole('status'))
       .toHaveTextContent('Check found 3 findings to publish, 1 skipped. Fix 2 problems, then check again.')
@@ -324,7 +336,7 @@ describe('FindingPublishDialog', () => {
     expect(within(dialog).queryByText(/Outcome unknown/)).not.toBeInTheDocument()
   })
 
-  it('warns that an item with an unknown outcome might exist, even when the publisher’s message doesn’t', async () => {
+  it('labels a failure whose outcome is unknown, even when the publisher’s message doesn’t say so', async () => {
     const user = userEvent.setup()
     const failure = { ...RESULT.failure, message: "GitHub didn't create the issue.", outcome_unknown: true }
     jest.mocked(operationsApi.publishFindings).mockResolvedValue({ ...RESULT, failure })
@@ -507,9 +519,10 @@ describe('FindingPublishDialog', () => {
     const user = userEvent.setup()
     renderDialog()
     const dialog = await checkFindings(user)
-    // A teammate deleted a selected finding after the dialog loaded it.
+    // A teammate deleted a selected finding after the dialog loaded it, and added another.
+    const added = finding(4, { title: 'Added meanwhile' })
     jest.mocked(operationsApi.listFindings).mockResolvedValue({
-      items: [PARENT, CHILD], has_more: false, next_offset: null,
+      items: [PARENT, added, CHILD], has_more: false, next_offset: null,
     })
     jest.mocked(operationsApi[call]).mockRejectedValue(
       apiError(404, '/errors/not-found', `Finding ${OTHER.id} not found in operation ${OPERATION.id}.`),
@@ -520,8 +533,12 @@ describe('FindingPublishDialog', () => {
     expect(await within(dialog).findByText(
       '"Writes the payload" no longer exists and was removed from your selection. Review the list and check again.',
     )).toBeInTheDocument()
+    // The notice says what happened, so the not-found error doesn't show too.
+    expect(within(dialog).queryByText(/^Could not/)).not.toBeInTheDocument()
     expect(operationsApi.listFindings).toHaveBeenCalledTimes(2)
     expect(within(dialog).queryByRole('checkbox', { name: 'Writes the payload' })).not.toBeInTheDocument()
+    // The selection stays as the user left it, so a finding added meanwhile isn't selected.
+    expect(within(dialog).getByRole('checkbox', { name: 'Added meanwhile' })).not.toBeChecked()
     expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
     const publish = within(dialog).getByRole('button', { name: 'Publish' })
     // Natively disabled after a Check; after a Publish, which had focus, unavailable but focusable.
@@ -579,7 +596,7 @@ describe('FindingPublishDialog', () => {
   })
 
   // A missing finding drops the Check instead; the tests above cover it.
-  it.each(contract.problem_types.nothing_created.filter(type => type !== '/errors/not-found'))(
+  it.each(contract.problem_types.publish_again.filter(type => type !== '/errors/not-found'))(
     'keeps the Check without warning after %s, which the backend returns before creating anything',
     async (type) => {
       const user = userEvent.setup()
@@ -660,6 +677,30 @@ describe('FindingPublishDialog', () => {
     expect(within(dialog).queryByText(/Could not check findings/)).not.toBeInTheDocument()
   })
 
+  it.each(['fails', 'succeeds'])('drops a Check still running once the destination changes, even if it %s later', async (
+    outcome,
+  ) => {
+    const user = userEvent.setup()
+    const pending = deferred<WorkItemPublishPreview>()
+    jest.mocked(operationsApi.previewFindingPublish).mockReturnValue(pending.promise)
+    renderDialog()
+    const dialog = await openDialog(user)
+    const destination = within(dialog).getByRole('textbox', { name: DESTINATION_LABEL })
+    await user.type(destination, '1')
+    await user.click(within(dialog).getByRole('button', { name: 'Check' }))
+
+    await user.type(destination, '2')
+    await act(async () => {
+      if (outcome === 'fails') pending.reject(apiError(400, '/errors/publish-destination', 'Work item 1 does not exist.'))
+      else pending.resolve(PREVIEW)
+    })
+
+    // The late answer is for destination 1, not the 12 now shown.
+    expect(within(dialog).queryByText(/Could not check findings/)).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Check' })).toBeEnabled()
+  })
+
   it('keeps a Publish error after the destination changes, since it says what already happened', async () => {
     const user = userEvent.setup()
     jest.mocked(operationsApi.publishFindings).mockRejectedValue(apiError(504, undefined, 'Gateway Timeout'))
@@ -690,6 +731,23 @@ describe('FindingPublishDialog', () => {
     expect(within(dialog).getByRole('checkbox', { name: 'Select all' })).toBeDisabled()
     await act(async () => { pending.resolve(RESULT) })
     expect(await within(dialog).findByText(RESULT.run_id)).toBeInTheDocument()
+  })
+
+  it('asks before the page unloads only while a Publish runs', async () => {
+    const user = userEvent.setup()
+    const pending = deferred<WorkItemPublishResult>()
+    jest.mocked(operationsApi.publishFindings).mockReturnValue(pending.promise)
+    renderDialog()
+    const dialog = await checkFindings(user)
+    expect(requestPageUnload().defaultPrevented).toBe(false)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+
+    // Reloading now would lose the result, which only this dialog shows.
+    expect(requestPageUnload().defaultPrevented).toBe(true)
+    await act(async () => { pending.resolve(RESULT) })
+    await within(dialog).findByText(RESULT.run_id)
+    expect(requestPageUnload().defaultPrevented).toBe(false)
   })
 
   it('starts over each time it opens', async () => {

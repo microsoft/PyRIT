@@ -93,7 +93,8 @@
       "/errors/publish-too-many",
       "/errors/validation-error"
     ],
-    "nothing_created": [
+    "publish_again": [
+      "/errors/memory-data",
       "/errors/not-found",
       "/errors/public-origin",
       "/errors/publish-deadline",

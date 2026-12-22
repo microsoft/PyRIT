@@ -1017,8 +1017,8 @@ there is one, to the publisher as `requested_by`. Evidence links open `PYRIT_PUB
 | 409 | Publish only: the findings, destination or publisher changed since the Check; check again. |
 | 422 | Too many findings, or a Publish whose plan has problems (one `errors` entry each). |
 | 502 | The destination's service is unavailable or rejected the server's credentials, including its 401. |
-| 503 | Out of time before creating anything, or `PYRIT_PUBLIC_ORIGIN` isn't set. |
-| 500 | The publisher can't represent the finding fields; the log says why. |
+| 503 | Out of time before creating anything, or `PYRIT_PUBLIC_ORIGIN` isn't set to the deployment's origin. |
+| 500 | The publisher is misconfigured, such as a field map that can't represent the finding fields, or failed unexpectedly; the log says why. |
 
 The publisher writes with the server's own credentials, such as its managed identity, so that identity needs
 permission to read the destinations users name and create items under them. Reinitializing PyRIT reports busy while a

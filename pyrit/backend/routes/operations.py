@@ -396,13 +396,9 @@ async def preview_operation_findings_publish_async(
     """
     try:
         return await preview_finding_publish_async(
-            operation_id=operation_id, request=body, public_origin=_public_origin(request)
+            operation_id=operation_id, request=body, public_origin=_configured_public_origin(request)
         )
     except _PUBLISH_ERRORS as exc:
-        return _publish_problem(error=exc, request=request)
-    except Exception as exc:
-        # Anything else a publisher raises, such as a pydantic or other ValueError, would reach the global handler,
-        # which returns its message, possibly holding tracker data or finding values, as a 400.
         return _publish_problem(error=exc, request=request)
 
 
@@ -429,12 +425,9 @@ async def publish_operation_findings_async(
             operation_id=operation_id,
             request=body,
             requested_by=work_item_publish_requester_from_request(request),
-            public_origin=_public_origin(request),
+            public_origin=_configured_public_origin(request),
         )
     except _PUBLISH_ERRORS as exc:
-        return _publish_problem(error=exc, request=request)
-    except Exception as exc:
-        # As for Check: an unmapped error gets the generic 500, never its own message.
         return _publish_problem(error=exc, request=request)
 
 
@@ -584,8 +577,9 @@ def _name_conflict(exc: DuplicateOperationError) -> HTTPException:
     )
 
 
-def _public_origin(request: Request) -> AnyHttpUrl | None:
-    # The runtime reads PYRIT_PUBLIC_ORIGIN when it applies its configuration; it is unset before then.
+def _configured_public_origin(request: Request) -> AnyHttpUrl | None:
+    # The configured PYRIT_PUBLIC_ORIGIN, never one taken from the request. The runtime reads it when it applies its
+    # configuration; it is unset before then.
     origin = getattr(request.app.state, "public_origin", None)
     return origin if isinstance(origin, AnyHttpUrl) else None
 
