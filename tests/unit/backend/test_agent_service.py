@@ -4,7 +4,8 @@
 import asyncio
 import json
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from functools import partial
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -12,9 +13,16 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from pyrit.backend.main import app
 from pyrit.backend.models.agent import AgentConversationResponse
 from pyrit.backend.rest_tools import RestToolset
+from pyrit.backend.routes import scenarios
+from pyrit.backend.services import ScenarioRunService
 from pyrit.backend.services.agent_service import (
+    AgentProposalConflictError,
+    AgentProposalStartedError,
+    AgentScanStartError,
+    AgentScanStartNotRecordedError,
     AgentService,
     AgentTurnActiveError,
     AgentTurnEndNotSavedError,
@@ -31,8 +39,13 @@ from pyrit.models import (
     CoPyRITAgentTurnEnd,
     CoPyRITAgentTurnOutcome,
     CoPyRITPageReference,
+    CoPyRITProposalDecision,
+    CoPyRITProposalStart,
+    FindingFields,
     Message,
     MessagePiece,
+    Operation,
+    ToolExecutionMetadata,
     ToolLoopStopReason,
     construct_response_from_request,
 )
@@ -44,6 +57,7 @@ from pyrit.models.agent_conversation import (
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.prompt_target.common.tool_loop import tool_loop_error
 from pyrit.registry import TargetRegistry
+from pyrit.scenario.core import DatasetFetchError
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.backend.mocks import MockRestToolset, failing_saves
 from unit.mocks import MockAgentTarget, save_agent_conversation_async
@@ -90,8 +104,12 @@ async def _finish_turn_async(service: AgentService, conversation_id: uuid.UUID) 
     await asyncio.wait_for(turn.task, timeout=TEST_WATCHDOG_SECONDS)
 
 
-async def _read_async(service: AgentService, conversation_id: uuid.UUID, **kwargs: Any) -> AgentConversationResponse:
-    read = await service.get_conversation_async(conversation_id=conversation_id, caller_principal=None, **kwargs)
+async def _read_async(
+    service: AgentService, conversation_id: uuid.UUID, *, caller_principal: str | None = None, **kwargs: Any
+) -> AgentConversationResponse:
+    read = await service.get_conversation_async(
+        conversation_id=conversation_id, caller_principal=caller_principal, **kwargs
+    )
     assert read is not None
     return read
 
@@ -455,9 +473,9 @@ async def test_reading_during_a_turn_lists_its_lookups_by_the_rule_its_saved_mes
 ) -> None:
     lookup_tools.failing.add("get_target")
     # The shared toolset has a write operation, but the agent's tool loop must not dispatch it.
-    lookup_tools.results["start_scenario_run"] = {}
-    lookup_tools.writes.add("start_scenario_run")
-    agent_target.calls = [("list_targets", {}), ("get_target", {"name": "chat"}), ("start_scenario_run", {})]
+    lookup_tools.results["delete_target"] = {}
+    lookup_tools.writes.add("delete_target")
+    agent_target.calls = [("list_targets", {}), ("get_target", {"name": "chat"}), ("delete_target", {})]
     agent_target.hold = asyncio.Event()
     service = AgentService()
     conversation, _ = await _send_async(service, toolset=lookup_tools, wait=False)
@@ -472,21 +490,22 @@ async def test_reading_during_a_turn_lists_its_lookups_by_the_rule_its_saved_mes
     assert running.active_turn.lookups == [
         CoPyRITAgentLookup(name="list_targets", arguments={}, failed=False),
         CoPyRITAgentLookup(name="get_target", arguments={"name": "chat"}, failed=True),
-        CoPyRITAgentLookup(name="start_scenario_run", arguments={}, failed=True),
+        CoPyRITAgentLookup(name="delete_target", arguments={}, failed=True),
     ]
-    assert [name for name, _, _ in lookup_tools.calls] == ["list_targets", "get_target"]
     assert [lookup for detail in saved.message_details for lookup in detail.lookups] == running.active_turn.lookups
+    assert [call[0] for call in lookup_tools.calls] == ["list_targets", "get_target"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_the_system_prompt_limits_the_shared_tool_guide_to_lookups() -> None:
+def test_the_system_prompt_limits_the_tool_guide_to_lookups_and_adds_its_scan_proposal_rule() -> None:
     prompt = make_agent_system_prompt(target_name="agent", target=MockAgentTarget())
 
-    assert "Look things up with them instead of guessing" in prompt
+    assert RestToolset.guide(read_only=True) in prompt
     assert "Start a run" not in prompt
     assert "Starting a run" not in prompt
-    assert "Start a run" in RestToolset.guide(read_only=False)
-    assert "you cannot start or propose scans" in prompt
+    assert "start_scenario_run, which doesn't start a scan; it proposes one" in prompt
+    assert "propose it, and tell them to press Start" in prompt
+    assert "Never tell the operator to press Start unless start_scenario_run returned a proposal" in prompt
 
 
 @pytest.mark.parametrize(
@@ -712,9 +731,10 @@ async def test_backend_shutdown_saves_active_turns_as_interrupted_even_when_one_
         (CoPyRITAgentTurnOutcome.FAILED, CoPyRITAgentTurnOutcome.FAILED),
         (CoPyRITAgentTurnOutcome.INTERRUPTED, CoPyRITAgentTurnOutcome.INTERRUPTED),
         (None, CoPyRITAgentTurnOutcome.INTERRUPTED),
+        ("scan started after a crash", CoPyRITAgentTurnOutcome.INTERRUPTED),
         ("reply", None),
     ],
-    ids=["stopped", "failed", "interrupted at shutdown", "cut off by a crash", "replied"],
+    ids=["stopped", "failed", "interrupted at shutdown", "cut off by a crash", "scan started after a crash", "replied"],
 )
 async def test_a_conversation_shows_how_its_last_turn_ended(
     ending: CoPyRITAgentTurnOutcome | str | None,
@@ -731,6 +751,10 @@ async def test_a_conversation_shows_how_its_last_turn_ended(
     elif isinstance(ending, CoPyRITAgentTurnOutcome):
         turn_end = CoPyRITAgentTurnEnd(outcome=ending)
         messages.append(turn_end.build_message(conversation_id=str(conversation.id), text="Shown text"))
+    elif ending == "scan started after a crash":
+        # Started from a proposal of an earlier turn; a start isn't a reply.
+        start = CoPyRITProposalStart(proposal_id="p1", status="started", scenario_result_id="s1")
+        messages.append(start.build_message(conversation_id=str(conversation.id)))
     await save_agent_conversation_async(memory=sqlite_instance, conversation=conversation, messages=messages)
     service = AgentService()
 
@@ -739,7 +763,7 @@ async def test_a_conversation_shows_how_its_last_turn_ended(
     read = await _read_async(service, conversation.id, after_sequence=0)
 
     assert [(item.id, item.last_state) for item in listed.items] == [(conversation.id, last_state)]
-    assert read.interrupted is (ending is None)
+    assert read.interrupted is (ending in (None, "scan started after a crash"))
 
 
 @pytest.mark.parametrize(
@@ -869,6 +893,359 @@ async def test_a_chat_completions_agent_continues_a_conversation_answered_with_r
         ("user", "Again"),
     ]
     assert [piece.original_value_data_type for piece in saved[1].message_pieces] == ["reasoning", "text"]
+
+
+_PROPOSED_SCAN = {
+    "scenario_name": "airt.jailbreak",
+    "target_name": "chat",
+    "labels": {"operator": "mallory", "team": "red"},
+}
+
+
+async def _propose_scan_async(
+    service: AgentService,
+    agent_target: MockAgentTarget,
+    toolset: MockRestToolset,
+    *,
+    operator: str | None = "alice",
+    request: dict[str, Any] = _PROPOSED_SCAN,
+) -> tuple[CoPyRITAgentConversation, str, Callable[..., Awaitable[CoPyRITProposalStart]]]:
+    agent_target.calls = [("start_scenario_run", {"body": request})]
+    conversation, _ = await _send_async(
+        service, "Start a jailbreak scan on chat now", operator=operator, toolset=toolset
+    )
+    agent_target.calls = []
+    read = await _read_async(service, conversation.id)
+    (proposal,) = [proposal for detail in read.message_details for proposal in detail.proposals]
+    start = partial(
+        service.start_proposal_async,
+        conversation_id=conversation.id,
+        proposal_id=proposal.id,
+        owner_principal=None,
+        toolset=toolset,
+        authorization=_AUTHORIZATION,
+    )
+    return conversation, proposal.id, start
+
+
+@pytest.fixture
+def scan_tools() -> MockRestToolset:
+    """This backend's REST tools, with a scan start that succeeds."""
+    return MockRestToolset(
+        results={
+            "start_scenario_run": {"scenario_result_id": "s1", "status": "pending"},
+            "estimate_scenario_run_size": {},
+        }
+    )
+
+
+def _scan_starts(toolset: MockRestToolset) -> list[tuple[str, dict[str, Any], str | None]]:
+    return [call for call in toolset.calls if call[0] == "start_scenario_run"]
+
+
+async def test_unconfirmed_finding_save_is_not_repeatable_after_reopening_the_conversation(
+    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface, contoso_finding_fields: FindingFields
+) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Review"))
+    service = AgentService()
+    draft = {
+        "kind": "create",
+        "operation_id": str(operation.id),
+        "title": "Report notes",
+        "severity": "sev2",
+        "field_values": {"steps": "Open the report"},
+    }
+    agent_target.calls = [("propose_finding", draft)]
+    conversation, _ = await _send_async(service, "Draft my notes")
+    read = await _read_async(service, conversation.id)
+    (proposal,) = [item for detail in read.message_details for item in detail.finding_proposals]
+
+    def saved_receipt(message: Message) -> bool:
+        record = CoPyRITProposalDecision.from_message(message)
+        return record is not None and record.status == "saved"
+
+    async def save_async(current: AgentService) -> CoPyRITProposalDecision:
+        return await current.decide_proposal_async(
+            conversation_id=conversation.id,
+            proposal_id=proposal.id,
+            owner_principal=None,
+            action="save",
+            values=proposal.values,
+        )
+
+    with (
+        failing_saves(sqlite_instance, when=saved_receipt, error=RuntimeError("lost receipt")),
+        pytest.raises(RuntimeError, match="lost receipt"),
+    ):
+        await save_async(service)
+    reopened = AgentService()
+    with pytest.raises(AgentProposalConflictError, match="no longer pending"):
+        await save_async(reopened)
+    page = await _read_async(reopened, conversation.id)
+    (pending,) = [item for detail in page.message_details for item in detail.finding_proposals]
+    assert pending.decision is not None and pending.decision.status == "saving"
+    assert not page.interrupted
+    (finding,) = await sqlite_instance.get_findings_async(operation_id=operation.id)
+    assert str(finding.id) == proposal.id
+
+
+async def test_a_start_scenario_run_call_without_approval_starts_no_scan(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+
+    conversation, proposal_id, _ = await _propose_scan_async(service, agent_target, scan_tools)
+
+    assert [call[0] for call in scan_tools.calls] == ["estimate_scenario_run_size"]
+    read = await _read_async(service, conversation.id)
+    assert [proposal.request for detail in read.message_details for proposal in detail.proposals] == [_PROPOSED_SCAN]
+    assert [lookup.failed for detail in read.message_details for lookup in detail.lookups] == [False]
+    saved = await _saved_async(sqlite_instance, conversation.id)
+    told = json.loads(json.loads(json.loads(saved[2].get_value())["output"])["content"][0]["text"])
+    assert (told["status"], told["proposal_id"]) == ("proposed", proposal_id)
+    assert "unless the operator asks for changes or the start is refused" in told["message"]
+
+
+async def test_a_scan_the_estimate_refuses_is_saved_as_a_call_that_never_ran_and_proposes_nothing(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    scan_tools.results["estimate_scenario_run_size"] = {"status": 404, "error": {"detail": "Scenario not found"}}
+    scan_tools.failing.add("estimate_scenario_run_size")
+    agent_target.calls = [("start_scenario_run", {"body": _PROPOSED_SCAN})]
+
+    conversation, _ = await _send_async(service, "Start a jailbreak scan on chat now", toolset=scan_tools)
+
+    read = await _read_async(service, conversation.id)
+    assert [proposal for detail in read.message_details for proposal in detail.proposals] == []
+    assert [lookup.failed for detail in read.message_details for lookup in detail.lookups] == [True]
+    saved = await _saved_async(sqlite_instance, conversation.id)
+    assert ToolExecutionMetadata.from_metadata(metadata=saved[2].get_piece().prompt_metadata) == ToolExecutionMetadata(
+        invoked=False
+    )
+
+
+@pytest.mark.parametrize(
+    ("operator", "proposed", "expected"),
+    [
+        ("alice", {}, {"labels": {"operator": "alice", "team": "red"}, "prepare_in_background": True}),
+        (None, {}, {"labels": {"team": "red"}, "prepare_in_background": True}),
+        (None, {"prepare_in_background": False}, {"labels": {"team": "red"}, "prepare_in_background": True}),
+        (None, {"scenario_result_id": "s0"}, {"labels": {"team": "red"}, "scenario_result_id": "s0"}),
+    ],
+    ids=["conversation operator", "no operator", "new scan", "resumed scan"],
+)
+async def test_owner_approval_uses_the_saved_request_and_conversation_operator_once(
+    operator: str | None,
+    proposed: dict[str, Any],
+    expected: dict[str, Any],
+    agent_target: MockAgentTarget,
+    scan_tools: MockRestToolset,
+    sqlite_instance: MemoryInterface,
+) -> None:
+    service = AgentService()
+    conversation, proposal_id, start = await _propose_scan_async(
+        service, agent_target, scan_tools, operator=operator, request={**_PROPOSED_SCAN, **proposed}
+    )
+
+    started = await start(authorization="Bearer later")
+    with pytest.raises(AgentProposalStartedError):
+        await start(authorization="Bearer later")
+
+    assert started == CoPyRITProposalStart(proposal_id=proposal_id, status="started", scenario_result_id="s1")
+    sent = {"body": {**_PROPOSED_SCAN, **expected}, RestToolset.RESPONSE_FIELDS: ["scenario_result_id"]}
+    assert _scan_starts(scan_tools) == [("start_scenario_run", sent, "Bearer later")]
+    read = await _read_async(service, conversation.id)
+    assert [detail.proposal_start for detail in read.message_details if detail.proposal_start] == [
+        CoPyRITProposalStart(proposal_id=proposal_id, status="starting"),
+        started,
+    ]
+    assert read.message_details[-1].lookups == []
+    assert [item.last_state for item in (await service.list_conversations_async()).items] == [None]
+
+
+async def test_start_preserves_the_scan_routes_dataset_fetch_error_async(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    _, _, start = await _propose_scan_async(service, agent_target, scan_tools)
+    reason = "Couldn't fetch dataset 'example' from its provider: Connection refused"
+    runs = MagicMock(spec=ScenarioRunService)
+    runs.start_run_async.side_effect = DatasetFetchError(reason, dataset_name="example")
+
+    with (
+        patch.object(scenarios, "get_scenario_run_service", return_value=runs),
+        pytest.raises(AgentScanStartNotRecordedError, match="status 502") as not_recorded,
+    ):
+        await start(toolset=RestToolset(app=app))
+
+    assert reason in str(not_recorded.value)
+
+
+async def test_start_is_refused_while_a_turn_runs(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    conversation, _, start = await _propose_scan_async(service, agent_target, scan_tools)
+    agent_target.hold = asyncio.Event()
+    await _send_async(service, "Wait", conversation_id=conversation.id, wait=False)
+
+    with pytest.raises(AgentTurnActiveError):
+        await start()
+    agent_target.hold.set()
+    await _finish_turn_async(service, conversation.id)
+
+    assert _scan_starts(scan_tools) == []
+
+
+async def test_a_start_the_backend_refuses_is_recorded_as_refused_and_can_be_retried(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    conversation, _, start = await _propose_scan_async(service, agent_target, scan_tools)
+    started = scan_tools.results["start_scenario_run"]
+    _refuse_scan_starts(scan_tools)
+
+    with pytest.raises(AgentScanStartError) as refused:
+        await start()
+    await _send_async(service, "Why didn't it start?", conversation_id=conversation.id)
+    scan_tools.results["start_scenario_run"], scan_tools.failing = started, set()
+    retried = await start()
+
+    assert (refused.value.status_code, refused.value.detail) == (400, "Target 'chat' isn't registered.")
+    assert retried.scenario_result_id == "s1"
+    told = agent_target.received[-1][-2].get_value()
+    assert "Target 'chat' isn't registered." in told
+    assert "call start_scenario_run with a corrected request" in told
+    read = await _read_async(service, conversation.id)
+    starts = [detail.proposal_start for detail in read.message_details if detail.proposal_start]
+    assert [(start.status, start.detail) for start in starts] == [
+        ("starting", None),
+        ("refused", "Target 'chat' isn't registered."),
+        ("starting", None),
+        ("started", None),
+    ]
+
+
+def _refuse_scan_starts(toolset: MockRestToolset) -> None:
+    toolset.results["start_scenario_run"] = {"status": 400, "error": {"detail": "Target 'chat' isn't registered."}}
+    toolset.failing.add("start_scenario_run")
+
+
+async def test_a_read_after_a_sequence_sends_each_proposal_again_with_its_latest_start(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    conversation, proposal_id, start = await _propose_scan_async(service, agent_target, scan_tools)
+    last = (await _read_async(service, conversation.id)).message_details[-1].sequence
+    _refuse_scan_starts(scan_tools)
+    with pytest.raises(AgentScanStartError):
+        await start()
+
+    own = await _read_async(service, conversation.id, after_sequence=last)
+    others = await _read_async(service, conversation.id, caller_principal="someone-else", after_sequence=last)
+
+    refused = CoPyRITProposalStart(proposal_id=proposal_id, status="refused", detail="Target 'chat' isn't registered.")
+    assert [proposal.start for detail in own.message_details for proposal in detail.proposals] == [refused]
+    assert [proposal.start for detail in others.message_details for proposal in detail.proposals] == [
+        refused.model_copy(update={"detail": None})
+    ]
+    assert all(message.turn_number > last for message in own.messages)
+
+
+async def test_a_refused_start_whose_record_cant_be_saved_keeps_the_refusal_and_says_no_scan_started(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    _, _, start = await _propose_scan_async(service, agent_target, scan_tools)
+    _refuse_scan_starts(scan_tools)
+
+    def records_a_refusal(request: Message) -> bool:
+        record = CoPyRITProposalStart.from_message(request)
+        return record is not None and record.status == "refused"
+
+    with failing_saves(sqlite_instance, when=records_a_refusal, error=RuntimeError("database is locked")):
+        with pytest.raises(AgentScanStartError) as refused:
+            await start()
+        with pytest.raises(AgentProposalStartedError):
+            await start()
+
+    assert refused.value.status_code == 400
+    assert refused.value.detail.startswith("Target 'chat' isn't registered. No scan was started.")
+    assert len(_scan_starts(scan_tools)) == 1
+
+
+async def test_while_a_scan_starts_another_start_and_a_new_turn_are_refused(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    conversation, _, start = await _propose_scan_async(service, agent_target, scan_tools)
+    scan_tools.hold = asyncio.Event()
+    scan_tools.entered.clear()
+    first = asyncio.create_task(start())
+    await asyncio.wait_for(scan_tools.entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
+
+    with pytest.raises(AgentTurnActiveError, match="is processing a proposal"):
+        await start()
+    with pytest.raises(AgentTurnActiveError, match="is processing a proposal"):
+        await _send_async(service, "Is it running?", conversation_id=conversation.id)
+    scan_tools.hold.set()
+    started = await asyncio.wait_for(first, timeout=TEST_WATCHDOG_SECONDS)
+
+    assert started.status == "started"
+    assert len(_scan_starts(scan_tools)) == 1
+
+
+@pytest.mark.parametrize("failure", ["start not saved", "scan ID unreadable", "scan route failed"])
+async def test_a_scan_that_may_have_started_without_a_recorded_start_is_not_started_again(
+    failure: str, agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    conversation, proposal_id, start = await _propose_scan_async(service, agent_target, scan_tools)
+    if failure == "scan ID unreadable":
+        scan_tools.results["start_scenario_run"] = {"status": "pending"}
+    if failure == "scan route failed":
+        scan_tools.results["start_scenario_run"] = {"status": 500, "error": "Internal Server Error"}
+        scan_tools.failing.add("start_scenario_run")
+
+    def records_a_started_scan(request: Message) -> bool:
+        record = CoPyRITProposalStart.from_message(request)
+        return record is not None and record.scenario_result_id is not None
+
+    with (
+        failing_saves(sqlite_instance, when=records_a_started_scan, error=RuntimeError("database is locked")),
+        pytest.raises(AgentScanStartNotRecordedError),
+    ):
+        await start()
+    with pytest.raises(AgentProposalStartedError, match="may have started"):
+        await start()
+    await _send_async(service, "Is it running?", conversation_id=conversation.id)
+
+    assert len(_scan_starts(scan_tools)) == 1
+    read = await _read_async(service, conversation.id)
+    unfinished = CoPyRITProposalStart(proposal_id=proposal_id, status="starting")
+    assert [detail.proposal_start for detail in read.message_details if detail.proposal_start] == [unfinished]
+    assert _roles_and_text(agent_target.received[-1][-2:]) == [
+        ("user", unfinished.note()),
+        ("user", "Is it running?"),
+    ]
+    assert "the scan may have started" in unfinished.note()
+
+
+async def test_the_next_turn_tells_the_agent_which_scan_the_operator_started(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    conversation, proposal_id, start = await _propose_scan_async(service, agent_target, scan_tools)
+    started = await start()
+
+    await _send_async(service, "Is it running?", conversation_id=conversation.id)
+
+    assert _roles_and_text(agent_target.received[1][-2:]) == [
+        ("user", started.note()),
+        ("user", "Is it running?"),
+    ]
+    assert started.note() == f"[Co-PyRIT: the operator pressed Start on proposal {proposal_id}, which started scan s1.]"
 
 
 @pytest.mark.parametrize(

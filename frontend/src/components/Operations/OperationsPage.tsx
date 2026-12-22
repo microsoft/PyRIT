@@ -40,7 +40,12 @@ function FindingCounts({ fields, counts }: FindingCountsProps) {
   )
 }
 
-export default function OperationsPage() {
+interface OperationsPageProps {
+  /** Refresh the counts when an operation's findings change outside the page. */
+  findingRevisions?: Readonly<Record<string, number>>
+}
+
+export default function OperationsPage({ findingRevisions }: OperationsPageProps) {
   const styles = useOperationsStyles()
   const navigate = useNavigate()
   const { fields, error: fieldsError, retry: retryFields } = useFindingFields()
@@ -56,7 +61,7 @@ export default function OperationsPage() {
       .then(result => { if (!ignore) { setOperations(result.items); setError(''); setSettledRevision(revision) } })
       .catch((cause: unknown) => { if (!ignore) { setError(toApiError(cause).detail); setSettledRevision(revision) } })
     return () => { ignore = true }
-  }, [revision])
+  }, [revision, findingRevisions])
 
   return (
     <section className={styles.root} aria-label="Operations">

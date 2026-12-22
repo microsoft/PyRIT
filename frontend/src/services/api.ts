@@ -8,6 +8,9 @@ import { MAX_SEED_SEARCH_LENGTH } from './seedSearch'
 import type {
   AgentConversationListResponse,
   AgentConversationResponse,
+  AgentFindingValues,
+  AgentProposalDecision,
+  AgentProposalStart,
   AgentStatus,
   AgentTurnRequest,
   AgentTurnStarted,
@@ -548,6 +551,32 @@ export const agentApi = {
     await apiClient.post(
       `/agent/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/stop`,
     )
+  },
+
+  /** Starts the scan the agent proposed, as the caller; the backend starts the request it saved. */
+  startProposal: async (conversationId: string, proposalId: string): Promise<AgentProposalStart> => {
+    const response = await apiClient.post<AgentProposalStart>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/proposals/${encodeURIComponent(proposalId)}/start`,
+    )
+    return response.data
+  },
+
+  dismissProposal: async (conversationId: string, proposalId: string): Promise<AgentProposalDecision> => {
+    const response = await apiClient.post<AgentProposalDecision>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/proposals/${encodeURIComponent(proposalId)}/dismiss`,
+    )
+    return response.data
+  },
+
+  /** Saves a proposed finding record as the caller, with the reviewed values; an attach sends none. */
+  saveProposal: async (
+    conversationId: string, proposalId: string, values: AgentFindingValues | null,
+  ): Promise<AgentProposalDecision> => {
+    const response = await apiClient.post<AgentProposalDecision>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/proposals/${encodeURIComponent(proposalId)}/save`,
+      values === null ? {} : { values },
+    )
+    return response.data
   },
 }
 

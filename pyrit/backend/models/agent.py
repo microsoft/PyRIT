@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from pyrit.backend.models.attacks import MessageView
 from pyrit.backend.models.common import IdentifierStr, PaginationInfo
@@ -17,6 +17,7 @@ from pyrit.models import (
     CoPyRITAgentLookup,
     CoPyRITAgentMessageDetails,
     CoPyRITAgentTurnOutcome,
+    CoPyRITFindingValues,
     CoPyRITPageReference,
 )
 from pyrit.models.agent_conversation import utf16_bound
@@ -51,6 +52,15 @@ class AgentTurnRequest(BaseModel):
     page_reference: CoPyRITPageReference | None = Field(
         None, description="The attack, scan, or other page the operator is viewing, to tell the agent"
     )
+    revises_proposal_id: UUID | None = Field(None, description="The pending proposal selected for revision")
+
+
+class AgentFindingApproval(BaseModel):
+    """Only the owner-reviewed values can change. The saved proposal fixes all record IDs and versions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    values: CoPyRITFindingValues | None = Field(None, description="Reviewed fields, omitted for evidence links")
 
 
 class AgentTurnStarted(BaseModel):
@@ -101,7 +111,11 @@ class AgentConversationResponse(BaseModel):
     conversation: AgentConversationSummary = Field(..., description="The conversation's header")
     messages: list[MessageView] = Field(..., description="Messages after the requested sequence, oldest first")
     message_details: list[CoPyRITAgentMessageDetails] = Field(
-        ..., description="What each returned message means for the conversation, in the same order"
+        ...,
+        description=(
+            "What each returned message means for the conversation, in the same order, after the details of each "
+            "earlier message that holds a proposal, since a later decision or revision changes the proposal"
+        ),
     )
     active_turn: ActiveAgentTurnView | None = Field(None, description="The running turn, if any")
     interrupted: bool = Field(

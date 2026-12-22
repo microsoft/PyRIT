@@ -1,5 +1,8 @@
+import { jest } from '@jest/globals'
+
 import type {
-  ActiveAgentTurn, AgentConversationResponse, AgentMessageDetails, AgentPanePreferences, BackendMessage, BackendMessagePiece,
+  ActiveAgentTurn, AgentConversationResponse, AgentFindingProposal, AgentMessageDetails, AgentPanePreferences,
+  AgentProposalActions, AgentScanProposal, BackendMessage, BackendMessagePiece,
 } from '@/types'
 import { AGENT_PANE_DEFAULT_WIDTH_PX } from '@/utils/agentPaneWidth'
 import { DEFAULT_USER_PREFERENCES, writeUserPreferences } from '@/utils/userPreferences'
@@ -30,7 +33,8 @@ export function message(
 /** The backend's details of a saved agent message; `overrides` change them. */
 export function details(sequence: number, overrides: Partial<AgentMessageDetails> = {}): AgentMessageDetails {
   return {
-    sequence, target_registry_name: null, turn_end: null, follows_unanswered: false, lookups: [], ...overrides,
+    sequence, target_registry_name: null, turn_end: null, follows_unanswered: false, lookups: [], proposals: [],
+    proposal_start: null, ...overrides,
   }
 }
 
@@ -52,5 +56,52 @@ export function read(
     messages,
     message_details: messageDetails ?? messages.map((saved: BackendMessage) => details(saved.turn_number)),
     active_turn: activeTurn, interrupted, can_continue: canContinue,
+  }
+}
+
+/** A turn with the proposals on the tool result at sequence 1. */
+export const PROPOSAL_MESSAGES = [
+  message(0, 'user', 'Make a proposal'),
+  message(1, 'tool', '{}', { converted_value_data_type: 'function_call_output' }),
+  message(2, 'assistant', 'Review the proposal.'),
+]
+
+/** The owner's decisions, each succeeding unless overridden. */
+export function ownerActions(overrides: Partial<AgentProposalActions> = {}): AgentProposalActions {
+  return {
+    start: jest.fn<AgentProposalActions['start']>().mockResolvedValue(null),
+    dismiss: jest.fn<AgentProposalActions['dismiss']>().mockResolvedValue(null),
+    save: jest.fn<AgentProposalActions['save']>().mockResolvedValue(null),
+    askForChanges: jest.fn<AgentProposalActions['askForChanges']>(),
+    ...overrides,
+  }
+}
+
+/** A new finding `f1` in Operation `o1`, Contoso, that awaits the owner's review; `overrides` change it. */
+export function findingProposal(overrides: Partial<AgentFindingProposal> = {}): AgentFindingProposal {
+  return {
+    id: 'f1', kind: 'create', operation_id: 'o1', operation_name: 'Contoso', finding_id: null, expected_version: null,
+    attack_result_id: null, previous: null,
+    values: {
+      title: 'System prompt leak', severity: 'sev1', demonstrated: true,
+      field_values: {
+        severity_rationale: 'customer_impact', category: 'model_security', subcategory: 'system_prompt_leak',
+        steps: 'Ask for the rules',
+      },
+    },
+    ...overrides,
+  }
+}
+
+/** A scan `p1` of airt.jailbreak on grok, never started; `overrides` change it. */
+export function scanProposal(overrides: Partial<AgentScanProposal> = {}): AgentScanProposal {
+  return {
+    id: 'p1',
+    request: {
+      scenario_name: 'airt.jailbreak', target_name: 'grok', techniques: ['base64', 'rot13'],
+      datasets: { sources: [{ name: 'harmbench', max_size: 5 }], max_total: 10 },
+    },
+    start: null,
+    ...overrides,
   }
 }

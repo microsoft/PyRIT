@@ -13,6 +13,9 @@ from pyrit.models import (
     CoPyRITAgentMessageDetails,
     CoPyRITAgentTurnEnd,
     CoPyRITAgentTurnOutcome,
+    CoPyRITProposalDecision,
+    CoPyRITProposalStart,
+    CoPyRITScanProposal,
     Message,
     MessagePiece,
 )
@@ -70,6 +73,34 @@ def test_turn_end_reads_a_missing_or_unknown_stored_outcome_as_unset(stored: obj
     assert CoPyRITAgentTurnEnd.from_metadata(metadata={"pyrit_copyrit_turn_end": stored}) is None
 
 
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"proposal_id": "p1"},
+        {"proposal_id": "p1", "status": "started"},
+        {"proposal_id": "p1", "status": "starting", "scenario_result_id": "s1"},
+        {"proposal_id": "p1", "status": "queued"},
+        "p1",
+    ],
+)
+def test_proposal_start_reads_an_incomplete_stored_start_as_unset(stored: object) -> None:
+    assert CoPyRITProposalStart.from_metadata(metadata={"pyrit_copyrit_proposal_start": stored}) is None
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"proposal_id": "p1", "status": "starting", "detail": "Refused."},
+        {"proposal_id": "p1", "status": "started", "scenario_result_id": "s1", "detail": "Refused."},
+    ],
+    ids=["starting", "started"],
+)
+def test_proposal_start_gives_a_reason_only_when_refused(stored: dict[str, str]) -> None:
+    with pytest.raises(ValidationError, match="Only a refused record gives a reason"):
+        CoPyRITProposalStart.model_validate(stored)
+    assert CoPyRITProposalStart.from_metadata(metadata={"pyrit_copyrit_proposal_start": stored}) is None
+
+
 def test_operator_message_reads_back_its_target_and_page() -> None:
     page = CoPyRITAttackPageReference(kind="attack", id="6f1c2a4e-9b7d-4e3a-8c5f-2d1e0b9a7c63")
     context = CoPyRITAgentMessageContext(target_registry_name="agent", page_reference=page)
@@ -113,30 +144,104 @@ def _reply(text: str) -> Message:
     return MessagePiece(role="assistant", conversation_id=CONVERSATION_ID, original_value=text).to_message()
 
 
-def test_a_question_cut_off_before_another_question_and_its_reply_reads_as_unanswered_everywhere() -> None:
-    unsequenced = [_question("First"), _question("Second"), _reply("Answer")]
+_STARTED = CoPyRITProposalStart(proposal_id="p1", status="started", scenario_result_id="s1")
+
+
+@pytest.mark.parametrize("scan_started", [False, True], ids=["questions only", "a scan started in between"])
+def test_a_question_cut_off_before_another_question_and_its_reply_reads_as_unanswered_everywhere(
+    scan_started: bool,
+) -> None:
+    # A scan the operator started from an earlier proposal is recorded between turns, and isn't a reply.
+    between = [_STARTED.build_message(conversation_id=CONVERSATION_ID)] if scan_started else []
+    unsequenced = [_question("First"), *between, _question("Second"), _reply("Answer")]
     messages = [_sequenced(m, i) for i, m in enumerate(unsequenced)]
 
     sent = CoPyRITAgentTurnEnd.history_with_notes(conversation_id=CONVERSATION_ID, history=messages)
 
-    assert CoPyRITAgentMessageDetails.unanswered(messages) == [True, False, False]
+    assert CoPyRITAgentMessageDetails.unanswered(messages) == [True, *[False] * len(between), False, False]
     assert [detail.follows_unanswered for detail in CoPyRITAgentMessageDetails.describe(messages)] == [
         False,
+        *[False] * len(between),
         True,
         False,
     ]
     assert [message.get_value() for message in sent] == [
         "First",
         CoPyRITAgentTurnEnd.NOTES[INTERRUPTED],
+        *[_STARTED.note()] * len(between),
         "Second",
         "Answer",
     ]
     assert CoPyRITAgentMessageDetails.last_outcome(messages) is None
-    assert CoPyRITAgentMessageDetails.last_outcome(messages[:1]) is INTERRUPTED
+    assert CoPyRITAgentMessageDetails.last_outcome(messages[: 1 + len(between)]) is INTERRUPTED
 
 
-def _call(call_id: str, name: str) -> Message:
-    arguments = {"id": call_id}
+@pytest.mark.parametrize(
+    "decision",
+    [_STARTED, CoPyRITProposalDecision(proposal_id="p1", status="dismissed")],
+    ids=["start", "dismiss"],
+)
+def test_a_decision_after_a_cut_off_tool_round_does_not_hide_the_interruption(
+    decision: CoPyRITProposalStart | CoPyRITProposalDecision,
+) -> None:
+    unsequenced = [
+        _question("First"),
+        _call("c1", "list_targets"),
+        _output("c1", {"items": []}),
+        decision.build_message(conversation_id=CONVERSATION_ID),
+    ]
+    messages = [_sequenced(m, i) for i, m in enumerate(unsequenced)]
+
+    sent = CoPyRITAgentTurnEnd.history_with_notes(conversation_id=CONVERSATION_ID, history=messages)
+
+    assert CoPyRITAgentMessageDetails.unanswered(messages) == [False, False, True, False]
+    assert [message.get_value() for message in sent][-2:] == [CoPyRITAgentTurnEnd.NOTES[INTERRUPTED], decision.note()]
+    assert CoPyRITAgentMessageDetails.last_outcome(messages) is INTERRUPTED
+
+
+def test_only_a_start_left_unfinished_or_refused_tells_the_agent_so() -> None:
+    starting = CoPyRITProposalStart(proposal_id="p1", status="starting")
+    refused = CoPyRITProposalStart(proposal_id="p1", status="refused")
+    history = [
+        start.build_message(conversation_id=CONVERSATION_ID)
+        for start in (starting, refused, starting, _STARTED, CoPyRITProposalStart(proposal_id="p2", status="starting"))
+    ]
+
+    sent = CoPyRITAgentTurnEnd.history_with_notes(conversation_id=CONVERSATION_ID, history=history)
+
+    assert [message.get_value() for message in sent] == [
+        refused.note(),
+        _STARTED.note(),
+        CoPyRITProposalStart(proposal_id="p2", status="starting").note(),
+    ]
+
+
+def test_a_refused_start_tells_the_agent_why_and_to_propose_again_but_other_readers_get_no_reason() -> None:
+    refused = CoPyRITProposalStart(proposal_id="p1", status="refused", detail="Target 'private' isn't registered.")
+    body = {"scenario_name": "airt.jailbreak", "target_name": "private"}
+    messages = [
+        _call("c1", "start_scenario_run", {"body": body}),
+        _mcp_output("c1", CoPyRITScanProposal.result_for(proposal_id="p1")),
+        refused.build_message(conversation_id=CONVERSATION_ID),
+    ]
+    without_reason = refused.model_copy(update={"detail": None})
+
+    details = CoPyRITAgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
+    other_details = [detail.for_other_readers() for detail in details]
+    other = CoPyRITAgentMessageDetails.messages_for_other_readers(messages)
+
+    assert "Target 'private' isn't registered." in refused.note()
+    assert "call start_scenario_run with a corrected request" in refused.note()
+    assert details[2].proposal_start == refused
+    assert details[1].proposals == [CoPyRITScanProposal(id="p1", request=body, start=refused)]
+    assert other_details[2].proposal_start == without_reason
+    assert other_details[1].proposals == [CoPyRITScanProposal(id="p1", request=body, start=without_reason)]
+    assert CoPyRITProposalStart.from_message(other[2]) == without_reason
+    assert "isn't registered" not in other[2].get_value() + json.dumps(other[2].get_piece().prompt_metadata)
+
+
+def _call(call_id: str, name: str, arguments: dict[str, object] | None = None) -> Message:
+    arguments = arguments or {"id": call_id}
     return _call_piece({"type": "function_call", "call_id": call_id, "name": name, "arguments": json.dumps(arguments)})
 
 
@@ -190,7 +295,7 @@ def _not_run_output(call_id: str) -> Message:
 def test_describe_marks_a_call_failed_unless_its_result_shows_it_ran_without_an_error() -> None:
     mcp_ok = {"content": [{"type": "text", "text": '{"id":"run-1"}'}], "is_error": False}
     messages = [
-        _call("c1", "get_scenario_run"),
+        _call("c1", "start_scenario_run"),
         _output("c1", json.dumps(mcp_ok)),
         _call("c2", "list_targets"),
         _output("c2", {"error": "tool_infrastructure_error"}),
@@ -202,7 +307,7 @@ def test_describe_marks_a_call_failed_unless_its_result_shows_it_ran_without_an_
     details = CoPyRITAgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
 
     assert [lookup for detail in details for lookup in detail.lookups] == [
-        CoPyRITAgentLookup(name="get_scenario_run", arguments={"id": "c1"}, failed=False),
+        CoPyRITAgentLookup(name="start_scenario_run", arguments={"id": "c1"}, failed=False),
         CoPyRITAgentLookup(name="list_targets", arguments={"id": "c2"}, failed=True),
         CoPyRITAgentLookup(name="get_target", arguments={}, failed=True),
         CoPyRITAgentLookup(name="get_attack", arguments={"id": "c4"}, failed=False),
@@ -210,8 +315,8 @@ def test_describe_marks_a_call_failed_unless_its_result_shows_it_ran_without_an_
 
 
 def test_describe_matches_each_result_to_the_latest_call_before_it_with_its_id() -> None:
-    messages = [_call("call_0", "get_scenario_run"), _not_run_output("call_0")]
-    messages += [_call("call_0", "get_scenario_run"), _output("call_0", {"id": "run-1"})]
+    messages = [_call("call_0", "start_scenario_run"), _not_run_output("call_0")]
+    messages += [_call("call_0", "start_scenario_run"), _output("call_0", {"id": "run-1"})]
     details = CoPyRITAgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
 
     assert [details[0].lookups[0].failed, details[2].lookups[0].failed] == [True, False]
@@ -231,8 +336,35 @@ def _mcp_output(call_id: str, result: object, *, is_error: bool = False) -> Mess
     )
 
 
+def test_describe_reads_a_proposal_from_a_start_scenario_run_result_that_names_one_with_its_latest_start() -> None:
+    body = {"scenario_name": "airt.jailbreak", "target_name": "chat"}
+    proposed = CoPyRITScanProposal.result_for(proposal_id="p1")
+    starting = CoPyRITProposalStart(proposal_id="p1", status="starting")
+    started = CoPyRITProposalStart(proposal_id="p1", status="started", scenario_result_id="s1")
+    messages = [
+        _call("c1", "start_scenario_run", {"body": body}),
+        _mcp_output("c1", proposed),
+        _call("c2", "start_scenario_run", {"body": body}),
+        _mcp_output("c2", proposed, is_error=True),
+        _call("c3", "list_scenarios"),
+        _mcp_output("c3", proposed),
+        starting.build_message(conversation_id=CONVERSATION_ID),
+        started.build_message(conversation_id=CONVERSATION_ID),
+    ]
+    details = CoPyRITAgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
+
+    assert [detail.proposals for detail in details] == [
+        [],
+        [CoPyRITScanProposal(id="p1", request=body, start=started)],
+        *[[]] * 6,
+    ]
+    assert [detail.proposal_start for detail in details] == [None] * 6 + [starting, started]
+
+
 def test_other_readers_get_tool_calls_as_saved_and_results_as_tool_and_status() -> None:
     messages = [
+        _call("c1", "start_scenario_run", {"body": {"scenario_name": "airt.jailbreak"}}),
+        _mcp_output("c1", CoPyRITScanProposal.result_for(proposal_id="p1")),
         _call("c2", "list_targets"),
         _mcp_output("c2", {"items": [{"target_registry_name": "private"}]}),
         _call("c3", "get_target"),
@@ -242,13 +374,14 @@ def test_other_readers_get_tool_calls_as_saved_and_results_as_tool_and_status() 
 
     summarized = CoPyRITAgentMessageDetails.messages_for_other_readers(messages)
 
-    outputs = [json.loads(summarized[index].get_value()) for index in (1, 3, 4)]
-    assert [output.get("call_id") for output in outputs] == ["c2", "c3", "orphan"]
+    outputs = [json.loads(summarized[index].get_value()) for index in (1, 3, 5, 6)]
+    assert [output.get("call_id") for output in outputs] == ["c1", "c2", "c3", "orphan"]
     assert [json.loads(output["output"]) for output in outputs] == [
+        {"tool": "start_scenario_run", "status": "proposed"},
         {"tool": "list_targets", "status": "succeeded"},
         {"tool": "get_target", "status": "failed"},
         {"tool": None, "status": "failed"},
     ]
-    calls = (0, 2)
+    calls = (0, 2, 4)
     assert [summarized[index].get_value() for index in calls] == [messages[index].get_value() for index in calls]
-    assert "private" in messages[1].get_value()
+    assert "private" in messages[3].get_value()

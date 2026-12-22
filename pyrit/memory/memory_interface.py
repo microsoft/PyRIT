@@ -1585,12 +1585,8 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session, session.begin():
             await lock_finding_tree_async(session, operation_id=operation_id)
             entry = await self._get_finding_entry_async(
-                session=session, operation_id=operation_id, finding_id=finding_id
+                session=session, operation_id=operation_id, finding_id=finding_id, expected_version=expected_version
             )
-            if entry.version != expected_version:
-                raise StaleDataError(
-                    f"Finding {finding_id} is at version {entry.version}, not the expected {expected_version}."
-                )
             if validated.parent_finding_id != entry.parent_finding_id:
                 await validate_move_async(session, entry=entry, parent_id=validated.parent_finding_id)
             entry.set_fields(validated)
@@ -1644,7 +1640,7 @@ class MemoryInterface(abc.ABC):
 
     @staticmethod
     async def _get_finding_entry_async(
-        *, session: AsyncSession, operation_id: uuid.UUID, finding_id: uuid.UUID
+        *, session: AsyncSession, operation_id: uuid.UUID, finding_id: uuid.UUID, expected_version: int | None = None
     ) -> FindingEntry:
         """
         Read a finding's row only within its owning operation.
@@ -1654,12 +1650,17 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             LookupError: If the finding does not belong to the operation.
+            StaleDataError: If the version differs from the one the caller reviewed.
         """
         entry = await session.scalar(
             select(FindingEntry).where(FindingEntry.id == finding_id, FindingEntry.operation_id == operation_id)
         )
         if entry is None:
             raise LookupError(f"Finding '{finding_id}' not found in operation '{operation_id}'.")
+        if expected_version is not None and entry.version != expected_version:
+            raise StaleDataError(
+                f"Finding {finding_id} is at version {entry.version}, not the expected {expected_version}."
+            )
         return entry
 
     async def get_findings_async(
@@ -1859,26 +1860,44 @@ class MemoryInterface(abc.ABC):
             )
             return entry.get_finding() if entry else None
 
-    async def add_finding_evidence_async(self, *, evidence: FindingEvidence) -> FindingEvidence:
+    async def add_finding_evidence_async(
+        self, *, evidence: FindingEvidence, operation_id: uuid.UUID | None = None, expected_version: int | None = None
+    ) -> FindingEvidence:
         """
         Link a saved attack result to a finding, if the finding still exists.
 
-        The insert runs before the existence check so the write lock is held
-        when the finding is checked, and a concurrent delete can't leave an orphan.
+        With an operation, check the finding under the same lock as edits before inserting.
+        Without one, insert before checking existence so a concurrent delete can't leave an orphan.
 
         Returns:
             FindingEvidence: The saved evidence, or the existing link for the same finding and attack result.
 
         Raises:
             LookupError: If the finding does not exist.
+            ValueError: If a version is supplied without its operation.
+            StaleDataError: If the finding changed since it was reviewed.
             IntegrityError: If the insert fails for a reason other than a duplicate link.
         """
+        if expected_version is not None and operation_id is None:
+            raise ValueError("An expected finding version requires its operation ID.")
         entry = FindingEvidenceEntry(evidence)
         try:
             async with await self.get_session_async() as session, session.begin():
+                if operation_id is not None:
+                    await lock_finding_tree_async(session, operation_id=operation_id)
+                    await self._get_finding_entry_async(
+                        session=session,
+                        operation_id=operation_id,
+                        finding_id=evidence.finding_id,
+                        expected_version=expected_version,
+                    )
                 session.add(entry)
                 await session.flush()
-                if await session.scalar(select(FindingEntry.id).where(FindingEntry.id == evidence.finding_id)) is None:
+                if (
+                    operation_id is None
+                    and await session.scalar(select(FindingEntry.id).where(FindingEntry.id == evidence.finding_id))
+                    is None
+                ):
                     raise LookupError(f"Finding '{evidence.finding_id}' not found.")
                 return entry.get_evidence()
         except IntegrityError as exc:

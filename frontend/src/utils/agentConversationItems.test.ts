@@ -1,5 +1,7 @@
-import { details } from '@/test-utils/agentFixtures'
-import type { AgentConversationItem, AgentLookup, BackendMessage, BackendMessagePiece } from '@/types'
+import { details, findingProposal, scanProposal } from '@/test-utils/agentFixtures'
+import type {
+  AgentConversationItem, AgentLookup, AgentProposalStart, BackendMessage, BackendMessagePiece,
+} from '@/types'
 
 import { agentConversationItems, INTERRUPTED_TURN_TEXT } from './agentConversationItems'
 
@@ -32,10 +34,14 @@ function message(turn: number, role: string, ...pieces: PieceSpec[]): BackendMes
   }
 }
 
+function shownValue(item: AgentConversationItem): unknown {
+  if (item.kind === 'lookups') return item.lookups
+  if (item.kind !== 'proposals') return item.text
+  return item.proposals
+}
+
 const shown = (items: AgentConversationItem[]): Array<[string, unknown]> =>
-  items.map((item: AgentConversationItem): [string, unknown] => [
-    item.kind, item.kind === 'lookups' ? item.lookups : item.text,
-  ])
+  items.map((item: AgentConversationItem): [string, unknown] => [item.kind, shownValue(item)])
 
 describe('agentConversationItems', () => {
   it("should group each turn's lookups into one item, in order, where the turn's first call is", () => {
@@ -75,13 +81,13 @@ describe('agentConversationItems', () => {
   it('should show a turn that ended without a reply by its turn end, with the outcome the backend read', () => {
     const failed: Partial<BackendMessagePiece> = { response_error: 'processing' }
     const items = agentConversationItems([
-      message(0, 'user', text('List my scans')),
-      message(1, 'assistant', piece('reasoning', REASONING, failed), call('c1', 'list_scenario_runs', failed)),
+      message(0, 'user', text('Start a scan')),
+      message(1, 'assistant', piece('reasoning', REASONING, failed), call('c1', 'start_scenario_run', failed)),
       message(2, 'assistant', text('The model asked for tools that could not run.', failed)),
       message(3, 'user', text('Try again')),
       message(4, 'assistant', text('Stopped', failed)),
     ], [
-      details(1, { lookups: [lookup('list_scenario_runs', {}, true)] }),
+      details(1, { lookups: [lookup('start_scenario_run', {}, true)] }),
       details(4, { turn_end: 'stopped' }),
     ], [], [])
 
@@ -112,5 +118,40 @@ describe('agentConversationItems', () => {
       ['reply', 'Yes.'],
     ])
     expect(items[1]).toMatchObject({ outcome: 'interrupted' })
+  })
+})
+
+describe('agentConversationItems with proposals', () => {
+  it('should group proposals after the reply and omit separate decision messages', () => {
+    const started: AgentProposalStart = { proposal_id: 'p1', status: 'started', scenario_result_id: 's1' }
+    const first = scanProposal({ start: started })
+    const second = scanProposal({ id: 'p2' })
+    const finding = findingProposal()
+    const items = agentConversationItems([
+      message(0, 'user', text('Plan two scans and record the leak')),
+      message(1, 'assistant', call('c1', 'start_scenario_run'), call('c2', 'start_scenario_run'), call('c3', 'propose_finding')),
+      message(2, 'tool', output('c1')),
+      message(3, 'tool', output('c2')),
+      message(4, 'tool', output('c3')),
+      message(5, 'assistant', text('Press Start on either, and review the finding.')),
+      message(6, 'assistant', text('You pressed Start on the agent\'s proposal.')),
+      message(7, 'assistant', text('You started scan s1 from the agent\'s proposal.')),
+      message(8, 'assistant', text('You dismissed the agent\'s proposal.')),
+      message(9, 'user', text('Is it running?')),
+    ], [
+      details(2, { proposals: [first] }),
+      details(3, { proposals: [second] }),
+      details(4, { finding_proposals: [finding] }),
+      details(6, { proposal_start: { proposal_id: 'p1', status: 'starting', scenario_result_id: null } }),
+      details(7, { proposal_start: started }),
+      details(8, { proposal_decision: { proposal_id: 'p2', status: 'dismissed' } }),
+    ], [], [])
+
+    expect(shown(items)).toEqual([
+      ['operator', 'Plan two scans and record the leak'],
+      ['reply', 'Press Start on either, and review the finding.'],
+      ['proposals', [first, second, finding]],
+      ['operator', 'Is it running?'],
+    ])
   })
 })

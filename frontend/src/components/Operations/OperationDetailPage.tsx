@@ -11,6 +11,7 @@ import { useFindingFields } from '@/hooks/useFindingFields'
 import { operationsApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { FindingListItem, FindingListResponse, OperationDetail } from '@/types'
+import { ownValue } from '@/utils/findingFields'
 import FindingDialog, { type FindingDraft, type FindingSaveAttempt } from './FindingDialog'
 import FindingExportDialog from './FindingExportDialog'
 import FindingPathsDialog from './FindingPathsDialog'
@@ -43,17 +44,23 @@ interface PathsTarget {
 interface OperationDetailPageProps {
   /** Called after the Operation is renamed or deleted, so views holding it can refresh. */
   onOperationChanged?: (() => void) | undefined
+  /** Refresh this operation's findings and usage when they change outside the page. */
+  findingRevisions?: Readonly<Record<string, number>> | undefined
 }
 
-export default function OperationDetailPage({ onOperationChanged }: OperationDetailPageProps) {
+export default function OperationDetailPage({ onOperationChanged, findingRevisions }: OperationDetailPageProps) {
   const { operationId = '' } = useParams()
-  return <OperationDetailContent key={operationId} operationId={operationId} onOperationChanged={onOperationChanged} />
+  return <OperationDetailContent key={operationId} operationId={operationId} onOperationChanged={onOperationChanged}
+    findingRevisions={findingRevisions} />
 }
 
-function OperationDetailContent({ operationId, onOperationChanged }: { operationId: string } & OperationDetailPageProps) {
+function OperationDetailContent({
+  operationId, onOperationChanged, findingRevisions = {},
+}: { operationId: string } & OperationDetailPageProps) {
   const styles = useOperationsStyles()
   const navigate = useNavigate()
   const { fields, error: fieldsError, retry: retryFields, fieldsRevision } = useFindingFields(operationId)
+  const outsideRevision = ownValue(findingRevisions, operationId) ?? 0
   const [params, setParams] = useSearchParams()
   const rawOffset = Number(params.get('offset') ?? 0)
   const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
@@ -102,7 +109,7 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
             : { key: operationKey, status: 'error', error: apiError.detail })
       })
     return () => { ignore = true }
-  }, [operationId, operationKey, revision])
+  }, [operationId, operationKey, revision, outsideRevision])
 
   useEffect(() => {
     let ignore = false
@@ -110,7 +117,7 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
       .then(result => { if (!ignore) { setPage(result); setError(''); setSettledKey(requestKey) } })
       .catch((cause: unknown) => { if (!ignore) { setError(toApiError(cause).detail); setSettledKey(requestKey) } })
     return () => { ignore = true }
-  }, [operationId, offset, requestKey, evidenceRevision])
+  }, [operationId, offset, requestKey, evidenceRevision, outsideRevision])
 
   const navigatePage = (nextOffset: number): void => {
     // Writing the same query again would push a duplicate history entry for an
@@ -312,7 +319,8 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
               // Numbered across pages, in the order the report lists top-level findings.
               <FindingTreeItem key={finding.id} operationId={operationId} finding={finding} fields={fields}
                 number={String(offset + index + 1)} depth={0}
-                revision={revision + evidenceRevision + fieldsRevision} expanded={expanded} actions={treeActions} />
+                revision={revision + evidenceRevision + fieldsRevision + outsideRevision} expanded={expanded}
+                actions={treeActions} />
             ))}</ul>}
           <div className={styles.header}>
             <Button className={styles.button} disabled={offset === 0} onClick={() => { navigatePage(0) }}>First</Button>

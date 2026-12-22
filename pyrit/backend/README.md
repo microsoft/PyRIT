@@ -1329,8 +1329,9 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   agent in a note before it. Returns **202** with `conversation_id` and `turn_id` before the
   reply arrives, or **400**, with nothing saved, for a blank message or a target that can't act
   as the agent, including one whose settings rule out a copy for the turn (such as `n` above 1).
-- `POST /api/agent/conversations/{id}/turns` - Send the next message, with the same body.
-  Returns **202**, or **409** while a reply is still running.
+- `POST /api/agent/conversations/{id}/turns` - Send the next message. The optional `revises_proposal_id`
+  selects a specific pending proposal. Only a matching replacement in that turn supersedes it.
+  Returns **202**, or **409** while a reply or proposal decision is in progress.
 - `GET /api/agent/conversations?operator=&limit=&cursor=` - Saved conversations, most recently
   updated first, each with its `last_state`: `responding` while a turn runs; `stopped`, `failed`,
   or `interrupted` when the last turn ended without a reply, including one cut off as after a
@@ -1345,26 +1346,49 @@ must be able to copy it. The status endpoint lists each target that can't, with 
 - `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
   **204** once the turn has ended, or **404** if it already ended, for example because the
   reply just finished. Read the conversation again to see how it ended.
+- `POST /api/agent/conversations/{id}/proposals/{proposal_id}/start` - Start the saved request as
+  the owner through `POST /api/scenarios/runs`. The backend uses the conversation's `operator`
+  label, if any, and sets `prepare_in_background: true` for new scans. The proposal's `start`
+  changes from `starting` to `started` with the scan ID (**202**) or `refused` with a reason.
+  If the scan route returns a server error, the endpoint returns **500** and leaves `starting`
+  in place. The scan may have started. Check scan history before trying another proposal.
+- `POST /api/agent/conversations/{id}/proposals/{proposal_id}/save` - Confirm a finding proposal.
+  For a new finding or edit, send `values` with the reviewed `title`, `severity`, `field_values`,
+  and `demonstrated`. To confirm an evidence link, send `{}`. The proposal fixes the operation,
+  finding, version, and evidence IDs. A stale edit or evidence link returns **409** with
+  `type: /errors/stale-finding`. Review the latest finding before submitting a new proposal.
+  If `saving` has no final `saved` or `refused` record, check the operation. Do not resubmit.
+- `POST /api/agent/conversations/{id}/proposals/{proposal_id}/dismiss` - Keep the proposal in the
+  conversation but prevent further approvals. Does not change any operation.
 
-`message_details` has one entry per returned message, in order, with its sequence, agent target
-name, turn outcome, whether it follows an unanswered turn, and `lookups` as applicable.
-Each lookup contains the tool `name`, its `arguments`, and `failed`, which is true if the call
-didn't run, has no matching result, or returned an error. `active_turn.lookups` lists the calls
-in completed rounds while the reply is running.
+Merge `message_details` by `sequence`. Incremental reads include earlier `proposals` and
+`finding_proposals` so their cards reflect later revisions and decisions. Each lookup contains
+the tool `name`, its `arguments`, and `failed`, which is true if the call didn't run, has no
+matching result, or returned an error. `active_turn.lookups` lists calls in completed rounds.
 
-Anyone can list and read conversations, but only the owner can send a message or stop a reply
-(others get **403**). The owner is the signed-in user who started the conversation, or the local
+Anyone can list and read conversations, but only the owner can send a message, stop a reply, or
+act on a proposal (others get **403**). The owner is the signed-in user who started the conversation, or the local
 user in local mode. `operator` is only a label and is ignored with sign-in. Other readers see
-the calls, arguments, and replies as written, but only the tool name and status for each result,
-since results can include private registry entries. An agent conversation can't be branched
-into an attack or prepended to a scan.
+the calls, arguments, proposals, and replies as written, but only the tool name and status for each result,
+and each refused start without its reason, since results can include private registry entries. An agent
+conversation can't be branched into an attack or prepended to a scan.
 
-Each turn uses a copy of the agent target with only the server's read-only [REST tools](#rest-tools).
-The copy runs lookups in-process with the caller's `Authorization` header. Later turns replay the
+Each turn uses a copy of the agent target with read-only [REST tools](#rest-tools) and local
+proposals. Lookups run in-process with the caller's `Authorization` header. Later turns replay the
 saved calls and results. Completed rounds remain in the [saved conversation](../../doc/code/memory/3_memory_data_types.md#agent-conversations)
 even when a turn stops, fails, or is interrupted. Exceeding five minutes or 10 tool rounds,
 or requesting tool calls the target can't read, ends the turn as failed. The message gives
 the reason. The backend logs failures with their tracebacks, including failures to save a turn end.
+
+`propose_finding` drafts a finding using the configured [finding fields](../../doc/code/setup/finding_fields.md).
+`revise_finding_proposal` needs a proposal ID unless only one draft is in scope. An explicit
+selection limits the tool to that draft. Only a successful revision that names the draft in
+`revises_proposal_id` replaces it. The reply's `finding_revision` reports `revised`,
+`unchanged`, or `failed` from recorded results, not the agent's text.
+
+The agent's `start_scenario_run` proposes a scan without starting it. New scans without
+initializers also require a read-only size estimate. Validation and estimate failures produce
+no proposal. The start endpoint checks the saved request again.
 
 Each conversation runs one turn at a time, inside this backend process. Live runtime
 reinitialization is refused while turns run, and shutdown saves them as interrupted. Nothing
@@ -1378,7 +1402,8 @@ reach the same worker.
 MCP tools are generated from this server's OpenAPI document; none are hand-written. To offer
 another operation as a tool, add its route function's name to `RestToolset.OPERATIONS` in
 `pyrit/backend/rest_tools.py`. Set its `read_only` flag to `True` only for lookups. The Agent
-pane offers only those operations, while MCP offers the full set. The list is curated because
+pane uses the read-only subset. `AgentRestToolset` adds finding, field, and evidence lookups
+for the pane. The pane's local proposals and approval endpoints are not MCP tools. The list is curated because
 every tool schema is sent with each model request, and some operations, such as reading
 environment files, must not be given to a model.
 
