@@ -350,9 +350,10 @@ function FindingPublishOutcome({ result }: { result: WorkItemPublishResult }) {
         {result.failure !== null && <>
           <dt className={styles.term}>Failure</dt>
           <dd className={styles.definition}>
-            {/* The publisher's message says what happened and what to do; the label marks that the item might exist. */}
+            {/* The publisher's message says what happened, but not every message warns that the item might exist, so
+                the dialog always does. It stays short, because some messages say it too. */}
             {result.failure.outcome_unknown && <Text block weight="semibold" className={styles.warning}>
-              Outcome unknown
+              Outcome unknown: this item might exist anyway. Look for it before publishing again.
             </Text>}
             <Text block className={result.failure.outcome_unknown ? styles.warning : undefined}>
               {result.failure.title}: {result.failure.message}

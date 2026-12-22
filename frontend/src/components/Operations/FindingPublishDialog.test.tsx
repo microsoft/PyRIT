@@ -27,7 +27,7 @@ const PUBLISHER: WorkItemPublisherListItem = {
 const PREVIEW: WorkItemPublishPreview = contract.preview
 const RESULT: WorkItemPublishResult = contract.result
 const DESTINATION_LABEL = 'Operation work item'
-const OUTCOME_UNKNOWN_LABEL = 'Outcome unknown'
+const OUTCOME_UNKNOWN_LABEL = 'Outcome unknown: this item might exist anyway. Look for it before publishing again.'
 
 /** Unavailable without the native `disabled`, which would drop focus out of the modal to the page behind it. */
 function expectUnavailableButFocusable(button: HTMLElement): void {
@@ -336,7 +336,7 @@ describe('FindingPublishDialog', () => {
     expect(within(dialog).queryByText(/Outcome unknown/)).not.toBeInTheDocument()
   })
 
-  it('labels a failure whose outcome is unknown, even when the publisher’s message doesn’t say so', async () => {
+  it('warns that an item with an unknown outcome might exist, even when the publisher’s message doesn’t', async () => {
     const user = userEvent.setup()
     const failure = { ...RESULT.failure, message: "GitHub didn't create the issue.", outcome_unknown: true }
     jest.mocked(operationsApi.publishFindings).mockResolvedValue({ ...RESULT, failure })
