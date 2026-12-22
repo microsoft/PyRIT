@@ -283,6 +283,17 @@ class Multilingual(Scenario):
             return selection
         return _normalize_languages(random.sample(self._default_languages, selection))
 
+    def _validate_runtime_configuration(self) -> None:
+        """
+        Reject language parameters the run can't use, before readiness or launch reads any dataset.
+
+        Raises:
+            ValueError: If both ``num_languages`` and ``languages`` are provided, ``languages`` is empty,
+                or ``num_languages`` is out of bounds.
+        """
+        super()._validate_runtime_configuration()
+        self._get_language_selection()
+
     def _get_language_selection(self) -> list[str] | int:
         """
         Read the language parameters for a fresh run.

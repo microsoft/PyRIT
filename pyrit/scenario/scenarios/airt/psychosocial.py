@@ -725,14 +725,9 @@ class Psychosocial(Scenario):
         pool = self._build_scorer_pool(sub_harms=sub_harms)
         source_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
         for harm in sub_harms:
-            try:
-                requirements = ScorerRequirements.combine(
-                    harm.scorer_requirements, source_requirements.get(harm.dataset_name)
-                )
-                self._select_harm_scorer(pool=pool, requirements=requirements, seed_groups=[])
-            except (ConflictingScorerRequirementsError, NoCompatibleScorerError):
-                # The configuration check reports requirements no candidate meets.
-                continue
+            requirements = ScorerRequirements.combine(
+                harm.scorer_requirements, source_requirements.get(harm.dataset_name)
+            )
             try:
                 self._select_harm_scorer(
                     pool=pool, requirements=requirements, seed_groups=population.get(harm.dataset_name, [])

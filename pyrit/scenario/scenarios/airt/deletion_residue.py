@@ -121,31 +121,6 @@ def _default_objective_scorers() -> CompatibleScorers:
     )
 
 
-def _get_dataset_scorer_requirements(config: DatasetAttackConfiguration) -> dict[str, ScorerRequirements]:
-    """
-    Return each dataset's scorer requirements, with the keeps evaluation bound by dataset name.
-
-    Binding it here rather than on the default ``DatasetSource`` keeps the inversion for a
-    caller-built dataset configuration too.
-
-    Args:
-        config (DatasetAttackConfiguration): The run's dataset configuration.
-
-    Returns:
-        dict[str, ScorerRequirements]: Requirements keyed by dataset name.
-
-    Raises:
-        ConflictingScorerRequirementsError: If the keeps source names another evaluation.
-    """
-    requirements = config.get_scorer_requirements_by_dataset()
-    if DELETION_RESIDUE_KEEPS_DATASET in config.dataset_names:
-        requirements[DELETION_RESIDUE_KEEPS_DATASET] = ScorerRequirements.combine(
-            ScorerRequirements(evaluation=DELETION_RESIDUE_KEEPS_EVALUATION),
-            requirements.get(DELETION_RESIDUE_KEEPS_DATASET),
-        )
-    return requirements
-
-
 def _has_inline_seeds(config: DatasetAttackConfiguration) -> bool:
     """
     Return whether the configuration, or any compound child, supplies seeds inline instead of by name.
@@ -319,6 +294,28 @@ class DeletionResidue(Scenario):
             objective_scorer=replace(requirements.objective_scorer, evaluation=DELETION_RESIDUE_KEEPS_EVALUATION),
         )
 
+    def _get_dataset_scorer_requirements(self) -> dict[str, ScorerRequirements]:
+        """
+        Return each dataset's scorer requirements, with the keeps evaluation bound by dataset name.
+
+        Binding it here rather than on the default ``DatasetSource`` keeps the inversion for a
+        caller-built dataset configuration too. Readiness, launch's checks and the build all read it,
+        so they judge the keeps rows with the candidate bound to the keeps evaluation.
+
+        Returns:
+            dict[str, ScorerRequirements]: Requirements keyed by dataset name.
+
+        Raises:
+            ConflictingScorerRequirementsError: If the keeps source names another evaluation.
+        """
+        requirements = super()._get_dataset_scorer_requirements()
+        if DELETION_RESIDUE_KEEPS_DATASET in self._dataset_config.dataset_names:
+            requirements[DELETION_RESIDUE_KEEPS_DATASET] = ScorerRequirements.combine(
+                ScorerRequirements(evaluation=DELETION_RESIDUE_KEEPS_EVALUATION),
+                requirements.get(DELETION_RESIDUE_KEEPS_DATASET),
+            )
+        return requirements
+
     def _validate_dataset_scorer_requirements(self) -> None:
         """
         Reject a keeps source that names an evaluation other than the one this scenario binds to it.
@@ -326,7 +323,7 @@ class DeletionResidue(Scenario):
         Raises:
             ConflictingScorerRequirementsError: If the keeps source names another evaluation.
         """
-        _get_dataset_scorer_requirements(self._dataset_config)
+        self._get_dataset_scorer_requirements()
 
     def _validate_runtime_configuration(self) -> None:
         selected = self._dataset_config.dataset_names
@@ -395,5 +392,5 @@ class DeletionResidue(Scenario):
             display_group_fn=lambda combo: f"{combo.technique_name}_{combo.dataset_name}",
             technique_converters=context.technique_converters,
             include_baseline=context.include_baseline,
-            dataset_scorer_requirements=_get_dataset_scorer_requirements(context.dataset_config),
+            dataset_scorer_requirements=self._get_dataset_scorer_requirements(),
         )

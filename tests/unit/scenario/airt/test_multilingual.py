@@ -338,23 +338,40 @@ class TestMultilingual:
             "prompt_sending_translation_spanish_harmbench",
         ]
 
-    async def test_mutually_exclusive_selectors_raise(
-        self, mock_objective_target, mock_adversarial_chat, mock_objective_scorer, mock_memory_seed_groups
-    ):
-        with _patch_seed_groups(mock_memory_seed_groups):
-            scenario = Multilingual(
-                adversarial_chat=mock_adversarial_chat,
-                objective_scorer=mock_objective_scorer,
-            )
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "num_languages": 2,
-                    "languages": ["French"],
-                }
-            )
-            with pytest.raises(ValueError, match="only one of"):
-                await scenario.initialize_async()
+    @pytest.mark.parametrize(
+        ("params", "message"),
+        [
+            ({"num_languages": 2, "languages": ["French"]}, "only one of"),
+            ({"num_languages": 0}, "num_languages must be between 1 and"),
+            ({"languages": []}, "languages must contain at least one language"),
+        ],
+        ids=["both", "no_random_languages", "no_languages"],
+    )
+    async def test_readiness_and_launch_reject_language_parameters_before_reading_datasets_async(
+        self,
+        *,
+        params: dict[str, Any],
+        message: str,
+        mock_objective_target: PromptTarget,
+        mock_adversarial_chat: PromptTarget,
+        mock_objective_scorer: TrueFalseScorer,
+        mock_memory_seed_groups: list[AttackSeedGroup],
+    ) -> None:
+        def configured() -> Multilingual:
+            scenario = Multilingual(adversarial_chat=mock_adversarial_chat, objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(args={"objective_target": mock_objective_target, **params})
+            return scenario
+
+        with (
+            _patch_seed_groups(mock_memory_seed_groups),
+            patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+        ):
+            with pytest.raises(ValueError, match=message):
+                await configured().get_readiness_async()
+            with pytest.raises(ValueError, match=message):
+                await configured().initialize_async()
+        # Neither reads, prepares, or refreshes a dataset before it rejects the parameters.
+        prepare.assert_not_awaited()
 
     def test_invalid_translation_strategy_raises(self, mock_adversarial_chat, mock_objective_scorer):
         scenario = Multilingual(
@@ -617,3 +634,6 @@ async def test_readiness_reports_objectives_the_scorer_cannot_judge_async() -> N
     [issue] = readiness.issues
     assert issue.role == "datasets"
     assert "No objective scorer can judge dataset 'conditioned'" in issue.reason
+    assert issue.remediation == (
+        "Select datasets, techniques, an objective scorer and an objective target that can run together."
+    )

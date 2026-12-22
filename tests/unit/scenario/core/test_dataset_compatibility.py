@@ -1074,7 +1074,7 @@ async def test_readiness_without_seed_checks_fails_a_stored_selection_that_canno
             await _stored_scam("prompts_only").initialize_async()
 
 
-async def test_refresh_without_seed_checks_is_rejected_before_replacing_stored_data_async() -> None:
+async def test_refresh_without_seed_checks_is_stored_before_launch_rejects_it_async() -> None:
     # Scam declares no seed checks, and both default techniques take only objective-only groups.
     await _store_async([AttackSeedGroup(seeds=[SeedObjective(value="Stored objective.")])], dataset_name="refresh")
     refreshed = _prompted_group()
@@ -1099,8 +1099,9 @@ async def test_refresh_without_seed_checks_is_rejected_before_replacing_stored_d
     ):
         await scenario.initialize_async()
     provider.fetch_dataset_async.assert_awaited_once()
+    # Only scenarios with seed group requirements or required data check a refresh before it is stored.
     saved = await CentralMemory.get_memory_instance().get_seeds_async(dataset_name="refresh")
-    assert [seed.value for seed in saved] == ["Stored objective."]
+    assert sorted(seed.value for seed in saved) == sorted(seed.value for seed in refreshed.seeds)
 
 
 class _NoGroupsConfiguration(DatasetAttackConfiguration):

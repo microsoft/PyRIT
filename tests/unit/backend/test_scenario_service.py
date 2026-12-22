@@ -51,6 +51,7 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.models.catalog import RegisteredScenario
+from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioMetadata, ScenarioRegistry, TargetRegistry, owner_metadata
 from pyrit.scenario import DatasetSource, Scenario, ScenarioRequiredData, ScenarioRequirements
@@ -892,24 +893,43 @@ class TestScenarioServiceListScenarios:
 
         assert seen == ["alice", "bob"]
 
-    @pytest.mark.usefixtures("patch_central_database")
-    def test_configured_estimates_are_keyed_by_caller(self) -> None:
-        """A configured estimate runs as one caller, so it is never reused for another, even one who sees the same."""
-        request = ScenarioRunSizeEstimateRequest(target_name="mine")
-        TargetRegistry.reset_registry_singleton()
-        TargetRegistry.get_registry_singleton().instances.register(
-            MockPromptTarget(), name="mine", metadata=owner_metadata("alice", private=True)
-        )
+    async def test_callers_never_share_a_configured_estimate_async(self) -> None:
+        """A configured estimate runs as one caller, so another caller's same request in flight runs its own."""
+        metadata = _make_scenario_metadata()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        callers: list[str | None] = []
 
-        def key(caller: str | None) -> object:
+        async def estimate_async(
+            *, scenario_name: str, request: ScenarioRunSizeEstimateRequest
+        ) -> ScenarioRunSizeEstimate:
+            callers.append(get_caller_principal())
+            if len(callers) == 2:
+                started.set()
+            await release.wait()
+            return ScenarioRunSizeEstimate()
+
+        service = ScenarioService()
+        service._registry = MagicMock()
+        service._registry.get_registered_class_metadata.return_value = metadata
+        service._registry.get_class.return_value.supported_parameters.return_value = []
+        service._estimate_configured_run_size_async = AsyncMock(side_effect=estimate_async)
+
+        async def estimate_as_async(caller: str) -> ScenarioRunSizeEstimate:
             with caller_principal_scope(caller):
-                return ScenarioConfigurationResolver.request_key(scenario_name="test.scenario", request=request)
+                return await service.estimate_scenario_run_size_async(
+                    scenario_name=metadata.registry_name, request=ScenarioRunSizeEstimateRequest()
+                )
 
+        tasks = [asyncio.create_task(estimate_as_async(caller)) for caller in ("alice", "bob")]
         try:
-            assert key("bob") == key("bob")
-            assert len({key("alice"), key("bob"), key(None)}) == 3
+            async with asyncio.timeout(5):
+                await started.wait()
         finally:
-            TargetRegistry.reset_registry_singleton()
+            release.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await service.close_async()
+        assert sorted(callers) == ["alice", "bob"]
 
     async def test_concurrent_estimate_reads_share_one_task_async(self, *, estimate_watchdog_seconds: float) -> None:
         """Concurrent catalog readers share one atomic single-flight estimate."""
@@ -2084,13 +2104,9 @@ class TestScenarioServiceGetScenario:
         assert original.max_total == 20
 
     def test_estimate_cache_normalizes_default_limits_but_preserves_all(self) -> None:
-        scenario_class = MagicMock()
         keys = {
-            (
-                ScenarioConfigurationResolver.request_key(
-                    scenario_name="test", request=ScenarioRunSizeEstimateRequest(**args)
-                ),
-                scenario_class,
+            ScenarioConfigurationResolver.request_key(
+                scenario_name="test", request=ScenarioRunSizeEstimateRequest(**args)
             )
             for args in (
                 {},
@@ -2467,6 +2483,19 @@ class TestScenarioRoutes:
             response = client.get("/api/scenarios/catalog/nonexistent")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_readiness_reaches_a_scenario_name_with_a_slash(self, client: TestClient) -> None:
+        # The frontend encodes the name as one segment; the server decodes the slash before routing.
+        with patch.object(
+            ScenarioConfigurationResolver,
+            "resolve_readiness_async",
+            new_callable=AsyncMock,
+            return_value=ScenarioReadiness(),
+        ) as resolve:
+            response = client.post("/api/scenarios/catalog/team%2Fcustom-scan/readiness", json={})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert resolve.await_args.kwargs["scenario_name"] == "team/custom-scan"
 
     def test_estimate_scenario_returns_configured_projection(self, client: TestClient) -> None:
         """Configured estimation returns the exact projection without touching run scheduling."""

@@ -149,7 +149,7 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 - Unmet requirements block the run under either incompatible technique policy, except
   `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
   docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker offer
-  only compatible datasets.
+  only compatible datasets, and makes preparation check a refreshed selection before it stores it.
 - Override `get_requirements()` only when a need depends on the run, such as the selected datasets
   (see `DeletionResidue`); it may read the resolved run configuration. Builders get the scorer and baseline
   requirements from the context: pass `context.objective_scorer_requirements` and
@@ -230,10 +230,11 @@ Options:
 - With `IF_MISSING`, stored rows win even if a configured provider's inputs change.
   Refresh can remove manual edits; started runs keep their planned seeds. All provider results
   are fetched and checked before any dataset write. Candidates and retained sources must
-  pass the same filters, custom grouping, child/compound validators, and the scenario resolver's
-  selection check that launch uses, without sampling. Memory prepares copied candidates first,
-  including checksums, attribution, timestamps, and media metadata. Commit that prepared snapshot
-  without preparing it again.
+  pass the same filters, custom grouping, and child/compound validators used by normal reads,
+  without sampling. In scenarios with seed group requirements or required data, they must also pass
+  the selection check launch uses; another scenario that needs it overrides `_prepare_datasets_async`
+  (see `Biosafety`). Memory prepares copied candidates first, including checksums, attribution,
+  timestamps, and media metadata. Commit that prepared snapshot without preparing it again.
   A fetch, preparation, grouping, or validation failure keeps every dataset unchanged.
   Media preparation may leave unreferenced files when validation fails; stored seed rows remain unchanged.
   Storage commits remain per dataset: a later write failure does not undo an earlier successful write.
@@ -259,8 +260,11 @@ Options:
   it up in `_prepare_run_state_async` (see below).
 - The check also requires an objective scorer that can judge every objective it keeps, as building does,
   in scenarios that build with `MatrixAtomicAttackBuilder` and set `_BUILDS_WITH_MATRIX_BUILDER = True`.
-  Override `_check_objectives_can_be_judged` when the build judges a dataset's objectives apart (see
-  `Biosafety`) or with its own scorers (see `Psychosocial`).
+  The flag is private, so a scenario outside PyRIT that builds with it gets this check only from the build,
+  at launch. Override `_get_dataset_scorer_requirements` when the build binds scorer requirements the
+  dataset sources don't declare, and pass its result to the build (see `DeletionResidue`). Override
+  `_check_objectives_can_be_judged` when the build judges a dataset's objectives apart (see `Biosafety`)
+  or with its own scorers (see `Psychosocial`).
 - Readiness can't see every launch check. These run only at launch: `max_total`'s and DeletionResidue's
   required-key coverage and Psychosocial's never-loaded sub-harm, which depend on sampling; the build's
   "no usable selected techniques" backstop; and fetching.

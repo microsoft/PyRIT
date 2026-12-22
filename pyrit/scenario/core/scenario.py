@@ -280,7 +280,8 @@ class Scenario(ABC):
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = False
 
     # Whether the scenario builds its attacks with ``MatrixAtomicAttackBuilder`` and its objective scorer. That
-    # build fails when no scorer can judge a dataset's objectives, so the selection check runs it first.
+    # build fails when no scorer can judge a dataset's objectives, so the selection check runs it first. Only
+    # PyRIT's own scenarios set it: another scenario's build still checks this, at launch.
     _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = False
 
     # Readiness advice when no objective scorer resolves. Scenarios without the rubric fallback override it.
@@ -1344,13 +1345,25 @@ class Scenario(ABC):
         """
         if type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
             return
-        declared = sorted(self._dataset_config.get_scorer_requirements_by_dataset())
+        declared = sorted(self._get_dataset_scorer_requirements())
         if declared:
             raise ValueError(
                 f"{type(self).__name__} does not check DatasetSource.scorer_requirements, which these "
                 f"datasets declare: {', '.join(declared)}. Remove them, or use a scenario that selects "
                 "its objective scorer per dataset."
             )
+
+    def _get_dataset_scorer_requirements(self) -> dict[str, ScorerRequirements]:
+        """
+        Return each selected dataset's scorer requirements, as readiness, launch and the build read them.
+
+        Override it when the build binds requirements the dataset sources don't declare, and pass the
+        result to the build (see ``DeletionResidue``), so the checks judge with the scorer the build picks.
+
+        Returns:
+            dict[str, ScorerRequirements]: Requirements keyed by dataset name.
+        """
+        return self._dataset_config.get_scorer_requirements_by_dataset()
 
     def _load_required_data_like_dataset_config(self) -> None:
         """
@@ -1463,8 +1476,9 @@ class Scenario(ABC):
         """
         Whether the scenario constrains its seed groups.
 
-        With seed group requirements, the picker offers only compatible datasets and the selection check
-        runs them. Preparation, readiness and launch check the selection for every scenario.
+        With seed group requirements, the picker offers only compatible datasets, the selection check
+        runs them, and preparation checks a refreshed selection before it replaces the stored rows.
+        Readiness and launch check the selection for every scenario.
 
         Returns:
             bool: True if ``get_requirements().seed_group`` declares any constraint.
@@ -1959,9 +1973,8 @@ class Scenario(ABC):
         or with the pool candidate that meets the scenario's and the dataset's scorer requirements, and the
         build fails when that scorer can't support every objective's conditions. This checks the conditions
         on every group launch keeps, before it samples, so readiness reports the failure and no sample
-        decides it. Requirements no candidate meets are the configuration check's to report. Override it
-        when the build judges a dataset's objectives apart (see ``Biosafety``) or with its own scorers (see
-        ``Psychosocial``).
+        decides it. Override it when the build judges a dataset's objectives apart (see ``Biosafety``) or
+        with its own scorers (see ``Psychosocial``).
 
         Args:
             population (dict[str, list[AttackSeedGroup]]): The groups launch keeps, by dataset.
@@ -1979,15 +1992,9 @@ class Scenario(ABC):
         if pool is None:
             return
         scenario_requirements = self.get_requirements().objective_scorer
-        dataset_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
+        dataset_requirements = self._get_dataset_scorer_requirements()
         for dataset_name, groups in population.items():
             requirements = ScorerRequirements.combine(scenario_requirements, dataset_requirements.get(dataset_name))
-            try:
-                select_dataset_objective_scorer(
-                    pool=pool, dataset_name=dataset_name, seed_groups=[], requirements=requirements
-                )
-            except ValueError:
-                continue
             try:
                 select_dataset_objective_scorer(
                     pool=pool, dataset_name=dataset_name, seed_groups=groups, requirements=requirements
@@ -2111,22 +2118,26 @@ class Scenario(ABC):
         """
         Load or refresh the required data and the population together.
 
-        Everything is fetched first, and the scenario's resolver checks the full unsampled selection
-        against the candidates before any write, as launch checks it. A rejected refresh of either half
-        leaves the stored datasets unchanged, and earlier runs can still resume.
+        With required data, both halves are fetched first and the full unsampled assembly runs
+        against all candidates before any write, so a rejected refresh of either half leaves the
+        stored datasets unchanged and earlier runs can still resume. With seed group requirements,
+        the refreshed selection is checked the same way before it replaces the stored rows.
 
         Args:
             fetch (DatasetFetchPolicy | None): Optional policy for this operation only.
         """
-
-        async def validate_assembly_async() -> object:
-            return await self._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-
         if self._required_data is None:
-            await self._dataset_config.prepare_async(fetch=fetch, validate_assembly=validate_assembly_async)
+            if not self._has_seed_group_requirements():
+                await self._dataset_config.prepare_async(fetch=fetch)
+            else:
+                await self._dataset_config.prepare_async(
+                    fetch=fetch, validate_assembly=self._validate_prepared_population_async
+                )
             return
         await self._required_data.prepare_async(
-            fetch=fetch, population=self._dataset_config, validate_assembly=validate_assembly_async
+            fetch=fetch,
+            population=self._dataset_config,
+            validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False),
         )
 
     async def _check_dataset_preparation_async(self) -> list[str]:
@@ -2142,6 +2153,10 @@ class Scenario(ABC):
         if self._required_data is None:
             return await self._dataset_config.check_preparation_async()
         return await self._required_data.check_preparation_async(population=self._dataset_config)
+
+    async def _validate_prepared_population_async(self) -> None:
+        population = await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=False)
+        await asyncio.to_thread(self._check_dataset_population, population)
 
     def _validate_runtime_configuration(self) -> None:
         """
@@ -2337,7 +2352,7 @@ class Scenario(ABC):
         if pool is None:
             return {}, True
         scenario_requirements = self.get_requirements().objective_scorer
-        dataset_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
+        dataset_requirements = self._get_dataset_scorer_requirements()
         unjudged: dict[str, str] = {}
         judged = False
         for dataset_name in self._dataset_config.dataset_names or [INLINE_DATASET_NAME]:
@@ -2425,7 +2440,7 @@ class Scenario(ABC):
         )
         if type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
             pool = objective_scorer_pool(scorer_input)
-            for dataset_name, dataset_requirements in self._dataset_config.get_scorer_requirements_by_dataset().items():
+            for dataset_name, dataset_requirements in self._get_dataset_scorer_requirements().items():
                 try:
                     select_dataset_objective_scorer(
                         pool=pool,
@@ -2499,8 +2514,9 @@ class Scenario(ABC):
            These mark rows; they aren't the verdict.
         4. The selection, read by the scenario's own resolver without sampling and checked as launch
            checks it: seed-group requirements, the selected techniques under the incompatible technique
-           policy, whether the objective scorer can judge the objectives' conditions, and the stored data
-           a scenario's resolver checks (such as PromptInject's technique templates).
+           policy, whether the objective scorer can judge the objectives' conditions (in PyRIT's scenarios
+           that check them; another scenario's build checks them at launch), and the stored data a
+           scenario's resolver checks (such as PromptInject's technique templates).
 
         Readiness reads the selection, plus the data a required-data scenario builds its groups from or
         checks. Launch alone checks what it samples, sets up, builds or fetches: ``max_total`` coverage of
@@ -2541,7 +2557,11 @@ class Scenario(ABC):
             if all(issue.reason != str(exc) for issue in readiness.issues):
                 readiness.issues.append(
                     self._get_data_issue(
-                        exc, remediation="Select datasets, techniques and an objective target that can run together."
+                        exc,
+                        remediation=(
+                            "Select datasets, techniques, an objective scorer and an objective target that can run "
+                            "together."
+                        ),
                     )
                 )
         return readiness

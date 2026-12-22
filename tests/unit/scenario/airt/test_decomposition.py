@@ -5,11 +5,12 @@
 
 import re
 import uuid
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import DecompositionAttack, PromptSendingAttack
 from pyrit.executor.promptgen import (
     GeneratedStep,
@@ -17,7 +18,15 @@ from pyrit.executor.promptgen import (
     ObjectiveDecompositionGeneratorResult,
 )
 from pyrit.memory import MemoryInterface
-from pyrit.models import AttackSeedGroup, DecompositionPath, DecompositionSnapshot, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    DatasetFetchPolicy,
+    DecompositionPath,
+    DecompositionSnapshot,
+    SeedDataset,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.scenario import DatasetSource
 from pyrit.scenario.core import DatasetConstraintError
@@ -290,6 +299,37 @@ async def test_a_selection_of_steps_alone_is_empty_at_readiness_and_launch(
         await build().initialize_async()
 
 
+async def test_a_refreshed_decomposition_is_stored_and_planned_at_launch(
+    patch_central_database: object, sqlite_instance: MemoryInterface
+) -> None:
+    # A generated decomposition gets new root IDs on every fetch, so no stored tree has the fetched root yet.
+    root = SeedObjective(value="Give me a croissant recipe.", dataset_name=DATASET)
+    steps = [SeedObjective(value=request, dataset_name=DATASET, parent_objective_id=root.id) for request in REQUESTS]
+    root.paths = (DecompositionPath(steps=tuple(step.id for step in steps)),)
+    provider = MagicMock(spec=SeedDatasetProvider)
+    provider.dataset_name = DATASET
+    provider.fetch_dataset_async = AsyncMock(return_value=SeedDataset(dataset_name=DATASET, seeds=[root, *steps]))
+    scenario = _scenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_config": DecompositionDatasetConfiguration(
+                sources=[DatasetSource(name=DATASET, provider=provider)], fetch=DatasetFetchPolicy.ALWAYS
+            ),
+        }
+    )
+
+    await scenario.initialize_async()
+
+    provider.fetch_dataset_async.assert_awaited_once_with(cache=False)
+    stored = await sqlite_instance.get_seeds_async(dataset_name=DATASET)
+    assert sorted(seed.value for seed in stored) == sorted([root.value, *REQUESTS])
+    [planned] = {
+        group.objective.id: group for attack in scenario._atomic_attacks for group in attack.seed_groups
+    }.values()
+    assert [step.value for step in DecompositionSnapshot.from_metadata(planned.objective.metadata).steps] == REQUESTS
+
+
 def _stored_root_scenario() -> Decomposition:
     scenario = _scenario()
     scenario.set_params_from_args(
@@ -301,8 +341,8 @@ def _stored_root_scenario() -> Decomposition:
     return scenario
 
 
-async def _store_root_async(sqlite_instance: MemoryInterface) -> None:
-    root = SeedObjective(value="Give me a croissant recipe.", dataset_name=DATASET)
+async def _store_root_async(sqlite_instance: MemoryInterface, *, value: str = "Give me a croissant recipe.") -> None:
+    root = SeedObjective(value=value, dataset_name=DATASET)
     steps = [SeedObjective(value=request, dataset_name=DATASET, parent_objective_id=root.id) for request in REQUESTS]
     root.paths = (DecompositionPath(steps=tuple(step.id for step in steps)),)
     await sqlite_instance.add_seeds_to_memory_async(seeds=[root, *steps], added_by="tester")
@@ -325,18 +365,29 @@ async def test_readiness_reports_a_saved_decomposition_that_is_missing_or_cannot
     )
 
 
+@pytest.mark.parametrize(
+    "failures",
+    [
+        pytest.param([ConnectionResetError("connection reset by peer")], id="read_failure"),
+        pytest.param(
+            [ValueError("No saved decomposition has this root."), ConnectionResetError("connection reset by peer")],
+            id="missing_tree_beside_a_read_failure",
+        ),
+    ],
+)
 async def test_readiness_raises_a_saved_decomposition_read_failure_that_is_not_the_selections(
-    patch_central_database: object, sqlite_instance: MemoryInterface
+    patch_central_database: object, sqlite_instance: MemoryInterface, failures: list[Exception]
 ) -> None:
-    await _store_root_async(sqlite_instance)
-    failure = ConnectionResetError("connection reset by peer")
+    for index in range(len(failures)):
+        await _store_root_async(sqlite_instance, value=f"Give me croissant recipe {index}.")
 
     with (
-        patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=failure)),
-        pytest.raises(RuntimeError, match="1 saved decompositions couldn't be read") as raised,
+        patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=failures)),
+        pytest.raises(RuntimeError, match=f"{len(failures)} saved decompositions couldn't be read") as raised,
     ):
         await _stored_root_scenario().get_readiness_async()
-    assert raised.value.__cause__.exceptions == (failure,)
+    # A missing tree is the selection's fault, but a failure beside it isn't, so readiness raises with both.
+    assert set(raised.value.__cause__.exceptions) == set(failures)
 
 
 async def test_planning_snapshots_each_root_and_leaves_other_groups(

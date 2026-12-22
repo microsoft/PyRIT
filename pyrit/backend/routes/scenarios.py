@@ -125,7 +125,7 @@ async def get_scan_conversation_async(
 
 
 @router.post(
-    "/catalog/{scenario_name}/readiness",
+    "/catalog/{scenario_name:path}/readiness",
     response_model=ScenarioReadiness,
     responses={
         400: {
