@@ -402,10 +402,11 @@ def test_build_full_payload_attributes_each_conversation_to_its_objective_and_ba
         groups=[("tech", None, None, [AttackOutcome.SUCCESS]), ("control", None, None, [AttackOutcome.FAILURE])],
         baseline_groups={"control"},
     )
+    overview = JsonScenarioResultPrinter().build(result, view="overview")
     result.attack_results["tech"].append(_attack_result(objective="unplanned"))
     entries = [(name, attack, []) for name, attacks in result.attack_results.items() for attack in attacks]
 
-    payload = build_scenario_full_payload(result=result, overview={}, entries=entries)
+    payload = build_scenario_full_payload(result=result, overview=overview, entries=entries)
 
     assert [(entry["seed_group_id"], entry["is_baseline"]) for entry in payload["conversations"]] == [
         ("seed-0", False),
@@ -416,11 +417,12 @@ def test_build_full_payload_attributes_each_conversation_to_its_objective_and_ba
 
 def test_build_full_payload_names_the_result_with_malformed_decomposition_metadata():
     attack = _attack_result()
-    attack.metadata = {DecompositionResultMetadata.METADATA_KEY: {"not_a_field": True}}
     result = _scenario_result(attack_results={"decomposition": [attack]})
+    overview = JsonScenarioResultPrinter().build(result, view="overview")
+    attack.metadata = {DecompositionResultMetadata.METADATA_KEY: {"not_a_field": True}}
 
     with pytest.raises(ValueError, match=f"Attack result {attack.attack_result_id} has invalid decomposition metadata"):
-        build_scenario_full_payload(result=result, overview={}, entries=[("decomposition", attack, [])])
+        build_scenario_full_payload(result=result, overview=overview, entries=[("decomposition", attack, [])])
 
 
 # --- objective_scorers ---
