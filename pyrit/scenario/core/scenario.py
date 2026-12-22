@@ -1785,7 +1785,7 @@ class Scenario(ABC):
         """
         Validate a selected population, then find the groups each technique and the baseline can use.
 
-        Launch, estimates and refresh validation all use this one sequence. A scenario that builds its
+        Launch, readiness and refresh validation all use this one sequence. A scenario that builds its
         attacks from techniques without registered factories can't be assessed per technique, so every
         group that meets the scenario's requirements counts as usable.
 
@@ -1830,7 +1830,7 @@ class Scenario(ABC):
 
         Launch fails when no selected technique can use any group, when nothing can, or when a selected
         technique skips groups under the RAISE policy. The optional baseline only adds comparison units,
-        so groups it can't use never fail the RAISE policy. Launch and the estimate share this verdict.
+        so groups it can't use never fail the RAISE policy. Launch and readiness share this verdict.
 
         Args:
             outcomes (PopulationOutcomes): Each selected technique's and the baseline's outcomes.

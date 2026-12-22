@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Dataset checks shared by scenario preparation, run-size estimates, and the compatible-dataset listing."""
+"""Dataset checks shared by scenario preparation, readiness, and the compatible-dataset listing."""
 
 from __future__ import annotations
 
