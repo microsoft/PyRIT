@@ -241,7 +241,7 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[
             *(SeedObjective(value=f"Stored {name}.", dataset_name=name) for name in sorted(stored_names)),
-            SeedObjective(value="Unnamed example."),
+            SeedObjective(value="Unnamed objective."),
         ],
         added_by="test",
     )
@@ -277,7 +277,7 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
         assert result is not None
         assert {item.name for item in result.items} == expected_names
         assert {item.name for item in result.items if item.loaded} == expected_names & stored_names
-        assert all(item.selection_key != "dataset:unnamed" for item in result.items)
+        assert all(item.dataset_name is not None for item in result.items)
         if scenario_class is ApiKey:
             assert scenario._default_dataset_config.dataset_names == []
 

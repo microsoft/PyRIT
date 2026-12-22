@@ -418,10 +418,10 @@ async function installTouchTargetMocks(page: Page): Promise<void> {
           items: [
             {
               name: "harmbench",
-              selection_key: "dataset:named:harmbench",
+              dataset_name: "harmbench",
               loaded: true,
               provider_available: true,
-              logical_examples: 12,
+              seed_group_count: 12,
               seed_pieces: 12,
               objectives: 1,
               modalities: ["text"],

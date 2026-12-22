@@ -1205,7 +1205,7 @@ function ScenarioLaunchForm({
               <div className={styles.sectionHeader}>
                 <Text id="datasets-section-title" as="h2" aria-label="Datasets" size={400} weight="semibold">
                   <ContextualHelpLabel term="Datasets" labelProps={{ weight: 'semibold' }}>
-                    Seed examples used by this scan. Limits and filters control which examples are selected.
+                    Seed groups used by this scan. Limits and filters control which seed groups are selected.
                   </ContextualHelpLabel>
                 </Text>
                 <DatasetActions
