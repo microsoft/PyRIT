@@ -6,13 +6,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import weakref
-from collections.abc import Hashable
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any
 
-from pyrit.auth import get_caller_principal
 from pyrit.backend.services.dataset_example_selection import (
     resolve_dataset_example_selection_async,
     selected_examples_dataset_configuration,
@@ -20,21 +15,13 @@ from pyrit.backend.services.dataset_example_selection import (
 )
 from pyrit.models import DatasetExampleSelectionError
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
-from pyrit.registry import (
-    AttackTechniqueRegistry,
-    ConverterRegistry,
-    ScenarioRegistry,
-    ScorerRegistry,
-    TargetRegistry,
-)
+from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario.core import override_default_adversarial_target, resolve_technique_tokens
 from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
 from pyrit.score import TrueFalseScorer
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Mapping
-
-    from pydantic import BaseModel
+    from collections.abc import Mapping
 
     from pyrit.converter import Converter
     from pyrit.memory import MemoryInterface
@@ -46,127 +33,12 @@ if TYPE_CHECKING:
     from pyrit.scenario import DatasetAttackConfiguration, Scenario
 
 
-#: How many readiness checks, compatible-dataset listings and seed-group searches read datasets at once.
-_DATASET_READ_CONCURRENCY = 4
-
-_RegistryView = tuple[str | None, ...]
-#: Scenario name, canonical request JSON, technique catalog revision, registry view and caller principal.
-_RequestKey = tuple[str, str, tuple[object, int, str | None], _RegistryView, str | None]
-_ReadinessKey = tuple[_RequestKey, int | None]
-_KeyT = TypeVar("_KeyT", bound=Hashable)
-_ResultT = TypeVar("_ResultT")
-
-
-@dataclass
-class _DatasetReadState:
-    """One event loop's bound on concurrent dataset reads, and its in-flight readiness checks by request."""
-
-    capacity: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(_DATASET_READ_CONCURRENCY))
-    readiness_tasks: dict[_ReadinessKey, asyncio.Task[ScenarioReadiness]] = field(default_factory=dict)
-
-
-# Keyed by event loop, since a semaphore and a task belong to the loop that uses them.
-_dataset_read_states: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _DatasetReadState] = (
-    weakref.WeakKeyDictionary()
-)
-
-
-def _get_dataset_read_state() -> _DatasetReadState:
-    loop = asyncio.get_running_loop()
-    state = _dataset_read_states.get(loop)
-    if state is None:
-        state = _dataset_read_states[loop] = _DatasetReadState()
-    return state
+#: Readiness reads whole dataset selections, so a server runs only this many checks at once.
+_READINESS_CAPACITY = asyncio.Semaphore(4)
 
 
 class ScenarioConfigurationResolver:
     """Resolve registry-backed scenario inputs for launch and estimation."""
-
-    @staticmethod
-    def dataset_read_capacity() -> asyncio.Semaphore:
-        """
-        Bound the requests that read whole dataset selections: readiness, compatible-dataset listings and searches.
-
-        Returns:
-            asyncio.Semaphore: The running event loop's shared bound.
-        """
-        return _get_dataset_read_state().capacity
-
-    @staticmethod
-    def registry_view() -> _RegistryView:
-        """
-        Describe which private entries the caller in scope sees in the registries a scenario resolves.
-
-        Callers who see the same entries get the same view, so they may share work; callers who see
-        different entries never do. Private techniques are part of the technique ``catalog_revision``.
-
-        Returns:
-            _RegistryView: The visibility key of the target, scorer, and converter registries.
-        """
-        return tuple(
-            registry.get_registry_singleton().instances.visibility_key
-            for registry in (TargetRegistry, ScorerRegistry, ConverterRegistry)
-        )
-
-    @classmethod
-    def request_key(cls, *, scenario_name: str, request: BaseModel) -> _RequestKey:
-        """
-        Key a scenario request, so identical requests from one caller can share work.
-
-        The key holds the canonical request, the technique catalog revision, what the caller sees in the
-        registries, and the caller itself. Work runs as the caller that started it, so it answers only
-        that caller: a key never matches another caller's, even one who sees the same entries now.
-
-        Args:
-            scenario_name: Registry name of the scenario.
-            request: The request body.
-
-        Returns:
-            _RequestKey: The key.
-        """
-        return (
-            scenario_name,
-            json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":")),
-            AttackTechniqueRegistry.get_registry_singleton().catalog_revision,
-            cls.registry_view(),
-            get_caller_principal(),
-        )
-
-    @staticmethod
-    async def share_task_async(
-        tasks: dict[_KeyT, asyncio.Task[_ResultT]],
-        *,
-        key: _KeyT,
-        start: Callable[[], Coroutine[Any, Any, _ResultT]],
-    ) -> _ResultT:
-        """
-        Run ``start()`` once for every caller that asks with the same key while it is in flight.
-
-        The task is forgotten when it finishes, so the next request starts fresh, and a caller that
-        disconnects doesn't cancel the task another caller still waits for.
-
-        Args:
-            tasks: The in-flight tasks, by key.
-            key: The request's key, from ``request_key``.
-            start: Starts the work, when no task with this key is in flight.
-
-        Returns:
-            The task's result. Callers share it, so copy it before changing it.
-        """
-        task = tasks.get(key)
-        if task is None:
-            task = asyncio.create_task(start())
-            tasks[key] = task
-
-            def forget(completed: asyncio.Task[_ResultT]) -> None:
-                if tasks.get(key) is completed:
-                    del tasks[key]
-                if not completed.cancelled():
-                    completed.exception()
-
-            task.add_done_callback(forget)
-        await asyncio.wait({task})
-        return task.result()
 
     @classmethod
     def create_configured_scenario(
@@ -259,9 +131,7 @@ class ScenarioConfigurationResolver:
         Check whether a configured run can start, with the dataset population the run would use.
 
         An exact example selection replaces the population, so it is resolved first and readiness runs on
-        the same dataset configuration a launch receives. Readiness reads the selection, so it shares
-        ``dataset_read_capacity`` with the dataset listing and the seed-group search, and one caller's
-        identical requests in flight at once share one check.
+        the same dataset configuration a launch receives.
 
         Returns:
             ScenarioReadiness: Effective bindings and actionable issues.
@@ -270,33 +140,7 @@ class ScenarioConfigurationResolver:
             DatasetExampleSelectionError: If the exact selection is stale, missing,
                 conflicting, or unsupported.
         """
-        key: _ReadinessKey = (
-            cls.request_key(scenario_name=scenario_name, request=request),
-            id(memory) if memory is not None else None,
-        )
-        readiness = await cls.share_task_async(
-            _get_dataset_read_state().readiness_tasks,
-            key=key,
-            start=lambda: cls._check_readiness_async(scenario_name=scenario_name, request=request, memory=memory),
-        )
-        return readiness.model_copy(deep=True)
-
-    @classmethod
-    async def _check_readiness_async(
-        cls,
-        *,
-        scenario_name: str,
-        request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
-        memory: MemoryInterface | None,
-    ) -> ScenarioReadiness:
-        """
-        Resolve the request's roles and selection, then ask the configured scenario whether it can start.
-
-        Returns:
-            ScenarioReadiness: Effective bindings and actionable issues; an issue for named references that
-                don't resolve replaces the scenario's own for that role.
-        """
-        async with cls.dataset_read_capacity():
+        async with _READINESS_CAPACITY:
             dataset_config = None
             if request.example_selection is not None:
                 try:

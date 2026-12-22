@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit.auth import caller_principal_scope, get_caller_principal
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, MemoryInterface
@@ -381,73 +380,7 @@ def _readiness_scenario(readiness_async: Any) -> Any:
     return create
 
 
-async def test_identical_readiness_requests_in_flight_share_one_check_async() -> None:
-    started = asyncio.Event()
-    release = asyncio.Event()
-    checks = 0
-
-    async def readiness_async() -> ScenarioReadiness:
-        nonlocal checks
-        checks += 1
-        started.set()
-        await release.wait()
-        return ScenarioReadiness(datasets_loaded_at_launch=["airt_hate"])
-
-    request = ScenarioRunSizeEstimateRequest(scenario_params={"objective": "goal"})
-    resolver = ScenarioConfigurationResolver
-    with (
-        patch.object(ScenarioConfigurationResolver, "resolve_named_roles", return_value=([], {}, None)),
-        patch.object(
-            ScenarioConfigurationResolver, "create_configured_scenario", new=_readiness_scenario(readiness_async)
-        ),
-    ):
-        tasks = [
-            asyncio.create_task(resolver.resolve_readiness_async(scenario_name="s", request=request)) for _ in range(2)
-        ]
-        await wait_for_event_async(event=started, tasks=tasks)
-        release.set()
-        first, second = await asyncio.gather(*tasks)
-        # Each caller gets its own copy of the one answer, and a later request checks again.
-        assert checks == 1
-        assert first == second and first is not second
-        assert first.datasets_loaded_at_launch == ["airt_hate"]
-        await ScenarioConfigurationResolver.resolve_readiness_async(scenario_name="s", request=request)
-        assert checks == 2
-
-
-async def test_callers_never_share_a_readiness_check_async() -> None:
-    started = asyncio.Event()
-    release = asyncio.Event()
-    callers: list[str | None] = []
-
-    async def readiness_async() -> ScenarioReadiness:
-        # The check runs as the caller that started it, and resolves names as that caller sees them.
-        callers.append(get_caller_principal())
-        if len(callers) == 2:
-            started.set()
-        await release.wait()
-        return ScenarioReadiness()
-
-    async def check_as_async(caller: str) -> ScenarioReadiness:
-        with caller_principal_scope(caller):
-            return await ScenarioConfigurationResolver.resolve_readiness_async(scenario_name="s", request=request)
-
-    request = ScenarioRunSizeEstimateRequest(target_name="shared name")
-    with (
-        patch.object(ScenarioConfigurationResolver, "resolve_named_roles", return_value=([], {}, None)),
-        patch.object(
-            ScenarioConfigurationResolver, "create_configured_scenario", new=_readiness_scenario(readiness_async)
-        ),
-    ):
-        # Both callers see the same entries now; one may register a private target before the check ends.
-        tasks = [asyncio.create_task(check_as_async(caller)) for caller in ("alice", "bob")]
-        await wait_for_event_async(event=started, tasks=tasks)
-        release.set()
-        await asyncio.gather(*tasks)
-    assert sorted(callers) == ["alice", "bob"]
-
-
-async def test_readiness_checks_hold_the_dataset_read_bound_async() -> None:
+async def test_readiness_runs_at_most_four_checks_at_once_async() -> None:
     four_started = asyncio.Event()
     release = asyncio.Event()
     active = 0
@@ -481,7 +414,7 @@ async def test_readiness_checks_hold_the_dataset_read_bound_async() -> None:
             await wait_for_event_async(event=four_started, tasks=tasks)
             for _ in range(5):
                 await asyncio.sleep(0)
-            # The fifth check waits for the bound the dataset listing and the seed-group search share.
+            # The fifth check waits until one of the first four ends.
             assert maximum == 4
         finally:
             release.set()

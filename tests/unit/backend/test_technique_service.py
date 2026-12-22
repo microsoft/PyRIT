@@ -24,7 +24,6 @@ from pyrit.backend.mappers.technique_mappers import technique_to_instance
 from pyrit.backend.models.techniques import CreateTechniqueRequest
 from pyrit.backend.services import ScenarioRunService, ScenarioService
 from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
-from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.backend.services.service_lifecycle import close_services_async
 from pyrit.backend.services.technique_service import TechniqueService, get_technique_service
 from pyrit.converter import Base64Converter, ROT13Converter
@@ -782,7 +781,9 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
             before_estimate = await service._get_default_run_size_estimate_async(metadata=metadata)
             before_summaries = run_service._get_scenario_technique_summaries(scenario_name="airt.rapid_response")
             request = ScenarioRunSizeEstimateRequest(techniques=["all"], max_dataset_size=1, include_baseline=False)
-            before_key = ScenarioConfigurationResolver.request_key(scenario_name="airt.rapid_response", request=request)
+            before_key = service._build_configured_estimate_key(
+                scenario_name="airt.rapid_response", scenario_class=RapidResponse, request=request
+            )
             before_configured = await service.estimate_scenario_run_size_async(
                 scenario_name="airt.rapid_response", request=request
             )
@@ -802,7 +803,9 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
             assert len(service._estimate_cache) == 2
             assert before_estimate is not None
             assert (
-                ScenarioConfigurationResolver.request_key(scenario_name="airt.rapid_response", request=request)
+                service._build_configured_estimate_key(
+                    scenario_name="airt.rapid_response", scenario_class=RapidResponse, request=request
+                )
                 != before_key
             )
             after_configured = await service.estimate_scenario_run_size_async(
@@ -822,8 +825,11 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
                     "include_baseline": False,
                 }
             )
-            with patch_resolved_attack_groups(
-                {"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}
+            with patch.object(
+                DatasetAttackConfiguration,
+                "get_attack_groups_by_dataset_async",
+                new_callable=AsyncMock,
+                return_value={"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]},
             ):
                 await current.initialize_async()
             assert len(current._atomic_attacks) == 1
@@ -878,7 +884,9 @@ async def test_mutation_does_not_cancel_active_estimate_async(registry: AttackTe
         await finish.wait()
         return ScenarioRunSizeEstimate.unavailable()
 
-    with patch.object(service, "_estimate_configured_run_size_async", new=AsyncMock(side_effect=pending_async)):
+    with patch.object(
+        service, "_run_configured_estimate_with_capacity_async", new=AsyncMock(side_effect=pending_async)
+    ):
         task = asyncio.create_task(
             service.estimate_scenario_run_size_async(
                 scenario_name="airt.rapid_response",

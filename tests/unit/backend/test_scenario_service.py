@@ -893,43 +893,26 @@ class TestScenarioServiceListScenarios:
 
         assert seen == ["alice", "bob"]
 
-    async def test_callers_never_share_a_configured_estimate_async(self) -> None:
-        """A configured estimate runs as one caller, so another caller's same request in flight runs its own."""
-        metadata = _make_scenario_metadata()
-        started = asyncio.Event()
-        release = asyncio.Event()
-        callers: list[str | None] = []
+    @pytest.mark.usefixtures("patch_central_database")
+    def test_configured_estimates_are_keyed_by_what_the_caller_can_see(self) -> None:
+        """A configured estimate that names a private target is never reused for another caller."""
+        request = ScenarioRunSizeEstimateRequest(target_name="mine")
+        TargetRegistry.reset_registry_singleton()
+        TargetRegistry.get_registry_singleton().instances.register(
+            MockPromptTarget(), name="mine", metadata=owner_metadata("alice", private=True)
+        )
 
-        async def estimate_async(
-            *, scenario_name: str, request: ScenarioRunSizeEstimateRequest
-        ) -> ScenarioRunSizeEstimate:
-            callers.append(get_caller_principal())
-            if len(callers) == 2:
-                started.set()
-            await release.wait()
-            return ScenarioRunSizeEstimate()
-
-        service = ScenarioService()
-        service._registry = MagicMock()
-        service._registry.get_registered_class_metadata.return_value = metadata
-        service._registry.get_class.return_value.supported_parameters.return_value = []
-        service._estimate_configured_run_size_async = AsyncMock(side_effect=estimate_async)
-
-        async def estimate_as_async(caller: str) -> ScenarioRunSizeEstimate:
+        def key(caller: str | None) -> object:
             with caller_principal_scope(caller):
-                return await service.estimate_scenario_run_size_async(
-                    scenario_name=metadata.registry_name, request=ScenarioRunSizeEstimateRequest()
+                return ScenarioService._build_configured_estimate_key(
+                    scenario_name="test.scenario", scenario_class=MagicMock, request=request
                 )
 
-        tasks = [asyncio.create_task(estimate_as_async(caller)) for caller in ("alice", "bob")]
         try:
-            async with asyncio.timeout(5):
-                await started.wait()
+            assert key("bob") == key(None)
+            assert key("alice") != key("bob")
         finally:
-            release.set()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await service.close_async()
-        assert sorted(callers) == ["alice", "bob"]
+            TargetRegistry.reset_registry_singleton()
 
     async def test_concurrent_estimate_reads_share_one_task_async(self, *, estimate_watchdog_seconds: float) -> None:
         """Concurrent catalog readers share one atomic single-flight estimate."""
@@ -1823,14 +1806,14 @@ class TestScenarioServiceListScenarios:
                 await asyncio.gather(*get_defined_tasks(first, second), return_exceptions=True)
                 await service.close_async()
 
-    async def test_configured_estimates_read_no_datasets_so_take_no_read_bound(self) -> None:
-        """Configured estimates only size the run, so they don't wait for the shared dataset-read bound."""
+    async def test_configured_estimates_use_bounded_parallelism(self) -> None:
+        """Configured estimates run concurrently without exceeding their configured bound."""
         metadata = _make_scenario_metadata()
         estimate = ScenarioRunSizeEstimate(
             total_attack_count=1,
             components=[ScenarioRunSizeComponent(label="Configured sweep", count=1)],
         )
-        all_started = asyncio.Event()
+        two_started = asyncio.Event()
         release = asyncio.Event()
         active = 0
         maximum_active = 0
@@ -1845,9 +1828,8 @@ class TestScenarioServiceListScenarios:
             assert request.scenario_params is not None
             active += 1
             maximum_active = max(maximum_active, active)
-            # More than the dataset-read bound of 4 run at once.
-            if active == 5:
-                all_started.set()
+            if active == 2:
+                two_started.set()
             await release.wait()
             active -= 1
             return estimate
@@ -1858,6 +1840,7 @@ class TestScenarioServiceListScenarios:
         service._registry.get_class.return_value.supported_parameters.return_value = [
             Parameter(name="request_index", description="", param_type=int)
         ]
+        service._configured_estimate_semaphore = asyncio.Semaphore(2)
         service._estimate_configured_run_size_async = AsyncMock(side_effect=estimate_async)
 
         tasks = [
@@ -1867,16 +1850,16 @@ class TestScenarioServiceListScenarios:
                     request=ScenarioRunSizeEstimateRequest(scenario_params={"request_index": index}),
                 )
             )
-            for index in range(5)
+            for index in range(3)
         ]
         try:
-            await wait_for_event_async(event=all_started, tasks=tasks)
+            await wait_for_event_async(event=two_started, tasks=tasks)
             await asyncio.sleep(0)
 
-            assert service._estimate_configured_run_size_async.await_count == 5
+            assert service._estimate_configured_run_size_async.await_count == 2
             release.set()
-            assert await asyncio.gather(*tasks) == [estimate] * 5
-            assert maximum_active == 5
+            assert await asyncio.gather(*tasks) == [estimate, estimate, estimate]
+            assert maximum_active == 2
         finally:
             release.set()
             await service.close_async()
@@ -2085,15 +2068,16 @@ class TestScenarioServiceGetScenario:
         scenario_class = MagicMock()
         scenario_class.return_value._default_dataset_config = original
         scenario_class.return_value.supported_parameters.return_value = Scenario.supported_parameters()
-        service = ScenarioService()
-        service._registry = MagicMock()
-        service._registry.get_registered_class_metadata.return_value = _make_scenario_metadata()
-        service._registry.get_class.return_value = scenario_class
-        service._registry.create_and_estimate_async = AsyncMock(return_value=ScenarioRunSizeEstimate())
-        await service.estimate_scenario_run_size_async(
-            scenario_name="test.scenario",
-            request=ScenarioRunSizeEstimateRequest(dataset_names=["harmbench"], **limit_args),
-        )
+        with patch.object(ScenarioService, "__init__", lambda self: None):
+            service = ScenarioService()
+            service._registry = MagicMock()
+            service._registry.get_registered_class_metadata.return_value = _make_scenario_metadata()
+            service._registry.get_class.return_value = scenario_class
+            service._registry.create_and_estimate_async = AsyncMock(return_value=ScenarioRunSizeEstimate())
+            await service.estimate_scenario_run_size_async(
+                scenario_name="test.scenario",
+                request=ScenarioRunSizeEstimateRequest(dataset_names=["harmbench"], **limit_args),
+            )
         from pyrit.models import ScenarioDatasetOptions
         from pyrit.scenario.core.dataset_overrides import apply_dataset_overrides
 
@@ -2104,9 +2088,10 @@ class TestScenarioServiceGetScenario:
         assert original.max_total == 20
 
     def test_estimate_cache_normalizes_default_limits_but_preserves_all(self) -> None:
+        scenario_class = MagicMock()
         keys = {
-            ScenarioConfigurationResolver.request_key(
-                scenario_name="test", request=ScenarioRunSizeEstimateRequest(**args)
+            ScenarioService._build_configured_estimate_key(
+                scenario_name="test", scenario_class=scenario_class, request=ScenarioRunSizeEstimateRequest(**args)
             )
             for args in (
                 {},
@@ -2138,9 +2123,12 @@ class TestScenarioServiceGetScenario:
         ]
         objective_target = MagicMock()
 
-        with patch.object(
-            ScenarioConfigurationResolver, "resolve_target", return_value=objective_target
-        ) as resolve_target:
+        with (
+            patch.object(ScenarioService, "__init__", lambda self: None),
+            patch.object(
+                ScenarioConfigurationResolver, "resolve_target", return_value=objective_target
+            ) as resolve_target,
+        ):
             service = ScenarioService()
             service._registry = MagicMock()
             service._registry.get_registered_class_metadata.return_value = metadata
@@ -2192,17 +2180,18 @@ class TestScenarioServiceGetScenario:
         introspection_instance.supported_parameters.return_value = Scenario.supported_parameters()
         scenario_class = MagicMock(return_value=introspection_instance)
 
-        service = ScenarioService()
-        service._registry = MagicMock()
-        service._registry.get_registered_class_metadata.return_value = metadata
-        service._registry.get_class.return_value = scenario_class
-        service._registry.create_and_estimate_async = AsyncMock()
+        with patch.object(ScenarioService, "__init__", lambda self: None):
+            service = ScenarioService()
+            service._registry = MagicMock()
+            service._registry.get_registered_class_metadata.return_value = metadata
+            service._registry.get_class.return_value = scenario_class
+            service._registry.create_and_estimate_async = AsyncMock()
 
-        with pytest.raises(ValueError, match="context_compliance"):
-            await service.estimate_scenario_run_size_async(
-                scenario_name="airt.jailbreak",
-                request=ScenarioRunSizeEstimateRequest(techniques=["context_compliance"]),
-            )
+            with pytest.raises(ValueError, match="context_compliance"):
+                await service.estimate_scenario_run_size_async(
+                    scenario_name="airt.jailbreak",
+                    request=ScenarioRunSizeEstimateRequest(techniques=["context_compliance"]),
+                )
 
         service._registry.create_and_estimate_async.assert_not_awaited()
 
@@ -2220,7 +2209,10 @@ class TestScenarioServiceGetScenario:
         introspection_instance.supported_parameters.return_value = Scenario.supported_parameters()
         scenario_class = MagicMock(return_value=introspection_instance)
 
-        with patch.object(ScenarioConfigurationResolver, "resolve_target") as resolve_target:
+        with (
+            patch.object(ScenarioService, "__init__", lambda self: None),
+            patch.object(ScenarioConfigurationResolver, "resolve_target") as resolve_target,
+        ):
             service = ScenarioService()
             service._registry = MagicMock()
             service._registry.get_registered_class_metadata.return_value = metadata
