@@ -2,14 +2,15 @@
 # Licensed under the MIT license.
 
 import abc
+import itertools
 import logging
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
-from typing import Any, ClassVar, Self, final
+from typing import TYPE_CHECKING, Any, ClassVar, Self, final
 
-from pyrit.common import AuthMode, print_deprecation_message
+from pyrit.common import AuthMode, get_file_mime_type, print_deprecation_message
 from pyrit.common.async_compatibility import legacy_sync_override
 from pyrit.common.attack_result_scope import get_current_attack_result_id
 from pyrit.memory import CentralMemory, MemoryInterface
@@ -17,6 +18,7 @@ from pyrit.message_normalizer import MessageListNormalizer
 from pyrit.models import (
     ComponentIdentifier,
     Conversation,
+    GrammarResolution,
     Identifiable,
     JsonResponseConfig,
     Message,
@@ -26,7 +28,12 @@ from pyrit.models import (
     RequestGenerationConfig,
     RequestGenerationInfo,
     RequestTraceContext,
+    TargetHealth,
+    TargetHealthProblem,
+    TargetHealthSource,
+    TargetHealthStatus,
     TargetIdentifier,
+    TokenLogprobs,
     ToolCaptureCoverage,
     ToolDefinition,
     WebSearchConfig,
@@ -40,18 +47,33 @@ from pyrit.prompt_target.common.target_capabilities import (
 )
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
-from pyrit.prompt_target.common.target_send_context import TargetSendContext
+from pyrit.prompt_target.common.target_send_context import (
+    _TOOL_ROUND_SEND_CONTEXT,
+    TargetSendContext,
+    _clear_request_send_metadata,
+)
 from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig, target_trace_context
+
+if TYPE_CHECKING:
+    import asyncio
 
 logger = logging.getLogger(__name__)
 
 # Provider status codes that mean the target's credentials were rejected.
 _CREDENTIAL_REJECTION_STATUS_CODES = frozenset({401, 403})
+# The status that shows on a real request that the credentials were rejected. A 403 can also be a content-safety
+# gateway or firewall refusing a flagged prompt, so after a 403 a test request decides.
+_REQUEST_REJECTION_STATUS_CODE = 401
+# Reply errors that still show the target answered: a content filter block or a truncated reply.
+_ANSWERED_RESPONSE_ERRORS: frozenset[str] = frozenset({"none", "blocked", "empty"})
+# Numbers what requests and health checks observe about targets in the order it happens, so a check can tell what
+# came after a point in a run however coarse the clock is.
+_health_events = itertools.count(1)
 
 
-def _is_credential_rejection(error: BaseException) -> bool:
+def _credential_rejection(error: BaseException) -> tuple[BaseException, int] | None:
     """
-    Check whether a send failed because the provider rejected the target's credentials.
+    Find the provider's rejection of the target's credentials, if that's why a real request failed.
 
     OpenAI SDK errors (``AuthenticationError``, ``PermissionDeniedError``), LiteLLM's errors, and
     PyRIT exceptions carry the provider's ``status_code``; ``httpx.HTTPStatusError`` keeps it on its
@@ -62,7 +84,8 @@ def _is_credential_rejection(error: BaseException) -> bool:
         error (BaseException): The error a send raised.
 
     Returns:
-        bool: True if the error, or one it was raised from, has status 401 or 403.
+        tuple[BaseException, int] | None: The error, or the one it was raised from, with status 401, and that
+            status; otherwise None.
     """
     seen: set[int] = set()
     current: BaseException | None = error
@@ -71,10 +94,25 @@ def _is_credential_rejection(error: BaseException) -> bool:
         status_code = getattr(current, "status_code", None) or getattr(
             getattr(current, "response", None), "status_code", None
         )
-        if status_code in _CREDENTIAL_REJECTION_STATUS_CODES:
-            return True
+        if isinstance(status_code, int) and status_code == _REQUEST_REJECTION_STATUS_CODE:
+            return current, status_code
         current = current.__cause__ or current.__context__
-    return False
+    return None
+
+
+def _answered(responses: Sequence[Message]) -> bool:
+    """
+    Check whether replies show the target answered.
+
+    Args:
+        responses (Sequence[Message]): The target's replies.
+
+    Returns:
+        bool: True when there's a reply and none is an error reply, other than a content filter block or a
+            truncated reply.
+    """
+    pieces = [piece for response in responses for piece in response.message_pieces]
+    return bool(pieces) and all(piece.response_error in _ANSWERED_RESPONSE_ERRORS for piece in pieces)
 
 
 # ``AuthMode`` is imported above (and re-exported from this module for backward
@@ -127,11 +165,17 @@ class PromptTarget(Identifiable):
 
     _identifier: ComponentIdentifier | None = None
 
-    # Whether the provider rejected the credentials on the last request through this target, or None
-    # until a request through it completes or fails authentication.
-    _credentials_rejected: bool | None = None
-    # The target a copy reports credential rejections into, so its registered source reflects the copy's requests.
-    _credential_status_source: "PromptTarget | None" = None
+    # What the latest request through this target, or the latest health check, showed about whether it can be
+    # used, or None until one shows it. Forgotten when the credentials change.
+    _health: TargetHealth | None = None
+    # When ``_health`` was recorded, and when a request last failed without showing the target's health, as numbers
+    # from ``_health_events``.
+    _health_event: int = 0
+    _failed_request_event: int = 0
+    # The health check probing this target's current credentials now, which concurrent checks share.
+    _health_probe: "asyncio.Task[TargetHealth] | None" = None
+    # The target a copy reports its health into, so its registered source reflects the copy's requests.
+    _health_source: "PromptTarget | None" = None
     _credential_generation: int = 0
 
     # Class-level default configuration for this target type.
@@ -149,6 +193,11 @@ class PromptTarget(Identifiable):
     # Whether capability discovery's chat probes (system prompt, multi-turn, JSON, tool history)
     # reach the provider as chat features. Targets that send a structured request instead keep False.
     _SUPPORTS_CHAT_CAPABILITY_PROBES: ClassVar[bool] = False
+    # Whether a health check may send this target a test request. Off unless a target class opts in, because a
+    # test request to an unknown target can be expensive or have side effects (an agent runs its tools, a
+    # generator makes media, a storage target writes). Chat targets whose test request is one cheap completion set
+    # True; others can override ``_probe_health_async`` with a cheap check of their own.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
     #: Whether this target runs its configured tools' calls itself and returns their results, so it can
     #: stand in for a tool-using target in a simulated conversation.
     RUNS_TOOLS_LOCALLY: ClassVar[bool] = False
@@ -218,7 +267,8 @@ class PromptTarget(Identifiable):
     # one), each mapped to whether an empty value takes this server's setting. A saved target sets
     # each one that would, since a server setting can carry a credential, and none can carry a
     # credential itself: a user name or password, a SAS token, a fragment, or a query other than
-    # ``api-version``.
+    # ``api-version``. When a non-administrator sets one through the create-target API, the target
+    # doesn't use this server's ``server_fallback_parameters`` or ``server_header_variables``.
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({})
 
     # Environment variables the target's client reads extra headers from, whatever the target's own
@@ -232,6 +282,14 @@ class PromptTarget(Identifiable):
 
     # Why this target type can't be saved even without a credential, or None when it can.
     not_saveable_reason: ClassVar[str | None] = None
+
+    # The parameter a server credential from the administrator's list fills with its key, and the parameter
+    # whose address must be the credential's endpoint; None when the target can't use one.
+    listed_credential_parameters: ClassVar[tuple[str, str] | None] = None
+
+    # The parameter that takes extra request headers as a JSON object, or None. With a server credential, these
+    # can't include headers that change where or how a request is sent.
+    request_headers_parameter: ClassVar[str | None] = None
 
     # Constructor parameters that choose where requests go or how they authenticate. A private
     # copy built from API input keeps its source's values for these, so a credential stays
@@ -386,7 +444,7 @@ class PromptTarget(Identifiable):
 
     def validate_history(self, messages: Sequence[Message]) -> None:
         """
-        Check history data types and tool payloads without sending or changing history.
+        Check history data types, file types, and tool payloads without sending or changing history.
 
         This checks native input support, not normalization policy. Empty histories
         and histories ending with an assistant message or unanswered call are permitted.
@@ -396,14 +454,25 @@ class PromptTarget(Identifiable):
             messages: Complete ordered history to replay.
 
         Raises:
-            ValueError: An effective data type is unsupported or tool history is invalid.
+            ValueError: An effective data type or file type is unsupported or tool history is invalid.
         """
+        messages = self._history_for_replay(messages)
         supported = set(self.capabilities.supported_input_modalities)
         unsupported = {
             piece.converted_value_data_type for message in messages for piece in message.message_pieces
         } - supported
         if unsupported:
             raise ValueError(f"The target does not support these history data types: {', '.join(sorted(unsupported))}.")
+        rejected_file_types = {
+            file_type
+            for message in messages
+            for piece in message.message_pieces
+            if (file_type := self._rejected_file_type(piece))
+        }
+        if rejected_file_types:
+            raise ValueError(
+                f"The target does not accept these history file types: {', '.join(sorted(rejected_file_types))}."
+            )
         self.validate_tool_history(messages)
 
     def validate_tool_history(self, messages: Sequence[Message]) -> None:
@@ -499,6 +568,8 @@ class PromptTarget(Identifiable):
             # A resent request must not keep the identifiers of its earlier send if this one is rejected.
             ProviderTraceReference.clear_metadata(piece.prompt_metadata)
             RequestGenerationInfo.clear_metadata(piece.prompt_metadata)
+            # Clear response evidence before normalization can copy the outbound request.
+            TokenLogprobs.clear_metadata(piece.prompt_metadata)
             piece.prompt_metadata[RequestTraceContext.REQUEST_METADATA_KEY] = 1
         message.validate()
         generation_config = self.validate_request_generation_config(message)
@@ -546,11 +617,11 @@ class PromptTarget(Identifiable):
             ):
                 if send_context:
                     send_context.mark_target_invoked()
+                tool_round_token = _TOOL_ROUND_SEND_CONTEXT.set(send_context)
                 try:
-                    response = await self._send_and_track_credentials_async(
-                        normalized_conversation=normalized_conversation
-                    )
+                    response = await self._send_and_record_health_async(normalized_conversation=normalized_conversation)
                 finally:
+                    _TOOL_ROUND_SEND_CONTEXT.reset(tool_round_token)
                     provider_reference = ProviderTraceReference.from_metadata(
                         normalized_request.get_piece().prompt_metadata
                     )
@@ -567,17 +638,10 @@ class PromptTarget(Identifiable):
                         for piece in message.message_pieces:
                             piece.prompt_metadata.update(generation_info.to_metadata())
             self._validate_request_generation_info(config=generation_config, info=generation_info)
-            for response_message in response:
-                for piece in response_message.message_pieces:
-                    piece.prompt_metadata = {
-                        key: value
-                        for key, value in piece.prompt_metadata.items()
-                        if key not in (RequestTraceContext.METADATA_KEY, RequestTraceContext.REQUEST_METADATA_KEY)
-                    }
-                    ProviderTraceReference.clear_metadata(piece.prompt_metadata)
-                    RequestGenerationConfig.clear_metadata(piece.prompt_metadata)
-                    RequestGenerationInfo.clear_metadata(piece.prompt_metadata)
-                    if generation_info is not None:
+            _clear_request_send_metadata(response)
+            if generation_info is not None:
+                for response_message in response:
+                    for piece in response_message.message_pieces:
                         piece.prompt_metadata.update(generation_info.to_metadata())
             send_succeeded = True
             return response
@@ -606,7 +670,7 @@ class PromptTarget(Identifiable):
                 )
         for name, capability in config.FIELD_CAPABILITIES.items():
             value = getattr(config, name)
-            if value is not None:
+            if isinstance(value, float):
                 bounds = self.generation_range(capability=capability)
                 if bounds is not None and not bounds[0] <= value <= bounds[1]:
                     raise ValueError(f"{name} must be between {bounds[0]:g} and {bounds[1]:g} inclusive.")
@@ -627,7 +691,12 @@ class PromptTarget(Identifiable):
         """
         recorded = info.model_dump() if info is not None else {}
         for name, value in config.model_dump(exclude_none=True).items():
-            if recorded.get(name) != {"requested": value, "resolved": value, "source": "request"}:
+            expected = (
+                GrammarResolution.from_spec(config.grammar).model_dump()
+                if config.grammar is not None and name == "grammar"
+                else {"requested": value, "resolved": value, "source": "request"}
+            )
+            if recorded.get(name) != expected:
                 raise RuntimeError(
                     f"{type(self).__name__} returned missing or inconsistent generation evidence for {name}."
                 )
@@ -675,16 +744,19 @@ class PromptTarget(Identifiable):
         """
         token = self._DISPATCH_CAPABILITIES.set((self, capabilities))
         try:
-            return await self._send_and_track_credentials_async(normalized_conversation=normalized_conversation)
+            return await self._send_and_record_health_async(normalized_conversation=normalized_conversation)
         finally:
             self._DISPATCH_CAPABILITIES.reset(token)
 
-    async def _send_and_track_credentials_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+    async def _send_and_record_health_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
         """
-        Send, and record whether the provider accepted the target's credentials.
+        Send, and record what the outcome shows about whether the target can be used.
 
-        A provider authentication failure (401 or 403) marks them rejected; a completed request marks
-        them accepted. Other failures and requests for older credentials leave the state unchanged.
+        An answer records the target healthy, and a provider authentication failure (401) records it unhealthy.
+        Other failures, which can be transient or specific to the request, leave the health unchanged but note that
+        a request failed after it, so a check after a failed run sends a test request. A 403 is one of them, since a
+        content-safety gateway or firewall also answers a flagged prompt with 403. Requests for older credentials
+        record nothing.
 
         Args:
             normalized_conversation (list[Message]): The normalized conversation to send.
@@ -692,30 +764,110 @@ class PromptTarget(Identifiable):
         Returns:
             list[Message]: Response messages from the target.
         """
-        owner = self._credential_status_owner()
         generation = self._credential_generation
         try:
             response = await self._send_prompt_to_target_async(normalized_conversation=normalized_conversation)
         except Exception as error:
-            if generation == owner._credential_generation and _is_credential_rejection(error):
-                owner._credentials_rejected = True
+            rejection = _credential_rejection(error)
+            if rejection is not None:
+                # Local import to avoid a circular dependency: the discovery module imports this one.
+                from pyrit.prompt_target.common.discover_target_capabilities import _describe_error
+
+                rejected, status_code = rejection
+                description = _describe_error(rejected, secrets=self._credential_values())
+                self._record_health(
+                    health=TargetHealth(
+                        status=TargetHealthStatus.UNHEALTHY,
+                        problem=TargetHealthProblem.CREDENTIALS_REJECTED,
+                        reason=f"The provider rejected the target's credentials: {description}.",
+                        status_code=status_code,
+                        source=TargetHealthSource.REQUEST,
+                    ),
+                    generation=generation,
+                )
+            else:
+                owner = self._health_owner()
+                if generation == owner._credential_generation:
+                    owner._failed_request_event = next(_health_events)
             raise
-        if generation == owner._credential_generation:
-            owner._credentials_rejected = False
+        if _answered(response):
+            self._record_health(
+                health=TargetHealth(
+                    status=TargetHealthStatus.HEALTHY,
+                    reason="The target answered a request.",
+                    source=TargetHealthSource.REQUEST,
+                ),
+                generation=generation,
+            )
         return response
 
-    def _credential_status_owner(self) -> "PromptTarget":
-        return self._credential_status_source or self
+    def _health_owner(self) -> "PromptTarget":
+        source = self._health_source
+        # A copy speaks for its source only while both use the same credentials.
+        if source is not None and source._credential_generation == self._credential_generation:
+            return source
+        return self
+
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the secret values this target sends with its requests, such as its API key and request headers.
+
+        Health checks compare them to decide whether a copy speaks for the target it was built from, and keep them
+        out of the error text they report. Targets that hold credentials override this.
+
+        Returns:
+            tuple[str, ...]: The values, or none for a target without credentials of its own.
+        """
+        return ()
+
+    def _shares_health_with(self, other: "PromptTarget") -> bool:
+        """
+        Check whether this target sends to the same model and endpoint as another, with the same credentials.
+
+        Args:
+            other (PromptTarget): The other target.
+
+        Returns:
+            bool: True when a request through either target shows whether the other can be used.
+        """
+        return (type(self), self._model_name, self._endpoint, self._credential_values()) == (
+            type(other),
+            other._model_name,
+            other._endpoint,
+            other._credential_values(),
+        )
 
     @property
-    def credentials_rejected(self) -> bool | None:
+    def health(self) -> TargetHealth | None:
         """
-        Whether the provider rejected the current credentials on the last request that used them.
+        What PyRIT last observed about whether this target can be used, or None until something shows it.
 
-        Requests through copies built from this target, such as a chat's temperature override, count too.
-        None until a request using the current credentials completes or fails authentication.
+        A request through the target, or through a copy built from it with the same model, endpoint, and
+        credentials such as a chat's temperature override, records it healthy when the target answers, and unhealthy
+        when the provider rejects the credentials (HTTP 401). A health check's test request records its own result,
+        and a 403 to it also counts as rejected credentials (see ``check_target_health_async``). The newest
+        observation wins. Changing the credentials forgets it.
         """
-        return self._credential_status_owner()._credentials_rejected
+        return self._health_owner()._health
+
+    def _record_health(self, *, health: TargetHealth, generation: int) -> None:
+        """
+        Record what a request or a health check showed, unless the credentials changed since it started.
+
+        A record observed later than ``health``, such as a request that finished while a health check was still
+        cleaning up, is kept.
+
+        Args:
+            health (TargetHealth): What it showed.
+            generation (int): This target's credential generation when it started.
+        """
+        owner = self._health_owner()
+        if generation != owner._credential_generation:
+            return
+        if owner._health is not None and owner._health.observed_at > health.observed_at:
+            return
+        owner._health = health
+        owner._health_event = next(_health_events)
 
     @property
     def supports_credential_updates(self) -> bool:
@@ -739,21 +891,26 @@ class PromptTarget(Identifiable):
         raise ValueError(f"{type(self).__name__} can't update its credentials. Create a new target instead.")
 
     def _reset_credential_status(self) -> None:
-        """Forget whether the provider accepted the credentials, because they just changed."""
+        """Forget the target's health, because its credentials just changed."""
         # A copy whose credentials were changed no longer speaks for the source.
-        self._credential_status_source = None
+        self._health_source = None
         self._credential_generation += 1
-        self._credentials_rejected = None
+        self._health = None
+        # A health check of the old credentials doesn't answer for the new ones.
+        self._health_probe = None
 
     def attach_reconstruction_source(self, source: object) -> None:
         """
-        Report credential rejections into the target this copy was built from.
+        Report health into the target this copy was built from, when the copy connects the same way.
+
+        A copy with another model, endpoint, or credentials keeps its own health, since its requests don't show
+        whether the source can be used.
 
         Args:
             source (object): The registered target this copy was built from.
         """
-        if isinstance(source, PromptTarget):
-            self._credential_status_source = source._credential_status_owner()
+        if isinstance(source, PromptTarget) and self._shares_health_with(source):
+            self._health_source = source._health_owner()
             self._credential_generation = source._credential_generation
 
     def _validate_request(self, *, normalized_conversation: list[Message]) -> None:
@@ -812,9 +969,33 @@ class PromptTarget(Identifiable):
                         f"Received: {piece_type}. "
                         f"{custom_configuration_message}"
                     )
+                if piece_type == "binary_path" and (file_type := self._rejected_file_type(piece)):
+                    accepted_types = ", ".join(sorted(self.capabilities.input_file_types))
+                    raise ValueError(
+                        f"This target accepts only the following file types (input_file_types): {accepted_types}. "
+                        f"Received: {file_type}. "
+                        f"{custom_configuration_message}"
+                    )
 
         if not self.configuration.includes(capability=CapabilityName.MULTI_TURN) and len(normalized_conversation) > 1:
             raise ValueError(f"This target only supports a single turn conversation. {custom_configuration_message}")
+
+    def _rejected_file_type(self, message_piece: MessagePiece) -> str | None:
+        """
+        Return the file type of a ``binary_path`` piece this target does not accept.
+
+        The file type is the MIME type the file is sent as, derived from its extension.
+
+        Args:
+            message_piece: The piece to check.
+
+        Returns:
+            str | None: The rejected MIME type, or None when the piece is not a file or its type is accepted.
+        """
+        if message_piece.converted_value_data_type != "binary_path":
+            return None
+        file_type = get_file_mime_type(message_piece.converted_value)
+        return None if self.capabilities.accepts_input_file_type(file_type=file_type) else file_type
 
     def _implied_input_modalities(self) -> frozenset[frozenset[PromptDataType]]:
         """
@@ -824,6 +1005,10 @@ class PromptTarget(Identifiable):
             frozenset[frozenset[PromptDataType]]: Accepted modality combinations. Defaults to none.
         """
         return frozenset()
+
+    def _history_for_replay(self, messages: Sequence[Message]) -> Sequence[Message]:
+        """Return the history this adapter can replay, without changing saved messages."""
+        return messages
 
     def _get_history_piece_data_type(
         self, *, message_piece: MessagePiece, has_text_piece: bool
@@ -888,8 +1073,8 @@ class PromptTarget(Identifiable):
             else []
         )
         persisted_messages = filter_non_replayable_messages(messages=persisted_messages)
-        conversation = send_context.select_history(messages=persisted_messages) if send_context else persisted_messages
-        conversation.append(message)
+        history = send_context.select_history(messages=persisted_messages) if send_context else persisted_messages
+        conversation = [*self._history_for_replay(history), message]
         normalized = await self.configuration.normalize_async(
             messages=conversation,
             normalizer_overrides=normalizer_overrides,
@@ -1165,6 +1350,53 @@ class PromptTarget(Identifiable):
         """
         return {}
 
+    async def _check_health_async(
+        self, *, max_age_seconds: float | None, observed_since: int | None = None
+    ) -> TargetHealth:
+        """
+        Check whether this target can be used, reusing its recorded health while it's recent enough.
+
+        ``check_target_health_async`` and ``ensure_targets_healthy_async`` call this. Composite targets override it
+        to check their inner targets.
+
+        Args:
+            max_age_seconds (float | None): How old reused health may be, as ``check_target_health_async`` takes it.
+            observed_since (int | None): A ``health_checkpoint``, as ``ensure_targets_healthy_async`` takes it.
+
+        Returns:
+            TargetHealth: The recorded health, or what a new test request showed.
+        """
+        # Local import to avoid a circular dependency: the health check module imports this one.
+        from pyrit.prompt_target.common.target_health import _check_recorded_health_async
+
+        return await _check_recorded_health_async(
+            target=self, max_age_seconds=max_age_seconds, observed_since=observed_since
+        )
+
+    async def _probe_health_async(self) -> TargetHealth:
+        """
+        Check with one cheap request whether this target can be used.
+
+        Health checks call this when the target's recorded health isn't recent enough. The default sends
+        ``capability_probe_text`` as a single text message when the class opts in with
+        ``_SUPPORTS_HEALTH_PROBE = True``, and otherwise reports an inconclusive result without a ``source``, which
+        isn't recorded. Override it to check a target another way, such as one whose requests are expensive.
+
+        Returns:
+            TargetHealth: Unhealthy only when the provider rejected the credentials, has no such model or
+                deployment, or couldn't be reached.
+        """
+        if not self._SUPPORTS_HEALTH_PROBE:
+            return TargetHealth(
+                status=TargetHealthStatus.INCONCLUSIVE,
+                reason=f"{type(self).__name__} isn't sent test requests, since one could be expensive or have side "
+                "effects.",
+            )
+        # Local import to avoid a circular dependency: the health check module imports this one.
+        from pyrit.prompt_target.common.target_health import _send_health_probe_async
+
+        return await _send_health_probe_async(target=self)
+
     @contextmanager
     def _probe_scope(
         self, *, configuration: TargetConfiguration, attributes: Mapping[str, Any]
@@ -1292,7 +1524,11 @@ class PromptTarget(Identifiable):
         """
         Return the configuration for the given underlying model, falling back to
         the class-level ``_DEFAULT_CONFIGURATION`` when the model is not recognized.
-        Prefill request support always follows the adapter's class default.
+        Prefill request support always follows the adapter's class default, and file
+        (``binary_path``) input from a model profile is kept only when the class default
+        declares it. Accepted file types come from the profile only when it declares them,
+        and otherwise from the class default, because they often depend on the API and
+        provider rather than on the model alone.
 
         Args:
             underlying_model (str | None): The underlying model name (e.g., "gpt-4o"),
@@ -1305,6 +1541,11 @@ class PromptTarget(Identifiable):
         if underlying_model:
             known = get_known_capabilities(underlying_model)
             if known is not None:
+                # Model profiles describe what the model accepts. A target keeps the profile's file
+                # input only when its own default configuration declares that it can send files.
+                supports_file_input = any(
+                    "binary_path" in combo for combo in cls._DEFAULT_CONFIGURATION.capabilities.input_modalities
+                )
                 return TargetConfiguration(
                     capabilities=cls._mask_unimplemented_capabilities(
                         capabilities=known.model_copy(
@@ -1313,8 +1554,21 @@ class PromptTarget(Identifiable):
                                 "input_modalities": frozenset(
                                     combo
                                     for combo in known.input_modalities
-                                    if cls._SUPPORTS_TOOL_CALL_HISTORY
-                                    or not combo & {"function_call", "function_call_output"}
+                                    if (
+                                        cls._SUPPORTS_TOOL_CALL_HISTORY
+                                        or not combo & {"function_call", "function_call_output"}
+                                    )
+                                    and (supports_file_input or "binary_path" not in combo)
+                                ),
+                                "supports_grammar": (
+                                    known.supports_grammar
+                                    if "supports_grammar" in known.model_fields_set
+                                    else cls._DEFAULT_CONFIGURATION.capabilities.supports_grammar
+                                ),
+                                "input_file_types": (
+                                    known.input_file_types
+                                    if "input_file_types" in known.model_fields_set
+                                    else cls._DEFAULT_CONFIGURATION.capabilities.input_file_types
                                 ),
                             }
                         )

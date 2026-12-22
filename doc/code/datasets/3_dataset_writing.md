@@ -73,6 +73,8 @@ Memory stores and deduplicates each tree as one unit, including its grouped prom
 
 A tree must be added whole, with every parent present, and all of its objectives and grouped prompts in one dataset. Deleting only part of a tree, even through prompt-group expansion, raises `ValueError` before deleting any rows; select every objective in the tree, for example by dataset name. Reads return parents before children, with siblings ordered by `date_added`, then `id`; the order of steps within each path is unchanged.
 
+Targeted dataset edits preserve stored decomposition links when those fields are omitted. Explicit path names and descriptions can change, but stored parent links, path IDs, path order and steps cannot; re-import a complete tree for structural changes. A rejected edit or partial-tree deletion leaves the whole mutation batch unchanged.
+
 ## Design LLMs for Single Tasks
 
 We've observed significantly better accuracy when LLMs focus on a single, well-defined task rather than multiple objectives.

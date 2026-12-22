@@ -8,11 +8,12 @@ import logging
 import os
 import uuid
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
 
 from pyrit.auth import caller_principal_context
+from pyrit.backend.models.configuration import RuntimeStatusResponse
 from pyrit.backend.models.initializers import ConfiguredInitializerSetting
 from pyrit.backend.services.analytics_service import get_analytics_service
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
@@ -23,6 +24,7 @@ from pyrit.backend.services.scenario_run_service import get_scenario_run_service
 from pyrit.backend.services.scenario_suite_execution_service import peek_scenario_suite_execution_service
 from pyrit.backend.services.service_lifecycle import (
     close_services_async,
+    has_active_agent_turns,
     has_active_analytics_work,
     has_active_manual_sends,
     outstanding_estimates,
@@ -38,7 +40,7 @@ from pyrit.setup.environment_loading import resolve_environment_async
 from pyrit.setup.initialization import validate_reinitialization_memory
 
 if TYPE_CHECKING:
-    from pyrit.models.catalog import IgnoredRecipeFile, RestoreFailure
+    from pyrit.models.catalog import IgnoredRecipeFile, RestoreFailure, SavedEntryRef
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +59,8 @@ class RuntimeLifecycle:
         self.outcome = "starting"
         self.message = ""
         self.restore_failures: list[RestoreFailure] = []
+        # What recovers from a failed restore, which the message names while failures are deleted.
+        self._restore_next_step = "restart the backend"
         self.restore_ignored: list[IgnoredRecipeFile] = []
         self.operations: set[asyncio.Task[None]] = set()
         self.management_operations: set[asyncio.Task[None]] = set()
@@ -77,19 +81,28 @@ class RuntimeLifecycle:
         """Externally visible state, including admission closure before cleanup finishes."""
         return "stopping" if self.is_stopping else self.state
 
-    def status(self) -> dict[str, Any]:
-        """Return status recoverable after a disconnected apply."""
-        return {
-            "state": self.reported_state,
-            "generation": self.generation,
-            "version": self.version,
-            "outcome": self.outcome,
-            "message": self.message,
-            "enabled": self.topology_supported,
-            "applying": self.apply_task is not None and not self.apply_task.done(),
-            "restore_failures": [failure.model_dump(mode="json") for failure in self.restore_failures],
-            "restore_ignored": [file.model_dump(mode="json") for file in self.restore_ignored],
-        }
+    def status(self, *, outcome: str | None = None, message: str | None = None) -> RuntimeStatusResponse:
+        """
+        Snapshot readiness and restoration details.
+
+        Args:
+            outcome: Admission outcome for the requesting caller, if different from the runtime outcome.
+            message: Caller-specific explanation for the admission outcome.
+
+        Returns:
+            RuntimeStatusResponse: Runtime state at the time of the request.
+        """
+        return RuntimeStatusResponse(
+            state=self.reported_state,
+            generation=self.generation,
+            version=self.version,
+            outcome=self.outcome if outcome is None else outcome,
+            message=self.message if message is None else message,
+            enabled=self.topology_supported,
+            applying=self.apply_task is not None and not self.apply_task.done(),
+            restore_failures=self.restore_failures,
+            restore_ignored=self.restore_ignored,
+        )
 
     async def _load_async(self) -> ConfigurationLoader:
         async with self.source.resolve_async() as file:
@@ -111,6 +124,7 @@ class RuntimeLifecycle:
         self.app.state.allow_custom_initializers = config.allow_custom_initializers
         self.app.state.target_upload_directory = config.target_upload_directory
         self.app.state.registry_recipes_source = config.registry_recipes_source
+        self.app.state.server_credentials = list(config.server_credentials)
         registry = await asyncio.to_thread(InitializerRegistry.get_registry_singleton)
         registry.configure_custom_scripts_source(config.custom_initializers_source)
         preset_registry = ScenarioPresetRegistry.get_registry_singleton()
@@ -148,19 +162,24 @@ class RuntimeLifecycle:
         Returns:
             bool: Whether every saved entry was restored.
         """
-        restorer = RegistryRecipeRestorer(source=config.registry_recipes_source)
+        restorer = RegistryRecipeRestorer(
+            source=config.registry_recipes_source, server_credentials=config.server_credentials
+        )
         # Reading can wait on storage, so it runs in a worker thread. Entries are built on this loop, through
         # the API's create for each kind, because a constructor such as HuggingFaceChatTarget's starts a task
         # on it; the target's create_async does its slow setup, such as importing torch, in a worker thread first.
         saved = await asyncio.to_thread(restorer.read)
-        report = await restorer.restore_async(
-            saved=saved, build_async=partial(build_saved_entry_async, upload_directory=config.target_upload_directory)
+        build_async = partial(
+            build_saved_entry_async,
+            upload_directory=config.target_upload_directory,
+            server_credentials=config.server_credentials,
         )
+        report = await restorer.restore_async(saved=saved, build_async=build_async)
         self.restore_failures, self.restore_ignored = report.failures, report.ignored
         if not report.failures:
             return True
         self.state, self.outcome = "failed", "restore-failed"
-        next_step = (
+        self._restore_next_step = (
             "apply the configuration or restart the backend"
             if config.enable_live_reinitialization and self.topology_supported
             else "restart the backend"
@@ -169,14 +188,10 @@ class RuntimeLifecycle:
         if unread:
             self.message = (
                 f"The saved {' and '.join(unread)} couldn't be read, so no saved entries were restored. "
-                f"Check that the backend can read registry_recipes_source, then {next_step}."
+                f"Check that the backend can read registry_recipes_source, then {self._restore_next_step}."
             )
         else:
-            count = len(report.failures)
-            self.message = (
-                f"{count} saved registry {'entry' if count == 1 else 'entries'} couldn't be restored. "
-                f"Fix or delete the files named in the server log or GET /api/config/runtime, then {next_step}."
-            )
+            self.message = self._restore_failed_message()
         logger.error("PyRIT isn't ready: %s", self.message)
         return False
 
@@ -185,6 +200,7 @@ class RuntimeLifecycle:
         self.app.state.allow_custom_initializers = False
         self.app.state.target_upload_directory = None
         self.app.state.registry_recipes_source = None
+        self.app.state.server_credentials = []
         self.app.state.environment_file_service = None
         self.app.state.configured_initializers = []
         self.app.state.default_labels = {}
@@ -209,31 +225,29 @@ class RuntimeLifecycle:
             self.message = "PyRIT setup failed. Repair saved configuration, then restart the backend."
             logger.exception("PyRIT startup failed; configuration recovery remains available.")
 
-    def begin_apply(self, *, version: str) -> dict[str, Any]:
+    def begin_apply(self, *, version: str) -> RuntimeStatusResponse:
         """
         Start a retained operation independent of a client connection.
 
         Returns:
-            dict[str, Any]: Accepted operation or admission rejection.
+            RuntimeStatusResponse: Accepted operation or admission rejection.
         """
         if self.is_stopping:
-            return {**self.status(), "outcome": "stopping"}
+            return self.status(outcome="stopping")
         if not self.topology_supported:
-            return {
-                **self.status(),
-                "outcome": "unsupported",
-                "message": ("Reinitialization requires one backend worker and one replica."),
-            }
+            return self.status(
+                outcome="unsupported", message="Reinitialization requires one backend worker and one replica."
+            )
         if self.state == "restart-required":
-            return {**self.status(), "outcome": "restart-required"}
+            return self.status(outcome="restart-required")
         if (self.apply_task and not self.apply_task.done()) or self.edit_lock.locked() or self.management_operations:
-            return {**self.status(), "outcome": "busy"}
+            return self.status(outcome="busy")
         # Setup code runs as the server, like startup: it sees only shared entries and owns none.
         self.apply_task = asyncio.create_task(
             self._apply_async(version=version), context=caller_principal_context(None)
         )
         self.outcome, self.message = "validating", "Validating saved sources."
-        return {**self.status(), "outcome": "accepted"}
+        return self.status(outcome="accepted")
 
     async def _apply_async(self, *, version: str) -> None:
         async with self.edit_lock:
@@ -317,6 +331,37 @@ class RuntimeLifecycle:
             finally:
                 logger.info("PyRIT apply outcome=%s generation=%s", self.outcome, self.generation)
 
+    def forget_restore_failure(self, ref: "SavedEntryRef") -> None:
+        """
+        Stop listing a saved entry whose file was deleted among the ones that couldn't be restored.
+
+        Args:
+            ref (SavedEntryRef): The deleted entry.
+        """
+        self.restore_failures = [
+            failure for failure in self.restore_failures if (failure.kind, failure.name) != (ref.kind, ref.name)
+        ]
+        if self.outcome == "restore-failed" and all(failure.name is not None for failure in self.restore_failures):
+            self.message = self._restore_failed_message()
+
+    def _restore_failed_message(self) -> str:
+        """
+        Say how many saved entries couldn't be restored and what recovers, or that they're all deleted.
+
+        Returns:
+            str: The runtime message.
+        """
+        count = len(self.restore_failures)
+        if not count:
+            return (
+                "The saved registry entries that couldn't be restored were deleted. "
+                f"{self._restore_next_step.capitalize()} to finish recovering."
+            )
+        return (
+            f"{count} saved registry {'entry' if count == 1 else 'entries'} couldn't be restored. Fix or delete the "
+            f"files named in the server log or GET /api/config/runtime, then {self._restore_next_step}."
+        )
+
     def _has_active_work(self) -> bool:
         """Return whether any admitted or background runtime operation remains."""
         service = peek_scenario_run_service()
@@ -330,6 +375,7 @@ class RuntimeLifecycle:
             or outstanding_estimates()
             or has_active_manual_sends()
             or has_active_analytics_work()
+            or has_active_agent_turns()
         )
 
     async def shutdown_async(self) -> None:

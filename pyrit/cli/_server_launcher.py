@@ -235,9 +235,14 @@ def parse_local_server_address(*, base_url: str) -> tuple[str, int] | None:
     Returns:
         tuple[str, int] | None: The loopback host and port, or ``None`` for a non-local or malformed URL.
     """
-    parsed_url = urlparse(base_url)
+    try:
+        parsed_url = urlparse(base_url)
+        port = parsed_url.port
+    except ValueError:
+        return None
     if (
-        parsed_url.scheme != "http"
+        port == 0
+        or parsed_url.scheme != "http"
         or parsed_url.hostname not in {"localhost", "127.0.0.1"}
         or parsed_url.username is not None
         or parsed_url.password is not None
@@ -246,11 +251,7 @@ def parse_local_server_address(*, base_url: str) -> tuple[str, int] | None:
         or parsed_url.fragment
     ):
         return None
-    try:
-        port = parsed_url.port or 80
-    except ValueError:
-        return None
-    return parsed_url.hostname, port
+    return parsed_url.hostname, 80 if port is None else port
 
 
 def _get_pid_directory() -> Path:
@@ -693,7 +694,7 @@ class ServerLauncher:
                     and payload.get("status") == "healthy"
                     and (payload.get("service") == "pyrit-backend")
                 )
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             return False
 
     async def _probe_health_with_timeout_async(self, *, base_url: str, timeout: float) -> bool:
@@ -866,7 +867,8 @@ class ServerLauncher:
                 preload_message = (
                     " Recent logs include dataset preload activity, which can extend startup. Check the complete log "
                     "to see what the backend was doing when the timeout occurred. For normal on-demand fetching, "
-                    "remove load_default_datasets. For intentional preload, retry with a larger server.startup_timeout."
+                    "remove load_datasets (formerly load_default_datasets). For intentional preload, set "
+                    "background: true on load_datasets or retry with a larger server.startup_timeout."
                 )
             raise RuntimeError(
                 f"pyrit_backend did not become healthy within {plan.startup_timeout}s. "

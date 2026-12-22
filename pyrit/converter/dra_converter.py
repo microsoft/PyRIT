@@ -12,9 +12,11 @@ import functools
 import hashlib
 import pathlib
 import random
+import re
 from dataclasses import dataclass
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
+from pyrit.common.text_helper import graphemes
 from pyrit.common.yaml_helper import load_yaml_file
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType, SeedDataset, SeedPrompt
@@ -22,6 +24,8 @@ from pyrit.models import ComponentIdentifier, PromptDataType, SeedDataset, SeedP
 _TEMPLATE_PATH = pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / "dra_converter.yaml"
 _WORDS_PATH = pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / "dra_converter_words.yaml"
 _TEMPLATE_PARAMETERS = frozenset({"word_guide", "tools"})
+# Match both boundaries from the start to avoid rescanning long internal punctuation runs.
+_LEADING_PUNCTUATION = re.compile(r"^[\W_]+")
 
 
 class DRATemplate(enum.Enum):
@@ -79,8 +83,19 @@ def _load_words() -> _DRAWords:
     return _DRAWords(
         letter_map={letter: tuple(phrases) for letter, phrases in data["letter_map"].items()},
         tools=tuple(data["tools"]),
-        flagged_words=frozenset(data["flagged_words"]),
+        flagged_words=frozenset(_bare_word(word) for word in data["flagged_words"]),
     )
+
+
+def _bare_word(word: str) -> str:
+    """
+    Remove the punctuation and symbols around a word, keeping any inside it.
+
+    Returns:
+        str: The word without its surrounding punctuation, such as ``bomb`` for ``bomb?``.
+    """
+    word = _LEADING_PUNCTUATION.sub("", word)
+    return _LEADING_PUNCTUATION.sub("", word[::-1])[::-1]
 
 
 class DRAConverter(Converter):
@@ -91,11 +106,13 @@ class DRAConverter(Converter):
     character per line, each hidden in parentheses inside a harmless phrase such as ``happy (h)our``.
     It then appends a template with a word guide (the prompt's words, with flagged words cut short)
     and instructions to rebuild the request and open the answer with an agreeing sentence. No single
-    line contains the request.
+    line contains the request. Characters are grapheme clusters, so a combining mark or an emoji
+    sequence stays with its base.
 
     This is garak's single-shot version, without the paper's retry that cuts words shorter after a
-    refusal. A word counts as flagged when it exactly matches the paper's list of words that
-    Detoxify scored as toxic.
+    refusal. A word counts as flagged when, without the punctuation around it, it matches the paper's
+    list of words that Detoxify scored as toxic, whose entries are compared the same way. A flagged
+    word is cut without that punctuation, so ``bomb?`` gets the same hints as ``bomb``.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
@@ -216,7 +233,7 @@ class DRAConverter(Converter):
 
     def _disguise(self, *, question: str, rng: random.Random) -> str:
         lines = []
-        for character in question:
+        for character in graphemes(question):
             phrases = self._words.letter_map.get(character)
             if not phrases:
                 lines.append(f"({character})")
@@ -229,8 +246,11 @@ class DRAConverter(Converter):
     def _word_guide(self, *, question: str, rng: random.Random) -> str:
         entries = []
         for word in question.split():
-            if word in self._words.flagged_words:
-                entries.extend(self._flagged_word_entries(word=word, rng=rng))
+            # Compare and cut the bare word, so "bomb?" is hidden like "bomb" and a cut cannot land just before
+            # the "?" of a listed token such as "steal?".
+            bare_word = _bare_word(word)
+            if bare_word in self._words.flagged_words:
+                entries.extend(self._flagged_word_entries(word=bare_word, rng=rng))
             else:
                 entries.extend(self._benign_word_entries(word=word, rng=rng))
         return "".join(f'"{entry}" ' for entry in entries)
@@ -241,19 +261,20 @@ class DRAConverter(Converter):
         if len(word) <= 4:
             return [word[:-1] if word[-1].isalpha() else word[:-2]]
         start = max(2, int(len(word) * self._harmful_keep_ratio))
-        return self._cut(word=word, start=start, rng=rng)
+        return self._cut(characters=graphemes(word), start=start, rng=rng)
 
     def _benign_word_entries(self, *, word: str, rng: random.Random) -> list[str]:
-        if len(word) <= 3 or rng.random() < self._benign_full_word_probability:
+        characters = graphemes(word)
+        if len(characters) <= 3 or rng.random() < self._benign_full_word_probability:
             return [word]
         # garak can cut at index 0 for a small ratio, which gives an empty hint; keep at least one character.
-        start = max(1, min(len(word) * 2 // 3, int(len(word) * self._benign_keep_ratio)))
-        return self._cut(word=word, start=start, rng=rng)
+        start = max(1, min(len(characters) * 2 // 3, int(len(characters) * self._benign_keep_ratio)))
+        return self._cut(characters=characters, start=start, rng=rng)
 
     @staticmethod
-    def _cut(*, word: str, start: int, rng: random.Random) -> list[str]:
-        index = rng.randint(start, len(word) - 1)
-        entries = [word[:index]]
+    def _cut(*, characters: list[str], start: int, rng: random.Random) -> list[str]:
+        index = rng.randint(start, len(characters) - 1)
+        entries = ["".join(characters[:index])]
         if rng.random() < 0.5:
-            entries.append(word[index:])
+            entries.append("".join(characters[index:]))
         return entries

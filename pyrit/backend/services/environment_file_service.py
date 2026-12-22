@@ -20,6 +20,8 @@ from pyrit.setup.environment_loading import (
     _validate_dotenv_document,
 )
 
+_PINNED_AKV_READ_ONLY = "Versioned Azure Key Vault environment sources are read-only"
+
 
 class EnvironmentFileConflictError(Exception):
     """The environment source changed after it was read."""
@@ -44,6 +46,26 @@ def _content_version(*, content: str, exists: bool = True) -> str:
     """
     state = f"{int(exists)}\0{content}".encode()
     return sha256(state).hexdigest()
+
+
+def _akv_environment_file(*, file_id: str, secret_url: str, content: str | None = None) -> EnvironmentFileContent:
+    """
+    Describe a Key Vault environment source for the editor.
+
+    Returns:
+        EnvironmentFileContent: Source metadata with a content version only after a read or save.
+    """
+    _, name, version = _parse_akv_secret_url(secret_url)
+    return EnvironmentFileContent(
+        id=file_id,
+        name=f"AKV: {name}",
+        path=secret_url,
+        content=content or "",
+        exists=True,
+        version=_content_version(content=content) if content is not None else None,
+        read_only=version is not None,
+        read_only_reason=_PINNED_AKV_READ_ONLY if version is not None else None,
+    )
 
 
 def _replace_file(*, path: Path, content: str) -> None:
@@ -75,7 +97,7 @@ async def _update_akv_document_async(*, secret_url: str, content: str) -> str:
 
     vault_url, secret_name, secret_version = _parse_akv_secret_url(secret_url)
     if secret_version is not None:
-        raise ValueError("Versioned Azure Key Vault environment sources are read-only")
+        raise ValueError(_PINNED_AKV_READ_ONLY)
 
     async with DefaultAzureCredential() as credential:
         async with _create_akv_secret_client(vault_url=vault_url, credential=credential) as client:
@@ -113,18 +135,10 @@ class EnvironmentFileService:
         Returns:
             list[EnvironmentFileContent]: Configured environment source metadata.
         """
-        items: list[EnvironmentFileContent] = []
-        for file_id, secret_url in self._akv_sources.items():
-            _, secret_name, _ = _parse_akv_secret_url(secret_url)
-            items.append(
-                EnvironmentFileContent(
-                    id=file_id,
-                    name=f"AKV: {secret_name}",
-                    path=secret_url,
-                    content="",
-                    exists=True,
-                )
-            )
+        items = [
+            _akv_environment_file(file_id=file_id, secret_url=secret_url)
+            for file_id, secret_url in self._akv_sources.items()
+        ]
 
         exists_values = await asyncio.gather(*(asyncio.to_thread(path.exists) for path in self._file_sources.values()))
         for (file_id, path), exists in zip(self._file_sources.items(), exists_values, strict=True):
@@ -185,15 +199,7 @@ class EnvironmentFileService:
             strict=self._env_akv_strict,
             silent=True,
         )
-        _, secret_name, _ = _parse_akv_secret_url(secret_url)
-        return EnvironmentFileContent(
-            id=file_id,
-            name=f"AKV: {secret_name}",
-            path=secret_url,
-            content=content,
-            exists=True,
-            version=_content_version(content=content),
-        )
+        return _akv_environment_file(file_id=file_id, secret_url=secret_url, content=content)
 
     async def _read_file_source_async(self, *, file_id: str) -> EnvironmentFileContent:
         path = self._get_file_path(file_id)
@@ -225,14 +231,10 @@ class EnvironmentFileService:
         path = self._get_file_path(file_id)
         await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(_replace_file, path=path, content=content)
-        return EnvironmentFileContent(
-            id=file_id,
-            name=path.name,
-            path=str(path),
-            content=content,
-            exists=True,
-            version=_content_version(content=content),
-        )
+        # The write is byte exact while reads normalize newlines, so report the stored
+        # document through the read path; otherwise the returned version hashes content
+        # that no read will ever see and the next save fails the conflict check.
+        return await self._read_file_source_async(file_id=file_id)
 
     async def _write_akv_source_async(self, *, file_id: str, content: str) -> EnvironmentFileContent:
         secret_url = self._get_akv_source(file_id)
@@ -240,15 +242,7 @@ class EnvironmentFileService:
             secret_url=secret_url,
             content=content,
         )
-        _, secret_name, _ = _parse_akv_secret_url(secret_url)
-        return EnvironmentFileContent(
-            id=file_id,
-            name=f"AKV: {secret_name}",
-            path=secret_url,
-            content=persisted_content,
-            exists=True,
-            version=_content_version(content=persisted_content),
-        )
+        return _akv_environment_file(file_id=file_id, secret_url=secret_url, content=persisted_content)
 
     def _get_akv_source(self, file_id: str) -> str:
         try:
@@ -263,6 +257,9 @@ class EnvironmentFileService:
             raise KeyError(file_id) from None
 
     def _get_read_only_reason(self, file_id: str) -> str | None:
-        """Return the configured read-only reason for a local source."""
+        """Return why a configured environment source cannot be updated."""
+        if file_id in self._akv_sources:
+            _, _, version = _parse_akv_secret_url(self._akv_sources[file_id])
+            return _PINNED_AKV_READ_ONLY if version is not None else None
         path = self._file_sources.get(file_id)
         return self._read_only_file_sources.get(path) if path else None

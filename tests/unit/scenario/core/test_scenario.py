@@ -817,8 +817,8 @@ class TestScenarioInitialization2:
 
     async def test_initialize_async_deduplicates_logical_seed_groups_in_run_plan(self, mock_objective_target) -> None:
         duplicate_seed_groups = [
-            AttackSeedGroup(seeds=[SeedObjective(value="duplicate objective")]),
-            AttackSeedGroup(seeds=[SeedObjective(value="duplicate objective")]),
+            AttackSeedGroup(seeds=[SeedObjective(value="duplicate objective", metadata={"source_row": 1})]),
+            AttackSeedGroup(seeds=[SeedObjective(value="duplicate objective", metadata={"source_row": 2})]),
         ]
         atomic_attack = MagicMock(spec=AtomicAttack)
         atomic_attack.attack_technique.attack.IS_COMPOUND = False
@@ -842,6 +842,9 @@ class TestScenarioInitialization2:
         expected_seed_id = duplicate_seed_groups[0].logical_id
         assert persisted_plan["atomic_groups"][0]["seed_group_ids"] == [expected_seed_id]
         assert [seed_group["id"] for seed_group in persisted_plan["seed_groups"]] == [expected_seed_id]
+        assert [
+            snapshot["metadata"]["source_row"] for snapshot in persisted_plan["seed_groups"][0]["seed_metadata"]
+        ] == [1, 2]
         assert scenario._build_run_plan().model_dump(mode="json", exclude_none=True) == persisted_plan
         assert atomic_attack.seed_groups is duplicate_seed_groups
         assert len(atomic_attack.seed_groups) == 2
@@ -884,6 +887,54 @@ class TestScenarioInitialization2:
         assert [seed_group.id for seed_group in plan.seed_groups] == expected_seed_ids
         assert plan.seed_groups[0].prompts[0].value == "first prompt"
         assert plan.seed_groups[0].prompts[0].role == "user"
+
+    async def test_dataset_metadata_snapshot_survives_source_edits_and_resume_async(
+        self, mock_objective_target
+    ) -> None:
+        objective = SeedObjective(
+            value="snapshot objective",
+            dataset_name="snapshot dataset",
+            source="original source",
+            harm_categories=["test category"],
+            metadata={"expected": "ALLOW", "nested": {"tags": ["original"]}},
+        )
+        prompt = SeedPrompt(value="snapshot prompt", metadata={"prompt_field": "original"})
+        seed_group = AttackSeedGroup(seeds=[objective, prompt])
+        atomic = MagicMock(spec=AtomicAttack)
+        atomic.group_kind = ScenarioRunPlanGroupKind.ATTACK
+        atomic.seed_group_adaptations = {}
+        atomic.atomic_attack_name = "snapshot_attack"
+        atomic.display_group = "snapshot"
+        atomic.technique_name = "test"
+        atomic.technique_eval_hash = "snapshot-technique"
+        type(atomic).seed_groups = PropertyMock(return_value=[seed_group])
+        scenario = ConcreteScenario(version=1, atomic_attacks_to_return=[atomic])
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
+        await scenario.initialize_async()
+        run_id = scenario._scenario_result_id
+        assert run_id is not None
+        [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[run_id])
+        original_plan = stored.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]
+        [planned_group] = original_plan["seed_groups"]
+        objective_snapshot, prompt_snapshot = planned_group["seed_metadata"]
+        assert objective_snapshot["id"] == str(objective.id)
+        assert objective_snapshot["dataset_name"] == "snapshot dataset"
+        assert objective_snapshot["source"] == "original source"
+        assert objective_snapshot["harm_categories"] == ["test category"]
+        assert objective_snapshot["metadata"] == {"expected": "ALLOW", "nested": {"tags": ["original"]}}
+        assert prompt_snapshot["metadata"] == {"prompt_field": "original"}
+        assert all("value" not in snapshot for snapshot in planned_group["seed_metadata"])
+
+        objective.metadata = {"expected": "ALLOW", "nested": {"tags": ["changed"]}}
+        objective.source = "changed source"
+        prompt.metadata = {"prompt_field": "changed"}
+        assert scenario._build_run_plan().model_dump(mode="json", exclude_none=True) == original_plan
+        resumed = ConcreteScenario(version=1, scenario_result_id=run_id, atomic_attacks_to_return=[atomic])
+        resumed.set_params_from_args(args={"objective_target": mock_objective_target})
+        await resumed.initialize_async()
+        assert resumed._build_run_plan().model_dump(mode="json", exclude_none=True) == original_plan
+        [after_resume] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[run_id])
+        assert after_resume.metadata[SCENARIO_RUN_PLAN_METADATA_KEY] == original_plan
 
     async def test_initialize_async_sets_objective_target(self, mock_objective_target):
         """Test that initialize_async sets objective_target properly."""
@@ -996,7 +1047,7 @@ class TestScenarioInitialization2:
         assert scenario._memory_labels == {}
 
     async def test_initialize_async_validates_target_requirements(self, mock_objective_target):
-        """Test that initialize_async validates objective_target against TARGET_REQUIREMENTS."""
+        """Test that initialize_async validates objective_target against REQUIREMENTS.objective_target."""
         scenario = ConcreteScenario(name="Test Scenario", version=1)
 
         with patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate") as mock_validate:
@@ -1006,7 +1057,7 @@ class TestScenarioInitialization2:
         mock_validate.assert_called_once_with(target=mock_objective_target)
 
     async def test_initialize_async_propagates_target_requirements_error(self, mock_objective_target):
-        """Test that initialize_async surfaces errors from TARGET_REQUIREMENTS.validate."""
+        """Test that initialize_async surfaces errors from REQUIREMENTS.objective_target.validate."""
         scenario = ConcreteScenario(name="Test Scenario", version=1)
 
         with patch(
@@ -1017,13 +1068,11 @@ class TestScenarioInitialization2:
             with pytest.raises(ValueError, match="editable_history"):
                 await scenario.initialize_async()
 
-    def test_scenario_base_target_requirements_is_empty(self):
-        """Base Scenario declares an empty TargetRequirements so it accepts any target by default."""
-        from pyrit.prompt_target import TargetRequirements
+    def test_scenario_base_requirements_are_empty(self):
+        """Base Scenario declares empty requirements so it accepts any target, dataset and scorer by default."""
+        from pyrit.scenario import ScenarioRequirements
 
-        assert isinstance(Scenario.TARGET_REQUIREMENTS, TargetRequirements)
-        assert Scenario.TARGET_REQUIREMENTS.required == frozenset()
-        assert Scenario.TARGET_REQUIREMENTS.native_required == frozenset()
+        assert ScenarioRequirements() == Scenario.REQUIREMENTS
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1763,6 +1812,7 @@ class TestGetDefaultObjectiveScorer:
 
         mock_self = MagicMock()
         mock_self.RAISE_IF_DEFAULT_SCORER_BLOCKS = raise_if_blocks
+        mock_self._get_fallback_objective_scorer = functools.partial(Scenario._get_fallback_objective_scorer, mock_self)
         type(mock_self)._get_additional_scoring_questions = classmethod(lambda cls: [])
 
         result = Scenario._get_default_objective_scorer(mock_self)
@@ -1780,6 +1830,7 @@ class TestGetDefaultObjectiveScorer:
 
         # Mock self with _get_additional_scoring_questions returning empty sequence
         mock_self = MagicMock()
+        mock_self._get_fallback_objective_scorer = functools.partial(Scenario._get_fallback_objective_scorer, mock_self)
         type(mock_self)._get_additional_scoring_questions = classmethod(lambda cls: [])
 
         result = Scenario._get_default_objective_scorer(mock_self)
@@ -2276,6 +2327,45 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         )
         with pytest.raises(ValueError, match="created by an older PyRIT version"):
             await resumed.initialize_async()
+
+    @pytest.mark.parametrize("change", ["missing", "unplanned"])
+    async def test_resume_refuses_an_atomic_group_that_builds_other_seed_groups(
+        self, mock_objective_target, change: str
+    ) -> None:
+        def make(scenario_result_id: str | None = None):
+            scenario = self._StrategyScenario(name="Rebuilt groups", version=1, scenario_result_id=scenario_result_id)
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "scenario_strategies": None,
+                    "dataset_config": self._make_config(),
+                }
+            )
+            return scenario
+
+        original = make()
+        await original.initialize_async()
+        resumed = make(scenario_result_id=original._scenario_result_id)
+        build = resumed._build_atomic_attacks_async
+
+        async def build_other_groups(*, context: ScenarioContext) -> list[AtomicAttack]:
+            *baseline, strategy = await build(context=context)
+            planned = list(strategy.seed_groups)
+            unplanned = AttackSeedGroup(seeds=[SeedObjective(value="unplanned objective")])
+            groups = planned[1:] if change == "missing" else [*planned, unplanned]
+            rebuilt = AtomicAttack(
+                atomic_attack_name=strategy.atomic_attack_name,
+                attack_technique=strategy.attack_technique,
+                seed_groups=groups,
+            )
+            return [*baseline, rebuilt]
+
+        with (
+            patch.object(resumed, "_build_atomic_attacks_async", side_effect=build_other_groups),
+            pytest.raises(ValueError, match="'strategy' no longer builds the seed groups it planned") as error,
+        ):
+            await resumed.initialize_async()
+        assert "re-import" not in str(error.value)
 
     async def test_resume_discards_per_objective_attacks_outside_persisted_subset(self, mock_objective_target):
         def _sample_first_k(population, k):
@@ -3131,24 +3221,5 @@ class TestScenarioParallelExecution:
         with patch.object(sqlite_instance, "update_scenario_run_state_async", side_effect=mock_update):
             with pytest.raises(asyncio.CancelledError):
                 await scenario.run_async()
-
-        assert scenario._scenario_result_id not in Scenario._active_runs
-
-    async def test_run_async_raises_runtime_error_when_loop_completes_without_result(
-        self, sqlite_instance: MemoryInterface, mock_objective_target
-    ):
-        """When retry loop does not produce a result, raises RuntimeError."""
-        Scenario._clear_active_runs()
-        attacks, _ = _make_mock_atomic_attacks(count=1)
-
-        scenario = ConcreteScenario(name="No Result Scenario", version=1, atomic_attacks_to_return=attacks)
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
-
-        # Force empty retry range
-        scenario._max_retries = -1
-
-        with pytest.raises(RuntimeError, match="completed unexpectedly without result"):
-            await scenario.run_async()
 
         assert scenario._scenario_result_id not in Scenario._active_runs

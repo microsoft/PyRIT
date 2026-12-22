@@ -24,6 +24,11 @@ function EditorConsumer({ source, generation = 'first' }: { source: string; gene
     <span>{editor.original?.source_name ?? 'unresolved'}</span>
     {editor.error && <div role="alert">{editor.error}</div>}
     {editor.edited && <span>Edited</span>}
+    {editor.pending && <span>Pending</span>}
+    {editor.invalid && <span>Invalid</span>}
+    <button onClick={editor.markPending}>Edit</button>
+    <button onClick={editor.markInvalid}>Reject</button>
+    <button onClick={editor.reset}>Reset</button>
     <button disabled={editor.unresolved} onClick={() => editor.apply({
       configuration: configuration(source),
       override: { source_name: source, source_identity: source, changes: { description: 'edited' }, dependencies: {} },
@@ -73,5 +78,27 @@ describe('useRunTechniqueEditor', () => {
     await user.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('should distinguish rejected drafts from pending checks and clear rejection on edit, apply, or reset', async () => {
+    const user = userEvent.setup()
+    api.getConfiguration.mockResolvedValue(configuration('first'))
+    render(<EditorConsumer source="first" />)
+    await screen.findByText('first')
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.getByText('Pending')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reject' }))
+    expect(screen.getByText('Invalid')).toBeInTheDocument()
+    expect(screen.queryByText('Pending')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.queryByText('Invalid')).not.toBeInTheDocument()
+    expect(screen.getByText('Pending')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(screen.queryByText('Pending')).not.toBeInTheDocument()
+    expect(screen.getByText('Edited')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reject' }))
+    await user.click(screen.getByRole('button', { name: 'Reset' }))
+    expect(screen.queryByText('Invalid')).not.toBeInTheDocument()
+    expect(screen.queryByText('Edited')).not.toBeInTheDocument()
   })
 })

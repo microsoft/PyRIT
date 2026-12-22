@@ -19,16 +19,18 @@ The legacy success percentage remains succeeded units over all completed units.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Protocol, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, Self, TypeVar
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from pyrit.analytics.outcome_statistics import (
     combine_outcome_statistics,
+    compute_objective_verdict,
     compute_outcome_statistics,
     success_percentage,
 )
@@ -43,14 +45,18 @@ from pyrit.models import (
     ComponentIdentifier,
     ScenarioExecutionStatistics,
     ScenarioExecutionUnit,
+    ScenarioObjectiveCounts,
     ScenarioObjectiveScorerAttribution,
     ScenarioObjectiveScorerScope,
     ScenarioObjectiveScorerStatistics,
+    ScenarioObjectiveSummary,
+    ScenarioObjectiveTrial,
     ScenarioProducerCategoryCounts,
     ScenarioProducerCounts,
     ScenarioProgressCounts,
     ScenarioRunPlan,
     ScenarioRunPlanAtomicGroup,
+    ScenarioRunPlanGroupKind,
     ScenarioRunPlanScorerBinding,
     config_hash,
 )
@@ -61,6 +67,9 @@ if TYPE_CHECKING:
     from pyrit.models import ScenarioResult
 
 logger = logging.getLogger(__name__)
+
+_ATOMIC_GROUPS_ADAPTER = TypeAdapter(list[ScenarioRunPlanAtomicGroup])
+_SEED_ID_MAP_ADAPTER = TypeAdapter(list[dict[str, str]])
 
 
 class _CountableAttempt(Protocol):
@@ -84,6 +93,15 @@ class _CountableAttempt(Protocol):
     @property
     def child_attack_result_ids(self) -> Sequence[str]: ...
 
+    @property
+    def timestamp(self) -> datetime: ...
+
+    @property
+    def error_type(self) -> str | None: ...
+
+    @property
+    def error_message(self) -> str | None: ...
+
 
 _AttemptT = TypeVar("_AttemptT", bound=_CountableAttempt)
 
@@ -105,23 +123,38 @@ class ScenarioPlanLookup:
             ScenarioPlanLookup: Indexed plan data.
         """
         if plan is None:
-            return cls(
-                groups_by_identity={},
-                groups_by_name={},
-                seed_ids_by_group_and_objective={},
-            )
+            return cls.from_atomic_groups(atomic_groups=(), objective_sha256_by_seed_id={})
+        return cls.from_atomic_groups(
+            atomic_groups=plan.atomic_groups,
+            objective_sha256_by_seed_id={seed.id: seed.objective_sha256 for seed in plan.seed_groups},
+        )
 
+    @classmethod
+    def from_atomic_groups(
+        cls,
+        *,
+        atomic_groups: Sequence[ScenarioRunPlanAtomicGroup],
+        objective_sha256_by_seed_id: Mapping[str, str],
+    ) -> Self:
+        """
+        Build lookup tables from the plan fields that identify execution units.
+
+        Args:
+            atomic_groups (Sequence[ScenarioRunPlanAtomicGroup]): The planned atomic groups.
+            objective_sha256_by_seed_id (Mapping[str, str]): Each planned seed group's objective hash.
+
+        Returns:
+            ScenarioPlanLookup: Indexed plan data.
+        """
         groups_by_identity: dict[tuple[str, str], ScenarioRunPlanAtomicGroup] = {}
         grouped_by_name: dict[str, list[ScenarioRunPlanAtomicGroup]] = {}
-        seeds_by_id = {seed.id: seed for seed in plan.seed_groups}
         seed_ids_by_group_and_objective: dict[tuple[str, str], tuple[str, ...]] = {}
-        for group in plan.atomic_groups:
+        for group in atomic_groups:
             groups_by_identity[(group.atomic_attack_name, group.technique_eval_hash)] = group
             grouped_by_name.setdefault(group.atomic_attack_name, []).append(group)
             seed_ids_by_objective: dict[str, list[str]] = {}
             for seed_id in group.seed_group_ids:
-                seed = seeds_by_id[seed_id]
-                seed_ids_by_objective.setdefault(seed.objective_sha256, []).append(seed_id)
+                seed_ids_by_objective.setdefault(objective_sha256_by_seed_id[seed_id], []).append(seed_id)
             seed_ids_by_group_and_objective.update(
                 {
                     (group.id, objective_sha256): tuple(seed_ids)
@@ -167,6 +200,8 @@ class ScenarioAttempt:
     attempt_index: int | None = None
     child_attack_result_ids: tuple[str, ...] = ()
     objective_scorer: ComponentIdentifier | None = None
+    error_type: str | None = None
+    error_message: str | None = None
 
     @property
     def attack_result_id(self) -> str:
@@ -205,6 +240,51 @@ def load_scenario_run_plan(scenario_result: ScenarioResult) -> ScenarioRunPlan |
         return None
 
 
+def parse_plan_identity(
+    *, raw_atomic_groups: Any, raw_seed_map: Any
+) -> tuple[list[ScenarioRunPlanAtomicGroup], dict[str, str]]:
+    """
+    Validate the plan fields that identify execution units: atomic groups and seed objective hashes.
+
+    Scenario history reads only these fields, not the full plan, so the history list and its
+    counters accept the same plans.
+
+    Args:
+        raw_atomic_groups (Any): The saved ``atomic_groups`` list, or its JSON text.
+        raw_seed_map (Any): A list of ``{"id", "objective_sha256"}`` seed entries, or its JSON text.
+
+    Returns:
+        tuple[list[ScenarioRunPlanAtomicGroup], dict[str, str]]: The atomic groups and each seed
+            group's objective hash.
+
+    Raises:
+        ValueError: If the fields cannot identify units unambiguously.
+    """
+    if isinstance(raw_atomic_groups, str):
+        raw_atomic_groups = json.loads(raw_atomic_groups)
+    if isinstance(raw_seed_map, str):
+        raw_seed_map = json.loads(raw_seed_map)
+    atomic_groups = _ATOMIC_GROUPS_ADAPTER.validate_python(raw_atomic_groups)
+    group_ids = [group.id for group in atomic_groups]
+    if len(group_ids) != len(set(group_ids)):
+        raise ValueError("duplicate atomic group IDs")
+    objective_sha256_by_seed_id: dict[str, str] = {}
+    for seed in _SEED_ID_MAP_ADAPTER.validate_python(raw_seed_map or []):
+        seed_id = seed.get("id")
+        objective_sha256 = seed.get("objective_sha256")
+        if not seed_id or not objective_sha256:
+            raise ValueError("seed projection is missing required identity fields")
+        if objective_sha256_by_seed_id.get(seed_id, objective_sha256) != objective_sha256:
+            raise ValueError("conflicting objective hashes for seed group")
+        objective_sha256_by_seed_id[seed_id] = objective_sha256
+    for group in atomic_groups:
+        if len(group.seed_group_ids) != len(set(group.seed_group_ids)):
+            raise ValueError("duplicate seed group IDs within atomic group")
+        if set(group.seed_group_ids) - objective_sha256_by_seed_id.keys():
+            raise ValueError("atomic group references unknown seed groups")
+    return atomic_groups, objective_sha256_by_seed_id
+
+
 def resolve_execution_unit(
     *,
     atomic_attack_name: str,
@@ -221,7 +301,7 @@ def resolve_execution_unit(
     The atomic group is the planned group matching the atomic attack name and technique configuration,
     or a hash of both for attempts the plan does not describe. The seed group comes from, in order: the
     persisted attribution, an objective match in the planned group, the atomic identifier's seeds, and
-    finally a hash of the objective (legacy rows). The SQL history query follows the same order.
+    finally a hash of the objective (legacy rows).
 
     Returns:
         ScenarioExecutionUnit: The resolved execution unit.
@@ -294,6 +374,8 @@ def resolve_attack_result_attempt(
         attempt_index=AttackResultMetadata.from_metadata(metadata=attribution_data).attempt_index,
         child_attack_result_ids=tuple(attack_result.metadata.get("child_attack_result_ids", ())),
         objective_scorer=recorded_objective_scorer_identifier(attack_result),
+        error_type=attack_result.error_type,
+        error_message=attack_result.error_message,
     )
 
 
@@ -316,18 +398,19 @@ def select_execution_attempts(attempts: Sequence[_AttemptT]) -> Sequence[_Attemp
     """
     Select actual attempts without counting their orchestration envelope again.
 
-    An envelope is selected only for an ERROR outcome that none of its linked children in
-    ``attempts`` record.
+    An envelope is selected only when none of its linked children are in ``attempts``, or for an
+    ERROR outcome that none of them record.
 
     Returns:
-        Sequence[_AttemptT]: The non-envelope attempts and independently errored envelopes,
-        or every attempt when that selection is empty.
+        Sequence[_AttemptT]: The non-envelope attempts, envelopes without children in ``attempts``,
+        and independently errored envelopes.
     """
     by_id = {attempt.attack_result_id: attempt for attempt in attempts}
-    execution_attempts = [
+    return [
         attempt
         for attempt in attempts
         if not _is_orchestration_envelope(attempt)
+        or not any(child_id in by_id for child_id in attempt.child_attack_result_ids)
         or (
             attempt.outcome == AttackOutcome.ERROR
             and not any(
@@ -336,7 +419,6 @@ def select_execution_attempts(attempts: Sequence[_AttemptT]) -> Sequence[_Attemp
             )
         )
     ]
-    return execution_attempts if execution_attempts else attempts
 
 
 def select_execution_attack_result_ids(
@@ -498,6 +580,22 @@ def compute_producer_counts(attempts: Iterable[_CountableAttempt]) -> ScenarioPr
     )
 
 
+def _execution_history(attempts: Sequence[_AttemptT]) -> tuple[list[_AttemptT], int]:
+    """
+    Count one execution unit's history over the attempts ``select_execution_attempts`` selects.
+
+    Returns:
+        tuple[list[_AttemptT], int]: The unit's errored execution attempts and its retry pressure.
+    """
+    execution_attempts = select_execution_attempts(attempts)
+    errored = [attempt for attempt in execution_attempts if attempt.outcome == AttackOutcome.ERROR]
+    retries = retry_pressure(
+        attempts_per_unit=[len(execution_attempts)],
+        persisted_retries=[attempt.total_retries for attempt in execution_attempts],
+    )
+    return errored, retries
+
+
 def count_execution_units(
     *,
     units: Iterable[ScenarioExecutionUnit],
@@ -509,8 +607,8 @@ def count_execution_units(
     Count effective execution units from chronologically ordered attempts.
 
     Attempts are ordered oldest first. The latest top-level result decides the unit's
-    outcome; children cannot complete their compound unit. Historical pressure excludes
-    orchestration envelopes when execution attempts exist for the unit.
+    outcome; children cannot complete their compound unit. Historical pressure counts only the
+    attempts ``select_execution_attempts`` selects for the unit.
 
     Returns:
         ScenarioProgressCounts: Shared statistics for latest unit outcomes plus historical errors and retries.
@@ -527,12 +625,9 @@ def count_execution_units(
         completions = [attempt for attempt in attempts if getattr(attempt, "attempt_index", None) is None]
         if completions:
             counts[completions[-1].outcome] += 1
-        execution_attempts = select_execution_attempts(attempts)
-        errors += sum(int(attempt.outcome == AttackOutcome.ERROR) for attempt in execution_attempts)
-        retries += retry_pressure(
-            attempts_per_unit=[len(execution_attempts)],
-            persisted_retries=[attempt.total_retries for attempt in execution_attempts],
-        )
+        errored, unit_retries = _execution_history(attempts)
+        errors += len(errored)
+        retries += unit_retries
         unit_attempts.extend(attempts)
 
     producer_counts = compute_producer_counts(producer_attempts if producer_attempts is not None else unit_attempts)
@@ -604,6 +699,186 @@ def combine_execution_counts(counts: Iterable[ScenarioProgressCounts]) -> Scenar
     )
 
 
+def compute_objective_summaries(
+    *,
+    plan: ScenarioRunPlan,
+    attempts_by_unit: Mapping[ScenarioExecutionUnit, Sequence[_CountableAttempt]],
+) -> list[ScenarioObjectiveSummary]:
+    """
+    Group planned units by seed and technique, selecting each trial's latest top-level result.
+
+    The saved plan supplies missing trials, not a loaded result page or stored parent counts.
+    A success decides an objective; otherwise it has no verdict while trials are pending and is
+    ERROR while a trial's latest result errored, so unfinished trials never read as FAILURE.
+    Each trial names its latest result, so clients show the same latest results without choosing
+    them from whatever results they have loaded. Trials count errors and retries the way
+    ``count_execution_units`` counts a unit, so a display group's objectives add up to its counts.
+
+    Returns:
+        list[ScenarioObjectiveSummary]: Computed summaries without synthetic attack results.
+    """
+    buckets: dict[tuple[str, str, str, str | None], list[ScenarioRunPlanAtomicGroup]] = {}
+    for group in plan.atomic_groups:
+        binding = group.objective_scorer_binding
+        for seed_id in group.seed_group_ids:
+            key = (
+                seed_id,
+                group.technique_label,
+                group.technique_eval_hash,
+                config_hash(binding.model_dump(mode="json")) if binding else None,
+            )
+            buckets.setdefault(key, []).append(group)
+    summaries: list[ScenarioObjectiveSummary] = []
+    for (seed_id, name, eval_hash, _), groups in buckets.items():
+        latest: list[AttackOutcome] = []
+        trials: list[ScenarioObjectiveTrial] = []
+        for group in groups:
+            unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed_id)
+            attempts = attempts_by_unit.get(unit, ())
+            completions = [attempt for attempt in attempts if attempt.attempt_index is None]
+            errored, retries = _execution_history(attempts)
+            latest_error_message: str | None = None
+            if errored:
+                last_error = max(errored, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id))
+                latest_error_message = last_error.error_message or last_error.error_type
+            latest_result_id: str | None = None
+            if completions:
+                selected = max(completions, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id))
+                latest.append(selected.outcome)
+                latest_result_id = selected.attack_result_id
+            trials.append(
+                ScenarioObjectiveTrial(
+                    atomic_group_id=group.id,
+                    latest_result_id=latest_result_id,
+                    retries=retries,
+                    errors=len(errored),
+                    latest_error_message=latest_error_message,
+                )
+            )
+        pending = len(groups) - len(latest)
+        display_groups = {group.display_group for group in groups}
+        summaries.append(
+            ScenarioObjectiveSummary(
+                seed_group_id=seed_id,
+                technique_name=name,
+                technique_eval_hash=eval_hash,
+                trials=trials,
+                display_group=display_groups.pop() if len(display_groups) == 1 else None,
+                outcome=compute_objective_verdict(latest, pending=pending),
+                planned=len(groups),
+                pending=pending,
+                outcomes=compute_outcome_statistics(Counter(latest)),
+                retries=sum(trial.retries for trial in trials),
+                errors=sum(trial.errors for trial in trials),
+            )
+        )
+    return summaries
+
+
+def count_display_group_objectives(
+    summaries: Iterable[ScenarioObjectiveSummary],
+) -> dict[str, ScenarioObjectiveCounts]:
+    """
+    Count each display group's objectives and their verdicts.
+
+    Objectives whose trials span display groups belong to none.
+
+    Args:
+        summaries (Iterable[ScenarioObjectiveSummary]): Summaries from ``compute_objective_summaries``.
+
+    Returns:
+        dict[str, ScenarioObjectiveCounts]: Counts keyed by display group label, for groups with objectives.
+    """
+    by_display_group: dict[str, list[ScenarioObjectiveSummary]] = {}
+    for summary in summaries:
+        if summary.display_group is not None:
+            by_display_group.setdefault(summary.display_group, []).append(summary)
+    counts: dict[str, ScenarioObjectiveCounts] = {}
+    for display_group, group_summaries in by_display_group.items():
+        verdicts = Counter(summary.outcome for summary in group_summaries if summary.outcome is not None)
+        counts[display_group] = ScenarioObjectiveCounts(
+            planned=len(group_summaries),
+            completed=verdicts.total(),
+            outcomes=compute_outcome_statistics(verdicts),
+        )
+    return counts
+
+
+@dataclass(frozen=True, slots=True)
+class ScenarioRunCounts:
+    """Execution-unit counts for one scenario run, overall and by atomic group ID."""
+
+    overall: ScenarioProgressCounts
+    atomic_groups: dict[str, ScenarioProgressCounts]
+    #: Counted units with at least one attempt.
+    attempted_units: int
+
+
+def count_scenario_run(
+    *,
+    attempts: Iterable[ScenarioAttempt],
+    atomic_groups: Sequence[ScenarioRunPlanAtomicGroup] | None,
+) -> ScenarioRunCounts:
+    """
+    Count one run's resolved attempts by execution unit, overall and per atomic group.
+
+    With planned atomic groups, counts cover the planned units and attempts outside them only add
+    producer counts. Without them (legacy runs), every resolved unit counts. Each atomic group that
+    has attempts outside the plan is counted as an unplanned group.
+
+    Args:
+        attempts (Iterable[ScenarioAttempt]): The run's attempts, already resolved to units.
+        atomic_groups (Sequence[ScenarioRunPlanAtomicGroup] | None): The planned groups, or None
+            for runs counted without a plan.
+
+    Returns:
+        ScenarioRunCounts: The run's counts.
+    """
+    ordered = sorted(attempts, key=lambda attempt: (attempt.timestamp, attempt.attempt_id))
+    attempts_by_unit: dict[ScenarioExecutionUnit, list[ScenarioAttempt]] = {}
+    attempts_by_group: dict[str, list[ScenarioAttempt]] = {}
+    for attempt in ordered:
+        attempts_by_unit.setdefault(attempt.unit, []).append(attempt)
+        attempts_by_group.setdefault(attempt.unit.atomic_group_id, []).append(attempt)
+
+    planned_units_by_group = {
+        group.id: [ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed) for seed in group.seed_group_ids]
+        for group in atomic_groups or ()
+    }
+    counted_units = (
+        list(dict.fromkeys(unit for units in planned_units_by_group.values() for unit in units))
+        if atomic_groups is not None
+        else list(attempts_by_unit)
+    )
+    group_counts = {
+        group_id: count_execution_units(
+            units=units,
+            attempts_by_unit=attempts_by_unit,
+            planned=len(units),
+            producer_attempts=attempts_by_group.get(group_id, ()),
+        )
+        for group_id, units in planned_units_by_group.items()
+    }
+    for group_id, group_attempts in attempts_by_group.items():
+        if group_id not in group_counts:
+            group_counts[group_id] = count_execution_units(
+                units=list(dict.fromkeys(attempt.unit for attempt in group_attempts)),
+                attempts_by_unit=attempts_by_unit,
+                planned=None,
+                producer_attempts=group_attempts,
+            )
+    return ScenarioRunCounts(
+        overall=count_execution_units(
+            units=counted_units,
+            attempts_by_unit=attempts_by_unit,
+            planned=len(counted_units) if atomic_groups is not None else None,
+            producer_attempts=ordered,
+        ),
+        atomic_groups=group_counts,
+        attempted_units=sum(1 for unit in counted_units if unit in attempts_by_unit),
+    )
+
+
 def compute_scenario_statistics(
     scenario_result: ScenarioResult,
     *,
@@ -618,6 +893,9 @@ def compute_scenario_statistics(
     groups come from ``display_group_map``. Producer counts include all saved attempts by recorded
     atomic attack name, even when a configuration matches no planned unit. Display groups use a
     resolved planned group when available, otherwise the saved display-group mapping.
+    Separate attack/baseline summaries use only explicit baseline group kinds, resolving identities
+    against the complete plan. All existing overall, group, scorer and progress counts remain
+    all-execution; unattributed attempts stay on the attack side.
 
     Args:
         scenario_result (ScenarioResult): The scenario result with its hydrated attack results.
@@ -631,16 +909,23 @@ def compute_scenario_statistics(
     if plan is None and use_saved_plan:
         plan = load_scenario_run_plan(scenario_result)
     plan_lookup = ScenarioPlanLookup.from_plan(plan=plan)
-
-    attempts = [
-        resolve_attack_result_attempt(
-            atomic_attack_name=atomic_attack_name,
-            attack_result=attack_result,
-            plan_lookup=plan_lookup,
-        )
-        for atomic_attack_name, results in scenario_result.attack_results.items()
-        for attack_result in results
-    ]
+    baseline_ids = (
+        {group.id for group in plan.atomic_groups if group.kind == ScenarioRunPlanGroupKind.BASELINE}
+        if plan is not None
+        else set()
+    )
+    attempts = []
+    attack_objectives: set[str] = set()
+    for atomic_attack_name, results in scenario_result.attack_results.items():
+        for attack_result in results:
+            attempt = resolve_attack_result_attempt(
+                atomic_attack_name=atomic_attack_name,
+                attack_result=attack_result,
+                plan_lookup=plan_lookup,
+            )
+            attempts.append(attempt)
+            if attempt.unit.atomic_group_id not in baseline_ids:
+                attack_objectives.add(attack_result.objective)
     attempts.sort(key=lambda attempt: (attempt.timestamp, attempt.attempt_id))
     attempts_by_unit: dict[ScenarioExecutionUnit, list[ScenarioAttempt]] = {}
     for attempt in attempts:
@@ -726,7 +1011,26 @@ def compute_scenario_statistics(
         ),
         is_planned=planned is not None,
     )
+    attack_units = [unit for unit in counted_units if unit.atomic_group_id not in baseline_ids]
+    attack_attempts = [attempt for attempt in attempts if attempt.unit.atomic_group_id not in baseline_ids]
+    attack_objective_scorers = (
+        _compute_objective_scorer_statistics(
+            units=attack_units,
+            unit_names=unit_names,
+            attempts_by_unit=attempts_by_unit,
+            planned_groups_by_id=planned_groups_by_id,
+            run_scorer_identifier=(
+                run_scorer_identifier if isinstance(run_scorer_identifier, ComponentIdentifier) else None
+            ),
+            is_planned=planned is not None,
+        )
+        if baseline_ids
+        else objective_scorers
+    )
 
+    objective_summaries = (
+        compute_objective_summaries(plan=plan, attempts_by_unit=attempts_by_unit) if plan is not None else []
+    )
     return ScenarioExecutionStatistics(
         overall=_count(counted_units, producer_attempts=attempts),
         atomic_attacks={
@@ -748,6 +1052,29 @@ def compute_scenario_statistics(
         unattributed_attempts=unattributed_attempts,
         objective_scorers=objective_scorers,
         objective_scorer_scope=objective_scorer_scope(objective_scorers),
+        objective_summaries=objective_summaries,
+        display_group_objectives=count_display_group_objectives(objective_summaries),
+        attack_counts=_count(attack_units, producer_attempts=attack_attempts) if baseline_ids else None,
+        baseline_counts=(
+            _count(
+                [unit for unit in counted_units if unit.atomic_group_id in baseline_ids],
+                producer_attempts=[attempt for attempt in attempts if attempt.unit.atomic_group_id in baseline_ids],
+            )
+            if baseline_ids
+            else None
+        ),
+        attack_attempts=sum(
+            len(select_execution_attempts(unit_attempts))
+            for unit, unit_attempts in attempts_by_unit.items()
+            if unit.atomic_group_id not in baseline_ids
+        ),
+        attack_objective_scorers=attack_objective_scorers,
+        attack_technique_count=(
+            len({group.technique_label for group in plan.atomic_groups if group.id not in baseline_ids})
+            if plan is not None
+            else len(scenario_result.get_display_groups())
+        ),
+        attack_objective_count=len(attack_objectives),
     )
 
 

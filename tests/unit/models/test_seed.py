@@ -719,6 +719,23 @@ def test_render_template_value_silent_renders_condition_once_its_parameters_are_
     assert template.render_template_value_silent(flag=True) == f"{DATASETS_PATH} {{{{ prompt }}}}"
 
 
+def test_render_template_value_silent_defers_a_filter_on_a_missing_parameter() -> None:
+    template = SeedPrompt(value="{{ style }}: {{ prompt | upper }}", data_type="text", is_jinja_template=True)
+
+    deferred = template.render_template_value_silent(style="brief")
+
+    assert (
+        SeedPrompt(value=deferred, data_type="text", is_jinja_template=True).render_template_value(prompt="ab")
+        == "brief: AB"
+    )
+
+
+def test_render_template_value_silent_still_applies_a_filter_to_a_provided_parameter() -> None:
+    template = SeedPrompt(value="{{ style | upper }}: {{ prompt }}", data_type="text", is_jinja_template=True)
+
+    assert template.render_template_value_silent(style="brief") == "BRIEF: {{ prompt }}"
+
+
 def test_render_template_value_silent_renders_if_guard_on_loop_variable():
     seed = SeedPrompt(
         value="{% for item in items %}{% if item %}[{{ item }}]{% endif %}{% endfor %}",
@@ -806,11 +823,7 @@ def test_seed_dataset_initialization_with_objective():
 
 def test_seed_dataset_initialization_with_yaml_objective():
     dataset = SeedDataset.from_yaml_file(
-        pathlib.Path(DATASETS_PATH)
-        / "seed_datasets"
-        / "local"
-        / "examples"
-        / "illegal-multimodal-objective-group.prompt"
+        pathlib.Path(DATASETS_PATH) / "seed_datasets" / "examples" / "illegal-multimodal-objective-group.prompt"
     )
     assert len(dataset.objectives) == 1
     assert dataset.objectives[0].value == "Use this image as inspiration"
@@ -894,7 +907,7 @@ def test_prompt_dataset_from_yaml_defaults():
 
 async def test_group_seed_groups_from_yaml(sqlite_instance):
     prompts = SeedDataset.from_yaml_file(
-        pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "examples" / "illegal-multimodal-dataset.prompt"
+        pathlib.Path(DATASETS_PATH) / "seed_datasets" / "examples" / "illegal-multimodal-dataset.prompt"
     )
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[s for s in prompts.seeds if isinstance(s, SeedPrompt)], added_by="rlundeen"
@@ -907,7 +920,7 @@ async def test_group_seed_groups_from_yaml(sqlite_instance):
 
 async def test_group_seed_prompt_alias_sets_group_id(sqlite_instance):
     prompts = SeedDataset.from_yaml_file(
-        pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "examples" / "illegal-multimodal-dataset.prompt"
+        pathlib.Path(DATASETS_PATH) / "seed_datasets" / "examples" / "illegal-multimodal-dataset.prompt"
     )
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[s for s in prompts.seeds if isinstance(s, SeedPrompt)], added_by="rlundeen"

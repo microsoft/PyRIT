@@ -275,6 +275,31 @@ async def test_sqlite_instance_does_not_modify_an_existing_database(sqlite_templ
         assert (await previous.get_message_pieces_async())[0].original_value == "previous data"
 
 
+@pytest.mark.parametrize(
+    "error", [RuntimeError("initialization interrupted"), pytest.fail.Exception("Timeout")], ids=["runtime", "timeout"]
+)
+async def test_sqlite_instance_preserves_initialization_error(
+    *, sqlite_template: sqlite3.Connection, sqlite_connections: list[sqlite3.Connection], error: BaseException
+) -> None:
+    previous_memory = MagicMock(spec=SQLiteMemory)
+    previous_central = MagicMock(spec=SQLiteMemory)
+    with (
+        patch.dict(Singleton._instances, {SQLiteMemory: previous_memory}),
+        patch.object(CentralMemory, "_memory_instance", previous_central),
+        patch.object(SQLiteMemory, "_init_storage_io", side_effect=error),
+        patch.object(
+            SQLiteMemory, "dispose_engine_async", autospec=True, side_effect=SQLiteMemory.dispose_engine_async
+        ) as dispose,
+    ):
+        with pytest.raises(type(error), match=re.escape(str(error))):
+            async with _sqlite_instance(sqlite_template=sqlite_template):
+                pytest.fail("fixture yielded after failed initialization")
+        dispose.assert_not_called()
+        assert sqlite_connections == []
+        assert Singleton._instances[SQLiteMemory] is previous_memory
+        assert CentralMemory.get_memory_instance() is previous_central
+
+
 @pytest.mark.parametrize("failure", ["backup", "test"])
 async def test_sqlite_instance_cleans_up_on_failure(
     *, sqlite_template: sqlite3.Connection, sqlite_connections: list[sqlite3.Connection], failure: str

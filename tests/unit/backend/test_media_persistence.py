@@ -26,6 +26,7 @@ from pyrit.backend.services.media_persistence import (
     MediaOrigin,
     persist_media_value_async,
     persist_message_pieces_async,
+    remove_created_media_async,
     results_container_url,
     validate_blob_media_url,
     validate_media_path,
@@ -50,6 +51,7 @@ def _serializer(*, value: str = "/saved/media.bin") -> MagicMock:
         # RFC 3986 schemes are case-insensitive; the original spelling must be preserved.
         ("HTTPS://example.test/media.png", MediaOrigin.REMOTE_URL, "HTTPS://example.test/media.png", True),
         ("Http://example.test/media.png", MediaOrigin.REMOTE_URL, "Http://example.test/media.png", True),
+        ("https://example.test/media.png?w=1", MediaOrigin.REMOTE_URL, "https://example.test/media.png?w=1", True),
     ],
 )
 async def test_existing_references_are_not_persisted_async(
@@ -63,6 +65,20 @@ async def test_existing_references_are_not_persisted_async(
     assert result.value == resolved_value
     assert result.resolved is resolved
     assert result.persisted is False
+    factory.assert_not_called()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_sas_signed_url_is_rejected_with_local_results_storage_async() -> None:
+    factory = MagicMock()
+
+    with pytest.raises(ValueError, match="SAS token"):
+        await persist_media_value_async(
+            value="https://acct.blob.core.windows.net/c/media.png?sp=r&sr=b&sig=fake",
+            data_type="image_path",
+            serializer_factory=factory,
+        )
+
     factory.assert_not_called()
 
 
@@ -110,6 +126,33 @@ def test_results_container_url_for_local_results_is_none() -> None:
 def test_results_container_url_without_memory_is_none() -> None:
     with patch.object(CentralMemory, "get_memory_instance", side_effect=ValueError("not initialized")):
         assert results_container_url() is None
+
+
+async def test_removing_created_media_tries_every_file_and_raises_the_first_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    memory = MagicMock()
+    memory.results_storage_io = MagicMock(spec=DiskStorageIO)
+    first = OSError("first file is locked")
+    memory.results_storage_io.delete_file_async = AsyncMock(side_effect=[first, None, OSError("third file is locked")])
+
+    with pytest.raises(OSError) as raised:
+        await remove_created_media_async(memory=memory, paths=["a.png", "b.png", "c.png"])
+
+    assert raised.value is first
+    deleted = [call.args[0] for call in memory.results_storage_io.delete_file_async.await_args_list]
+    assert deleted == ["a.png", "b.png", "c.png"]
+    assert "a.png" in caplog.text
+    assert "c.png" in caplog.text
+
+
+async def test_removing_created_media_without_results_storage_raises() -> None:
+    memory = MagicMock()
+    memory.results_storage_io = None
+
+    await remove_created_media_async(memory=memory, paths=[])
+    with pytest.raises(RuntimeError, match="Results storage is not configured"):
+        await remove_created_media_async(memory=memory, paths=["a.png"])
 
 
 @pytest.mark.parametrize("results_path", RESULTS_CONTAINER_SPELLINGS)
@@ -422,6 +465,26 @@ async def test_data_uri_uses_explicit_mime_before_uri_mime() -> None:
     assert result.extension == ".jpg"
     factory.assert_called_once_with(category="prompt-memory-entries", data_type="audio_path", extension=".jpg")
     serializer.save_b64_image_async.assert_awaited_once_with(data="UklGRg==")
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "extension"),
+    [
+        ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx"),
+        ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"),
+        ("text/markdown", ".md"),
+    ],
+)
+async def test_uploaded_file_keeps_a_type_the_platform_may_not_know(mime_type: str, extension: str) -> None:
+    serializer = _serializer(value=f"/saved/media{extension}")
+    factory = MagicMock(return_value=serializer)
+
+    result = await persist_media_value_async(
+        value="UklGRg==", data_type="binary_path", mime_type=mime_type, serializer_factory=factory
+    )
+
+    assert result.extension == extension
+    factory.assert_called_once_with(category="prompt-memory-entries", data_type="binary_path", extension=extension)
 
 
 async def test_data_uri_mime_policy_can_preserve_data_type_extension() -> None:

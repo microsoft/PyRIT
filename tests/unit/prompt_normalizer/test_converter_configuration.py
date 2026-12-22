@@ -1,7 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from typing import assert_type
 from unittest.mock import MagicMock
+
+import pytest
 
 from pyrit.converter import Converter
 from pyrit.prompt_normalizer import ConverterConfiguration
@@ -69,3 +72,20 @@ def test_init_with_multiple_converters():
     c2 = _make_mock_converter("C2")
     config = ConverterConfiguration(converters=[c1, c2])
     assert len(config.converters) == 2
+
+
+class _DerivedConverterConfiguration(ConverterConfiguration):
+    pass
+
+
+@pytest.mark.parametrize("config_cls", [ConverterConfiguration, _DerivedConverterConfiguration])
+def test_from_converters_returns_calling_class(config_cls: type[ConverterConfiguration]) -> None:
+    configs = config_cls.from_converters(converters=[_make_mock_converter("A"), _make_mock_converter("B")])
+
+    assert [type(config) for config in configs] == [config_cls, config_cls]
+
+
+def test_from_converters_preserves_subclass_type() -> None:
+    configs = _DerivedConverterConfiguration.from_converters(converters=[_make_mock_converter()])
+
+    assert_type(configs, list[_DerivedConverterConfiguration])

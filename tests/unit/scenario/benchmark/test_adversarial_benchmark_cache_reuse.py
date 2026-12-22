@@ -71,19 +71,33 @@ def _register_adversarial(*, temperature: float, max_requests_per_minute: int | 
     instances.register(adversarial, name=ADVERSARIAL_NAME)
 
 
-async def _run_benchmark(*, objective_target: OpenAIChatTarget, use_cached: bool, pending: bool = False) -> list:
-    scenario = AdversarialBenchmark(objective_scorer=SubStringScorer(substring=MARKER), use_cached=use_cached)
+def _benchmark(
+    *,
+    objective_target: OpenAIChatTarget,
+    use_cached: bool,
+    objectives: tuple[str, ...] = ("placeholder objective",),
+    scenario_result_id: str | None = None,
+) -> AdversarialBenchmark:
+    scenario = AdversarialBenchmark(
+        objective_scorer=SubStringScorer(substring=MARKER), use_cached=use_cached, scenario_result_id=scenario_result_id
+    )
     scenario.set_params_from_args(
         args={
             "objective_target": objective_target,
             "adversarial_targets": [ADVERSARIAL_NAME],
             "scenario_techniques": [_build_benchmark_technique()("crescendo_simulated")],
             "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="placeholder objective")])], max_total=1
+                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in objectives],
+                max_total=len(objectives),
             ),
             "use_cached": use_cached,
         }
     )
+    return scenario
+
+
+async def _run_benchmark(*, objective_target: OpenAIChatTarget, use_cached: bool, pending: bool = False) -> list:
+    scenario = _benchmark(objective_target=objective_target, use_cached=use_cached)
     if pending:
         await scenario.create_pending_run_async()
     await scenario.initialize_async()
@@ -124,6 +138,44 @@ async def test_cache_reuses_results_for_an_identical_adversarial_configuration(p
 
     assert [r.metadata.get("cached_from_attack_result_id") for r in second] == [first[0].attack_result_id]
     assert adversarial_calls == 0
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_partially_cached_run_resumes_its_uncached_objective():
+    """The plan lists the cached objective last, while resume rebuilds population order; resume still matches."""
+    objective_target = _OfflineChatTarget(model_name="objective-model", **_ENDPOINT)
+    _register_adversarial(temperature=1.2)
+    first = await _run_benchmark(objective_target=objective_target, use_cached=False)
+    objectives = ("placeholder objective", "fresh objective")
+    planned = _benchmark(objective_target=objective_target, use_cached=True, objectives=objectives)
+    await planned.initialize_async()
+    # Copy the cached result into the run, then stop before the uncached objective runs.
+    await planned._prepare_run_async()
+    [planned_attack] = planned._atomic_attacks
+    assert [group.objective.value for group in planned._get_planned_seed_groups(atomic_attack=planned_attack)] == [
+        "fresh objective",
+        "placeholder objective",
+    ]
+
+    resumed = _benchmark(
+        objective_target=objective_target,
+        use_cached=True,
+        objectives=objectives,
+        scenario_result_id=planned._scenario_result_id,
+    )
+    await resumed.initialize_async()
+    [resumed_attack] = resumed._atomic_attacks
+    assert [group.objective.value for group in resumed_attack.seed_groups] == list(objectives)
+    _OfflineChatTarget.adversarial_calls = 0
+    result = await resumed.run_async()
+
+    copied_from = {
+        attack_result.objective: attack_result.metadata.get("cached_from_attack_result_id")
+        for results in result.attack_results.values()
+        for attack_result in results
+    }
+    assert copied_from == {"placeholder objective": first[0].attack_result_id, "fresh objective": None}
+    assert _OfflineChatTarget.adversarial_calls > 0
 
 
 @pytest.mark.usefixtures("patch_central_database")

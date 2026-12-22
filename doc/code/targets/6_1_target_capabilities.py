@@ -89,6 +89,7 @@ print("supports_json_output:       ", caps.supports_json_output)
 print("supports_json_schema:       ", caps.supports_json_schema)
 print("input_modalities:           ", sorted(sorted(m) for m in caps.input_modalities))
 print("output_modalities:          ", sorted(sorted(m) for m in caps.output_modalities))
+print("input_file_types:           ", sorted(caps.input_file_types))
 
 # %% [markdown]
 # ## 2. Default configurations and known model profiles
@@ -156,6 +157,41 @@ from pyrit.prompt_target import CapabilityName
 
 target.configuration.ensure_can_handle(capability=CapabilityName.MULTI_TURN)
 print("Multi-turn check passed")
+
+# %% [markdown]
+# ### File types
+#
+# A target that accepts `binary_path` input lists the files it accepts in `input_file_types`: MIME types
+# such as `application/pdf`, families such as `text/*`, or `*/*` for any file. The default is `*/*`, so
+# `OpenAIChatTarget` sends every file and leaves the decision to the endpoint. Narrow the list when you
+# know what your endpoint accepts; a file of a type the target does not list then raises a `ValueError`
+# before the request is sent.
+#
+# A consumer that sends particular files lists their MIME types in `required_input_file_types`. Below, a
+# requirement for PDF and Word files passes against the default and fails once the instance is narrowed
+# to PDF (see section 4 for `custom_configuration`, and section 7 to discover the types).
+
+# %%
+from pyrit.prompt_target import TargetConfiguration, TargetRequirements
+
+word = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+document_requirements = TargetRequirements(required_input_file_types=frozenset({"application/pdf", word}))
+
+document_requirements.validate(target=target)
+print("The default target, which accepts any file, satisfies the requirement\n")
+
+pdf_target = OpenAIChatTarget(
+    model_name="gpt-4o",
+    endpoint="https://example.invalid/",
+    api_key="sk-not-a-real-key",
+    custom_configuration=TargetConfiguration(
+        capabilities=caps.model_copy(update={"input_file_types": frozenset({"application/pdf"})})
+    ),
+)
+try:
+    document_requirements.validate(target=pdf_target)
+except ValueError as exc:
+    print(exc)
 
 # %% [markdown]
 # ## 4. Override the configuration per instance
@@ -371,6 +407,7 @@ print(f"  supports_multi_message_pieces: {queried.supports_multi_message_pieces}
 print(f"  supports_json_output:          {queried.supports_json_output}")
 print(f"  supports_json_schema:          {queried.supports_json_schema}")
 print(f"  input_modalities:              {sorted(sorted(m) for m in queried.input_modalities)}")
+print(f"  input_file_types:              {sorted(queried.input_file_types)}")
 
 # %% [markdown]
 # To narrow the probe to specific capabilities (faster, fewer calls), pass `capabilities=`:
@@ -386,6 +423,24 @@ print(f"  input_modalities:              {sorted(sorted(m) for m in queried.inpu
 #
 # Similarly, narrow the modality probe set with `test_modalities=` and override the
 # packaged default probe assets with `test_assets=`.
+
+# %% [markdown]
+# ### Discovering file types
+#
+# When the checked input combinations include `binary_path`, discovery also finds which file types the
+# target accepts. It sends a file with an unrecognized extension, which is sent as
+# `application/octet-stream`, and then one small file of each common type (PDF, Word, Excel, plain text,
+# Markdown, CSV, JSON, and HTML). Only a target that accepts every one is assumed to accept any file, so
+# `input_file_types` becomes `*/*`; the mocked target above accepts every request, so it reports `*/*`.
+# Otherwise discovery lists each accepted type, including `application/octet-stream` when the
+# unrecognized file was accepted. Like every probe result, this is an upper bound: a provider may accept
+# a file without reading it. File combinations are then checked with an accepted file. To check other
+# files, pass their paths as `test_file_assets=`; each file's MIME type comes from its extension.
+#
+# Accepted types are added to the declared ones, and a rejected file removes any declared type that
+# covers it, such as `*/*` after any probe file is rejected. Unlike modalities, this happens in a default
+# run too, where a timeout or service error also counts as a rejection; with `raise_on_error=True`,
+# discovery stops on those errors instead.
 
 # %% [markdown]
 # ### Discovering undeclared modalities

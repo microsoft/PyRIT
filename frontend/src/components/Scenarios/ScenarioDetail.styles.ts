@@ -234,6 +234,8 @@ export const useScenarioDetailStyles = makeStyles({
     gap: tokens.spacingVerticalM,
     maxHeight: '65vh',
     overflowY: 'auto',
+    // Scroll a long preview instead of squeezing its warnings, which would clip their text.
+    '& > *': { flexShrink: 0 },
   },
   previewList: {
     display: 'flex',
@@ -310,5 +312,28 @@ export const useScenarioDetailStyles = makeStyles({
     width: '100%',
     minHeight: '3.5rem',
     borderRadius: tokens.borderRadiusLarge,
+  },
+  launchProblems: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXS,
+  },
+  launchProblemList: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXXS,
+    margin: 0,
+    padding: 0,
+    listStyleType: 'none',
+  },
+  launchProblem: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: tokens.spacingHorizontalS,
+  },
+  launchProblemIcon: {
+    flexShrink: 0,
+    color: tokens.colorPaletteRedForeground1,
   },
 })

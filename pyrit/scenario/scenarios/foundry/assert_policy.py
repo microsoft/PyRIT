@@ -27,11 +27,9 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     ScoringExpectation,
     SeedGroupRequirements,
-    SeedMetadataRequirement,
     SeedPrompt,
     ViolatesAssertPolicy,
 )
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName
 from pyrit.registry import AttackTechniqueRegistry
@@ -39,22 +37,23 @@ from pyrit.scenario.core import (
     DatasetConstraintError,
     get_default_adversarial_target,
     resolve_technique_factories,
-    resolve_technique_factories_for_techniques,
 )
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
+    check_scorer_compatibility,
     check_target_compatibility,
     describe_target_incompatibility,
     filter_seed_groups,
 )
-from pyrit.score import AssertJudgeScorer, AssertScoringDimension, Scorer, TrueFalseScorer
+from pyrit.score import AssertJudgeScorer, AssertScoringDimension, TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -147,6 +146,9 @@ class AssertPolicy(Scenario):
 
     #: Version 3 passes each group's policy to the scorers as a condition.
     VERSION: int = 3
+    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
+        "ASSERT Policy runs whole stored ASSERT datasets and checks their cases together."
+    )
     #: ASSERT's tester prompts. The system prompt is ASSERT's text, and the first message and reply
     #: framing match ASSERT's tester loop, which shows each reply in ``<target_response>`` tags.
     TESTER_SYSTEM_PROMPT_PATH: ClassVar[Path] = EXECUTOR_RED_TEAM_PATH / "assert_tester_system.yaml"
@@ -155,6 +157,12 @@ class AssertPolicy(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: There are no default ASSERT datasets, so a run needs at least one stored dataset selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
+    #: Every ASSERT judge needs the group's policy, whatever its provenance. The baseline sends each
+    #: group's stored prompts like a prompt case, so it runs only groups with a stored user prompt.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(checks=(AssertGroupMetadata.seed_group_check(),)),
+        baseline_seed_group=SeedGroupRequirements(required_user_prompt=True),
+    )
 
     @apply_defaults
     def __init__(
@@ -191,46 +199,6 @@ class AssertPolicy(Scenario):
             scenario_result_id=scenario_result_id,
             uses_default_adversarial_target=adversarial_chat is None,
         )
-
-    def get_readiness(self) -> ScenarioReadiness:
-        """
-        Report selected techniques whose scoring contract can't accept ASSERT's scoring.
-
-        Returns:
-            ScenarioReadiness: Execution-role bindings and configuration issues.
-        """
-        readiness = super().get_readiness()
-        try:
-            scorer: Scorer | None = self._objective_scorer
-        except (TypeError, ValueError):
-            # The base readiness already reports why the scorer cannot be resolved.
-            scorer = None
-        factories = self._get_readiness_factories()
-        selected = {
-            technique.value: factories[technique.value]
-            for technique in self._scenario_techniques
-            if technique.value in factories
-        }
-        incompatible = {
-            name: reason
-            for name, factory in selected.items()
-            if (reason := self._get_scoring_incompatibility(factory, scorer=scorer))
-        }
-        usable = any(
-            name not in incompatible and not self._get_technique_target_errors(factory)
-            for name, factory in selected.items()
-        )
-        if incompatible and (self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE or not usable):
-            for name, reason in incompatible.items():
-                readiness.issues.append(
-                    ScenarioConfigurationIssue(
-                        role="objective_scorer",
-                        component=name,
-                        reason=reason,
-                        remediation="Select a technique that accepts ASSERT's scoring configuration.",
-                    )
-                )
-        return readiness
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -289,39 +257,6 @@ class AssertPolicy(Scenario):
             note=note,
         )
 
-    def get_dataset_requirements(self) -> SeedGroupRequirements:
-        """
-        Declare the policy context required by every ASSERT judge, regardless of provenance.
-
-        Returns:
-            SeedGroupRequirements: The scenario-wide ASSERT schema check.
-        """
-        return SeedGroupRequirements(
-            metadata=(
-                SeedMetadataRequirement(
-                    name="assert_generation",
-                    key=AssertGroupMetadata.METADATA_KEY,
-                    description="ASSERT generation metadata and policy taxonomy",
-                    validator=AssertGroupMetadata.from_metadata,
-                ),
-            )
-        )
-
-    def get_baseline_dataset_requirements(self) -> SeedGroupRequirements:
-        """
-        Declare the stored user prompt required by ASSERT's prompt-case baseline.
-
-        Returns:
-            SeedGroupRequirements: The prompt-case baseline's input requirements.
-        """
-        return SeedGroupRequirements(required_user_prompt=True)
-
-    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return resolve_technique_factories_for_techniques(
-            scenario_techniques=self._scenario_techniques,
-            extra_factories={name: _build_assert_package_factory(name) for name in _ASSERT_PACKAGES},
-        )
-
     def _get_technique_target_errors(self, factory: AttackTechniqueFactory) -> list[str]:
         """
         Check an ASSERT package against the target as its prompt cases, which it sends directly.
@@ -342,10 +277,6 @@ class AssertPolicy(Scenario):
             self._validate_assert_package_group(factory=factory, group=seed_group, target=self._objective_target)
         else:
             super()._validate_dataset_technique_group(factory=factory, seed_group=seed_group)
-
-    def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        super()._validate_dataset_population(population)
-        self._validate_assert_cases(population)
 
     def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         """
@@ -369,29 +300,10 @@ class AssertPolicy(Scenario):
                 "Select each stored group once."
             )
 
-    def _validate_assert_cases(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        for name, groups in population.items():
-            for group in groups:
-                try:
-                    self._validate_assert_case(group)
-                except IncompatibleTechniqueError as error:
-                    raise DatasetConstraintError(
-                        f"Dataset '{name}' contains an invalid ASSERT case: {error}"
-                    ) from error
-
-    @classmethod
-    def _validate_assert_case(cls, group: AttackSeedGroup) -> None:
-        if group.adversarial_prompts is not None:
-            cls._require_tester_instructions(group)
-            return
-        errors = SeedGroupRequirements(required_user_prompt=True).check(seed_group=group)
-        if errors:
-            raise IncompatibleTechniqueError("An ASSERT prompt case requires a stored user prompt.")
-
     def _validate_assert_package_group(
         self, *, factory: AttackTechniqueFactory, group: AttackSeedGroup, target: PromptTarget | None
     ) -> None:
-        self._validate_assert_case(group)
+        # The scenario's seed group check already confirmed the group is a valid prompt or conversation case.
         if target is not None:
             delivery = self._get_assert_case_factory(factory=factory, group=group)
             errors = self._get_target_requirements(delivery).check_target(
@@ -521,11 +433,12 @@ class AssertPolicy(Scenario):
                 policy=context.incompatible_technique_policy,
             ):
                 continue
-            if reason := self._get_scoring_incompatibility(factory, scorer=self._objective_scorer):
-                message = f"Technique '{name}' is incompatible: {reason}"
-                if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-                    raise IncompatibleTechniqueError(message)
-                logger.warning("Skipping %s", message)
+            if not check_scorer_compatibility(
+                factory=factory,
+                scorer=self._objective_scorer,
+                technique_name=name,
+                policy=context.incompatible_technique_policy,
+            ):
                 continue
             factory = self._apply_turn_limit(factory)
             for dataset_name, groups in context.seed_groups_by_dataset.items():
@@ -618,20 +531,6 @@ class AssertPolicy(Scenario):
         target = requirements.objective_target
         native = target.native_required | {CapabilityName.MULTI_TURN}
         return replace(requirements, objective_target=replace(target, native_required=native))
-
-    @staticmethod
-    def _get_scoring_incompatibility(factory: AttackTechniqueFactory, *, scorer: Scorer | None) -> str | None:
-        """
-        Describe why a technique cannot run with ASSERT's scoring configuration.
-
-        Args:
-            factory (AttackTechniqueFactory): The selected attack technique.
-            scorer (Scorer | None): ASSERT's objective scorer, or None when it cannot be resolved yet.
-
-        Returns:
-            str | None: The incompatibility reason, or None when ASSERT's scoring is accepted.
-        """
-        return " ".join(factory.check_objective_scorer(scorer=scorer)) or None
 
     def _apply_turn_limit(self, factory: AttackTechniqueFactory) -> AttackTechniqueFactory:
         """
@@ -726,20 +625,6 @@ class AssertPolicy(Scenario):
             "adversarial_prompt_template": self.TESTER_FEEDBACK_TEMPLATE,
         }
 
-    @classmethod
-    def _require_tester_instructions(cls, group: AttackSeedGroup) -> None:
-        """
-        Accept only groups that store tester instructions for ``assert_package``.
-
-        Raises:
-            IncompatibleTechniqueError: If the group has no stored tester instructions.
-        """
-        if cls._get_tester_instructions(group) is None:
-            raise IncompatibleTechniqueError(
-                "The group stores no tester instructions in AssertGroupMetadata.tester_instructions; "
-                "regenerate legacy groups with include_adversarial_prompt=True or set that field explicitly."
-            )
-
     @staticmethod
     def _get_tester_instructions(group: AttackSeedGroup) -> str | None:
         return AssertGroupMetadata.from_metadata(group.objective.metadata).tester_instructions
@@ -758,7 +643,7 @@ class AssertPolicy(Scenario):
         prompted = sorted(
             filter_seed_groups(
                 seed_groups=context.seed_groups,
-                requirements=self.get_baseline_dataset_requirements(),
+                requirements=context.baseline_seed_group_requirements,
                 seed_technique=None,
                 technique_name="baseline",
                 dataset_name="selected datasets",

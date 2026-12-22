@@ -1,9 +1,10 @@
 import { Suspense } from 'react'
-import { Spinner, Tab, TabList, Tooltip } from '@fluentui/react-components'
+import { Tab, TabList, Tooltip } from '@fluentui/react-components'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
+import { ScreenLoading } from '@/components/ScreenLoading'
 
 import { useRegistryLayoutStyles } from './Registry.styles'
 
@@ -60,7 +61,7 @@ export default function RegistryLayout() {
       <div className={styles.content}>
         {/* Tabs load on first visit; keep the tab list in place while one does, or if one fails. */}
         <ErrorBoundary variant="section" resetKeys={[selectedTab]}>
-          <Suspense key={selectedTab} fallback={<Spinner label="Loading..." />}>
+          <Suspense key={selectedTab} fallback={<ScreenLoading />}>
             <Outlet />
           </Suspense>
         </ErrorBoundary>

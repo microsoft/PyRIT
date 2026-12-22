@@ -222,6 +222,9 @@ class ApiKey(Scenario):
     """
 
     VERSION: int = 1
+    EXACT_SELECTION_UNSUPPORTED_REASON = (
+        "API Key assembles its requests from its own service, template, and key datasets."
+    )
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 

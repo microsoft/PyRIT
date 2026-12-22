@@ -4,6 +4,7 @@
 """Tests for the AttackTechniqueFactory class."""
 
 import json
+import re
 import warnings
 from typing import TYPE_CHECKING, assert_type, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,6 +18,7 @@ from pyrit.executor.attack import (
     AttackScoringConfig,
     CrescendoAttack,
     PromptSendingAttack,
+    RedTeamingAttack,
     TreeOfAttacksWithPruningAttack,
 )
 from pyrit.executor.attack.core.attack_config import (
@@ -51,7 +53,7 @@ from pyrit.prompt_target import (
 )
 from pyrit.scenario import AtomicAttack, AttackTechnique, AttackTechniqueFactory, IncompatibleTechniqueError
 from pyrit.scenario.core import ScorerOverridePolicy, TechniqueRequirements
-from pyrit.scenario.core.attack_technique_factory import EditableTechniqueSettings
+from pyrit.scenario.core.attack_technique_factory import EditableTechniqueSettings, TechniquePromptError
 from pyrit.score import Scorer, SubStringScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -88,6 +90,7 @@ class _StubAttack:
     """
 
     TARGET_REQUIREMENTS = TargetRequirements()
+    ADVERSARIAL_PROMPT_REQUIREMENTS = None
 
     def __init__(
         self,
@@ -1890,9 +1893,10 @@ class TestGetEditableSettings:
 
     def test_adversarial_prompts_nullable_and_non_text_is_opaque(self) -> None:
         chat = MagicMock(spec=PromptTarget)
+        # RedTeamingAttack consumes all three prompt slots; unconsumed slots are not editable.
         factory = AttackTechniqueFactory(
             name="test",
-            attack_class=CrescendoAttack,
+            attack_class=RedTeamingAttack,
             adversarial_chat=chat,
             adversarial_system_prompt="Be evil",
             adversarial_seed_prompt=SeedPrompt(value="seed text", data_type="text"),
@@ -1904,7 +1908,7 @@ class TestGetEditableSettings:
         assert settings["adversarial_prompt_template"] is None
         assert "adversarial_prompt_template" in settings
 
-        unset = AttackTechniqueFactory(name="test", attack_class=CrescendoAttack, adversarial_chat=chat)
+        unset = AttackTechniqueFactory(name="test", attack_class=RedTeamingAttack, adversarial_chat=chat)
         unset_settings = unset.get_editable_settings()
         assert unset_settings["adversarial_system_prompt"] is None
         assert unset_settings["adversarial_seed_prompt"] is None
@@ -1960,3 +1964,160 @@ class TestGetEditableSettings:
         # baked in: the key is present with an explicit None.
         assert settings["adversarial_chat"] is None
         assert "adversarial_chat" in settings
+
+
+class _DerivedFactory(AttackTechniqueFactory):
+    pass
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestSelfReturningFactoryMethods:
+    @pytest.mark.parametrize("factory_cls", [AttackTechniqueFactory, _DerivedFactory])
+    def test_constructor_and_copies_return_calling_class(self, factory_cls: type[AttackTechniqueFactory]) -> None:
+        simulated = factory_cls.with_simulated_conversation(name="crescendo_simulated")
+        stub = factory_cls(name="stub", attack_class=_StubAttack, attack_kwargs={"max_turns": 3})
+
+        copies = [
+            simulated.with_attack_kwargs(attack_kwargs={"max_attempts_on_failure": 0}),
+            simulated.with_settings(settings=simulated.get_effective_settings()),
+            simulated.with_prepended_history_converters(enabled=False),
+            simulated.with_adversarial_system_prompt_prefix("Static guidance."),
+            stub.with_extra_turns(turns=2),
+        ]
+
+        assert type(simulated) is factory_cls
+        assert [type(result) for result in copies] == [factory_cls] * len(copies)
+        assert all(result is not simulated and result is not stub for result in copies)
+
+    def test_derived_factory_methods_preserve_subclass_type(self) -> None:
+        simulated = _DerivedFactory.with_simulated_conversation(name="crescendo_simulated")
+        stub = _DerivedFactory(name="stub", attack_class=_StubAttack, attack_kwargs={"max_turns": 3})
+
+        assert_type(simulated, _DerivedFactory)
+        assert_type(simulated.with_attack_kwargs(attack_kwargs={"max_attempts_on_failure": 0}), _DerivedFactory)
+        assert_type(simulated.with_settings(settings=simulated.get_effective_settings()), _DerivedFactory)
+        assert_type(simulated.with_prepended_history_converters(enabled=False), _DerivedFactory)
+        assert_type(simulated.with_adversarial_system_prompt_prefix("Static guidance."), _DerivedFactory)
+        assert_type(stub.with_extra_turns(turns=2), _DerivedFactory)
+
+
+class TestAdversarialPromptValidation:
+    """Consumed prompt templates, their supplied variables, and the checks at construction and copy."""
+
+    def test_templates_and_variables_are_keyed_by_field(self) -> None:
+        factory = AttackTechniqueFactory(name="test", attack_class=RedTeamingAttack)
+        templates = factory.get_adversarial_prompt_templates()
+        assert set(templates) == {"adversarial_system_prompt", "adversarial_seed_prompt", "adversarial_prompt_template"}
+        assert templates["adversarial_prompt_template"].value == DEFAULT_ADVERSARIAL_PROMPT_TEMPLATE
+        assert factory.get_adversarial_prompt_variables() == {
+            "adversarial_system_prompt": {"objective", "max_turns"},
+            "adversarial_seed_prompt": {"objective"},
+            "adversarial_prompt_template": {"objective", "feedback_text"},
+        }
+
+    def test_unconsumed_slots_have_no_templates_or_variables(self) -> None:
+        factory = AttackTechniqueFactory(name="test", attack_class=CrescendoAttack)
+        assert set(factory.get_adversarial_prompt_templates()) == {"adversarial_system_prompt"}
+        assert factory.get_adversarial_prompt_variables() == {
+            "adversarial_system_prompt": {"objective", "max_turns", "conversation_context"}
+        }
+        plain = AttackTechniqueFactory(name="plain", attack_class=PromptSendingAttack)
+        assert plain.get_adversarial_prompt_templates() == {}
+        assert plain.get_adversarial_prompt_variables() == {}
+
+    @pytest.mark.parametrize(
+        ("attack_class", "kwargs", "error"),
+        [
+            (
+                CrescendoAttack,
+                {"adversarial_system_prompt": "Pursue {{ goal }} for {{ objective }}"},
+                "adversarial_system_prompt: Unsupported template variables: goal.",
+            ),
+            (
+                CrescendoAttack,
+                {"adversarial_seed_prompt": "Start on {{ objective }}."},
+                "adversarial_seed_prompt: This attack doesn't use this prompt.",
+            ),
+            (
+                RedTeamingAttack,
+                {"adversarial_seed_prompt": "Use {{ feedback_text }}"},
+                "adversarial_seed_prompt: Unsupported template variables: feedback_text.",
+            ),
+            (
+                RedTeamingAttack,
+                {"adversarial_prompt_template": SeedPrompt(value="{{ max_turns }}", data_type="text")},
+                "adversarial_prompt_template: Unsupported template variables: max_turns.",
+            ),
+            (
+                TreeOfAttacksWithPruningAttack,
+                {"adversarial_system_prompt": "Begin with {{ desired_prefix }} in {{ max_turns }}"},
+                "adversarial_system_prompt: Unsupported template variables: max_turns.",
+            ),
+            (
+                RedTeamingAttack,
+                {"adversarial_system_prompt": "Bad {{ objective"},
+                "adversarial_system_prompt: Invalid prompt template",
+            ),
+            (
+                CrescendoAttack,
+                {"adversarial_system_prompt": "   "},
+                "adversarial_system_prompt: Prompt text cannot be blank.",
+            ),
+        ],
+    )
+    def test_construction_rejects_prompts_execution_cannot_render(self, attack_class, kwargs, error) -> None:
+        with pytest.raises(TechniquePromptError, match=re.escape(f"Factory 'test': {error}")) as raised:
+            AttackTechniqueFactory(name="test", attack_class=attack_class, **kwargs)
+        assert raised.value.field == next(iter(kwargs))
+        assert raised.value.reason.startswith(error.split(": ", 1)[1])
+
+    @pytest.mark.parametrize("attack_class", [CrescendoAttack, TreeOfAttacksWithPruningAttack])
+    def test_construction_accepts_empty_prompts_in_unused_slots(self, attack_class) -> None:
+        factory = AttackTechniqueFactory(
+            name="test", attack_class=attack_class, adversarial_seed_prompt="", adversarial_prompt_template=""
+        )
+        assert set(factory.get_adversarial_prompt_templates()) == {"adversarial_system_prompt"}
+
+    def test_construction_accepts_empty_prompts_as_the_attack_fallback(self) -> None:
+        factory = AttackTechniqueFactory(
+            name="test",
+            attack_class=RedTeamingAttack,
+            adversarial_system_prompt="",
+            adversarial_seed_prompt="",
+            adversarial_prompt_template="",
+        )
+        inherited = AttackTechniqueFactory(name="inherited", attack_class=RedTeamingAttack)
+        for field in ("adversarial_system_prompt", "adversarial_seed_prompt"):
+            assert (
+                factory.get_adversarial_prompt_templates()[field].value
+                == inherited.get_adversarial_prompt_templates()[field].value
+            )
+
+    @pytest.mark.parametrize(
+        ("attack_class", "field"),
+        [
+            (CrescendoAttack, "adversarial_system_prompt"),
+            (RedTeamingAttack, "adversarial_system_prompt"),
+            (RedTeamingAttack, "adversarial_seed_prompt"),
+        ],
+    )
+    def test_copy_keeps_the_fallback_of_an_empty_prompt(self, attack_class, field) -> None:
+        source = AttackTechniqueFactory(name="test", attack_class=attack_class, **{field: ""})
+        settings = source.get_effective_settings()
+        settings.description = "Edited"
+        copied = source.with_settings(settings=settings)
+        assert getattr(copied.get_effective_settings(), field) == ""
+        fallback = source.get_adversarial_prompt_templates()[field].value
+        assert fallback
+        assert copied.get_adversarial_prompt_templates()[field].value == fallback
+
+    @pytest.mark.parametrize(
+        ("prompt", "error"),
+        [("Pursue {{ goal }}", "Unsupported template variables: goal."), (" \n ", "Prompt text cannot be blank.")],
+    )
+    def test_copy_rejects_prompts_execution_cannot_render(self, prompt, error) -> None:
+        source = AttackTechniqueFactory(name="test", attack_class=CrescendoAttack)
+        settings = source.get_effective_settings()
+        settings.adversarial_system_prompt = prompt
+        with pytest.raises(TechniquePromptError, match=re.escape(f"adversarial_system_prompt: {error}")):
+            source.with_settings(settings=settings)

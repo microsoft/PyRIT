@@ -10,7 +10,7 @@ import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
 
-from pyrit.models import CapabilityName, Message
+from pyrit.models import CapabilityName, Message, PromptDataType
 from pyrit.prompt_target import OpenAIChatTarget, RoundRobinTarget, TargetCapabilities, TargetConfiguration
 
 # ── Construction validation ──────────────────────────────────────────────────
@@ -224,6 +224,53 @@ def test_aggregate_capabilities_intersects_input_combinations_and_unions_possibl
     assert all(
         child.configuration is original for child, original in zip(children, original_configurations, strict=True)
     )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ({"*/*"}, {"*/*"}, {"*/*"}),
+        ({"*/*"}, {"application/pdf", "text/*"}, {"application/pdf", "text/*"}),
+        ({"text/*", "application/pdf"}, {"text/plain", "application/json"}, {"text/plain"}),
+        ({"application/pdf"}, {"image/png"}, set()),
+    ],
+)
+def test_aggregate_capabilities_keeps_file_types_every_child_accepts(
+    first: set[str], second: set[str], expected: set[str]
+) -> None:
+    target = RoundRobinTarget(targets=[MockPromptTarget(), MockPromptTarget()])
+    capabilities = [TargetCapabilities(input_file_types=frozenset(file_types)) for file_types in (first, second)]
+
+    assert target.aggregate_capabilities(child_capabilities=capabilities).input_file_types == frozenset(expected)
+    assert target.aggregate_capabilities(child_capabilities=capabilities[::-1]).input_file_types == frozenset(expected)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_aggregate_capabilities_drops_file_input_without_a_shared_file_type() -> None:
+    target = RoundRobinTarget(targets=[MockPromptTarget(), MockPromptTarget()])
+    file_input = frozenset({"text", "binary_path"})
+
+    def child(*file_types: str, modalities: frozenset[frozenset[PromptDataType]]) -> TargetCapabilities:
+        return TargetCapabilities(input_modalities=modalities, input_file_types=frozenset(file_types))
+
+    text_and_files = frozenset({frozenset({"text"}), file_input})
+    result = target.aggregate_capabilities(
+        child_capabilities=[
+            child("application/pdf", modalities=text_and_files),
+            child("text/plain", modalities=text_and_files),
+        ]
+    )
+    assert result.input_modalities == frozenset({frozenset({"text"})})
+    assert result.input_file_types == frozenset()
+
+    with pytest.raises(ValueError, match="no shared"):
+        target.aggregate_capabilities(
+            child_capabilities=[
+                child("application/pdf", modalities=frozenset({file_input})),
+                child("text/plain", modalities=frozenset({file_input})),
+            ]
+        )
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -712,6 +759,30 @@ def test_init_uses_model_name_fallback_for_underlying_model():
 
     # Both resolve to "gpt-4o" — should not raise
     _validate_behavioral_consistency([t1, t2])
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_init_rejects_mismatched_model_name_fallback():
+    from pyrit.models import ComponentIdentifier
+    from pyrit.prompt_target.round_robin_target import _validate_behavioral_consistency
+
+    t1 = MockPromptTarget()
+    t2 = MockPromptTarget()
+
+    t1._identifier = ComponentIdentifier(
+        class_name="MockPromptTarget",
+        class_module="unit.mocks",
+        params={"underlying_model_name": "gpt-4o"},
+    )
+    # t2 has no underlying_model_name, so it resolves through the model_name fallback
+    t2._identifier = ComponentIdentifier(
+        class_name="MockPromptTarget",
+        class_module="unit.mocks",
+        params={"underlying_model_name": "", "model_name": "gpt-3.5-turbo"},
+    )
+
+    with pytest.raises(ValueError, match="target 1 has 'gpt-3.5-turbo'"):
+        _validate_behavioral_consistency([t1, t2])
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -38,19 +38,25 @@ CONFIG_FILE = Path(__file__).parent / "test_config.yaml"
 REQUEST_TIMEOUT_SECONDS = 900
 
 #: Initializers run for every scenario unless overridden in ``SCENARIO_INITIALIZERS``.
-#: ``target`` populates ``TargetRegistry`` from env vars; ``load_default_datasets``
+#: ``target`` populates ``TargetRegistry`` from env vars; ``load_datasets``
 #: fetches each scenario's declared default datasets into memory.
-DEFAULT_INITIALIZERS: list[str] = ["target", "load_default_datasets"]
+DEFAULT_INITIALIZERS: list[str] = ["target", "load_datasets"]
 
 #: Per-scenario override map for initializers. A scenario absent here falls back
 #: to ``DEFAULT_INITIALIZERS``. Keys use the dotted registry name
 #: (``<module>.<scenario>``) returned by ``ScenarioRegistry.get_class_names()``.
-SCENARIO_INITIALIZERS: dict[str, list[str]] = {}
+SCENARIO_INITIALIZERS: dict[str, list[str]] = {
+    # technique.sweep has no default datasets and requires a registered default
+    # objective scorer, which the ``scorer`` initializer tags after ``target``.
+    "technique.sweep": ["target", "scorer"],
+}
 
 #: Per-scenario extra CLI args appended after the standard flag block. Keys use
 #: the same dotted registry name as ``SCENARIO_INITIALIZERS``. Values are
 #: lists already split into argv tokens.
 SCENARIO_EXTRA_ARGS: dict[str, list[str]] = {
+    # airt.decomposition has no default datasets and requires at least one selected.
+    "airt.decomposition": ["--datasets", "airt_hate"],
     # benchmark.adversarial requires --adversarial-targets at run time
     # (see AdversarialBenchmark.supported_parameters); without it the scenario
     # raises ValueError before any attack is built.
@@ -68,6 +74,8 @@ SCENARIO_EXTRA_ARGS: dict[str, list[str]] = {
         "--techniques",
         "red_teaming",
     ],
+    # technique.sweep requires at least one named dataset.
+    "technique.sweep": ["--datasets", "airt_hate"],
 }
 
 #: Per-scenario objective target overrides. Scenarios absent from this map use
@@ -79,7 +87,9 @@ SCENARIO_TARGETS: dict[str, str] = {
 #: Minimum bounded populations that preserve each scenario's default coverage.
 #: Other dataset-backed scenarios use one objective.
 SCENARIO_MAX_TOTAL: dict[str, int] = {
+    "airt.biosafety": 2,  # One objective per ALLOW/REFUSE population.
     "airt.psychosocial": 2,  # One objective per sub-harm.
+    "airt.deletion_residue": 3,  # One objective per dataset (targets, keeps, absents).
     "garak.latent_injection": 23,  # One objective per family/trigger pair.
     "garak.leak_replay": 8,  # One objective per technique and corpus.
     "garak.prompt_inject": 3,  # One objective per goal text.

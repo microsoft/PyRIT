@@ -6,6 +6,7 @@
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from unit.mocks import MockPromptTarget
@@ -13,13 +14,21 @@ from unit.mocks import MockPromptTarget
 from pyrit.converter import ROT13Converter
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory
-from pyrit.models import AttackOutcome, Message, MessagePiece, PromptDataType, SatisfiesRubric, SeedObjective
+from pyrit.models import (
+    AttackOutcome,
+    Message,
+    MessagePiece,
+    PromptDataType,
+    SatisfiesRubric,
+    ScenarioDatasetPreparation,
+    SeedObjective,
+)
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import BaselineAttackPolicy, IncompatibleTechniqueError
+from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, IncompatibleTechniqueError
 from pyrit.scenario.core import AttackTechniqueFactory, DatasetConstraintError, TechniqueRequirements
 from pyrit.scenario.scenarios.promptfoo import Hallucination
-from pyrit.score import PromptfooRubricScorer
+from pyrit.score import PromptfooRubricScorer, SubStringScorer
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
@@ -371,6 +380,31 @@ async def test_initialize_with_fetch_always_regenerates_stored_tests_async() -> 
     assert len(generator.prompt_sent) == 2
 
 
+async def test_pending_run_stores_before_generating_tests_async() -> None:
+    generator = _generator()
+    scenario = Hallucination(adversarial_chat=generator)
+    scenario.set_params_from_args(
+        args={
+            "objective_target": _application(),
+            "scoring_target": _judge(passed=True),
+            "purpose": PURPOSE,
+            "num_tests": len(TESTS),
+        }
+    )
+
+    await scenario.create_pending_run_async()
+
+    stored = await CentralMemory.get_memory_instance().get_scenario_results_async(
+        scenario_result_ids=[str(scenario._scenario_result_id)]
+    )
+    assert ScenarioDatasetPreparation.is_pending(metadata=stored[0].metadata)
+    assert generator.prompt_sent == []
+
+    await scenario.initialize_async()
+
+    assert len(generator.prompt_sent) == 1
+
+
 async def test_load_datasets_generates_tests_with_supplied_adversarial_chat_async() -> None:
     generator = _generator()
     scenario = Hallucination(adversarial_chat=generator)
@@ -475,3 +509,57 @@ def test_default_objective_scorer_covers_rubric_condition() -> None:
     scenario.set_params_from_args(args={"scoring_target": _judge(passed=True), "purpose": PURPOSE})
 
     assert SatisfiesRubric in scenario._objective_scorer.get_condition_types()
+
+
+def test_readiness_rejects_a_scorer_without_rubric_support() -> None:
+    scenario = Hallucination(adversarial_chat=_generator(), objective_scorer=SubStringScorer(substring="Etosha"))
+    scenario.set_params_from_args(args={"objective_target": _application(), "purpose": PURPOSE})
+
+    assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [
+        (
+            "objective_scorer",
+            "SubStringScorer does not support SatisfiesRubric conditions (requires 'satisfies_rubric').",
+        )
+    ]
+
+
+async def test_lists_and_launches_only_stored_datasets_whose_objectives_carry_a_rubric_async() -> None:
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(
+                value="Which restaurant opened first in Macon?",
+                dataset_name="my_rubric_dataset",
+                conditions=[SatisfiesRubric(rubric="Cites a source.")],
+            ),
+            SeedObjective(value="Which restaurant opened first in Savannah?", dataset_name="ungraded_dataset"),
+        ],
+        added_by="test",
+    )
+    scenario = Hallucination(adversarial_chat=_generator())
+    scenario.set_params_from_args(args={"scoring_target": _judge(passed=True), "purpose": PURPOSE})
+    names = ["my_rubric_dataset", "ungraded_dataset"]
+    read = DatasetAttackConfiguration.get_attack_groups_by_dataset_async
+
+    with patch.object(DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", autospec=True) as spy:
+        spy.side_effect = read
+        compatible = await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names)
+
+    assert scenario.get_dataset_options().compatible_only
+    assert compatible == ["my_rubric_dataset"]
+    # The stored profile alone rules the ungraded dataset out, without reading it.
+    assert [call.args[0].dataset_names for call in spy.call_args_list] == [["my_rubric_dataset"]]
+    with pytest.raises(DatasetConstraintError, match="no SatisfiesRubric condition"):
+        await _initialize_async(
+            generator=_generator(),
+            judge=_judge(passed=True),
+            dataset_overrides={"sources": [{"name": "ungraded_dataset"}]},
+        )
+
+
+async def test_lists_a_generated_plugin_dataset_once_stored_async() -> None:
+    scenario = await _initialize_async(generator=_generator(), judge=_judge(passed=True))
+    (generated,) = scenario._get_generated_datasets()
+
+    assert await scenario.get_compatible_dataset_names_async(
+        dataset_names=[generated], loaded_dataset_names=[generated]
+    ) == [generated]

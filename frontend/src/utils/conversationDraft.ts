@@ -143,6 +143,7 @@ export function toConversationDraft(messages: BackendMessage[]): ConversationDra
         mime_type: piece.original_value_mime_type ?? undefined,
         prompt_metadata: withoutGenerationInfo(piece.prompt_metadata),
         previewUrl: piece.original_value_url ?? undefined,
+        convertedPreviewUrl: piece.converted_value_url ?? undefined,
         filename: piece.original_filename ?? undefined,
       })),
     }
@@ -174,7 +175,8 @@ export function draftMessageToInput(message: ConversationDraftMessage): {
     source_piece_id: piece.converted_value === piece.original_value
       && (piece.converted_value_data_type ?? piece.data_type) === piece.data_type ? piece.source_piece_id : undefined,
     file: undefined,
-    previewUrl: undefined,
+    // The converted value becomes the original, so its display URL (signed for blob storage) does too.
+    previewUrl: piece.convertedPreviewUrl,
   })
   const textPieces = pieces.filter((piece: ConversationDraftPiece) => !isPathDataType(piece.data_type))
   const textMetadata = textPieces.reduce<Record<string, unknown>>(
@@ -201,7 +203,10 @@ export function draftMessageToComposer(
           ? textPieces.map((piece: ConversationDraftPiece) => piece.converted_value ?? piece.original_value).join('\n')
           : undefined,
         converted_value_data_type: 'text',
-        prompt_metadata: Object.assign({}, ...textPieces.map((piece: ConversationDraftPiece) => piece.prompt_metadata)),
+        prompt_metadata: textPieces.reduce<Record<string, unknown>>(
+          (acc, piece: ConversationDraftPiece) => (piece.prompt_metadata ? { ...acc, ...piece.prompt_metadata } : acc),
+          {},
+        ),
       }
       const prompt = draftMessageToComposer({
         ...message, pieces: [combined, ...message.pieces.filter((piece: ConversationDraftPiece) => isPathDataType(piece.data_type))],
@@ -243,6 +248,9 @@ export function draftMessageToComposer(
         pieceType: isPathDataType(piece.data_type) ? dataTypeToAttachmentType(piece.data_type) : 'text',
         originalValue: piece.original_value,
         convertedValue: piece.converted_value,
+        ...(piece.convertedPreviewUrl ? { convertedValueUrl: piece.convertedPreviewUrl }
+          : previous?.convertedValueUrl && previous.convertedValue === piece.converted_value
+            && previous.convertedDataType === convertedType ? { convertedValueUrl: previous.convertedValueUrl } : {}),
         convertedDataType: convertedType,
         converterInstanceIds: piece.applied_converter_ids ?? previous?.converterInstanceIds ?? [],
         converterProvenance: piece.applied_converter_provenance ?? previous?.converterProvenance,
@@ -282,6 +290,7 @@ export function draftConverterInputs(messages: ConversationDraftMessage[], selec
         pieceType: piece.data_type === 'text' ? 'text' : dataTypeToAttachmentType(piece.data_type),
         dataType: piece.data_type,
         value: piece.original_value,
+        ...(piece.previewUrl ? { displayUrl: piece.previewUrl } : {}),
         file: piece.file,
       }))
     : [])

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from sqlalchemy import Boolean, String, Unicode, UnicodeText, literal
+from sqlalchemy import Boolean, Unicode, UnicodeText, literal
 from sqlalchemy.exc import CompileError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.elements import BindParameter
@@ -252,46 +252,6 @@ class JsonKeyPresent(FunctionElement[bool]):
     inherit_cache = True
 
 
-class ResolvedAttackIdentifierHash(FunctionElement[str]):
-    """
-    The indexed identifier reference, falling back to the hash saved inside legacy JSON.
-
-    This reads the canonical ``hash`` property; it does not hash a JSON serialization.
-    Keeping SQL Server's result at 64 characters makes the computed column indexable.
-    """
-
-    type = String(64)
-    inherit_cache = True
-
-
-@compiles(ResolvedAttackIdentifierHash, "sqlite")
-def _sqlite_resolved_hash(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
-    element: ResolvedAttackIdentifierHash, compiler: Any, **kwargs: Any
-) -> str:
-    """
-    Prefer the normalized foreign key without losing legacy JSON-only references.
-
-    Returns:
-        str: A COALESCE expression over the reference and the stored JSON hash.
-    """
-    reference, document = _arguments(element, compiler=compiler, **kwargs)
-    return f"coalesce({reference}, json_extract({document}, '$.hash'))"
-
-
-@compiles(ResolvedAttackIdentifierHash, "mssql")
-def _mssql_resolved_hash(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
-    element: ResolvedAttackIdentifierHash, compiler: Any, **kwargs: Any
-) -> str:
-    """
-    Bound the resolved hash's SQL type so it can be used as an index key.
-
-    Returns:
-        str: A varchar(64) expression, rather than JSON_VALUE's wider inferred type.
-    """
-    reference, document = _arguments(element, compiler=compiler, **kwargs)
-    return f"CONVERT(varchar(64), coalesce({reference}, JSON_VALUE({document}, '$.hash')))"
-
-
 class JsonContainer(FunctionElement[str]):
     """A serialized JSON array or object, not a scalar property or a Python value."""
 
@@ -342,6 +302,18 @@ class JsonIsArray(FunctionElement[bool]):
     """A scalar 0/1 array-shape check, using the same predicate convention as ``JsonArrayEmpty``."""
 
     type = Boolean()
+    inherit_cache = True
+
+
+class JsonArrayLower(FunctionElement[str]):
+    """
+    A JSON array of each member's backend-lowered text, in array order; JSON null members stay null.
+
+    Lowering decoded members, not the serialized document, also folds ``\\u``-escaped
+    text. SQL Server only; the argument must be an array or NULL (yielding ``[]``).
+    """
+
+    type = UnicodeText()
     inherit_cache = True
 
 
@@ -658,6 +630,27 @@ def _mssql_array_empty(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callba
     """
     value = _mssql_without_json_whitespace(_arguments(element, compiler=compiler, **kwargs)[0])
     return f"CASE WHEN {value} = N'[]' THEN 1 ELSE 0 END"
+
+
+@compiles(JsonArrayLower, "mssql")
+def _mssql_json_array_lower(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
+    element: JsonArrayLower, compiler: Any, **kwargs: Any
+) -> str:
+    """
+    Lower every member with the same LOWER the SQL membership path applies.
+
+    Returns:
+        str: A correlated scalar subquery yielding nvarchar(max) JSON array text.
+    """
+    document = _arguments(element, compiler=compiler, **kwargs)[0]
+    member = (
+        "CASE WHEN [type] = 0 THEN N'null' "
+        "ELSE CONCAT(N'\"', STRING_ESCAPE(LOWER(CAST([value] AS nvarchar(max))), 'json'), N'\"') END"
+    )
+    return (
+        f"(SELECT CONCAT(N'[', STRING_AGG({member}, N',') WITHIN GROUP (ORDER BY CAST([key] AS int)), N']') "
+        f"FROM OPENJSON({document}))"
+    )
 
 
 @compiles(JsonIsArray, "sqlite")

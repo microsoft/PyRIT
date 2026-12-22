@@ -729,10 +729,9 @@ class PromptGenerationService:
         return record
 
     async def _read_sample_seeds_async(self, dataset_name: str) -> list[SeedRecord]:
-        examples, _, _ = await self._memory.get_seed_examples_async(
-            dataset_name=dataset_name, limit=1, seed_types=["objective"]
-        )
-        return next(iter(examples.values()), [])
+        # The same read that finds the settings a scan generates the dataset again with.
+        examples = await self._memory.get_newest_objective_examples_async(dataset_names=[dataset_name])
+        return examples.get(dataset_name, [])
 
     def _validate_targets(
         self,

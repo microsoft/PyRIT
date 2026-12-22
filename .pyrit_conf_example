@@ -26,7 +26,7 @@ memory_db_type: sqlite
 # - converter: Registers the curated core converter presets
 # - scorer: Registers pre-configured scorers into the ScorerRegistry
 # - technique: Registers attack techniques into the AttackTechniqueRegistry
-# - load_default_datasets: Optionally preloads all registered datasets into memory
+# - load_datasets: Optionally preloads the datasets registered scenarios use into memory
 # - preload_scenario_metadata: Preloads scenario metadata into the registry
 # - scenario_suite: Registers curated scenario suites and their presets
 #
@@ -54,13 +54,16 @@ initializers:
   - name: converter
   - name: scorer
   - name: technique
-  # Optional full preload/cache warming for offline or shared environments.
-  # This can take several minutes and may require network access,
-  # provider credentials, or accepted dataset licenses. Scenarios fetch only their
-  # requested datasets on demand without this initializer.
+  # Optional preload/cache warming for offline or shared environments.
+  # By default it loads the datasets the registered scenarios use that aren't
+  # stored yet. This can take several minutes and may require network access,
+  # provider credentials, or accepted dataset licenses; a dataset that can't load
+  # stops the load with its error, and the datasets loaded before it stay stored.
+  # Scenarios fetch only their requested datasets on demand without this initializer.
   # If intentional preload exceeds backend startup time, increase
-  # server.startup_timeout below.
-  # - name: load_default_datasets
+  # server.startup_timeout below, or set background: true so the backend
+  # starts without waiting for the load.
+  # - name: load_datasets
   # Optional one-click suites with fixed presets, listed in the GUI Scanner.
   # - name: scenario_suite
 
@@ -179,6 +182,22 @@ allow_custom_initializers: false
 # blob prefix.
 # registry_recipes_source: https://account.blob.core.windows.net/container/registry_recipes
 
+# Server Credentials Users Can Pick
+# ---------------------------------
+# Keys in this server's environment that users can pick by name for an OpenAI
+# target instead of typing one. Users see each entry's name and endpoint, never the
+# key or the variable. The key is only sent to the listed endpoint, and a saved
+# target stores the entry's name, not the key, and reads the key again each time
+# the backend starts. List a variable that holds only this key: a variable a
+# target reads on its own, such as OPENAI_CHAT_KEY, can still reach any endpoint
+# through a Temporary target created without a key.
+#
+# Default: none
+# server_credentials:
+#   - name: contoso
+#     env_var: CONTOSO_OPENAI_KEY
+#     endpoint: https://contoso.openai.azure.com/openai/v1
+
 # Upload Folder for API-Created Targets
 # -------------------------------------
 # Folder that targets created through the REST API may upload local files from
@@ -206,3 +225,12 @@ server:
 # If true, suppresses print statements during initialization.
 # Useful for non-interactive environments or when embedding PyRIT in other tools.
 silent: false
+
+# Target Health Checks
+# --------------------
+# Scenarios and attacks check each target they use first, and stop when one can't be used, such as
+# a target whose credentials are rejected. The backend API checks a target before creating it,
+# and refuses one that can't be used.
+# Set to false for offline runs, mocked targets, or tests that count requests. Omit it to keep the
+# default (on).
+# target_health_checks: false

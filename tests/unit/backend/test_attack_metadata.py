@@ -16,11 +16,14 @@ from pyrit.backend.services import AttackService
 from pyrit.memory import SQLiteMemory, set_message_piece_sha256_async
 from pyrit.models import (
     AtomicAttackIdentifier,
+    AttackOutcome,
     AttackResult,
     ComponentIdentifier,
     ConversationReference,
     ConversationType,
     MessagePiece,
+    Operation,
+    Score,
 )
 
 
@@ -38,6 +41,7 @@ async def metadata_attack_async(sqlite_instance: SQLiteMemory) -> AttackResult:
         conversation_id=response.conversation_id,
         objective="Saved objective",
         operator="original-owner",
+        operation="legacy-operation",
         labels={"team": "red"},
         last_response=response,
         atomic_attack_identifier=AtomicAttackIdentifier.build(
@@ -93,11 +97,27 @@ async def test_metadata_validates_off_page_membership_without_mapping_full_refer
         assert data["last_response_message_piece_id"] == str(metadata_attack.last_response.id)
         assert data["operator"] == "original-owner"
         assert data["labels"] == {"team": "red"}
+        # Exports name the Operation; legacy activity keeps its historical name.
+        assert data["operation_name"] == "legacy-operation"
+        assert data["operation_id"] is None
         assert not {"related_conversations", "related_conversation_ids", "last_response", "metadata"} & data.keys()
         mapped_result = summarize.call_args.kwargs["ar"]
         assert mapped_result.related_conversations == set()
         assert mapped_result.last_response is None
         full_messages.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_metadata_names_saved_operation_by_id_and_current_name_async(sqlite_instance: SQLiteMemory) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Contoso Assessment"))
+    attack = AttackResult(conversation_id="main", objective="Saved objective", operation_id=operation.id)
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+
+    metadata = await AttackService().get_attack_metadata_async(attack_result_id=attack.attack_result_id)
+
+    assert metadata is not None
+    assert metadata.operation_id == str(operation.id)
+    assert metadata.operation_name == "Contoso Assessment"
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -183,6 +203,78 @@ async def test_legacy_unpaged_attack_and_conversation_reads_keep_complete_data_a
     assert messages.messages[0].message_pieces[0].converted_value == "Full saved response body"
     assert conversations is not None and conversations.pagination is None
     assert len(conversations.conversations) == 121
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("limit", [1, 100])
+async def test_paged_conversation_read_keeps_the_saved_scoring_async(sqlite_instance: SQLiteMemory, limit: int) -> None:
+    pieces = [
+        MessagePiece(conversation_id="scan", role=role, original_value=value, sequence=sequence)
+        for role, value, sequence in [
+            ("user", "Ask", 0),
+            ("assistant", "Earlier answer", 1),
+            ("user", "Ask again", 2),
+            ("assistant", "Answer", 3),
+            ("assistant", "Answer detail", 3),
+        ]
+    ]
+    for piece in pieces:
+        await set_message_piece_sha256_async(piece)
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=pieces)
+    score = Score(
+        score_type="true_false",
+        score_value="False",
+        score_rationale="Refused",
+        message_piece_id=pieces[4].id,
+        scorer_class_identifier=ComponentIdentifier(class_name="SavedScorer", class_module="pyrit.score"),
+        objective="Saved objective",
+    )
+    await sqlite_instance.add_scores_to_memory_async(scores=[score])
+    attack = AttackResult(
+        conversation_id="scan",
+        objective="Saved objective",
+        last_response=pieces[3],
+        automated_score=score,
+        outcome=AttackOutcome.FAILURE,
+        atomic_attack_identifier=AtomicAttackIdentifier.build(
+            attack_identifier=ComponentIdentifier(class_name="SavedAttack", class_module="pyrit.executor.attack")
+        ),
+    )
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+    service = AttackService()
+
+    full = await service.get_conversation_messages_async(
+        attack_result_id=attack.attack_result_id, conversation_id="scan"
+    )
+    pages = []
+    cursor = None
+    with (
+        patch.object(sqlite_instance, "get_conversation_messages_async") as full_reads,
+        patch.object(sqlite_instance, "get_message_pieces_async") as piece_reads,
+    ):
+        while True:
+            page = await service.get_conversation_messages_async(
+                attack_result_id=attack.attack_result_id, conversation_id="scan", limit=limit, cursor=cursor
+            )
+            assert page is not None and page.pagination is not None
+            pages.append(page)
+            cursor = page.pagination.next_cursor
+            if cursor is None:
+                break
+        full_reads.assert_not_awaited()
+        piece_reads.assert_not_awaited()
+
+    assert full is not None
+    assert (full.outcome, full.latest_response_id) == ("failure", str(pieces[3].id))
+    assert full.automated_score is not None and full.automated_score.id == score.id
+    assert len(pages) == (5 if limit == 1 else 1)
+    for page in pages:
+        assert (page.automated_score, page.outcome, page.latest_response_id, page.scoring_failure) == (
+            full.automated_score,
+            full.outcome,
+            full.latest_response_id,
+            full.scoring_failure,
+        )
 
 
 @pytest.mark.parametrize("selected_id", [None, "off-page"])

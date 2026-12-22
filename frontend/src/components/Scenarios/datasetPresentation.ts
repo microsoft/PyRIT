@@ -9,6 +9,15 @@ import type {
   ScenarioDatasetSourceSettings,
 } from '@/types'
 
+/** A limit control in the dataset table: Maximum objectives (`total`) or one dataset's objective limit. */
+export type DatasetLimitKey = 'total' | `source:${string}`
+
+/** One dataset setting that can't be used, with the limit control that owns it when a limit is the problem. */
+export interface DatasetSettingProblem {
+  message: string
+  limitKey: DatasetLimitKey | null
+}
+
 /**
  * The scenario's declared dataset defaults, or a stand-in built from its legacy fields.
  *
@@ -75,11 +84,27 @@ export function withScanLevelLoading(request: ScenarioDatasetRequest): ScenarioD
   return result
 }
 
-/** Whether a dataset has something to download a fresh copy from: a registered or configured provider. */
-export function datasetCanRefresh(
+function datasetCanDownload(
   dataset: DatasetInfo | undefined, settings: ScenarioDatasetSourceSettings | undefined,
 ): boolean {
   return Boolean(dataset?.provider_available || settings?.configured_provider)
+}
+
+/**
+ * Whether Regenerate gets a fresh copy of a dataset: from a registered or configured provider, or by
+ * generating it again with its saved settings.
+ */
+export function datasetCanRefresh(
+  dataset: DatasetInfo | undefined, settings: ScenarioDatasetSourceSettings | undefined,
+): boolean {
+  return datasetCanDownload(dataset, settings) || Boolean(dataset?.regeneration_available)
+}
+
+/** Whether Regenerate generates a dataset again with its saved settings, because no provider downloads it. */
+export function datasetRegenerates(
+  dataset: DatasetInfo | undefined, settings: ScenarioDatasetSourceSettings | undefined,
+): boolean {
+  return Boolean(dataset?.regeneration_available) && !datasetCanDownload(dataset, settings)
 }
 
 /**

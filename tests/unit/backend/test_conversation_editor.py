@@ -34,6 +34,7 @@ from pyrit.backend.routes.attacks import get_saved_conversation_async as get_sav
 from pyrit.backend.routes.attacks import save_conversation_async as save_conversation_route_async
 from pyrit.backend.services import AttackService, TargetService
 from pyrit.backend.services.manual_send_scheduler import ManualSendConflictError
+from pyrit.backend.services.media_persistence import remove_created_media_async
 from pyrit.backend.services.target_service import StaleTargetCursorError
 from pyrit.memory import PromptMemoryEntry, SQLiteMemory
 from pyrit.memory.memory_interface import AttackStateConflictError
@@ -745,7 +746,7 @@ class TestConversationEditor:
         assert original.target_identifier == copied.target_identifier
         assert editor_target.prompt_sent == []
 
-    @pytest.mark.parametrize("data_type", ["audio_path", "video_path", "binary_path"])
+    @pytest.mark.parametrize("data_type", ["audio_path", "video_path"])
     @pytest.mark.parametrize("same_attack", [False, True])
     @pytest.mark.parametrize("converted", [False, True])
     async def test_save_rejects_unsupported_history_before_writing_async(
@@ -794,7 +795,7 @@ class TestConversationEditor:
         assert await sqlite_instance.get_conversation_metadata_async(conversation_id=str(request.save_id)) is None
         assert await sqlite_instance.get_message_pieces_async(conversation_id=str(request.save_id)) == []
 
-    @pytest.mark.parametrize("data_type", ["audio_path", "video_path", "binary_path"])
+    @pytest.mark.parametrize("data_type", ["audio_path", "video_path"])
     @pytest.mark.parametrize("related", [False, True])
     async def test_targetless_media_is_saved_but_incompatible_binding_writes_nothing_async(
         self,
@@ -1545,8 +1546,8 @@ class TestConversationEditor:
             assert staged
             raise failure
 
-        async def rollback_async(paths: list[str]) -> None:
-            await AttackService._cleanup_saved_media_async(service, paths)
+        async def rollback_async(*, memory: SQLiteMemory, paths: list[str]) -> None:
+            await remove_created_media_async(memory=memory, paths=paths)
             if rollback_fails:
                 raise RuntimeError("rollback failure")
 
@@ -1557,7 +1558,9 @@ class TestConversationEditor:
                 target, "cleanup_target_async", new=AsyncMock(side_effect=RuntimeError("close failure")), create=True
             ),
             patch.object(sqlite_instance, "add_conversation_branches_to_attack_async", side_effect=fail_save_async),
-            patch.object(service, "_cleanup_saved_media_async", side_effect=rollback_async) as rollback,
+            patch(
+                "pyrit.backend.services.attack_service.remove_created_media_async", side_effect=rollback_async
+            ) as rollback,
         ):
             with pytest.raises(AttackStateConflictError) as caught:
                 await service.save_conversation_async(request=request)

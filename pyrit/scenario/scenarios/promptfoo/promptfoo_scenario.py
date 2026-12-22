@@ -15,7 +15,7 @@ from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import BoundedDatasetSize, Parameter
+from pyrit.models import BoundedDatasetSize, Parameter, SatisfiesRubric, SeedGroupCheck, SeedGroupRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
@@ -28,10 +28,12 @@ from pyrit.scenario.core.dataset_configuration import (
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
 from pyrit.score import (
     PromptfooRubricScorer,
     ScorerPromptValidator,
+    ScorerRequirements,
     SelfAskRefusalScorer,
     TrueFalseCompositeScorer,
     TrueFalseInverterScorer,
@@ -88,9 +90,21 @@ class PromptfooScenario(Scenario):
 
     VERSION: int
     DEFAULT_NUM_TESTS: ClassVar[int] = 5
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     #: ``basic`` already sends each test unchanged, so a baseline would repeat it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
+    #: Each test is graded against the rubric its objective carries, whether generated here or stored.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(
+            checks=(
+                SeedGroupCheck(
+                    name="promptfoo_rubric",
+                    description="a promptfoo grading rubric",
+                    objective_condition_type=SatisfiesRubric,
+                ),
+            )
+        ),
+        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({SatisfiesRubric})})),
+    )
 
     @apply_defaults
     def __init__(
@@ -267,20 +281,27 @@ class PromptfooScenario(Scenario):
         Args:
             fetch (DatasetFetchPolicy | None): Optional policy for this operation only.
         """
-        config = self._dataset_config
-        if config.source_kind is DatasetSourceKind.MEMORY and not isinstance(
-            config, CompoundDatasetAttackConfiguration
-        ):
-            unprovided = {source.name for source in config.sources if source.provider is None}
-            providers = await run_legacy_sync_async(self._build_providers, dataset_names=unprovided)
-            if providers:
-                self._dataset_config = config.with_overrides(
-                    sources=[
-                        replace(source, provider=providers[source.name]) if source.name in providers else source
-                        for source in config.sources
-                    ]
-                )
+        await self._attach_generators_async()
         await super()._prepare_datasets_async(fetch=fetch)
+
+    async def _check_dataset_preparation_async(self) -> None:
+        """Attach each plugin's generator first, so a pending run accepts the datasets it will generate."""
+        await self._attach_generators_async()
+        await super()._check_dataset_preparation_async()
+
+    async def _attach_generators_async(self) -> None:
+        config = self._dataset_config
+        if config.source_kind is not DatasetSourceKind.MEMORY or isinstance(config, CompoundDatasetAttackConfiguration):
+            return
+        unprovided = {source.name for source in config.sources if source.provider is None}
+        providers = await run_legacy_sync_async(self._build_providers, dataset_names=unprovided)
+        if providers:
+            self._dataset_config = config.with_overrides(
+                sources=[
+                    replace(source, provider=providers[source.name]) if source.name in providers else source
+                    for source in config.sources
+                ]
+            )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -292,17 +313,17 @@ class PromptfooScenario(Scenario):
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
         """
-        selected = {technique.value for technique in context.scenario_techniques}
-        factories = {name: factory for name, factory in self._get_readiness_factories().items() if name in selected}
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
         )
         return await run_legacy_sync_async(
             builder.build,
-            technique_factories=factories,
+            technique_factories=self._get_dataset_technique_factories(),
             dataset_groups=context.seed_groups_by_dataset,
             include_baseline=context.include_baseline,
             technique_converters=context.technique_converters,
@@ -358,15 +379,6 @@ class PromptfooScenario(Scenario):
             self._get_dataset_name(plugin_id=plugin_id, purpose=purpose, num_tests=num_tests): plugin_id
             for plugin_id in self.get_plugin_ids()
         }
-
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        """
-        Keep promptfoo's ``basic`` strategy over any registered technique with the same name.
-
-        Returns:
-            dict[str, AttackTechniqueFactory]: The selectable factories keyed by technique name.
-        """
-        return {**super()._get_readiness_factories(), PROMPTFOO_BASIC_FACTORY.name: PROMPTFOO_BASIC_FACTORY}
 
     def _get_num_tests(self) -> int:
         return int(self.params.get("num_tests", self.DEFAULT_NUM_TESTS))

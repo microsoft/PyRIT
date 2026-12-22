@@ -4,14 +4,16 @@
 import json
 import logging
 import os
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from typing import assert_type
+from unittest.mock import patch
 
 import pytest
-from tenacity import RetryError
+from tenacity import RetryCallState, RetryError, Retrying
 
 from pyrit.exceptions import (
     CONTENT_FILTER_MARKERS,
+    AdversarialChatRefusedException,
     BadRequestException,
     EmptyResponseException,
     InvalidJsonException,
@@ -19,10 +21,25 @@ from pyrit.exceptions import (
     MissingPromptPlaceholderException,
     PyritException,
     RateLimitException,
+    TargetUnhealthyError,
     handle_bad_request_exception,
     pyrit_custom_result_retry,
+    pyrit_json_retry,
+    pyrit_target_retry,
 )
-from pyrit.models import MessagePiece
+from pyrit.exceptions.exception_classes import _DynamicWaitRandomExponential, retry_attempt_limit
+from pyrit.models import MessagePiece, TargetHealth, TargetHealthStatus
+
+
+def test_dynamic_wait_reads_updated_bounds_on_each_call() -> None:
+    minimum, maximum = 2, 10
+    wait = _DynamicWaitRandomExponential(min_seconds_getter=lambda: minimum, max_seconds_getter=lambda: maximum)
+    state = RetryCallState(retry_object=Retrying(), fn=None, args=(), kwargs={})
+
+    # On the first attempt the exponential delay is one second, below the minimum.
+    assert wait(state) == 2
+    minimum, maximum = 0, 0
+    assert wait(state) == 0
 
 
 def test_custom_result_retry_preserves_signature_and_result() -> None:
@@ -342,3 +359,69 @@ class TestRetryDecoratorsRespectRuntimeEnvVars:
             f"Expected 3 attempts based on runtime CUSTOM_RESULT_RETRY_MAX_NUM_ATTEMPTS, but got {call_count}. "
             "This suggests the decorator is reading the env var at decoration time, not runtime."
         )
+
+    def test_pyrit_json_retry_does_not_retry_a_refusal(self) -> None:
+        # A refusal is the model's decision, not a transient fault, so JSON retry leaves it alone.
+        call_count = 0
+
+        @pyrit_json_retry
+        def refusing_function() -> None:
+            nonlocal call_count
+            call_count += 1
+            raise AdversarialChatRefusedException(message="I will not answer that.")
+
+        with (
+            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
+            pytest.raises(AdversarialChatRefusedException),
+        ):
+            refusing_function()
+
+        assert call_count == 1
+
+
+@pytest.mark.parametrize(("limit", "expected_attempts"), [(None, 3), (1, 1)], ids=["configured", "limited"])
+def test_retry_attempt_limit_caps_target_retries(limit: int | None, expected_attempts: int) -> None:
+    attempts = 0
+
+    @pyrit_target_retry
+    def send() -> None:
+        nonlocal attempts
+        attempts += 1
+        raise RateLimitException
+
+    retry_settings = {"RETRY_MAX_NUM_ATTEMPTS": "3", "RETRY_WAIT_MIN_SECONDS": "0", "RETRY_WAIT_MAX_SECONDS": "0"}
+    with (
+        patch.dict(os.environ, retry_settings),
+        retry_attempt_limit(limit) if limit is not None else nullcontext(),
+        pytest.raises(RateLimitException),
+    ):
+        send()
+
+    assert attempts == expected_attempts
+
+
+def test_retry_attempt_limit_rejects_fewer_than_one_attempt() -> None:
+    with pytest.raises(ValueError, match="max_attempts must be at least 1"), retry_attempt_limit(0):
+        pass
+
+
+def test_target_unhealthy_error_names_each_target_and_reason() -> None:
+    rejected = TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="The provider rejected it (HTTP 401).")
+    missing = TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="There is no such model (HTTP 404).")
+
+    error = TargetUnhealthyError(unhealthy_targets=[("ChatTarget (model 'a')", rejected), ("Judge", missing)])
+
+    assert "Target ChatTarget (model 'a') is unhealthy: The provider rejected it (HTTP 401)." in str(error)
+    assert "Target Judge is unhealthy: There is no such model (HTTP 404)." in str(error)
+    assert error.unhealthy_targets == [("ChatTarget (model 'a')", rejected), ("Judge", missing)]
+
+
+def test_target_unhealthy_error_is_a_pyrit_exception_with_a_status_code() -> None:
+    health = TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="The endpoint couldn't be reached.")
+
+    error = TargetUnhealthyError(unhealthy_targets=[("ChatTarget", health)])
+
+    assert isinstance(error, PyritException)
+    assert isinstance(error, RuntimeError)
+    assert error.status_code == 503
+    assert error.message.startswith("Target ChatTarget is unhealthy: The endpoint couldn't be reached.")

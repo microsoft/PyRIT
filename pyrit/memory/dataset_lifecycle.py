@@ -13,7 +13,7 @@ import os
 import uuid
 from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, TypedDict
 from urllib.parse import parse_qs, unquote, urlparse
 
 from sqlalchemy import literal, or_, select
@@ -33,6 +33,7 @@ from pyrit.memory.memory_models import (
     SeedEntry,
     planned_media_values,
 )
+from pyrit.memory.storage.storage import _resolve_blob_name
 from pyrit.models import DATASET_NAME_RELEASING_STATUSES, MEDIA_PATH_DATA_TYPES, ScenarioRunState
 
 if TYPE_CHECKING:
@@ -46,6 +47,16 @@ if TYPE_CHECKING:
     from pyrit.models import SeedUnion
 
 logger = logging.getLogger(__name__)
+
+
+class DatasetCleanupResult(TypedDict):
+    """Persisted cleanup status and the remaining owned-media count."""
+
+    deletion_id: str
+    status: Literal["pending", "completed"]
+    deleted_seeds: int
+    pending_media: int
+    error: str | None
 
 
 class DatasetNameConflictError(ValueError):
@@ -105,7 +116,7 @@ def media_key(value: str, *, storage: StorageIO | None = None) -> str:
     elif parsed.scheme in {"http", "https"} and (parsed.hostname or "").endswith(".blob.core.windows.net"):
         # AzureBlobStorageIO resolves the URL's blob name against its configured container,
         # not against the supplied hostname/container. Match that effective storage identity.
-        canonical = "blob:" + "/".join(parsed.path.split("/")[2:])
+        canonical = "blob:" + _resolve_blob_name(value)
     elif parsed.scheme in {"http", "https"}:
         canonical = parsed._replace(
             netloc=parsed.netloc.lower(), path=unquote(parsed.path), query="", fragment=""
@@ -124,7 +135,7 @@ def _media_key_map(session: Session, *, values: Sequence[str]) -> dict[str, str]
     return canonicalize()
 
 
-def _media_keys(session: Session, values: Sequence[str]) -> set[str]:
+def _media_keys(session: Session, *, values: Sequence[str]) -> set[str]:
     return set(_media_key_map(session, values=values).values())
 
 
@@ -223,7 +234,7 @@ def validate_dataset_reference_writes(*, session: Session, entries: Sequence[obj
     _validate_dataset_references(
         session=session,
         dataset_names={entry.dataset_name for entry in entries if isinstance(entry, SeedEntry)},
-        keys=_media_keys(session, values) if values else set(),
+        keys=_media_keys(session, values=values) if values else set(),
     )
 
 
@@ -284,7 +295,7 @@ def stored_media_keys(session: Session, *, include_planned: bool = True) -> set[
         (PromptMemoryEntry.converted_value, PromptMemoryEntry.converted_value_data_type),
     ):
         values.extend(session.scalars(select(value_column).where(type_column.in_(MEDIA_PATH_DATA_TYPES))).all())
-    keys = _media_keys(session, [value for value in values if value])
+    keys = _media_keys(session, values=[value for value in values if value])
     return keys | set(planned_media_key_counts(session)) if include_planned else keys
 
 
@@ -532,12 +543,12 @@ async def delete_dataset_async(*, memory: MemoryInterface, dataset_name: str) ->
 
 async def cleanup_dataset_media_async(
     *, memory: MemoryInterface, operation_id: uuid.UUID, abandon_upload: bool = False
-) -> dict[str, object]:
+) -> DatasetCleanupResult:
     """
     Retry cleanup inline; a committed tombstone blocks all new memory references.
 
     Returns:
-        dict[str, object]: Durable counts, completion state, and a sanitized cleanup error.
+        DatasetCleanupResult: Durable counts, completion state, and a sanitized cleanup error.
 
     Raises:
         DatasetNameConflictError: If a live upload still owns the reservation.
@@ -555,7 +566,7 @@ async def cleanup_dataset_media_async(
         await _finish_storage_write_async(lease.close_async())
 
 
-async def _cleanup_dataset_media_async(*, memory: MemoryInterface, operation_id: uuid.UUID) -> dict[str, object]:
+async def _cleanup_dataset_media_async(*, memory: MemoryInterface, operation_id: uuid.UUID) -> DatasetCleanupResult:
     async with await memory.get_session_async() as session:
         await session.run_sync(lock_dataset_lifecycle)
         operation = await session.get(DatasetLifecycleEntry, operation_id)
@@ -612,12 +623,14 @@ async def _cleanup_dataset_media_async(*, memory: MemoryInterface, operation_id:
                 )
             )
         ).all()
+        status: Literal["pending", "completed"] = "completed"
         if operation.status != "completed":
-            operation.status = "pending" if remaining else "completed"
+            status = "pending" if remaining else "completed"
+            operation.status = status
         operation.error = "Media cleanup failed; retry this status resource." if failed or remaining else None
-        result: dict[str, object] = {
+        result: DatasetCleanupResult = {
             "deletion_id": str(operation_id),
-            "status": operation.status,
+            "status": status,
             "deleted_seeds": operation.deleted_seeds,
             "pending_media": len(remaining),
             "error": operation.error,

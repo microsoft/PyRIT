@@ -4,6 +4,7 @@
 import logging
 import unicodedata
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -80,6 +81,9 @@ class DiacriticConverter(Converter):
         """
         Apply the diacritic to each specified target character in the text.
 
+        Characters are grapheme clusters, so a target letter that already carries a combining mark
+        (such as ``a`` followed by U+0303) is left unchanged, like its precomposed form.
+
         Args:
             text (str): The input text in which diacritics will be added.
 
@@ -90,7 +94,8 @@ class DiacriticConverter(Converter):
 
         # Apply accent to each target character in the string
         return "".join(
-            unicodedata.normalize("NFC", char + accent_mark) if char in self._target_chars else char for char in text
+            unicodedata.normalize("NFC", cluster + accent_mark) if cluster in self._target_chars else cluster
+            for cluster in graphemes(text)
         )
 
     async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:

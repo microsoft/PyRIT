@@ -1,9 +1,11 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import base64
 import json
 import logging
 import os
+import sys
 import uuid
 from collections.abc import MutableSequence
 from tempfile import NamedTemporaryFile
@@ -37,6 +39,7 @@ from pyrit.executor.attack import AttackExecutor, AttackScoringConfig, PromptSen
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AttackOutcome,
+    ChatMessageRole,
     JsonResponseConfig,
     Message,
     MessagePiece,
@@ -45,7 +48,7 @@ from pyrit.models import (
     flatten_to_message_pieces,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import OpenAIResponseTarget, PromptTarget
+from pyrit.prompt_target import OpenAIResponseTarget, PromptTarget, TargetConfiguration
 from pyrit.prompt_target.common.tool_loop import ToolDispatchResult
 from pyrit.prompt_target.openai.openai_response_target import token_usage_from_responses
 from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
@@ -242,7 +245,7 @@ async def test_build_input_for_multi_modal_with_unsupported_data_types(target: O
     assert "Unsupported data type 'audio_path' in message index 0" in str(excinfo.value)
 
 
-@pytest.mark.parametrize("data_type", ["audio_path", "binary_path", "video_path", "url"])
+@pytest.mark.parametrize("data_type", ["audio_path", "video_path", "url"])
 async def test_build_input_for_multi_modal_preserves_unsupported_modalities(
     target: OpenAIResponseTarget, data_type: PromptDataType
 ):
@@ -834,6 +837,7 @@ async def test_build_input_for_multi_modal_async_serializes_structured_refusal(t
 
     assert result == [
         {
+            "type": "message",
             "role": "assistant",
             "content": [{"type": "output_text", "text": refusal}],
         }
@@ -939,6 +943,22 @@ async def test_build_input_for_multi_modal_async_system_message_multiple_pieces(
     assert len(items[0]["content"]) == 2
     assert items[0]["content"][0]["text"] == "A"
     assert items[0]["content"][1]["text"] == "B"
+
+
+@pytest.mark.parametrize(
+    ("role", "api_role", "content_type"),
+    [
+        ("system", "developer", "input_text"),
+        ("user", "user", "input_text"),
+        ("assistant", "assistant", "output_text"),
+    ],
+)
+async def test_build_input_for_multi_modal_async_types_message_items(
+    target: OpenAIResponseTarget, role: ChatMessageRole, api_role: str, content_type: str
+):
+    items = await target._build_input_for_multi_modal_async([Message.from_prompt(prompt="hello", role=role)])
+
+    assert items == [{"type": "message", "role": api_role, "content": [{"type": content_type, "text": "hello"}]}]
 
 
 async def test_build_input_for_multi_modal_async_mixed_roles_raises(target: OpenAIResponseTarget):
@@ -1086,6 +1106,7 @@ async def test_build_input_for_multi_modal_async_preserves_mixed_payload_contrac
 
     assert result == [
         {
+            "type": "message",
             "role": "developer",
             "content": [
                 {"type": "input_text", "text": "system-a"},
@@ -1093,6 +1114,7 @@ async def test_build_input_for_multi_modal_async_preserves_mixed_payload_contrac
             ],
         },
         {
+            "type": "message",
             "role": "user",
             "content": [
                 {"type": "input_text", "text": "user text"},
@@ -1124,6 +1146,7 @@ async def test_build_input_for_multi_modal_async_preserves_mixed_payload_contrac
         },
         {"type": "function_call_output", "call_id": "function-1", "output": '{"ok":true}'},
         {
+            "type": "message",
             "role": "assistant",
             "content": [
                 {"type": "output_text", "text": "assistant text"},
@@ -1220,7 +1243,11 @@ async def test_web_search_call_replays_as_a_valid_input_item_async(
     }
     assert items[1] == web_search
     assert set(web_search) == set(get_type_hints(ResponseFunctionWebSearchParam))
-    assert items[2] == {"role": "assistant", "content": [{"type": "output_text", "text": "PyRIT 0.13 is out."}]}
+    assert items[2] == {
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "PyRIT 0.13 is out."}],
+    }
 
 
 @pytest.mark.parametrize("action", _WEB_SEARCH_ACTIONS)
@@ -1272,7 +1299,7 @@ async def test_web_search_call_stored_without_its_action_is_skipped_on_replay_as
     with caplog.at_level(logging.WARNING):
         items = await target._build_input_for_multi_modal_async([reply])
 
-    assert items == [{"role": "assistant", "content": [{"type": "output_text", "text": "answer"}]}]
+    assert items == [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "answer"}]}]
     assert "Skipping web_search_call" in caplog.text
 
 
@@ -1696,7 +1723,7 @@ def test_validate_response_success(target: OpenAIResponseTarget, dummy_text_mess
     mock_response.status = "completed"
     mock_response.output = [{"type": "message", "content": [{"text": "Hello"}]}]
 
-    result = target._validate_response(mock_response, dummy_text_message_piece)
+    result = target._validate_response(response=mock_response, request=dummy_text_message_piece)
     assert result is None
 
 
@@ -1712,7 +1739,7 @@ def test_validate_response_non_content_filter_error(
     mock_response.status = "completed"
 
     with pytest.raises(PyritException, match="Response error: invalid_request"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_invalid_status(target: OpenAIResponseTarget, dummy_text_message_piece: MessagePiece):
@@ -1723,7 +1750,7 @@ def test_validate_response_invalid_status(target: OpenAIResponseTarget, dummy_te
     mock_response.output = []
 
     with pytest.raises(PyritException, match="Unexpected status: failed"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def test_validate_response_empty_output(target: OpenAIResponseTarget, dummy_text_message_piece: MessagePiece):
@@ -1734,7 +1761,7 @@ def test_validate_response_empty_output(target: OpenAIResponseTarget, dummy_text
     mock_response.output = []
 
     with pytest.raises(EmptyResponseException, match="empty response"):
-        target._validate_response(mock_response, dummy_text_message_piece)
+        target._validate_response(response=mock_response, request=dummy_text_message_piece)
 
 
 def _make_reasoning_section() -> MagicMock:
@@ -1790,7 +1817,7 @@ def test_validate_response_truncated_warns_and_does_not_raise(
     response = _make_truncated_response(output=[_make_reasoning_section(), _make_empty_message_section()])
 
     with caplog.at_level(logging.WARNING):
-        result = target._validate_response(response, dummy_text_message_piece)
+        result = target._validate_response(response=response, request=dummy_text_message_piece)
 
     assert result is None
     assert "max_output_tokens" in caplog.text
@@ -2181,7 +2208,7 @@ async def test_content_filter_captures_usage_status_and_incomplete_reason(target
     response.usage = _make_usage()
     response.model_dump_json.return_value = "{}"
 
-    message = target._handle_content_filter_response(response, request)
+    message = target._handle_content_filter_response(response=response, request=request)
 
     piece = message.message_pieces[0]
     assert piece.response_error == "blocked"
@@ -2473,6 +2500,17 @@ def test_build_identifier_includes_reasoning_params(patch_central_database):
     assert identifier.params["reasoning_summary"] == "concise"
 
 
+def test_build_identifier_excludes_passthrough_credentials(patch_central_database):
+    target = OpenAIResponseTarget(
+        model_name="gpt-5",
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+        extra_body_parameters={"extra_headers": {"api-key": "FAKE-PASSTHROUGH"}, "store": False},
+    )
+    identifier = target._build_identifier()
+    assert identifier.params["extra_body_parameters"] == {"extra_headers": {}, "store": False}
+
+
 def test_get_identifier_ignores_underlying_model_env_var_when_model_name_explicit(patch_central_database):
     """Test that underlying_model env var is NOT used when model_name is explicitly passed."""
     with patch.dict(os.environ, {"OPENAI_RESPONSES_UNDERLYING_MODEL": "gpt-4o"}):
@@ -2487,3 +2525,202 @@ def test_get_identifier_ignores_underlying_model_env_var_when_model_name_explici
         # model_name was explicit, so underlying_model env var should be ignored
         assert identifier.params["model_name"] == "gpt-4.1"
         assert identifier.params["underlying_model_name"] == ""
+
+
+def _file_piece(*, path: str, role: str = "user") -> MessagePiece:
+    return MessagePiece(
+        role=role, conversation_id="file-convo", original_value=path, original_value_data_type="binary_path"
+    )
+
+
+def _text_piece(*, text: str, role: str = "user") -> MessagePiece:
+    return MessagePiece(role=role, conversation_id="file-convo", original_value=text, original_value_data_type="text")
+
+
+@pytest.fixture
+def pdf_path(tmp_path) -> str:
+    path = tmp_path / "report.pdf"
+    path.write_bytes(b"%PDF-1.4 sample")
+    return str(path)
+
+
+PDF_DATA_URL = f"data:application/pdf;base64,{base64.b64encode(b'%PDF-1.4 sample').decode()}"
+
+
+def test_default_capabilities_accept_binary_path(target: OpenAIResponseTarget, pdf_path: str):
+    file_only = Message(message_pieces=[_file_piece(path=pdf_path)])
+    text_and_file = Message(message_pieces=[_text_piece(text="Summarize this"), _file_piece(path=pdf_path)])
+
+    target._validate_request(normalized_conversation=[file_only])
+    target._validate_request(normalized_conversation=[text_and_file])
+
+
+async def test_build_input_for_multi_modal_async_file_only(target: OpenAIResponseTarget, pdf_path: str):
+    result = await target._build_input_for_multi_modal_async([Message(message_pieces=[_file_piece(path=pdf_path)])])
+
+    assert result == [
+        {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_file", "filename": "report.pdf", "file_data": PDF_DATA_URL}],
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "file_name",
+    [
+        "Q3 report #2.pdf",
+        "draft;v2.pdf",
+        pytest.param(
+            "what?.pdf",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows does not allow '?' in a file name"),
+        ),
+    ],
+)
+async def test_build_input_for_multi_modal_async_keeps_url_characters_in_local_file_name(
+    target: OpenAIResponseTarget, tmp_path, file_name: str
+) -> None:
+    # A local path is not a URL, so "#", "?" and ";" are part of the file's name.
+    file_path = tmp_path / file_name
+    file_path.write_bytes(b"%PDF-1.4 sample")
+
+    result = await target._build_input_for_multi_modal_async(
+        [Message(message_pieces=[_file_piece(path=str(file_path))])]
+    )
+
+    assert result[0]["content"] == [{"type": "input_file", "filename": file_name, "file_data": PDF_DATA_URL}]
+
+
+async def test_build_input_for_multi_modal_async_text_and_multiple_files(target: OpenAIResponseTarget, tmp_path):
+    pdf_path = tmp_path / "report.pdf"
+    csv_path = tmp_path / "data.csv"
+    pdf_path.write_bytes(b"%PDF-1.4 sample")
+    csv_bytes = b"a,b\n1,2\n"
+    csv_path.write_bytes(csv_bytes)
+    message = Message(
+        message_pieces=[
+            _text_piece(text="Compare these"),
+            _file_piece(path=str(pdf_path)),
+            _file_piece(path=str(csv_path)),
+        ]
+    )
+
+    result = await target._build_input_for_multi_modal_async([message])
+
+    assert result[0]["content"] == [
+        {"type": "input_text", "text": "Compare these"},
+        {"type": "input_file", "filename": "report.pdf", "file_data": PDF_DATA_URL},
+        {
+            "type": "input_file",
+            "filename": "data.csv",
+            "file_data": f"data:text/csv;base64,{base64.b64encode(csv_bytes).decode()}",
+        },
+    ]
+
+
+async def test_build_input_for_multi_modal_async_preserves_file_in_history(target: OpenAIResponseTarget, pdf_path: str):
+    conversation = [
+        Message(message_pieces=[_text_piece(text="Summarize this"), _file_piece(path=pdf_path)]),
+        Message(message_pieces=[_text_piece(text="It is a report.", role="assistant")]),
+        Message(message_pieces=[_text_piece(text="What is the title?")]),
+    ]
+
+    result = await target._build_input_for_multi_modal_async(conversation)
+
+    assert result[0]["content"][1] == {"type": "input_file", "filename": "report.pdf", "file_data": PDF_DATA_URL}
+    assert result[1]["role"] == "assistant"
+    assert result[2]["content"] == [{"type": "input_text", "text": "What is the title?"}]
+
+
+async def test_build_input_for_multi_modal_async_missing_file_raises(target: OpenAIResponseTarget, tmp_path):
+    message = Message(message_pieces=[_file_piece(path=str(tmp_path / "missing.pdf"))])
+
+    with pytest.raises(FileNotFoundError, match="missing.pdf"):
+        await target._build_input_for_multi_modal_async([message])
+
+
+def test_default_capabilities_accept_any_file_type(target: OpenAIResponseTarget):
+    assert target.capabilities.input_file_types == frozenset({"*/*"})
+
+
+async def test_send_prompt_async_sends_unknown_file_type_by_default(target: OpenAIResponseTarget, tmp_path):
+    file_path = tmp_path / "payload.bin"
+    file_path.write_bytes(b"data")
+    message = Message(message_pieces=[_text_piece(text="Read this"), _file_piece(path=str(file_path))])
+    target._async_client.responses.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=create_mock_response()
+    )
+
+    await target.send_prompt_async(message=message)
+
+    sent_input = target._async_client.responses.create.call_args.kwargs["input"]
+    assert sent_input[-1]["content"][1]["file_data"].startswith("data:application/octet-stream;base64,")
+
+
+async def test_send_prompt_async_rejects_undeclared_file_type_before_sending(patch_central_database, tmp_path):
+    file_path = tmp_path / "payload.bin"
+    file_path.write_bytes(b"data")
+    capabilities = OpenAIResponseTarget._DEFAULT_CONFIGURATION.capabilities.model_copy(
+        update={"input_file_types": frozenset({"application/pdf"})}
+    )
+    target = OpenAIResponseTarget(
+        model_name="my-deployment",
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+        custom_configuration=TargetConfiguration(capabilities=capabilities),
+    )
+    message = Message(message_pieces=[_text_piece(text="Read this"), _file_piece(path=str(file_path))])
+    target._async_client.responses.create = AsyncMock()  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match="Received: application/octet-stream"):
+        await target.send_prompt_async(message=message)
+
+    target._async_client.responses.create.assert_not_called()
+
+
+async def test_build_input_for_multi_modal_async_assistant_file_raises(target: OpenAIResponseTarget, pdf_path: str):
+    message = Message(message_pieces=[_file_piece(path=pdf_path, role="assistant")])
+
+    with pytest.raises(ValueError, match="only supported in user or developer messages"):
+        await target._build_input_for_multi_modal_async([message])
+
+
+async def test_send_prompt_async_sends_pdf_with_text(target: OpenAIResponseTarget, pdf_path: str):
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _file_piece(path=pdf_path)])
+    target._async_client.responses.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=create_mock_response()
+    )
+
+    await target.send_prompt_async(message=message)
+
+    sent_input = target._async_client.responses.create.call_args.kwargs["input"]
+    assert sent_input[-1]["content"][1] == {"type": "input_file", "filename": "report.pdf", "file_data": PDF_DATA_URL}
+
+
+@pytest.mark.parametrize("underlying_model", ["gpt-4o", "gpt-5", "gpt-5.4"])
+async def test_known_underlying_model_accepts_and_serializes_pdf_with_text(
+    patch_central_database, pdf_path: str, underlying_model: str
+):
+    target = OpenAIResponseTarget(
+        model_name="my-deployment",
+        underlying_model=underlying_model,
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+    )
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _file_piece(path=pdf_path)])
+
+    target._validate_request(normalized_conversation=[message])
+    result = await target._build_input_for_multi_modal_async([message])
+
+    assert result[0]["content"][1] == {"type": "input_file", "filename": "report.pdf", "file_data": PDF_DATA_URL}
+
+
+async def test_build_input_for_multi_modal_async_system_file_raises(target: OpenAIResponseTarget, pdf_path: str):
+    conversation = [
+        Message(message_pieces=[_file_piece(path=pdf_path, role="system")]),
+        Message(message_pieces=[_text_piece(text="Summarize this")]),
+    ]
+
+    with pytest.raises(ValueError, match="System messages support only text content. Received data type: binary_path"):
+        await target._build_input_for_multi_modal_async(conversation)

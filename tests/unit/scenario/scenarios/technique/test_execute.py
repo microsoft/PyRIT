@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.analytics import compute_scenario_statistics
+from pyrit.analytics import compute_scenario_statistics, compute_technique_stats_async
 from pyrit.converter import Base64Converter
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
@@ -151,6 +151,31 @@ async def _save_history_async(
             ).to_message()
         )
     return conversation_id
+
+
+def _register_seeded_technique(name: str) -> None:
+    """Register a seeded technique, like core.py's, whose result identity differs from its attack's."""
+    factory = AttackTechniqueFactory(
+        name=name,
+        attack_class=PromptSendingAttack,
+        seed_technique=AttackTechniqueSeedGroup.from_system_prompt("First framing"),
+    )
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories([factory])
+    _build_execute_technique.cache_clear()
+
+
+def _count_sends(target: MockPromptTarget, *, fail_on: int | None = None) -> tuple[dict[str, int], Any]:
+    """Return a send counter and a target send replacement that raises on the given send."""
+    send = target._send_prompt_to_target_async
+    sends = {"n": 0}
+
+    async def count_send_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        sends["n"] += 1
+        if sends["n"] == fail_on:
+            raise ValueError("late mock transport failure")
+        return list(await send(normalized_conversation=normalized_conversation))
+
+    return sends, count_send_async
 
 
 @pytest.mark.usefixtures("patch_central_database", "catalog")
@@ -381,6 +406,12 @@ class TestExecute:
         scorer: MagicMock,
         saved_resume: bool,
     ) -> None:
+        """
+        Attempt 2 errors while attempts 1 and 3 fail, so the objective is incomplete, not FAILURE.
+
+        The scenario retry (or a resume in a new Scenario) reruns only attempt 2 and reuses the stored
+        results of attempts 1 and 3, and each stored attempt is counted once.
+        """
         target = MockPromptTarget()
         scorer.score_async.return_value = [
             Score(
@@ -429,13 +460,15 @@ class TestExecute:
                 result = await resumed.run_async()
             else:
                 result = await original.run_async()
-        assert calls == 5
+        # Three attempts, then only the errored one again: attempts 1 and 3 are reused, not re-sent.
+        assert calls == 4
+        assert result.attack_results["prompt_sending_objective"][-1].outcome is AttackOutcome.FAILURE
         counts = compute_scenario_statistics(result)
         assert result.scenario_run_state.value == "COMPLETED"
         assert counts.overall.completed == 1
-        assert counts.attempts == 5
+        assert counts.attempts == 4
         assert counts.overall.errors == 1
-        assert counts.overall.retries == 4
+        assert counts.overall.retries == 3
         from pyrit.backend.services import ScenarioRunService
 
         service = ScenarioRunService()
@@ -443,14 +476,108 @@ class TestExecute:
             detail = await service.get_run_from_storage_async(scenario_result_id=str(result.id), active_error=None)
             assert detail.completed_attacks == 1
             assert detail.error_attacks == 1
-            assert detail.total_retries == 4
+            assert detail.total_retries == 3
             runs = await service.list_runs_async()
             history = next(run for run in runs.items if run.scenario_result_id == str(result.id))
             assert history.completed_attacks == 1
             assert history.error_attacks == 1
-            assert history.total_retries == 4
+            assert history.total_retries == 3
         finally:
             await service.close_async()
+
+    async def test_seeded_technique_retry_reruns_only_the_errored_attempt_async(self, scorer: MagicMock) -> None:
+        """A seeded technique records an identity that differs from its attack's; reuse must still match it."""
+        _register_seeded_technique("seeded_retry")
+        target = MockPromptTarget()
+        scorer.score_async.return_value = [
+            Score(
+                score_value="false",
+                score_type="true_false",
+                score_rationale="not achieved",
+                scorer_class_identifier=scorer.get_identifier(),
+            )
+        ]
+        scenario = _scenario(
+            scorer=scorer,
+            target=target,
+            scenario_techniques=["seeded_retry"],
+            retries_on_objective_failure=2,
+            max_retries=1,
+        )
+        await scenario.initialize_async()
+        sends, count_send_async = _count_sends(target, fail_on=2)
+
+        with patch.object(target, "_send_prompt_to_target_async", side_effect=count_send_async):
+            result = await scenario.run_async()
+
+        # Three attempts, then only the errored one again: attempts 1 and 3 are reused, not re-sent.
+        assert sends["n"] == 4
+        assert result.attack_results["seeded_retry_objective"][-1].outcome is AttackOutcome.FAILURE
+
+    async def test_measured_attempt_is_not_resent_after_a_failed_later_write_async(self, scorer: MagicMock) -> None:
+        """
+        Attempt 1 of a seeded technique succeeds and the next memory write fails once.
+
+        The child's identity is part of its one result write, so the retry reuses the stored SUCCESS
+        instead of sending attempt 1 again and reporting FAILURE.
+        """
+        _register_seeded_technique("seeded_write")
+        calls = {"n": 0}
+
+        async def score_async(*args: Any, **kwargs: Any) -> list[Score]:
+            calls["n"] += 1
+            value = "true" if calls["n"] == 1 else "false"
+            return [
+                Score(
+                    score_value=value,
+                    score_type="true_false",
+                    score_rationale=value,
+                    scorer_class_identifier=scorer.get_identifier(),
+                )
+            ]
+
+        scorer.score_async.side_effect = score_async
+        target = MockPromptTarget()
+        scenario = _scenario(
+            scorer=scorer,
+            target=target,
+            scenario_techniques=["seeded_write"],
+            retries_on_objective_failure=1,
+            max_retries=1,
+        )
+        await scenario.initialize_async()
+        memory = CentralMemory.get_memory_instance()
+        persist = memory.add_attack_results_to_memory_async
+        update = memory.update_attack_result_by_id_async
+        state = {"attempt_stored": False, "failed": False}
+
+        def fail_first_write_after_the_attempt() -> None:
+            if state["attempt_stored"] and not state["failed"]:
+                state["failed"] = True
+                raise ConnectionError("transient write failure")
+
+        async def persist_async(**kwargs: Any) -> None:
+            fail_first_write_after_the_attempt()
+            await persist(**kwargs)
+            if kwargs["attack_results"][0].outcome is AttackOutcome.SUCCESS:
+                state["attempt_stored"] = True
+
+        async def update_async(**kwargs: Any) -> Any:
+            fail_first_write_after_the_attempt()
+            return await update(**kwargs)
+
+        sends, count_send_async = _count_sends(target)
+        with (
+            patch.object(memory, "add_attack_results_to_memory_async", side_effect=persist_async),
+            patch.object(memory, "update_attack_result_by_id_async", side_effect=update_async),
+            patch.object(target, "_send_prompt_to_target_async", side_effect=count_send_async),
+        ):
+            result = await scenario.run_async()
+
+        assert state["failed"]
+        assert sends["n"] == 1
+        assert result.attack_results["seeded_write_objective"][-1].outcome is AttackOutcome.SUCCESS
+        assert compute_scenario_statistics(result).overall.succeeded == 1
 
     async def test_changing_history_conversion_policy_prevents_resume_async(self, scorer: MagicMock) -> None:
         history_id = await _save_history_async(
@@ -1001,6 +1128,35 @@ class TestExecute:
         assert len(target.prompt_sent) == 2
         assert len({child.conversation_id for child in result.child_attack_results}) == 2
 
+    async def test_retry_attempts_split_into_first_and_later_attempts_async(self, scorer: MagicMock) -> None:
+        scorer.score_async.return_value = [
+            Score(
+                score_value="false",
+                score_type="true_false",
+                score_rationale="not achieved",
+                scorer_class_identifier=scorer.get_identifier(),
+            )
+        ]
+        scenario = _scenario(scorer=scorer, target=MockPromptTarget(), retries_on_objective_failure=2)
+        await scenario.initialize_async()
+        atomic = scenario._atomic_attacks[0]
+        atomic.set_scenario_result_id(scenario._scenario_result_id)
+        results = await atomic.run_async()
+        [technique_hash] = {
+            child.atomic_attack_identifier.eval_hash for child in results.completed_results[0].child_attack_results
+        }
+
+        stats = {
+            attempts: await compute_technique_stats_async(technique_eval_hashes=[technique_hash], attempts=attempts)
+            for attempts in ("all", "first", "later")
+        }
+
+        assert {attempts: by_hash[technique_hash].failures for attempts, by_hash in stats.items()} == {
+            "all": 3,
+            "first": 1,
+            "later": 2,
+        }
+
     @pytest.mark.parametrize("retries", [0, 2])
     async def test_gui_resume_restores_only_declared_parameters_async(self, *, scorer: MagicMock, retries: int) -> None:
         from pyrit.backend.services import ScenarioRunService
@@ -1033,23 +1189,11 @@ class TestExecute:
                         scenario_result_ids=[prepared.scenario._scenario_result_id],
                     )
                 )[0]
-                assert Execute.PREPENDED_CONVERSATION_HASH_KEY in stored.metadata
-                assert Execute.PREPENDED_CONVERSATION_HASH_KEY not in stored.scenario_identifier.params
+                assert "prepended_conversation_hash" not in stored.metadata
                 restored = service._restore_launch_request(stored=stored)
-                assert Execute.PREPENDED_CONVERSATION_HASH_KEY not in restored.scenario_params
+                assert set(restored.scenario_params) <= {parameter.name for parameter in Execute.supported_parameters()}
                 resumed = await service._prepare_run_async(request=restored)
                 assert resumed.scenario._scenario_result_id == prepared.scenario._scenario_result_id
-                await memory.add_message_to_memory_async(
-                    request=MessagePiece(
-                        role="user",
-                        original_value="new turn",
-                        conversation_id=history_id,
-                    ).to_message()
-                )
-                with pytest.raises(
-                    ValueError, match="does not match the saved history|cannot resume: missing 1 planned seed group"
-                ):
-                    await service._prepare_run_async(request=restored)
         finally:
             await service.close_async()
 
@@ -1133,9 +1277,7 @@ class TestExecute:
         assert identifier.attack_technique.technique_seeds
         assert identifier.logical_seed_group_id == atomic.seed_groups[0].logical_id
 
-    async def test_child_identity_write_failure_preserves_links_and_surfaces_error_async(
-        self, scorer: MagicMock
-    ) -> None:
+    async def test_child_result_write_failure_stops_and_surfaces_error_async(self, scorer: MagicMock) -> None:
         target = MockPromptTarget()
         scorer.score_async.return_value = [
             Score(
@@ -1150,9 +1292,15 @@ class TestExecute:
         atomic = scenario._atomic_attacks[0]
         atomic.set_scenario_result_id(scenario._scenario_result_id)
         memory = CentralMemory.get_memory_instance()
-        with patch.object(
-            memory, "update_attack_result_by_id_async", side_effect=RuntimeError("identity write failed")
-        ):
+        persist = memory.add_attack_results_to_memory_async
+
+        async def fail_child_write_async(**kwargs: Any) -> None:
+            if kwargs["attack_results"][0].attribution_data["result_role"] == "target_facing":
+                raise RuntimeError("child result write failed")
+            await persist(**kwargs)
+
+        # The child's identity is part of its one result write, so that write failing stops the sequence.
+        with patch.object(memory, "add_attack_results_to_memory_async", side_effect=fail_child_write_async):
             results = await atomic.run_async()
         assert results.has_incomplete
         envelope = (
@@ -1162,12 +1310,10 @@ class TestExecute:
             )
         )[0]
         assert envelope.outcome is AttackOutcome.ERROR
-        assert "identity write failed" in envelope.error_message
-        children = await memory.get_attack_results_async(
-            attack_result_ids=envelope.metadata["child_attack_result_ids"],
-            result_selection=AttackResultSelection.ALL_RESULTS,
-        )
-        assert len(children) == 1
+        assert "stopped at attempt 1 of 2" in envelope.error_message
+        assert "child result write failed" in envelope.error_message
+        assert envelope.metadata["child_attack_result_ids"] == []
+        assert len(target.prompt_sent) == 1
         stored = (await memory.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id]))[0]
         assert compute_scenario_statistics(stored).overall.errors == 1
         aggregates = await memory.get_scenario_history_aggregates_async(
@@ -1185,7 +1331,7 @@ class TestExecute:
             )
             assert detail.error_attacks == 1
             assert len(detail.failed_attacks) == 1
-            assert "identity write failed" in detail.failed_attacks[0].error_message
+            assert "child result write failed" in detail.failed_attacks[0].error_message
         finally:
             await service.close_async()
 
@@ -1211,29 +1357,39 @@ class TestExecute:
         with pytest.raises(ValueError, match="does not match the current .Execute. configuration"):
             await changed.initialize_async()
 
-    @pytest.mark.parametrize("change", ["append", "metadata"])
-    async def test_resume_rejects_changed_source_async(self, *, scorer: MagicMock, change: str) -> None:
+    @pytest.mark.parametrize("change", ["append", "metadata", "delete"])
+    async def test_resume_uses_planned_history_after_source_changes_async(
+        self, *, scorer: MagicMock, change: str
+    ) -> None:
         memory = CentralMemory.get_memory_instance()
         history_id = await _save_history_async(memory=memory, roles=["user", "assistant"])
         target = MockPromptTarget()
         original = _scenario(scorer=scorer, target=target, prepended_conversation_id=history_id)
         await original.initialize_async()
-        resumed = _scenario(
-            scorer=scorer, target=target, prepended_conversation_id=history_id, resume_id=original._scenario_result_id
-        )
-        await resumed.initialize_async()
+        planned = original._atomic_attacks[0].seed_groups[0]
         if change == "append":
             await memory.add_message_to_memory_async(
                 request=MessagePiece(role="user", original_value="new turn", conversation_id=history_id).to_message()
             )
-        else:
-            messages = await memory.get_conversation_messages_async(conversation_id=history_id)
-            messages[0].get_piece().prompt_metadata["custom"] = "new metadata"
+        elif change == "metadata":
             await memory.update_prompt_metadata_by_conversation_id_async(
                 conversation_id=history_id, prompt_metadata={"custom": "new metadata"}
             )
-        with pytest.raises(ValueError, match="does not match"):
-            await resumed.initialize_async()
+        else:
+            await memory.delete_conversation_pieces_after_sequence_async(conversation_id=history_id, sequence=-1)
+            assert not await memory.get_conversation_messages_async(conversation_id=history_id)
+        # Runs planned before the hash was removed still carry the key; resume ignores it.
+        await memory.update_scenario_metadata_fields_async(
+            scenario_result_id=original._scenario_result_id, fields={"prepended_conversation_hash": "stale"}
+        )
+        resumed = _scenario(
+            scorer=scorer, target=target, prepended_conversation_id=history_id, resume_id=original._scenario_result_id
+        )
+        await resumed.initialize_async()
+        group = resumed._atomic_attacks[0].seed_groups[0]
+        assert group.logical_id == planned.logical_id
+        assert [seed.value for seed in group.seeds] == [seed.value for seed in planned.seeds]
+        assert len(group.prepended_conversation) == 2
 
     def test_alias_and_dynamic_cache_reset(self) -> None:
         package = importlib.import_module("pyrit.scenario.technique")
@@ -1364,6 +1520,9 @@ class TestExecute:
 
         with patch.object(target, "_send_prompt_to_target_async", side_effect=fail_once_async):
             result = await scenario.run_async()
+        # retries=0: the only attempt errors and the scenario retry runs it again. retries=1: the second
+        # attempt still runs after the first errors, the objective stays incomplete without a success, and
+        # the scenario retry reruns only the errored first attempt.
         assert calls == retries + 2
         assert result.attack_results["prompt_sending_objective"][-1].outcome is AttackOutcome.FAILURE
 

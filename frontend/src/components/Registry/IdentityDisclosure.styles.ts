@@ -32,6 +32,9 @@ export const useIdentityDisclosureStyles = makeStyles({
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
   },
+  heading: {
+    fontWeight: tokens.fontWeightSemibold,
+  },
   disclosure: {
     display: 'flex',
     flexDirection: 'column',

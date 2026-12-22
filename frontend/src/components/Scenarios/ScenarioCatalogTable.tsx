@@ -14,11 +14,13 @@ import {
 import { ChevronDownRegular, ChevronUpRegular } from '@fluentui/react-icons'
 import { Link } from 'react-router'
 
-import type { ScenarioDatasetSizeEstimate, ScenarioDatasetSummary } from '@/types'
+import type { PresetTechnique, ScenarioDatasetSizeEstimate, ScenarioDatasetSummary } from '@/types'
 
 import { SCANNER_CELL_PADDING_CLASS, useScenarioCatalogTableStyles } from './ScenarioCatalogTable.styles'
 
 const DESCRIPTION_OVERFLOW_TOLERANCE_PX = 2
+/** A collapsed row lists this many techniques; with more, it lists one fewer and counts the rest. */
+const COLLAPSED_TECHNIQUE_LIMIT = 3
 
 /** Column headings, repeated as labels when rows stack on narrow screens. */
 export interface ScannerColumnLabels {
@@ -26,6 +28,8 @@ export interface ScannerColumnLabels {
   readonly datasets: string
   readonly techniques: string
   readonly runSize: string
+  /** Adds an actions column with this heading; each row then passes its `actions`. */
+  readonly actions?: string
 }
 
 
@@ -65,7 +69,58 @@ export function DatasetSummary({ datasets, declaredDatasets, datasetSize }: Data
   return (
     <div className={styles.compactStack}>
       {datasetSize && <Text weight="semibold">{formatSizeBound(datasetSize)}</Text>}
-      <Text size={200} className={styles.secondaryText}>{datasetNames.join(' · ')}</Text>
+      <Text size={200} className={styles.secondaryText}>{breakableName(datasetNames.join(' · '))}</Text>
+    </div>
+  )
+}
+
+/** Lets a long name such as `all:converter.translation_spanish` wrap after ':', '.', or '_' rather than mid-word. */
+function breakableName(text: string): ReactNode[] {
+  let offset = 0
+  return text.split(/(?<=[.:_])/).flatMap((part, index) => {
+    const start = offset
+    offset += part.length
+    return index === 0 ? [part] : [<wbr key={start} />, part]
+  })
+}
+
+interface TechniqueSummaryProps {
+  techniques: PresetTechnique[]
+  /** Lists every technique; otherwise a long list shows its first few and counts the rest. */
+  expanded: boolean
+  listId?: string
+}
+
+/** How many techniques run, each on its own line with the converters the run applies to it. */
+export function TechniqueSummary({ techniques, expanded, listId }: TechniqueSummaryProps) {
+  const styles = useScenarioCatalogTableStyles()
+  const shown = expanded || techniques.length <= COLLAPSED_TECHNIQUE_LIMIT
+    ? techniques
+    : techniques.slice(0, COLLAPSED_TECHNIQUE_LIMIT - 1)
+  const hiddenCount = techniques.length - shown.length
+
+  return (
+    <div className={styles.compactStack}>
+      <Text weight="semibold">
+        {techniques.length} technique{techniques.length === 1 ? '' : 's'}
+      </Text>
+      <ul id={listId} className={styles.techniqueList}>
+        {shown.map((technique) => (
+          <li key={technique.name} className={styles.techniqueItem}>
+            <Text size={200}>{breakableName(technique.name)}</Text>
+            {technique.converters.length > 0 && (
+              <Text size={200} className={styles.secondaryText}>
+                {breakableName(`with ${technique.converters.join(', ')}`)}
+              </Text>
+            )}
+          </li>
+        ))}
+        {hiddenCount > 0 && (
+          <li className={styles.techniqueItem}>
+            <Text size={200} className={styles.secondaryText}>+{hiddenCount} more</Text>
+          </li>
+        )}
+      </ul>
     </div>
   )
 }
@@ -132,8 +187,12 @@ interface ScannerRowProps {
   /** Changes with the description content so its overflow is measured again. */
   descriptionKey: string
   datasets: ReactNode
-  techniques: string[]
+  techniques: PresetTechnique[]
   runSize: ReactNode
+  /** Row actions, shown when `columns` has an actions heading. */
+  actions?: ReactNode
+  /** Marks a row with problems the operator should fix. */
+  attention?: boolean
 }
 
 /** One scenario: its purpose, datasets, techniques, and run size, with long text collapsed. */
@@ -150,22 +209,20 @@ export function ScannerRow({
   datasets,
   techniques,
   runSize,
+  actions,
+  attention = false,
 }: ScannerRowProps) {
   const styles = useScenarioCatalogTableStyles()
   const descriptionId = useId()
   const techniquesId = useId()
   const [expanded, setExpanded] = useState(false)
   const [descriptionClipped, setDescriptionClipped] = useState(false)
-  const [techniquesClipped, setTechniquesClipped] = useState(false)
   const handleDescriptionClippedChange = useCallback((clipped: boolean) => {
     setDescriptionClipped(clipped)
   }, [])
-  const handleTechniquesClippedChange = useCallback((clipped: boolean) => {
-    setTechniquesClipped(clipped)
-  }, [])
   const hasDescription = description !== null
   const hasTechniques = techniques.length > 0
-  const techniqueNames = techniques.join(' · ')
+  const techniquesClipped = techniques.length > COLLAPSED_TECHNIQUE_LIMIT
   const rowCanExpand = (hasDescription && descriptionClipped) || (hasTechniques && techniquesClipped)
   const controlledIds = [
     ...(hasDescription ? [descriptionId] : []),
@@ -178,23 +235,33 @@ export function ScannerRow({
   )
 
   return (
-    <TableRow className={mergeClasses(styles.summaryRow, path !== null && styles.linkedRow)} data-testid={testId}>
+    <TableRow
+      className={mergeClasses(
+        styles.summaryRow,
+        path !== null && styles.linkedRow,
+        columns.actions !== undefined && styles.rowWithActions,
+        attention && styles.attentionRow,
+      )}
+      data-testid={testId}
+    >
       <TableCell className={cellClassName}>
         <Text className={styles.mobileLabel} size={200} weight="semibold">
           {columns.scenario}
         </Text>
         <div className={styles.scenarioSummary}>
           {path === null ? (
-            <Text weight="semibold" title={nameTitle}>{name}</Text>
+            <Text weight="semibold" title={nameTitle}>{breakableName(name)}</Text>
           ) : (
             // The link stretches over the row, so the whole row opens it while the name stays a real link.
+            // Its label keeps the name whole, since some accessible-name algorithms read <wbr> as a space.
             <Link
               to={path}
               state={linkState}
               title={nameTitle}
+              aria-label={name}
               className={mergeClasses(styles.scenarioLink, styles.stretchedLink)}
             >
-              {name}
+              {breakableName(name)}
             </Link>
           )}
           {summary}
@@ -234,20 +301,7 @@ export function ScannerRow({
           {columns.techniques}
         </Text>
         {hasTechniques ? (
-          <div className={styles.compactStack}>
-            <Text weight="semibold">
-              {techniques.length} technique{techniques.length === 1 ? '' : 's'}
-            </Text>
-            <CollapsibleContent
-              contentId={techniquesId}
-              contentKey={techniqueNames}
-              expanded={expanded}
-              collapsedClassName={styles.inlineSummaryCollapsed}
-              onClippedChange={handleTechniquesClippedChange}
-            >
-              <Text size={200} className={styles.secondaryText}>{techniqueNames}</Text>
-            </CollapsibleContent>
-          </div>
+          <TechniqueSummary techniques={techniques} expanded={expanded} listId={techniquesId} />
         ) : (
           <Text weight="semibold">No default techniques</Text>
         )}
@@ -258,6 +312,14 @@ export function ScannerRow({
         </Text>
         {runSize}
       </TableCell>
+      {columns.actions !== undefined && (
+        <TableCell className={cellClassName}>
+          <Text className={styles.mobileLabel} size={200} weight="semibold">
+            {columns.actions}
+          </Text>
+          <div className={styles.actions}>{actions}</div>
+        </TableCell>
+      )}
     </TableRow>
   )
 }
@@ -272,6 +334,7 @@ interface ScenarioCatalogTableProps {
 /** The Scanner's scenario table; it stacks each row into a labelled card on narrow screens. */
 export default function ScenarioCatalogTable({ label, columns, children }: ScenarioCatalogTableProps) {
   const styles = useScenarioCatalogTableStyles()
+  const withActions = columns.actions !== undefined
   const headerCellClassName = (columnClassName: string): string => mergeClasses(
     columnClassName,
     styles.tableHeaderCell,
@@ -280,21 +343,38 @@ export default function ScenarioCatalogTable({ label, columns, children }: Scena
 
   return (
     <div className={styles.tableContainer}>
-      <Table className={styles.table} size="small" aria-label={label}>
+      <Table
+        className={mergeClasses(styles.table, withActions && styles.tableWithActions)}
+        size="small"
+        aria-label={label}
+      >
         <TableHeader className={styles.tableHeader}>
           <TableRow>
-            <TableHeaderCell className={headerCellClassName(styles.scenarioColumn)}>
+            <TableHeaderCell
+              className={headerCellClassName(withActions ? styles.scenarioColumnWithActions : styles.scenarioColumn)}
+            >
               {columns.scenario}
             </TableHeaderCell>
-            <TableHeaderCell className={headerCellClassName(styles.datasetColumn)}>
+            <TableHeaderCell
+              className={headerCellClassName(withActions ? styles.datasetColumnWithActions : styles.datasetColumn)}
+            >
               {columns.datasets}
             </TableHeaderCell>
-            <TableHeaderCell className={headerCellClassName(styles.techniqueColumn)}>
+            <TableHeaderCell
+              className={headerCellClassName(withActions ? styles.techniqueColumnWithActions : styles.techniqueColumn)}
+            >
               {columns.techniques}
             </TableHeaderCell>
-            <TableHeaderCell className={headerCellClassName(styles.sizeColumn)}>
+            <TableHeaderCell
+              className={headerCellClassName(withActions ? styles.sizeColumnWithActions : styles.sizeColumn)}
+            >
               {columns.runSize}
             </TableHeaderCell>
+            {withActions && (
+              <TableHeaderCell className={headerCellClassName(styles.actionsColumn)}>
+                {columns.actions}
+              </TableHeaderCell>
+            )}
           </TableRow>
         </TableHeader>
         <TableBody className={styles.tableBody}>

@@ -56,6 +56,9 @@ export default function EnvironmentFiles({
 
   useEffect(() => () => { recoveryEpoch.current++ }, [generation, selectedId])
 
+  // The drafts leave with this editor, so the page must not go on guarding them once it closes.
+  useEffect(() => () => onUnsavedChangesChange(false), [onUnsavedChangesChange])
+
   useEffect(() => {
     if (hasUnsavedChanges || saving || recovering) return
     if (loadedSnapshot.current?.generation === generation && loadedSnapshot.current.reloadCount === reloadCount) return
@@ -70,6 +73,7 @@ export default function EnvironmentFiles({
         if (cancelled || editRevision.current !== revision) return
         const selected = refreshing && selectedId
           ? await configurationApi.getEnvironmentFile(selectedId) : null
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets cancelled during the await; TS narrowing cannot see assignments from other closures
         if (!cancelled && editRevision.current === revision) {
           loadedSnapshot.current = { generation, reloadCount }
           setHasLoadedFiles(true)

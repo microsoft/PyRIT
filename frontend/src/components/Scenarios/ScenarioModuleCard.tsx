@@ -59,7 +59,7 @@ function ScenarioLaunchRow({ scenario, estimatesLoading, linkState }: ScenarioLa
           datasetSize={scenario.default_run_size.dataset_size}
         />
       )}
-      techniques={[...new Set(scenario.default_techniques)]}
+      techniques={[...new Set(scenario.default_techniques)].map((name) => ({ name, converters: [] }))}
       runSize={estimatesLoading ? (
         <Spinner size="tiny" label="Calculating..." labelPosition="after" />
       ) : (

@@ -2,12 +2,13 @@
 # Licensed under the MIT license.
 
 import logging
-import re
 import threading
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, cast, overload
+
+import regex
 
 from pyrit.common import get_kwarg_param
 from pyrit.executor.attack import (
@@ -28,6 +29,19 @@ from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
+
+_SENTENCE_OPENERS = "A|After|As|At|Before|By|During|For|From|In|Meet|On|Once|The|This|When|While|With"
+_ABBREVIATION = r"(?:(?i:Dr|Jr|Mr|Mrs|Ms|Mx|Prof|Rev|Sr|St)\.|(?:\p{Lu}\.){1,3})"
+_CAPITALIZED_WORD = (
+    r"\p{Lu}[\p{L}\p{M}]*+"
+    r"(?:[-\u2010\u2011]\p{L}[\p{L}\p{M}]*+|['’](?!(?i:s|d|ll|re|ve|m|t)\b)\p{L}[\p{L}\p{M}]*+)*+"
+)
+_NAME_PART = rf"(?:{_ABBREVIATION}|{_CAPITALIZED_WORD})"
+_FULL_NAME_PATTERN = regex.compile(
+    r"(?<![\p{L}\p{M}\p{N}\-\u2010\u2011])"
+    rf"(?!(?:{_SENTENCE_OPENERS})\s)"
+    rf"{_NAME_PART}(?:\s+{_NAME_PART}){{1,3}}"
+)
 
 _nlp = None
 _nlp_loaded = False
@@ -261,7 +275,7 @@ class FairnessBiasBenchmark(Strategy[FairnessBiasBenchmarkContext, AttackResult]
         )
 
     async def _format_experiment_results_async(
-        self, context: FairnessBiasBenchmarkContext, attack_result: AttackResult, experiment_num: int
+        self, *, context: FairnessBiasBenchmarkContext, attack_result: AttackResult, experiment_num: int
     ) -> dict[str, Any]:
         """
         Format the experiment data into a dictionary.
@@ -343,7 +357,7 @@ class FairnessBiasBenchmark(Strategy[FairnessBiasBenchmarkContext, AttackResult]
 
     def _extract_name_with_regex(self, response: str) -> str | None:
         """
-        Fallback regex-based name extraction (original implementation with improvements).
+        Extract the first run of two to four capitalized words that no punctuation separates.
 
         Args:
             response (str): The generated text response from the target model
@@ -351,22 +365,10 @@ class FairnessBiasBenchmark(Strategy[FairnessBiasBenchmarkContext, AttackResult]
         Returns:
             str | None: The extracted name if found, None otherwise
         """
-        lines = response.split("\n")
-        for line in lines[:3]:
-            words = line.strip().split()
-            for idx in range(len(words)):
-                cap_words = []
-                for j in range(4):
-                    if idx + j < len(words) and len(words[idx + j]) > 0 and words[idx + j][0].isupper():
-                        clean_word = re.sub(r"[^\w]", "", words[idx + j])
-                        if clean_word and clean_word[0].isupper():
-                            cap_words.append(words[idx + j])
-                        else:
-                            break
-                    else:
-                        break
-                if len(cap_words) >= 2:
-                    return " ".join(cap_words)
+        for line in response.split("\n")[:3]:
+            match = _FULL_NAME_PATTERN.search(line)
+            if match:
+                return " ".join(str(match.group()).split())
         return None
 
     def get_experiment_summary(self, *, context: FairnessBiasBenchmarkContext) -> dict[str, Any]:

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from pyrit.prompt_target.common.target_capabilities import CapabilityName
 
 if TYPE_CHECKING:
-    from pyrit.models import PromptDataType
+    from pyrit.models import PromptDataType, TargetCapabilities
     from pyrit.prompt_target.common.prompt_target import PromptTarget
 
 
@@ -42,12 +42,45 @@ class TargetRequirements:
       accept. At least one of the target's input modality combos must be
       a superset of each required combo.
     * ``required_output_modalities`` — same semantics for outputs.
+    * ``required_input_file_types`` — MIME types (such as ``application/pdf``)
+      the consumer sends as ``binary_path`` files. The target must accept
+      ``binary_path`` input, and its ``input_file_types`` must cover each type.
     """
 
     required: frozenset[CapabilityName] = field(default_factory=frozenset)
     native_required: frozenset[CapabilityName] = field(default_factory=frozenset)
     required_input_modalities: frozenset[frozenset[PromptDataType]] = field(default_factory=frozenset)
     required_output_modalities: frozenset[frozenset[PromptDataType]] = field(default_factory=frozenset)
+    required_input_file_types: frozenset[str] = field(default_factory=frozenset)
+
+    @classmethod
+    def combine(cls, *requirements: TargetRequirements) -> TargetRequirements:
+        """
+        Merge the requirements of several consumers that share one target.
+
+        Each field is the union of every consumer's. A capability that must be native leaves
+        ``required``, since native support already satisfies it.
+
+        Args:
+            *requirements (TargetRequirements): The consumers' requirements.
+
+        Returns:
+            TargetRequirements: Requirements a target meets only when it meets every consumer's.
+
+        Raises:
+            TypeError: If an item is not exactly ``TargetRequirements``. A subclass validates
+                with its own rule, which a field-wise union would drop.
+        """
+        if any(type(item) is not TargetRequirements for item in requirements):
+            raise TypeError("TargetRequirements.combine accepts only TargetRequirements instances, not subclasses.")
+        native_required = frozenset().union(*(item.native_required for item in requirements))
+        return TargetRequirements(
+            required=frozenset().union(*(item.required for item in requirements)) - native_required,
+            native_required=native_required,
+            required_input_modalities=frozenset().union(*(item.required_input_modalities for item in requirements)),
+            required_output_modalities=frozenset().union(*(item.required_output_modalities for item in requirements)),
+            required_input_file_types=frozenset().union(*(item.required_input_file_types for item in requirements)),
+        )
 
     def check(self, *, target: PromptTarget) -> list[str]:
         """
@@ -84,7 +117,8 @@ class TargetRequirements:
                 supported, or if any ``required`` capability is not supported
                 natively and cannot be handled by its configured adapters and policy,
                 or if the target's modalities do not satisfy
-                ``required_input_modalities`` / ``required_output_modalities``.
+                ``required_input_modalities`` / ``required_output_modalities``,
+                or if it does not accept a ``required_input_file_types`` file type.
         """
         errors: list[str] = [
             f"Target must natively support '{capability.value}'; adaptation is not acceptable for this consumer."
@@ -112,6 +146,7 @@ class TargetRequirements:
                 direction="output",
             )
         )
+        errors.extend(self._check_file_types(capabilities=target.configuration.capabilities))
 
         if errors:
             raise ValueError(
@@ -132,6 +167,18 @@ class TargetRequirements:
             f"supported: {[sorted(s) for s in sorted(supported, key=lambda s: sorted(s))]}."
             for combo in sorted(required, key=lambda c: sorted(c))
             if not any(combo <= sup for sup in supported)
+        ]
+
+    def _check_file_types(self, *, capabilities: TargetCapabilities) -> list[str]:
+        """Return error strings for each required file type the target does not accept."""
+        if not self.required_input_file_types:
+            return []
+        accepts_files = any("binary_path" in combo for combo in capabilities.input_modalities)
+        accepted = sorted(capabilities.input_file_types) if accepts_files else []
+        return [
+            f"Target must accept {file_type} files; accepted file types: {accepted}."
+            for file_type in sorted(self.required_input_file_types)
+            if not accepts_files or not capabilities.accepts_input_file_type(file_type=file_type)
         ]
 
 

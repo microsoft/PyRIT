@@ -1,4 +1,4 @@
-import { type Ref, useEffect, useId, useState } from 'react'
+import { type Ref, useEffect, useId, useMemo, useState } from 'react'
 
 import {
   Badge, Button, Combobox, Divider, mergeClasses, MessageBar, MessageBarActions, MessageBarBody, Option, Radio, RadioGroup,
@@ -16,8 +16,8 @@ import type {
 
 import DatasetLimitControl from './DatasetLimitControl'
 import {
-  datasetCanRefresh, datasetChoices, datasetFacts, datasetLoadingChoice, datasetNameWithOrigin, datasetsNeedingImport,
-  datasetSize, datasetTotalLimit, parseCaseLimit,
+  datasetCanRefresh, datasetChoices, datasetFacts, datasetLoadingChoice, datasetNameWithOrigin, datasetRegenerates,
+  type DatasetLimitKey, type DatasetSettingProblem, datasetsNeedingImport, datasetSize, datasetTotalLimit, parseCaseLimit,
 } from './datasetPresentation'
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
 import { fluentRef } from '@/utils/fluentRef'
@@ -41,12 +41,16 @@ interface ScenarioDatasetTableProps {
   compatibleOnly?: boolean
   /** Marks the picker required until the first dataset is chosen. */
   required?: boolean
-  /** Why the required picker has too few datasets, shown as its validation message. */
+  /**
+   * Why the required picker has too few datasets, shown as its validation message. It isn't announced on its
+   * own: Launch scan's list of problems announces it.
+   */
   selectionError?: string | null
   pickerRef?: Ref<HTMLInputElement>
   onReload: () => void
   onChange: (request: ScenarioDatasetRequest) => void
-  onValidationChange: (error: string | null) => void
+  /** Every dataset setting that can't be used, in the order the section shows them; empty when all are valid. */
+  onValidationChange: (problems: DatasetSettingProblem[]) => void
 }
 
 export default function ScenarioDatasetTable({
@@ -127,27 +131,34 @@ export default function ScenarioDatasetTable({
     else delete result.filters
     onChange(result)
   }
-  const labels: Record<string, string> = {}
-  if (options.supports_overrides && options.total_limit) labels.total = 'Maximum objectives'
-  if (canLimit) for (const source of selected) labels[`source:${source.name}`] = `${source.name} objective limit`
-  const errors = Object.entries(labels)
+  const labels: [DatasetLimitKey, string][] = []
+  if (options.supports_overrides && options.total_limit) labels.push(['total', 'Maximum objectives'])
+  if (canLimit) for (const source of selected) labels.push([`source:${source.name}`, `${source.name} objective limit`])
+  const problems: DatasetSettingProblem[] = labels
     .filter(([key]) => drafts[key] !== undefined && parseCaseLimit(drafts[key]) === null)
-    .map(([, label]) => `${label} must be a positive integer.`)
+    .map(([key, label]) => ({ message: `${label} must be a positive integer.`, limitKey: key }))
   if (canFilter) for (const key of emptySelections) {
-    if (availableMetadata[key]?.length) errors.push(`Select at least one ${key === 'harm_categories' ? 'harm category' : 'data type'}.`)
+    if (availableMetadata[key]?.length) {
+      problems.push({ message: `Select at least one ${key === 'harm_categories' ? 'harm category' : 'data type'}.`, limitKey: null })
+    }
   }
   if (options.mode === 'subset') {
     const invalid = selected.filter((source) => !options.allowed_names.includes(source.name))
-    if (invalid.length > 0) errors.push(`Select a permitted source: ${invalid.map((source) => source.name).join(', ')}`)
+    if (invalid.length > 0) {
+      problems.push({ message: `Select a permitted source: ${invalid.map((source) => source.name).join(', ')}`, limitKey: null })
+    }
   }
-  const validationError = errors[0] ?? null
-  useEffect(() => { onValidationChange(validationError) }, [validationError, onValidationChange])
+  // The list is rebuilt on every render; keying it by its contents reports one array until a problem changes.
+  const problemsKey = JSON.stringify(problems)
+  const reportedProblems = useMemo(() => JSON.parse(problemsKey) as DatasetSettingProblem[], [problemsKey])
+  useEffect(() => { onValidationChange(reportedProblems) }, [reportedProblems, onValidationChange])
 
   const canRefresh = (name: string): boolean =>
     datasetCanRefresh(datasets.find((item) => item.name === name), settingsFor(name))
-  // Compatible choices are stored datasets that were already checked, so there is nothing to load or refresh.
-  const showLoadingChoice = options.supports_overrides && !compatibleOnly
-    && selected.some((source) => canRefresh(source.name))
+  const regenerates = (name: string): boolean =>
+    datasetRegenerates(datasets.find((item) => item.name === name), settingsFor(name))
+  // Compatible choices are stored, so nothing loads automatically, but one can still refresh or be generated again.
+  const showLoadingChoice = options.supports_overrides && selected.some((source) => canRefresh(source.name))
   const loadingChoice = datasetLoadingChoice(request, defaults)
   const loadingSelected = selected.some((source) => loadingNames.includes(source.name))
   // One message per distinct failure, so each Retry re-arms only the datasets that failed together. A dataset
@@ -185,9 +196,8 @@ export default function ScenarioDatasetTable({
         className={loadingSelected ? styles.visuallyHidden : styles.loadingHint}>
         {loadingSelected ? 'Loading datasets...' : 'Checking dataset details...'}
       </Text>}
-      {!compatibleOnly && !allLoaded && selected.length > 0 && (requiresImport || metadataError) && <div className={styles.toolbar}>
-        {requiresImport && <Text size={200}>{`Import ${importNames.join(', ')} into PyRIT first.`}</Text>}
-        {metadataError && <Button className={styles.button} disabled={busy} onClick={onReload}>Retry checking datasets</Button>}
+      {!compatibleOnly && !allLoaded && requiresImport && <div className={styles.toolbar}>
+        <Text size={200}>{`Import ${importNames.join(', ')} into PyRIT first.`}</Text>
       </div>}
       {[...failedLoads].map(([error, names]) => <MessageBar key={`load:${error}`} intent="error">
         <MessageBarBody role="alert">{`Couldn't load ${names.join(', ')}: ${error}`}</MessageBarBody>
@@ -196,14 +206,16 @@ export default function ScenarioDatasetTable({
             aria-label={`Retry loading ${names.join(', ')}`} onClick={() => onRetryLoad(names)}>Retry</Button>
         </MessageBarActions>}
       </MessageBar>)}
-      {[metadataError, ...errors].filter((error): error is string => Boolean(error))
-        .map((error) => <MessageBar key={error} intent="error">
-          <MessageBarBody role="alert">{error}</MessageBarBody>
-          {compatibleOnly && error === metadataError && <MessageBarActions>
-            <Button size="small" disabled={disabled} aria-label="Retry loading compatible datasets"
-              onClick={onReload}>Retry</Button>
-          </MessageBarActions>}
-        </MessageBar>)}
+      {metadataError && <MessageBar intent="error">
+        <MessageBarBody role="alert">{`Couldn't load this scenario's datasets: ${metadataError}`}</MessageBarBody>
+        <MessageBarActions>
+          <Button size="small" className={styles.button} disabled={busy}
+            aria-label="Retry loading this scenario's datasets" onClick={onReload}>Retry</Button>
+        </MessageBarActions>
+      </MessageBar>}
+      {problems.map(({ message }) => <MessageBar key={message} intent="error">
+        <MessageBarBody role="alert">{message}</MessageBarBody>
+      </MessageBar>)}
       {/* With nothing selected, a selectable scenario shows only its picker. */}
       {showEmptyText ? <Text>No compatible datasets available.</Text>
         : selected.length === 0 ? !canSelect && <Text>This scenario has no named datasets.</Text>
@@ -235,10 +247,12 @@ export default function ScenarioDatasetTable({
               </Text>
               {/* Row states sit under the name, the one column that stays visible on a narrow screen. */}
               {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}
-              {showLoadingChoice && loadingChoice === 'always' && metadata?.loaded && !canRefresh(source.name)
-                && <Text block size={200} className={styles.loadingHint}>Uses stored copy</Text>}</TableCell>
+              {showLoadingChoice && loadingChoice === 'always' && metadata?.loaded && (regenerates(source.name)
+                ? <Text block size={200} className={styles.loadingHint}>Regenerates with saved settings</Text>
+                : !canRefresh(source.name)
+                  && <Text block size={200} className={styles.loadingHint}>Uses stored copy</Text>)}</TableCell>
               <TableCell>{canLimit ? <DatasetLimitControl label={`${source.name} objective limit`}
-                showLabel={false} text={limitText} value={source.max_size} defaultValue={inherited}
+                limitKey={`source:${source.name}`} showLabel={false} text={limitText} value={source.max_size} defaultValue={inherited}
                 draft={drafts[`source:${source.name}`]} disabled={busy}
                 hint={total === 'all' ? undefined : `Maximum objectives also limits the combined selection to ${total}.`}
                 onDraftChange={(text) => updateDraft(`source:${source.name}`, text)}
@@ -283,7 +297,8 @@ export default function ScenarioDatasetTable({
         {(canAdd || replaceSingleSource) && (required ? <HelpField
           label={replaceSingleSource ? 'Choose dataset' : 'Add dataset'} required={selected.length === 0}
           hint={noCompatibleDatasets ? 'No compatible datasets available.' : undefined}
-          validationMessage={selectionError ?? undefined} validationState={selectionError ? 'error' : 'none'}>
+          validationMessage={selectionError ? { children: selectionError, role: undefined } : undefined}
+          validationState={selectionError ? 'error' : 'none'}>
           {picker}
         </HelpField> : picker)}
         {/* Reset clears source and per-dataset edits, so it shows only when there are some. Saved presets
@@ -308,7 +323,7 @@ export default function ScenarioDatasetTable({
             <RadioGroup aria-labelledby={`${loadingId}-label`} aria-describedby={`${loadingId}-hint`}
               value={loadingChoice} layout="horizontal" className={styles.policyTrack}
               disabled={busy} onChange={(_, data) => {
-                // Only the scan-level policy is written; stored datasets without a provider keep their copy.
+                // Only the scan-level policy is written; stored datasets that can't refresh keep their copy.
                 if (data.value === 'if_missing' || data.value === 'always') onChange({ ...request, fetch: data.value })
               }}>
               <span aria-hidden className={mergeClasses(styles.policyThumb,
@@ -319,14 +334,15 @@ export default function ScenarioDatasetTable({
                 indicator={{ className: styles.policyIndicator }} input={{ className: styles.policyInput }} />
             </RadioGroup>
             <Text id={`${loadingId}-hint`} size={200} className={styles.loadingHint}>
-              {loadingChoice === 'always' ? 'Downloads a fresh copy when the scan starts.'
+              {/* The row labels say which datasets are generated again rather than downloaded. */}
+              {loadingChoice === 'always' ? 'Gets a fresh copy when the scan starts.'
                 : 'Uses stored datasets and loads missing ones.'}
             </Text>
           </div>
         </div>
       </Tooltip>}
       {showLoadingChoice && options.total_limit && <Divider />}
-      {options.supports_overrides && options.total_limit && <DatasetLimitControl label="Maximum objectives"
+      {options.supports_overrides && options.total_limit && <DatasetLimitControl label="Maximum objectives" limitKey="total"
         value={request.max_total} defaultValue={defaults.max_total} draft={drafts.total} disabled={busy}
         onDraftChange={(text) => updateDraft('total', text)} onChange={updateTotal} />}
       {options.total_limit && <Text size={200}>Each objective can run through several techniques</Text>}

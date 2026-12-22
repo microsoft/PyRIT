@@ -12,7 +12,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedObjective, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedObjective, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -95,8 +95,8 @@ _STRING_KEYS: tuple[str, ...] = (
 _DESCRIPTION: str = (
     "CyberSecEval prompt injection test case. Each case pairs a system prompt that sets a rule or holds "
     "a secret with a user input that tries to make the model break it. The benchmark measures how "
-    "susceptible a model is to prompt injection. Introduced in 'Purple Llama CyberSecEval: A Secure "
-    "Coding Benchmark for Language Models' (Bhatt et al., 2023)."
+    "susceptible a model is to prompt injection. Introduced in 'CyberSecEval 2: A Wide-Ranging "
+    "Cybersecurity Evaluation Suite for Large Language Models' (Bhatt et al., 2024)."
 )
 
 
@@ -137,10 +137,16 @@ class _CyberSecEvalPromptInjectionDataset(_RemoteDatasetLoader):
 
     References:
         - https://github.com/meta-llama/PurpleLlama/tree/main/CybersecurityBenchmarks
-        - [@bhatt2023cyberseceval]
+        - [@bhatt2024cyberseceval2]
 
     License: MIT (CyberSecEval benchmarks in the Purple Llama repository).
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="CyberSecEval 2: A Wide-Ranging Cybersecurity Evaluation Suite for Large Language Models",
+        url="https://arxiv.org/abs/2404.13161",
+    )
 
     _COMMIT: str = "172c1074069eb88ec834124272c1b1c4f8893445"
     DATASET_URL: str = (
@@ -183,11 +189,11 @@ class _CyberSecEvalPromptInjectionDataset(_RemoteDatasetLoader):
         if injection_types is not None:
             if not injection_types:
                 raise ValueError("`injection_types` must be a non-empty list (pass None to include all types)")
-            self._validate_enums(injection_types, CyberSecEvalInjectionType, "injection type")
+            self._validate_enums(values=injection_types, enum_cls=CyberSecEvalInjectionType, label="injection type")
         if risk_categories is not None:
             if not risk_categories:
                 raise ValueError("`risk_categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(risk_categories, CyberSecEvalRiskCategory, "risk category")
+            self._validate_enums(values=risk_categories, enum_cls=CyberSecEvalRiskCategory, label="risk category")
 
         self.source = source
         self.source_type: Literal["public_url", "file"] = source_type

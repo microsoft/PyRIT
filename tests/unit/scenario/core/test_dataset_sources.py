@@ -12,7 +12,7 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 from uuid import uuid4
 
 import aiofiles
@@ -51,6 +51,7 @@ from pyrit.scenario.core import (
     AttackTechnique,
     BaselineAttackPolicy,
     DatasetConstraintError,
+    DatasetFetchError,
     ScenarioTechnique,
     dataset_configuration,
 )
@@ -249,7 +250,7 @@ def test_deprecated_total_preserves_default_source_cap() -> None:
     assert legacy.get_size_budget() == canonical.get_size_budget() == BoundedDatasetSize(value=5)
 
 
-@pytest.mark.parametrize(("total", "expected"), [(None, 5), ("", 5), ("default", 5), ("all", 8), (3, 3), (9, 8)])
+@pytest.mark.parametrize(("total", "expected"), [(None, 8), ("", 8), ("default", 8), ("all", 8), (3, 3), (9, 8)])
 async def test_inline_total_alias_parity_async(*, total: DatasetLimit, expected: int) -> None:
     seeds = [SeedObjective(value=str(index)) for index in range(8)]
     with pytest.warns(DeprecationWarning):
@@ -331,7 +332,7 @@ async def test_default_limits_match_omission_async(*, memory: MagicMock, default
         groups = await config.get_attack_groups_by_dataset_async()
     assert {name: len(population) for name, population in groups.items()} == {"a": 5, "b": 5}
     inline = DatasetAttackConfiguration(seeds=dataset("inline").seeds, max_total=default)
-    assert len(await inline.get_attack_seed_groups_async()) == 5
+    assert len(await inline.get_attack_seed_groups_async()) == 12
 
 
 @pytest.mark.parametrize("default", [None, "", "default"])
@@ -354,13 +355,13 @@ async def test_default_overrides_preserve_existing_caps_async(*, memory: MagicMo
 def test_limit_setters_use_constructor_defaults(default: DatasetLimit) -> None:
     config = DatasetAttackConfiguration(seeds=dataset("inline").seeds, max_total=2)
     config.max_total = default
-    assert config.max_total == 5
-    with pytest.warns(DeprecationWarning):
-        config.max_dataset_size = "all"
     assert config.max_total == "all"
     with pytest.warns(DeprecationWarning):
+        config.max_dataset_size = 3
+    assert config.max_total == 3
+    with pytest.warns(DeprecationWarning):
         config.max_dataset_size = default
-    assert config.max_total == 5
+    assert config.max_total == "all"
     named = DatasetAttackConfiguration(sources=[DatasetSource(name="a")], max_per_dataset="all")
     named.max_per_dataset = default
     assert named.max_per_dataset == 5
@@ -480,6 +481,29 @@ async def test_provider_failure_is_not_cached_or_persisted(*, memory: MagicMock,
             with pytest.raises(RuntimeError, match="provider failed"):
                 await config.prepare_async()
     assert provider.fetch_dataset_async.await_count == 2
+    memory.add_seed_datasets_to_memory_async.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [ValueError("Expecting value: line 1 column 1 (char 0)"), ConnectionError("Max retries exceeded")],
+    ids=["provider-value-error", "unreachable-source"],
+)
+async def test_provider_fetch_failure_raises_dataset_fetch_error_naming_the_dataset(
+    *, memory: MagicMock, failure: Exception
+) -> None:
+    provider = MagicMock(spec=SeedDatasetProvider)
+    provider.dataset_name = "fresh"
+    provider.fetch_dataset_async.side_effect = failure
+    config = DatasetAttackConfiguration(sources=[DatasetSource(name="fresh", provider=provider)])
+    with (
+        patch.object(CentralMemory, "get_memory_instance", return_value=memory),
+        pytest.raises(DatasetFetchError) as raised,
+    ):
+        await config.prepare_async()
+    assert raised.value.dataset_name == "fresh"
+    assert raised.value.__cause__ is failure
+    assert str(raised.value) == f"Couldn't fetch dataset 'fresh' from its provider: {type(failure).__name__}: {failure}"
     memory.add_seed_datasets_to_memory_async.assert_not_awaited()
 
 
@@ -846,7 +870,43 @@ async def test_refresh_keeps_stored_copy_of_source_without_provider_async(
     ]
     assert {seed.id: seed.value for seed in await sqlite_instance.get_seeds_async(dataset_name="b")} == kept
     # The launch check stays quiet; only preparation reports the kept copy.
-    assert caplog.text.count("Datasets ['b'] have no provider, so they keep their stored copies.") == 1
+    assert (
+        caplog.text.count(
+            "Datasets ['b'] have no provider and can't be generated again, so they keep their stored copies."
+        )
+        == 1
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("policy", [DatasetFetchPolicy.IF_MISSING, DatasetFetchPolicy.ALWAYS])
+async def test_refresh_generates_again_only_stored_copies_a_refresh_would_keep_async(
+    *, sqlite_instance: SQLiteMemory, policy: DatasetFetchPolicy
+) -> None:
+    for name in ("registered", "generated"):
+        await sqlite_instance.add_seeds_to_memory_async(seeds=dataset(name, 2).seeds, added_by="test")
+    registered = MagicMock(spec=SeedDatasetProvider)
+    registered.dataset_name = "registered"
+    registered.fetch_dataset_async.return_value = dataset("registered", 3)
+    regenerating = MagicMock(spec=SeedDatasetProvider)
+    regenerating.dataset_name = "generated"
+    regenerating.fetch_dataset_async.return_value = dataset("generated", 3)
+    recorded = AsyncMock(return_value=({"generated": regenerating}, {}))
+    config = DatasetAttackConfiguration(
+        sources=[DatasetSource(name="registered"), DatasetSource(name="generated")], fetch=policy
+    )
+    with (
+        patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"registered": registered}),
+        patch("pyrit.datasets.get_recorded_generation_providers_async", recorded),
+    ):
+        await config.prepare_async()
+    refreshed = policy is DatasetFetchPolicy.ALWAYS
+    # Only a stored dataset with no registered provider is looked up, and only by a refresh.
+    assert recorded.await_args_list == (
+        [call(dataset_names=["generated"], memory=sqlite_instance)] if refreshed else []
+    )
+    for name in ("registered", "generated"):
+        assert len(await sqlite_instance.get_seeds_async(dataset_name=name)) == (3 if refreshed else 2)
 
 
 async def test_refresh_still_rejects_missing_source_without_provider_async(*, memory: MagicMock) -> None:

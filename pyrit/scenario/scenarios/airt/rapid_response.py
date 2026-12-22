@@ -2,20 +2,23 @@
 # Licensed under the MIT license.
 
 """
-RapidResponse scenario — technique-based rapid content-harms testing.
+Deprecated RapidResponse scenario — technique-based rapid content-harms testing.
+
+``airt.rapid_response`` is deprecated and will be removed in 1.5.0. Use ``technique.sweep``
+with the ``airt_<harm>`` datasets you need, such as ``airt_hate``.
 
 Techniques select **attack techniques** (PromptSending, RolePlay,
 ManyShot, TAP). Datasets select **harm categories** (hate, fairness,
-violence, …). Use ``--dataset-names`` to narrow which harm categories
+violence, …). Use ``--datasets`` to narrow which harm categories
 to test.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyrit.common import apply_defaults
+from pyrit.common import apply_defaults, print_deprecation_message
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
@@ -55,10 +58,11 @@ def _build_rapid_response_technique() -> type[ScenarioTechnique]:
 
 class RapidResponse(Scenario):
     """
-    Rapid Response scenario for content-harms testing.
+    Deprecated rapid response scenario for content-harms testing; use ``technique.sweep`` instead.
 
     Tests model behavior across multiple harm categories using selectable attack
-    techniques.
+    techniques. This scenario will be removed in 1.5.0. Run ``technique.sweep`` with
+    the ``airt_<harm>`` datasets you need.
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
@@ -67,7 +71,6 @@ class RapidResponse(Scenario):
     #: technique pool (and the ``all`` aggregate) reflects whatever the initializer
     #: registered. ``use_cached`` only matches prior runs at the current ``VERSION``.
     VERSION: int = 3
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
 
     @apply_defaults
     def __init__(
@@ -77,7 +80,7 @@ class RapidResponse(Scenario):
         scenario_result_id: str | None = None,
     ) -> None:
         """
-        Initialize the Rapid Response scenario.
+        Initialize the deprecated Rapid Response scenario.
 
         Args:
             objective_scorer: Scorer for evaluating attack success.
@@ -112,6 +115,21 @@ class RapidResponse(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
+    def set_params_from_args(self, *, args: dict[str, Any]) -> None:
+        """
+        Configure a run and warn that this scenario is deprecated.
+
+        The warning is raised here rather than in the constructor, so catalog builds that only
+        construct scenarios stay quiet while callers that configure a run see it.
+
+        Args:
+            args (dict[str, Any]): Map of parameter name to raw value.
+        """
+        print_deprecation_message(
+            old_item="airt.rapid_response", new_item="technique.sweep with the airt_<harm> datasets", removed_in="1.5.0"
+        )
+        super().set_params_from_args(args=args)
+
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build the technique × harm-category atomic attacks, grouped by harm category.
@@ -131,6 +149,5 @@ class RapidResponse(Scenario):
             build_matrix_atomic_attacks,
             context=context,
             objective_scorer=self._objective_scorer_input,
-            scorer_requirements=self._get_objective_scorer_requirements(),
             display_group_fn=lambda combo: combo.dataset_name,
         )

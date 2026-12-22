@@ -48,7 +48,9 @@ def _score(*, piece_id: uuid.UUID, scorer: ComponentIdentifier, value: str, **kw
 
 async def _seed_attack_async(memory: MemoryInterface, *, response_parts: list[str]) -> AttackResult:
     conversation_id = str(uuid.uuid4())
-    user_piece = MessagePiece(role="user", original_value="objective", conversation_id=conversation_id)
+    user_piece = MessagePiece(
+        role="user", original_value="", converted_value="objective", conversation_id=conversation_id
+    )
     response = Message(
         message_pieces=[
             MessagePiece(role="assistant", original_value=part, conversation_id=conversation_id)
@@ -113,5 +115,4 @@ async def test_cli_and_notebook_reports_match(
     )
     await helper(result, format=fmt, sink=FileSink(path=notebook_path))
 
-    # Identical for stored values; the CLI's REST source fills an empty original_value from converted_value.
     assert notebook_path.read_text(encoding="utf-8") == cli_path.read_text(encoding="utf-8")

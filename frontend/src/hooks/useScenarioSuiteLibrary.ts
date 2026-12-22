@@ -91,10 +91,12 @@ export function useScenarioSuiteLibrary(): ScenarioSuiteLibrary {
 
       const toEstimate = referencedPresets(nextSuites, nextPresets)
       if (toEstimate.length === 0) {
+        setEstimateError(null)
         setEstimatesLoading(false)
         return
       }
       const { runSizes, failures } = await estimatePresetRunSizes(toEstimate, controller.signal)
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets cancelled during the await; TS narrowing cannot see assignments from other closures
       if (cancelled) return
       setPresets((current) => current.map((item) => (
         runSizes.has(item.preset.name) ? { ...item, run_size: runSizes.get(item.preset.name) ?? null } : item

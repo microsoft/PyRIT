@@ -1,9 +1,17 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { MINIMUM_TOUCH_TARGET_SIZE, NARROW_VIEWPORT_QUERY, TOUCH_INPUT_QUERY } from '@/styles/touchTargets'
+import {
+  MINIMUM_TOUCH_TARGET_SIZE,
+  mobileTouchTarget,
+  NARROW_VIEWPORT_QUERY,
+  TOUCH_INPUT_QUERY,
+} from '@/styles/touchTargets'
 
 /** Unhashed class on every Scanner table cell so tests can assert the shared cell spacing. */
 export const SCANNER_CELL_PADDING_CLASS = 'scenario-catalog-cell-padding'
+
+// Two icon buttons side by side, at touch size too, plus the cell padding.
+const ACTIONS_COLUMN_WIDTH = '8rem'
 
 export const useScenarioCatalogTableStyles = makeStyles({
   tableContainer: {
@@ -41,7 +49,7 @@ export const useScenarioCatalogTableStyles = makeStyles({
       padding: 0,
       margin: '-1px',
       overflow: 'hidden',
-      clip: 'rect(0, 0, 0, 0)',
+      clipPath: 'inset(50%)',
       whiteSpace: 'nowrap',
       border: 0,
     },
@@ -57,8 +65,31 @@ export const useScenarioCatalogTableStyles = makeStyles({
       display: 'block',
     },
   },
+  // Row actions make the table fit its card instead of scrolling them out of view.
+  tableWithActions: {
+    minWidth: 0,
+  },
   scenarioColumn: {
     width: '40%',
+  },
+  // With actions, the data columns give up part of their share, Run size most since its text is
+  // short, and the scenario column takes the rest so it stays the widest. Table cells treat a
+  // calc() that mixes % and lengths as auto, so the scenario column is left auto rather than
+  // given 'the rest' as calc(% - actions).
+  scenarioColumnWithActions: {
+    width: 'auto',
+  },
+  datasetColumnWithActions: {
+    width: '18%',
+  },
+  techniqueColumnWithActions: {
+    width: '22%',
+  },
+  sizeColumnWithActions: {
+    width: '14%',
+  },
+  actionsColumn: {
+    width: ACTIONS_COLUMN_WIDTH,
   },
   sizeColumn: {
     width: '20%',
@@ -84,6 +115,20 @@ export const useScenarioCatalogTableStyles = makeStyles({
       border: `1px solid ${tokens.colorNeutralStroke2}`,
       borderRadius: tokens.borderRadiusLarge,
       backgroundColor: tokens.colorNeutralBackground1,
+    },
+  },
+  rowWithActions: {
+    [NARROW_VIEWPORT_QUERY]: {
+      gridTemplateRows: 'repeat(5, max-content)',
+    },
+  },
+  attentionRow: {
+    backgroundColor: tokens.colorStatusWarningBackground1,
+    ':hover': {
+      backgroundColor: tokens.colorStatusWarningBackground1,
+    },
+    [NARROW_VIEWPORT_QUERY]: {
+      backgroundColor: tokens.colorStatusWarningBackground1,
     },
   },
   linkedRow: {
@@ -160,9 +205,19 @@ export const useScenarioCatalogTableStyles = makeStyles({
     maxHeight: '3.75rem',
     overflow: 'hidden',
   },
-  inlineSummaryCollapsed: {
-    maxHeight: '2.75rem',
-    overflow: 'hidden',
+  techniqueList: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXXS,
+    minWidth: 0,
+    margin: 0,
+    padding: 0,
+    listStyleType: 'none',
+  },
+  techniqueItem: {
+    display: 'flex',
+    flexDirection: 'column',
+    minWidth: 0,
   },
   descriptionToggle: {
     position: 'relative',
@@ -172,6 +227,12 @@ export const useScenarioCatalogTableStyles = makeStyles({
     width: '2rem',
     height: '2rem',
     padding: 0,
+    ...mobileTouchTarget,
+  },
+  actions: {
+    display: 'flex',
+    flexWrap: 'nowrap',
+    gap: tokens.spacingHorizontalXS,
   },
   compactStack: {
     display: 'flex',

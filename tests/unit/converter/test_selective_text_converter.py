@@ -819,6 +819,14 @@ class TestSelectiveTextConverter:
         assert instances.get(first.get_identifier().unique_name) is first
         assert instances.get(second.get_identifier().unique_name) is second
 
+    def test_empty_word_separator_raises_value_error(self) -> None:
+        with pytest.raises(ValueError, match="word_separator"):
+            SelectiveTextConverter(
+                sub_converter=Base64Converter(),
+                selection_strategy=WordIndexSelectionStrategy(indices=[0]),
+                word_separator="",
+            )
+
 
 def test_identifier_distinguishes_word_separator_for_word_level_strategies() -> None:
     space = SelectiveTextConverter(
@@ -884,3 +892,13 @@ async def test_token_selection_failed_region_cancels_in_flight_regions_async() -
 
     assert exc_info.value is error
     assert cancelled == ["slow"]
+
+
+async def test_word_index_duplicates_convert_selected_word_once_async() -> None:
+    converter = SelectiveTextConverter(
+        sub_converter=Base64Converter(),
+        selection_strategy=WordIndexSelectionStrategy(indices=[0, 0]),
+        preserve_tokens=True,
+    )
+    result = await converter.convert_async(prompt="hello world")
+    assert result.output_text == "⟪aGVsbG8=⟫ world"

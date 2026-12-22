@@ -92,7 +92,6 @@ export default function Configuration() {
   useBeforeUnload(useCallback((event: BeforeUnloadEvent): void => {
     if (hasUnsavedChanges) {
       event.preventDefault()
-      event.returnValue = ''
     }
   }, [hasUnsavedChanges]))
 
@@ -286,7 +285,7 @@ export default function Configuration() {
                 appearance="primary"
                 className={styles.action}
                 icon={<SaveRegular />}
-                disabled={loading || saving || recovering || !configurationHasUnsavedChanges}
+                disabled={saving || recovering || !configurationHasUnsavedChanges}
                 onClick={() => void handleSave()}
               >
                 {saving ? 'Saving...' : 'Save'}

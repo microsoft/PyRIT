@@ -81,8 +81,10 @@ export function analyticsLabelEpoch(refreshVersion: number, runtimeGeneration: s
 }
 
 function isAnalyticsOperationIdLabelKey(key: string): boolean {
-  const [, valueKey]: unknown[] = JSON.parse(key)
-  const [, value]: unknown[] = typeof valueKey === 'string' ? JSON.parse(valueKey) : []
+  const parsedKey = JSON.parse(key) as unknown
+  const valueKey = Array.isArray(parsedKey) ? (parsedKey as unknown[])[1] : undefined
+  const parsedValue = typeof valueKey === 'string' ? (JSON.parse(valueKey) as unknown) : undefined
+  const value = Array.isArray(parsedValue) ? (parsedValue as unknown[])[1] : undefined
   return typeof value === 'string' && key === analyticsOptionLabelKey({ name: 'operation' }, { kind: 'value', value })
 }
 

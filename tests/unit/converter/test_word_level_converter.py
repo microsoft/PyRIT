@@ -5,6 +5,7 @@ import pytest
 
 from pyrit.converter import (
     AllWordsSelectionStrategy,
+    ROT13Converter,
     WordIndexSelectionStrategy,
     WordKeywordSelectionStrategy,
     WordProportionSelectionStrategy,
@@ -54,12 +55,22 @@ class TestWordLevelConverter:
         result = await converter.convert_async(prompt="hello world this is a test")
         assert result.output_text == "HELLO world THIS is A test"
 
+    async def test_convert_async_duplicate_indices_convert_each_word_once_async(self) -> None:
+        converter = ROT13Converter(word_selection_strategy=WordIndexSelectionStrategy(indices=[0, 0]))
+        result = await converter.convert_async(prompt="hello world")
+        assert result.output_text == "uryyb world"
+
     async def test_convert_async_keywords_strategy(self):
         converter = SimpleWordLevelConverter(
             word_selection_strategy=WordKeywordSelectionStrategy(keywords=["hello", "test"])
         )
         result = await converter.convert_async(prompt="hello world this is a test")
         assert result.output_text == "HELLO world this is a TEST"
+
+    async def test_convert_async_keywords_strategy_matches_word_before_punctuation_async(self):
+        converter = SimpleWordLevelConverter(word_selection_strategy=WordKeywordSelectionStrategy(keywords=["test"]))
+        result = await converter.convert_async(prompt="is this a test?")
+        assert result.output_text == "is this a TEST?"
 
     async def test_convert_async_regex_strategy(self):
         converter = SimpleWordLevelConverter(word_selection_strategy=WordRegexSelectionStrategy(pattern=r"^[aeiou]"))

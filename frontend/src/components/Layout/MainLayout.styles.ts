@@ -99,6 +99,16 @@ export const useMainLayoutStyles = makeStyles({
       display: 'none',
     },
   },
+  agentButton: {
+    flexShrink: 0,
+    whiteSpace: 'nowrap',
+    ...mobileTouchTarget,
+  },
+  // Fluent's checked look for subtle toggle buttons; the button itself stays a disclosure (aria-expanded).
+  agentButtonOpen: {
+    backgroundColor: tokens.colorSubtleBackgroundSelected,
+    color: tokens.colorNeutralForeground2Selected,
+  },
   contentArea: {
     display: 'flex',
     flex: 1,
@@ -123,6 +133,14 @@ export const useMainLayoutStyles = makeStyles({
   },
   drawerBody: {
     padding: 0,
+  },
+  workspace: {
+    position: 'relative',
+    display: 'flex',
+    flex: 1,
+    minWidth: 0,
+    minHeight: 0,
+    overflow: 'hidden',
   },
   main: {
     position: 'relative',

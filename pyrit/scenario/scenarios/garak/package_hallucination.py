@@ -140,6 +140,9 @@ class PackageHallucination(Scenario):
     """
 
     VERSION: int = 3
+    EXACT_SELECTION_UNSUPPORTED_REASON = (
+        "Package Hallucination builds its coding requests from its own per-language datasets."
+    )
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 

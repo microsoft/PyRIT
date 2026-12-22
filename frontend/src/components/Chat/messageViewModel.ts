@@ -27,7 +27,7 @@ export function formatStructuredMessage(text: string): string | null {
 
   try {
     // Validate that the original text is strictly valid JSON syntax
-    const originalParsed = JSON.parse(trimmed)
+    const originalParsed = JSON.parse(trimmed) as unknown
     if (typeof originalParsed !== 'object' || originalParsed === null) {
       return null
     }
@@ -59,7 +59,7 @@ export function formatStructuredMessage(text: string): string | null {
     }
 
     // Validate that the substituted JSON is structurally valid JSON (object or array)
-    const parsed = JSON.parse(placeholderJson)
+    const parsed = JSON.parse(placeholderJson) as unknown
     if (typeof parsed !== 'object' || parsed === null) {
       return null
     }

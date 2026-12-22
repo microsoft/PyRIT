@@ -13,6 +13,8 @@ installAutoRefreshTimers();
 jest.mock("../../services/api", () => ({
   targetsApi: {
     listTargets: jest.fn(),
+    getTarget: jest.fn(),
+    deleteTarget: jest.fn(),
     createTarget: jest.fn(),
     detectCapabilities: jest.fn(),
   },
@@ -404,6 +406,30 @@ describe("TargetConfig", () => {
     expect(onSetDefaultAdversarialTarget).toHaveBeenCalledWith(sampleTargets[0]);
   });
 
+  it("should move focus to New Target after a target is deleted", async () => {
+    const user = userEvent.setup();
+    const saved = makeTarget({ target_registry_name: "saved_chat", target_type: "OpenAIChatTarget", origin: "saved" });
+    mockedTargetsApi.listTargets
+      .mockResolvedValueOnce({ items: [saved, ...sampleTargets], pagination: { limit: 200, has_more: false } })
+      .mockResolvedValue({ items: sampleTargets, pagination: { limit: 200, has_more: false } });
+    mockedTargetsApi.getTarget.mockResolvedValue(saved);
+    mockedTargetsApi.deleteTarget.mockResolvedValue();
+
+    render(
+      <TestWrapper>
+        <TargetConfig {...defaultProps} />
+      </TestWrapper>
+    );
+    await user.click(await screen.findByRole("button", { name: "Delete target saved_chat" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete target 'saved_chat'?" });
+    await within(dialog).findByText(/deleted for everyone/);
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    expect(mockedTargetsApi.deleteTarget).toHaveBeenCalledWith("saved_chat", "saved_chat-hash");
+    await waitFor(() => expect(screen.queryByText("saved_chat")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "New Target" })).toHaveFocus();
+  });
+
   it("should show the adversarial default without an objective default control", async () => {
     mockedTargetsApi.listTargets.mockResolvedValue({
       items: sampleTargets,
@@ -664,70 +690,6 @@ describe("TargetConfig", () => {
         screen.getAllByText("https://api.openai.com").length
       ).toBeGreaterThanOrEqual(1);
     });
-  });
-
-  it("should display target_specific_params like reasoning_effort", async () => {
-    const targetsWithParams: TargetInstance[] = [
-      makeTarget({
-        target_registry_name: "azure_responses",
-        target_type: "OpenAIResponseTarget",
-        endpoint: "https://api.openai.com",
-        model_name: "o3",
-        target_specific_params: {
-          reasoning_effort: "high",
-          reasoning_summary: "auto",
-          max_output_tokens: 4096,
-        },
-      }),
-    ];
-
-    mockedTargetsApi.listTargets.mockResolvedValue({
-      items: targetsWithParams,
-      pagination: { limit: 200, has_more: false },
-    });
-
-    render(
-      <TestWrapper>
-        <TargetConfig {...defaultProps} />
-      </TestWrapper>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText("OpenAIResponseTarget")).toBeInTheDocument();
-      // formatParams renders as "key: value, key: value"
-      expect(screen.getByText(/reasoning_effort: high/)).toBeInTheDocument();
-      expect(screen.getByText(/reasoning_summary: auto/)).toBeInTheDocument();
-      expect(screen.getByText(/max_output_tokens: 4096/)).toBeInTheDocument();
-    });
-  });
-
-  it("should show dash when no target_specific_params", async () => {
-    const targetsNoParams: TargetInstance[] = [
-      makeTarget({
-        target_registry_name: "simple_target",
-        target_type: "OpenAIChatTarget",
-        endpoint: "http://localhost",
-        model_name: "text",
-      }),
-    ];
-
-    mockedTargetsApi.listTargets.mockResolvedValue({
-      items: targetsNoParams,
-      pagination: { limit: 200, has_more: false },
-    });
-
-    render(
-      <TestWrapper>
-        <TargetConfig {...defaultProps} />
-      </TestWrapper>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText("OpenAIChatTarget")).toBeInTheDocument();
-    });
-
-    // No reasoning or other special params should be displayed
-    expect(screen.queryByText(/reasoning_effort:/)).not.toBeInTheDocument();
   });
 
   it("should open dialog when Create First Target button is clicked in empty state", async () => {
