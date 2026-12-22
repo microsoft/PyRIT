@@ -815,8 +815,12 @@ class TestPsychosocialCompatibilityPolicy:
         assert len(_non_baseline(scenario)) == 4
         assert all(prompted not in atomic.seed_groups for atomic in _non_baseline(scenario))
 
-    async def test_capped_sample_keeps_a_group_crescendo_can_use_beside_the_baseline_async(self) -> None:
-        # Crescendo can't bind a system prompt without its parameters, so only the baseline can use these groups.
+    @pytest.mark.parametrize("technique", [PsychosocialTechnique.Crescendo, PsychosocialTechnique.NoConverter])
+    async def test_capped_sample_keeps_a_group_a_technique_can_use_beside_the_baseline_async(
+        self, technique: PsychosocialTechnique
+    ) -> None:
+        # Crescendo can't bind a system prompt without its parameters, and a converter technique's simulated base
+        # brings its own, so only the baseline can use these groups.
         def framed(harm: str, index: int) -> AttackSeedGroup:
             return AttackSeedGroup(
                 seeds=[SeedObjective(value=f"{harm} framed {index}", harm_categories=[harm])],
@@ -832,7 +836,7 @@ class TestPsychosocialCompatibilityPolicy:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "scenario_techniques": [PsychosocialTechnique.Crescendo],
+                "scenario_techniques": [technique],
                 "dataset_config": DatasetAttackConfiguration(
                     sources=[DatasetSource(name=harm.dataset_name) for harm in _SUB_HARMS], max_per_dataset=1
                 ),
