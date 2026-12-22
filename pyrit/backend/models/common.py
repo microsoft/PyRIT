@@ -15,6 +15,7 @@ from pydantic.main import IncEx
 
 from pyrit.models import DatasetExampleProblem, DatasetExampleSelectionErrorCode
 from pyrit.models.request_limits import (
+    MAX_CURSOR_LENGTH,
     MAX_IDENTIFIER_LENGTH,
     MAX_ITEMS,
     MAX_LABEL_KEY_LENGTH,
@@ -24,11 +25,10 @@ from pyrit.models.request_limits import (
 
 REGISTRY_INSTANCE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 
-# Request limits. Identifier, list, label, and text limits are shared with ``pyrit.models``. Prompt
+# Request limits. Identifier, list, label, text, and cursor limits are shared with ``pyrit.models``. Prompt
 # content (message pieces, system prompts, preview input) and free-form values (metadata and
 # parameter values) are only limited by the request body size, so long prompts and base64 media
 # keep working.
-MAX_CURSOR_LENGTH = 1_024
 MAX_FILE_CONTENT_LENGTH = 1_048_576
 
 IdentifierStr = Annotated[str, Field(max_length=MAX_IDENTIFIER_LENGTH)]

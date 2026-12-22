@@ -1961,7 +1961,10 @@ export default function ChatWindow({
                   ? (target: TargetInstance) => historyReplayDisabledReason(target, messages) : undefined}
             />
           ) : activeTarget ? (
-            <TargetBadge target={activeTarget} />
+            <TargetBadge
+              target={activeTarget}
+              fixedForAttack={!isLoadingAttack && !isCrossTargetLocked && !isTargetResolutionLocked}
+            />
           ) : (
             <Text size={200} className={styles.noTarget}>
               No target selected

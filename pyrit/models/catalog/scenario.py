@@ -22,6 +22,7 @@ from uuid import UUID
 from pydantic import (
     AliasChoices,
     BaseModel,
+    ConfigDict,
     Field,
     computed_field,
     field_validator,
@@ -30,8 +31,15 @@ from pydantic import (
 
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
+from pyrit.models.literals import PromptDataType, SeedType
 from pyrit.models.parameter import Parameter
-from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_LABEL_KEY_LENGTH, MAX_LABEL_VALUE_LENGTH
+from pyrit.models.request_limits import (
+    MAX_CURSOR_LENGTH,
+    MAX_IDENTIFIER_LENGTH,
+    MAX_ITEMS,
+    MAX_LABEL_KEY_LENGTH,
+    MAX_LABEL_VALUE_LENGTH,
+)
 from pyrit.models.requirement_summary import ScenarioRequirementsSummary
 from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
@@ -573,8 +581,8 @@ class RegisteredScenario(BaseModel):
     )
 
 
-class ScenarioRunSizeEstimateRequest(_DatasetRequestModel):
-    """Request-specific scenario run-size configuration."""
+class _ScenarioScanRequest(BaseModel):
+    """Scan settings an estimate and a seed-group search resolve: techniques, targets, baseline, and parameters."""
 
     technique_override: TechniqueOverride | None = None
     objective_scorer: RegisteredComponentReference | None = None
@@ -599,6 +607,46 @@ class ScenarioRunSizeEstimateRequest(_DatasetRequestModel):
     scenario_params: _RequestParams | None = Field(
         None,
         description="Scenario-declared parameters such as Jailbreak template and attempt counts",
+    )
+
+
+class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _DatasetRequestModel):
+    """Request-specific scenario run-size configuration."""
+
+
+class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
+    """
+    Find stored seed groups for an exact list for a scenario, across several datasets.
+
+    The scan settings are the estimate's, so each found row is marked with the issues an exact
+    list of the page's rows would report. Unknown keys are refused, so a misspelled filter doesn't
+    run a different search.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_names: _RequestNames | None = Field(
+        None,
+        description=(
+            "Loaded datasets to search; omit to search every loaded dataset the scenario draws from "
+            "under these scan settings"
+        ),
+    )
+    search: str | None = Field(
+        None,
+        max_length=1_000,
+        description="Case-insensitive literal text to find in text prompt and objective values",
+    )
+    seed_types: list[SeedType] | None = Field(None, max_length=MAX_ITEMS, description="Seed types, OR-matched")
+    harm_categories: list[Annotated[str, Field(max_length=MAX_LABEL_VALUE_LENGTH)]] | None = Field(
+        None, max_length=MAX_ITEMS, description="Whole harm categories, case-insensitive, OR-matched"
+    )
+    data_types: list[PromptDataType] | None = Field(None, max_length=MAX_ITEMS, description="Data types, OR-matched")
+    limit: int = Field(20, ge=1, le=MAX_ITEMS, description="Maximum seed groups per page")
+    cursor: str | None = Field(
+        None,
+        max_length=MAX_CURSOR_LENGTH,
+        description="The next_cursor of the previous page, valid only with the same datasets and filters",
     )
 
 

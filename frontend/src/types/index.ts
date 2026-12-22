@@ -1893,8 +1893,10 @@ export interface SeedPreviewMedia {
   value_url: string | null
 }
 
-/** Wire shape of one logical example from `GET /api/datasets/seeds`. */
+/** Wire shape of `SeedGroupSummary`: one stored seed group from `GET /api/datasets/seeds`. */
 export interface SeedExampleSummary {
+  /** The seed group's dataset; null for the seeds stored without a dataset name. */
+  dataset_name: string | null
   example_id: string
   name: string | null
   /** Up to 500 characters, or a type label. */
@@ -1936,7 +1938,7 @@ export interface EditableSeed {
   [field: string]: unknown
 }
 
-/** Wire shape of `SeedExampleListResponse`. `total` counts matching examples. */
+/** Wire shape of `SeedGroupListResponse`. `total` counts matching seed groups. */
 export interface SeedExampleListResponse {
   items: SeedExampleSummary[]
   pagination: PaginationInfo
