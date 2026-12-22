@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -18,13 +19,16 @@ from urllib.parse import ParseResult, parse_qs, unquote, urlparse
 from pyrit.backend.models import DEFAULT_MEDIA_EXTENSIONS
 from pyrit.backend.services.staged_media import staged_media_store
 from pyrit.common import get_file_extension
+from pyrit.common.azure_storage import has_sas_signature
 from pyrit.memory import AzureBlobStorageIO, CentralMemory, data_serializer_factory
 from pyrit.models import MEDIA_PATH_DATA_TYPES
 
 if TYPE_CHECKING:
     from pyrit.backend.models import MessagePieceRequest
+    from pyrit.memory import MemoryInterface
     from pyrit.models import PromptDataType
 
+logger = logging.getLogger(__name__)
 
 _ALLOWED_MEDIA_SUBDIRECTORIES = frozenset({"prompt-memory-entries", "seed-prompt-entries"})
 
@@ -245,15 +249,23 @@ async def persist_media_value_async(
     Local paths and ``/api/media`` references must be in a media subdirectory
     of the configured results directory, as required by ``GET /api/media``.
     When results are stored in Azure Blob Storage, HTTP(S) URLs must name a file
-    in a media subdirectory of the results container.
+    in a media subdirectory of the results container. Otherwise, HTTP(S) URLs
+    carrying a SAS signature are rejected, since the stored value would hold the credential.
 
     Returns:
         A typed result containing the resolved value and persistence metadata.
+
+    Raises:
+        ValueError: If a media reference has no path, or local results storage would keep a SAS-signed URL.
     """
     if value.lower().startswith(("http://", "https://")):
         container_url = results_container_url()
+        if container_url:
+            value = validate_blob_media_url(url=value, container_url=container_url)
+        elif has_sas_signature(value):
+            raise ValueError("Media URLs with a SAS token can't be stored. Upload the media file instead.")
         return MediaPersistenceResult(
-            value=validate_blob_media_url(url=value, container_url=container_url) if container_url else value,
+            value=value,
             origin=MediaOrigin.REMOTE_URL,
             persisted=False,
             resolved=True,
@@ -331,6 +343,37 @@ async def persist_media_value_async(
         mime_type=mime_type or data_uri_mime_type,
         extension=extension,
     )
+
+
+async def remove_created_media_async(*, memory: MemoryInterface, paths: Sequence[str]) -> None:
+    """
+    Remove the media files a request wrote before it failed.
+
+    Every file is attempted and each failure is logged. The first failure is raised after the
+    rest are attempted, so the caller decides whether it replaces the request's own error.
+
+    Args:
+        memory: The memory whose results storage holds the files.
+        paths: The files ``persist_media_value_async`` recorded in ``created_paths``.
+
+    Raises:
+        RuntimeError: If results storage is not configured.
+        Exception: The first error deleting a file.
+    """
+    if not paths:
+        return
+    storage = memory.results_storage_io
+    if storage is None:
+        raise RuntimeError("Results storage is not configured, so media written for a failed request stays.")
+    first_error: Exception | None = None
+    for path in paths:
+        try:
+            await storage.delete_file_async(path)
+        except Exception as exc:
+            logger.exception("Failed to remove media written for a request that failed: %s", path)
+            first_error = first_error or exc
+    if first_error is not None:
+        raise first_error
 
 
 async def persist_message_pieces_async(

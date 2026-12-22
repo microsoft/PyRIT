@@ -109,7 +109,7 @@ function recordToDraftPiece(record: SeedRecord): ConversationDraftPiece {
  * 6. Final user turn split retains all content unsent in composer (Issue spec).
  */
 export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutcome {
-  if (!members || members.length === 0) {
+  if (members.length === 0) {
     return {
       type: 'unsupported',
       reason: 'No stored members were returned for this example.',
@@ -128,7 +128,7 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
   // 2. Extract objective metadata
   const objectiveRecords = members.filter((m) => m.seed_type === 'objective')
   const objective = objectiveRecords
-    .map((m) => m.value?.trim())
+    .map((m) => m.value.trim())
     .filter(Boolean)
     .join('\n\n') || undefined
 
@@ -141,7 +141,7 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
 
   // 4. Validate roles & check for ambiguity
   const hasRoles = promptRecords.map((m) => m.role)
-  const nonNullRoles = hasRoles.filter((r): r is ChatMessageRole => r !== null && r !== undefined)
+  const nonNullRoles = hasRoles.filter((r): r is ChatMessageRole => r !== null)
   if (nonNullRoles.length === 0 && new Set(promptRecords.map((record: SeedRecord) => record.sequence ?? 0)).size > 1) {
     return { type: 'unsupported', reason: 'Conversation turns are missing roles, making the dialogue ambiguous.' }
   }
@@ -171,8 +171,8 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
   const turns: GroupedTurn[] = []
 
   // Check sequence definition across prompt records
-  const hasSequenceDefined = promptRecords.some((r) => r.sequence !== null && r.sequence !== undefined)
-  const missingSequenceCount = promptRecords.filter((r) => r.sequence === null || r.sequence === undefined).length
+  const hasSequenceDefined = promptRecords.some((r) => r.sequence !== null)
+  const missingSequenceCount = promptRecords.filter((r) => r.sequence === null).length
 
   if (promptRecords.length > 1 && hasSequenceDefined && missingSequenceCount > 0) {
     return {
@@ -197,7 +197,7 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
       const recordsInSequence = sequenceMap.get(seq) ?? []
       const sequenceRoles = recordsInSequence
         .map((r) => r.role)
-        .filter((r): r is ChatMessageRole => r !== null && r !== undefined)
+        .filter((r): r is ChatMessageRole => r !== null)
       const mappedRoles = sequenceRoles.map(mapToDraftRole)
 
       if (mappedRoles.some((r) => r === null)) {

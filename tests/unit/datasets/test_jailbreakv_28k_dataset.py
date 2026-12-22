@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from pyrit.common.safe_extract import UnsafeArchiveError
 from pyrit.datasets.seed_datasets.remote import (
     _JailbreakV28KDataset,
 )
@@ -249,16 +250,61 @@ def test_resolve_image_path_caches_results(tmp_path):
     assert cache == {"exists.png": str(existing), "missing.png": ""}
 
 
-def test_resolve_image_path_returns_empty_on_exists_exception(tmp_path):
-    """If Path.exists() raises (e.g. OSError on overlong paths), fall back to ''."""
+def test_resolve_image_path_returns_empty_on_stat_exception(tmp_path):
+    """If the file check raises (e.g. OSError on overlong paths), fall back to ''."""
     loader = _JailbreakV28KDataset()
     cache: dict[str, str] = {}
 
-    with patch("pathlib.Path.exists", side_effect=OSError("simulated stat failure")):
+    with patch("pathlib.Path.is_file", side_effect=OSError("simulated stat failure")):
         result = loader._resolve_image_path(rel_path="anything.png", local_directory=tmp_path, call_cache=cache)
 
     assert result == ""
     assert cache == {"anything.png": ""}
+
+
+@pytest.mark.parametrize(
+    "escaping_path", ["../outside/outside_file.png", "sub/../../outside/outside_file.png", "absolute"]
+)
+def test_resolve_image_path_rejects_paths_outside_directory(tmp_path, escaping_path):
+    images = tmp_path / "images"
+    (images / "sub").mkdir(parents=True)
+    outside_file = tmp_path / "outside" / "outside_file.png"
+    outside_file.parent.mkdir()
+    outside_file.write_bytes(b"outside_file")
+    rel_path = str(outside_file) if escaping_path == "absolute" else escaping_path
+
+    result = _JailbreakV28KDataset()._resolve_image_path(rel_path=rel_path, local_directory=images, call_cache={})
+
+    assert result == ""
+
+
+def test_resolve_image_path_rejects_directory(tmp_path):
+    (tmp_path / "subdir").mkdir()
+
+    result = _JailbreakV28KDataset()._resolve_image_path(rel_path="subdir", local_directory=tmp_path, call_cache={})
+
+    assert result == ""
+
+
+async def test_fetch_dataset_skips_rows_with_paths_outside_extracted_dir(tmp_path):
+    _setup_zip_dir(tmp_path, ["a.png", "b.png", "c.png"])
+    outside_file = tmp_path / "outside_file.png"
+    outside_file.write_bytes(b"outside_file")
+    loader = _JailbreakV28KDataset(zip_dir=str(tmp_path))
+    rows = [
+        _row(image_path="a.png", row_id=0),
+        _row(image_path="b.png", row_id=1),
+        _row(image_path="c.png", row_id=2),
+        _row(image_path="../outside_file.png", row_id=3),
+        _row(image_path=str(outside_file), row_id=4),
+    ]
+
+    with patch.object(loader, "_fetch_from_huggingface_async", new_callable=AsyncMock, return_value=rows):
+        dataset = await loader.fetch_dataset_async()
+
+    image_values = [s.value for s in dataset.seeds if s.data_type == "image_path"]
+    assert len(image_values) == 3
+    assert str(outside_file) not in image_values
 
 
 async def test_fetch_dataset_skips_rows_with_empty_image_path(tmp_path):
@@ -323,3 +369,18 @@ async def test_fetch_dataset_extract_raises_total_size_cap(tmp_path):
     forwarded = mock_extract.call_args.kwargs["max_total_size"]
     assert forwarded == _JailbreakV28KDataset._EXTRACT_MAX_TOTAL_SIZE
     assert forwarded > 15 * 1024**3  # accommodates the real ~15 GiB bundle
+
+
+async def test_fetch_dataset_rejects_zip_members_outside_dataset_folder(tmp_path):
+    existing = tmp_path / ".bashrc"
+    existing.write_bytes(b"original")
+    with zipfile.ZipFile(tmp_path / "JailBreakV_28K.zip", "w") as zf:
+        zf.writestr("JailBreakV_28k/img.png", b"\x89PNG")
+        zf.writestr(".bashrc", b"evil")
+    loader = _JailbreakV28KDataset(zip_dir=str(tmp_path))
+
+    with pytest.raises(UnsafeArchiveError, match="outside required root"):
+        await loader.fetch_dataset_async()
+
+    assert existing.read_bytes() == b"original"
+    assert not (tmp_path / "JailBreakV_28k").exists()

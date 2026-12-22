@@ -45,6 +45,7 @@ export const useChatWindowStyles = makeStyles({
     },
   },
   root: {
+    position: 'relative',
     display: 'flex',
     height: '100%',
     width: '100%',
@@ -71,6 +72,8 @@ export const useChatWindowStyles = makeStyles({
     minWidth: 0,
     backgroundColor: WORKSPACE_CANVAS_BACKGROUND,
     overflow: 'hidden',
+    // Keeps the chat's raised controls, such as Send, below the conversations overlay mounted beside it.
+    isolation: 'isolate',
   },
   breadcrumbBar: {
     display: 'flex',
@@ -102,7 +105,7 @@ export const useChatWindowStyles = makeStyles({
   narrowConversationDrawer: {
     width: '320px',
     minWidth: 0,
-    maxWidth: '100vw',
+    maxWidth: '100%',
   },
   ribbon: {
     minHeight: '48px',

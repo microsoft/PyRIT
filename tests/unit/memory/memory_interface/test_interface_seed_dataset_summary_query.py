@@ -233,7 +233,9 @@ async def test_rows_attached_prompts_add_up_to_the_summary(sqlite_instance: Memo
 
     for listed in await sqlite_instance.get_seed_dataset_summaries_async():
         summary = await sqlite_instance.get_seed_dataset_summary_async(dataset_name=listed.dataset_name)
-        rows, total, _ = await sqlite_instance.get_seed_examples_async(dataset_name=summary.dataset_name, limit=100)
+        rows, total, _ = await sqlite_instance.get_seed_group_page_async(
+            dataset_names=[summary.dataset_name], limit=100
+        )
         assert total == len(rows) == summary.logical_examples
         row_counts = [SeedDatasetSummary.count_row_attached_prompts(seeds) for seeds in rows.values()]
         assert sum(row_counts) == summary.attached_prompts, summary.dataset_name

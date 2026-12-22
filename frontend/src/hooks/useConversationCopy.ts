@@ -165,7 +165,7 @@ export function useConversationCopy(options: UseConversationCopyOptions): Conver
       let copiedMessages = toConversationDraft(sourceMessages)
       let restoredPrompt: RestoredPrompt | undefined
       let promptSnapshot: ChatConverterSnapshot | undefined
-      if (restoresFirstPrompt && activeTarget) {
+      if (restoresFirstPrompt) {
         const selected = source.messages[messageIndex]
         if (!selected || !canBranchFirstPrompt(activeTarget, source.messages, messageIndex)
           || selectedPieceIds.some((id: string) => !selected.message_pieces.some((piece: BackendMessagePiece) => piece.id === id))) {
@@ -187,7 +187,7 @@ export function useConversationCopy(options: UseConversationCopyOptions): Conver
         } : draftMessageToComposer(restoration.pipelineChanged ? {
           ...promptMessage,
           pieces: promptMessage.pieces.map((piece: ConversationDraftPiece) => ({
-            ...piece, converted_value: undefined, converted_value_data_type: undefined,
+            ...piece, converted_value: undefined, converted_value_data_type: undefined, convertedPreviewUrl: undefined,
             applied_converter_ids: undefined, applied_converter_provenance: undefined,
           })),
         } : promptMessage, promptSnapshot)

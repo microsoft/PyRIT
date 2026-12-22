@@ -2,13 +2,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import {
   Button,
+  Combobox,
   Dialog,
   DialogActions,
   DialogBody,
   DialogContent,
   DialogSurface,
   DialogTitle,
-  Dropdown,
   Input,
   MessageBar,
   MessageBarBody,
@@ -414,6 +414,7 @@ export default function CreateConverterDialog({
 }: CreateConverterDialogProps) {
   const styles = useCreateConverterDialogStyles()
   const [converterTypes, setConverterTypes] = useState<ConverterTypeEntry[]>([])
+  const [searchText, setSearchText] = useState<string | null>(null)
   const [targets, setTargets] = useState<TargetInstance[]>([])
   const { adversarialTarget, preferences } = useTargetPreferences(targets)
   const [converters, setConverters] = useState<ConverterInstance[]>([])
@@ -554,8 +555,14 @@ export default function CreateConverterDialog({
   )
   const keepsSourceConnection = lockedParameterNames.size > 0
   const groupedConverterTypes = useMemo(() => {
+    const query = (searchText ?? '').trim().toLowerCase()
+
+    const filteredConverters = converterTypes.filter(converter =>
+      converter.converter_type.toLowerCase().includes(query) ||
+      (converter.description ?? '').toLowerCase().includes(query)
+    )
     const groups = new Map<string, ConverterTypeEntry[]>()
-    for (const converterType of converterTypes) {
+    for (const converterType of filteredConverters) {
       const label = getModalityLabel(converterType)
       groups.set(label, [...(groups.get(label) ?? []), converterType])
     }
@@ -566,7 +573,7 @@ export default function CreateConverterDialog({
         items: [...items].sort((left, right) =>
           left.converter_type.localeCompare(right.converter_type)),
       }))
-  }, [converterTypes])
+  }, [converterTypes, searchText])
 
   const referenceOptions = (
     parameter: Parameter,
@@ -637,6 +644,7 @@ export default function CreateConverterDialog({
     forgetFileReads()
     saveDecision.reset()
     setSelectedType('')
+    setSearchText(null)
     setRegistryName('')
     setNameEdited(false)
     setParameterValues({})
@@ -864,7 +872,7 @@ export default function CreateConverterDialog({
                     required
                     validationMessage={showValidation && !selectedType ? 'Select a converter type' : undefined}
                   >
-                    <Dropdown
+                    <Combobox
                       disabled={Boolean(editing) || submitting}
                       aria-label="Converter type"
                       className={styles.typeDropdown}
@@ -879,11 +887,28 @@ export default function CreateConverterDialog({
                         position: 'below',
                       }}
                       selectedOptions={selectedType ? [selectedType] : []}
-                      value={selectedType}
+                      value={searchText ?? selectedType}
+                      onChange={(event) => setSearchText(event.target.value)}
+                      onFocus={(event) => event.target.select()}
+                      onBlur={(event) => {
+                        if (event.relatedTarget !== null) {
+                          setSearchText(null)
+                        }
+                      }}
                       onOptionSelect={(_, data) => {
-                        if (data.optionValue) selectType(data.optionValue)
+                        if (data.optionValue) {
+                          if (data.optionValue !== selectedType) {
+                            selectType(data.optionValue)
+                          }
+                          setSearchText(null)
+                        }
                       }}
                     >
+                      {searchText?.trim() && groupedConverterTypes.length === 0 && (
+                        <Option disabled value="no-results">
+                          No converters found
+                        </Option>
+                      )}
                       {groupedConverterTypes.map((group) => (
                         <OptionGroup key={group.label} label={group.label}>
                           {group.items.map((item) => {
@@ -917,7 +942,7 @@ export default function CreateConverterDialog({
                           })}
                         </OptionGroup>
                       ))}
-                    </Dropdown>
+                    </Combobox>
                   </HelpField>
                   {selectedConverterType && (
                     <div className={styles.selectedTypeSummary}>
@@ -1006,6 +1031,8 @@ export default function CreateConverterDialog({
                   </div>
                 </>
               )}
+              {/* Preserve Enter-key form submission now that the combobox adds a second text input. */}
+              <button type="submit" hidden disabled={submitDisabled} />
             </form>
           </DialogContent>
           {/* Outside the scrolling form, so it shows next to the button it explains without moving the fields. */}
