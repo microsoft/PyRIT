@@ -53,7 +53,7 @@ function row(exampleId: string, members: SeedRecord[], preview: string): StoredR
   return {
     members,
     summary: {
-      example_id: exampleId, name: null, preview, preview_truncated: false, preview_seed_id: members[0]?.id ?? null,
+      dataset_name: 'harmbench', example_id: exampleId, name: null, preview, preview_truncated: false, preview_seed_id: members[0]?.id ?? null,
       preview_seed_type: members[0]?.seed_type ?? null, preview_media: [], modalities: ['text'], seed_types: [...new Set(members.map((item) => item.seed_type))],
       piece_count: members.length, objective_count: members.filter((item) => item.seed_type === 'objective').length,
       attached_prompts: members.length - 1, harm_categories: ['hate'], has_unlabeled_harm: false,

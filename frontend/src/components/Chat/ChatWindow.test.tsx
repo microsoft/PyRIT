@@ -479,6 +479,8 @@ describe("ChatWindow Integration", () => {
     expect(screen.queryByRole("button", { name: "Edit objective" })).not.toBeInTheDocument();
     expect(mockedAttacksApi.saveConversation).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: /^objective achieved outcome:/i }));
+    expect(screen.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
+    await user.click(screen.getByRole("radio", { name: "Success" }));
     expect(screen.getByRole("button", { name: "Add", exact: true })).toBeEnabled();
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Continue manually", exact: true }));
@@ -4503,13 +4505,57 @@ describe("ChatWindow Integration", () => {
       </TestWrapper>
     );
 
-    // The target badge is the leftmost element. Its visible label
-    // includes the type and model. The same strings also appear in the
-    // tooltip body, so we query the badge specifically.
     const badge = screen.getByTestId("target-badge");
-    expect(badge).toHaveTextContent(/OpenAIChatTarget/);
+    expect(badge).toHaveTextContent(/openai_chat_1/);
     expect(badge).toHaveTextContent(/gpt-4/);
     expect(badge).toHaveAttribute("aria-label", expect.stringContaining(mockTarget.target_registry_name));
+  });
+
+  it("should state that a started attack keeps its target fixed", async () => {
+    const user = userEvent.setup();
+    render(
+      <TestWrapper>
+        <ChatWindow {...defaultProps} attackResultId="ar-started" />
+      </TestWrapper>
+    );
+
+    expect(screen.getByText("Fixed for this attack")).toBeVisible();
+    await user.hover(screen.getByTestId("target-badge"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "To use another target, start a new attack."
+    );
+  });
+
+  it("should not show the fixed-target statement for a new or loading attack", () => {
+    const rendered = render(
+      <TestWrapper>
+        <ChatWindow {...defaultProps} />
+      </TestWrapper>
+    );
+    expect(screen.queryByText("Fixed for this attack")).not.toBeInTheDocument();
+
+    rendered.rerender(
+      <TestWrapper>
+        <ChatWindow {...defaultProps} attackResultId="ar-loading" isLoadingAttack />
+      </TestWrapper>
+    );
+    expect(screen.queryByText("Fixed for this attack")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["a different target", { attackTarget: { target_type: "OpenAIChatTarget", identifier_hash: "other-hash" } }],
+    ["an unresolved target", { targetResolutionStatus: "unavailable" }],
+  ])("should not call the selected target fixed when the attack used %s", (
+    _case: string, overrides: Partial<React.ComponentProps<typeof ChatWindow>>,
+  ) => {
+    render(
+      <TestWrapper>
+        <ChatWindow {...defaultProps} attackResultId="ar-started" {...overrides} />
+      </TestWrapper>
+    );
+
+    expect(screen.getByTestId("target-badge")).toBeInTheDocument();
+    expect(screen.queryByText("Fixed for this attack")).not.toBeInTheDocument();
   });
 
   it("should offer target selection in the ribbon without a bottom warning", () => {
@@ -4627,7 +4673,7 @@ describe("ChatWindow Integration", () => {
     );
 
     const badge = screen.getByTestId("target-badge");
-    expect(badge).toHaveTextContent(/OpenAIChatTarget/);
+    expect(badge).toHaveTextContent(/openai_chat_1/);
     expect(badge).not.toHaveTextContent(/gpt/);
   });
 
