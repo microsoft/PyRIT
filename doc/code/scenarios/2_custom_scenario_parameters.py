@@ -119,7 +119,7 @@ for p in example_declarations:
 #     name=ScamTechnique.PersuasiveRedTeamingAttack.value,
 #     attack_class=RedTeamingAttack,
 #     attack_kwargs={"max_turns": self.params["max_turns"]},
-#     ...
+#     adversarial_system_prompt=SeedPrompt.from_yaml_file(...),
 # )
 # ```
 #

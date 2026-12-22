@@ -342,22 +342,26 @@ def filter_compatible_seed_groups(
     """
     Apply the matrix builder's seed-technique compatibility rule.
 
+    Deprecated: use ``filter_technique_seed_groups``, which also checks the objective target and scorer and
+    follows the incompatible technique policy.
+
     Returns:
         list[AttackSeedGroup]: Compatible groups in source order.
     """
-    retained: list[AttackSeedGroup] = []
-    for group in seed_groups:
-        try:
-            prepared = prepare_seed_group(
-                seed_group=group,
-                requirements=factory.requirements.seed_group,
-                seed_technique=factory.seed_technique,
-            )
-            factory.validate_group_adversarial_prompts(prepared.seed_group)
-        except IncompatibleTechniqueError:
-            continue
-        retained.append(group)
-    return retained
+    print_deprecation_message(
+        old_item="filter_compatible_seed_groups",
+        new_item="filter_technique_seed_groups",
+        removed_in="1.5.0",
+    )
+    return filter_seed_groups(
+        seed_groups=seed_groups,
+        requirements=factory.requirements.seed_group,
+        seed_technique=factory.seed_technique,
+        technique_name=factory.name,
+        dataset_name="seed_groups",
+        policy=IncompatibleTechniquePolicy.SKIP,
+        validate_group=factory.validate_group_adversarial_prompts,
+    )
 
 
 def objective_scorer_pool(objective_scorer: Scorer | CompatibleScorers) -> CompatibleScorers | None:

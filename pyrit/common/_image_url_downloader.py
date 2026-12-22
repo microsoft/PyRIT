@@ -4,6 +4,7 @@
 import errno
 import ipaddress
 import socket
+from collections.abc import Mapping
 
 import aiohttp
 
@@ -62,32 +63,46 @@ async def _read_limited_body_async(response: aiohttp.ClientResponse) -> bytes:
     return bytes(body)
 
 
-async def _download_image_from_url_async(url: str) -> bytes:
+async def _download_image_from_url_async(
+    url: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    timeout_seconds: float | None = None,
+    allow_redirects: bool = True,
+) -> bytes:
     """
     Download image data from a URL and return it as bytes.
 
-    Only publicly routable addresses are contacted, the download is time-limited, and the
-    body is capped at ``_MAX_IMAGE_BYTES``.
+    Only publicly routable addresses are contacted (including every redirect hop), the
+    download is time-limited, and the body is capped at ``_MAX_IMAGE_BYTES``.
 
     Args:
         url (str): The URL to download the image from.
+        headers (Mapping[str, str] | None): Optional HTTP headers to send with the request.
+        timeout_seconds (float | None): Optional total timeout in seconds. Defaults to
+            ``_DOWNLOAD_TIMEOUT``.
+        allow_redirects (bool): Whether to follow redirects. Defaults to ``True``.
 
     Returns:
         bytes: The content of the image as bytes.
 
     Raises:
         RuntimeError: If an aiohttp client error or timeout occurs during the download process, the
-            destination is not publicly routable, or the body exceeds the size limit.
+            response is not successful (including an unfollowed redirect), the destination is not
+            publicly routable, or the body exceeds the size limit.
     """
+    timeout = _DOWNLOAD_TIMEOUT if timeout_seconds is None else aiohttp.ClientTimeout(total=timeout_seconds)
     try:
         async with (
             aiohttp.ClientSession(
                 connector=aiohttp.TCPConnector(socket_factory=_create_public_socket),
-                timeout=_DOWNLOAD_TIMEOUT,
+                timeout=timeout,
             ) as session,
-            session.get(url) as response,
+            session.get(url, headers=headers, allow_redirects=allow_redirects) as response,
         ):
             response.raise_for_status()
+            if response.status >= 300:
+                raise RuntimeError(f"Unexpected HTTP status {response.status} downloading content from URL {url}")
             return await _read_limited_body_async(response)
     except (aiohttp.ClientError, TimeoutError) as e:
         raise RuntimeError(f"Failed to download content from URL {url}: {str(e)}") from e

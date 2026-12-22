@@ -1939,10 +1939,11 @@ def _schema(connection: Connection) -> dict[str, object]:
 
 def test_downgrade_restores_the_previous_schema(seeded_pieces):
     engine, _, _, _ = seeded_pieces
-    with engine.connect() as connection:
+    with engine.begin() as connection:
         previous = _schema(connection)
+        # Upgrading to head would also apply parallel branches that this downgrade leaves in place.
+        command.upgrade(_config(connection), _REVISION)
 
-    run_schema_migrations(engine=engine, silent=True)
     with engine.begin() as connection:
         command.downgrade(_config(connection), _PREVIOUS_REVISION)
         downgraded = _schema(connection)

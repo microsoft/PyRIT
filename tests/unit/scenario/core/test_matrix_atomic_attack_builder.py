@@ -44,6 +44,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_baseline_atomic_attack,
     build_baseline_atomic_attacks,
     build_matrix_atomic_attacks,
+    filter_compatible_seed_groups,
     split_seed_groups,
 )
 from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -467,6 +468,23 @@ class TestOmittedRequirements:
             include_baseline=True,
         )
         assert [(a.atomic_attack_name, a._seed_groups) for a in result] == [("baseline", groups), ("tech_ds", groups)]
+
+
+def test_filter_compatible_seed_groups_warns_and_keeps_the_compatible_groups() -> None:
+    factory = AttackTechniqueFactory(
+        name="strict",
+        attack_class=PromptSendingAttack,
+        requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
+    )
+    compatible = _seed_group(objective="o1")
+    groups = [compatible, AttackSeedGroup(seeds=[SeedObjective(value="o2"), SeedPrompt(value="p")])]
+
+    with pytest.warns(DeprecationWarning, match="filter_compatible_seed_groups is deprecated") as caught:
+        retained = filter_compatible_seed_groups(factory=factory, seed_groups=groups)
+
+    assert retained == [compatible]
+    assert retained[0] is compatible
+    assert {warning.filename for warning in caught} == {__file__}
 
 
 @pytest.mark.usefixtures("patch_central_database")
