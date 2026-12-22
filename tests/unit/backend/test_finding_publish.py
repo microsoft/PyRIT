@@ -129,6 +129,11 @@ class _FakePublisher(WorkItemPublisher[None]):
     def item_format(self) -> TextFindingReportFormat:
         return MarkdownFindingReportFormat()
 
+    @property
+    def nest_sub_findings(self) -> bool:
+        # Publishing is flat by default; these tests follow a sub-finding under its parent's new item.
+        return True
+
     def _destination_field_errors(self, *, fields: FindingFields) -> list[str]:
         return self._field_errors
 

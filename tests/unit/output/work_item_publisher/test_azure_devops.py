@@ -5,7 +5,8 @@ import asyncio
 import json
 import logging
 import re
-import threading
+import socket
+import ssl
 import time
 import traceback
 from collections.abc import Iterator
@@ -14,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
+import httpcore
 import httpx
 import pytest
 import respx
@@ -52,10 +54,15 @@ API_VERSION = {"api-version": "7.1"}
 TOKEN = "secret-token-value"
 CLOCK = "pyrit.output.work_item_publisher.azure_devops.monotonic"
 BASE_CLOCK = "pyrit.output.work_item_publisher.base.monotonic"
-# How long a blocking token provider blocks: far longer than the patched request timeout it must not outlast.
+DEFAULT_TOKEN_PROVIDER = "pyrit.output.work_item_publisher.azure_devops.get_azure_async_token_provider"
+# How long a test waits for a request it expects to reach the fake Azure DevOps before failing.
 TEST_BLOCK_SECONDS = 5.0
 # A time limit set only once every request that must succeed has finished, for the request a test expects to time out.
 SHORT_REQUEST_TIMEOUT_SECONDS = 0.01
+# How long a slow synchronous token provider blocks: far longer than the short time limit it must not outlast.
+SLOW_TOKEN_SECONDS = 0.2
+# The connect limit for a connection that never completes its TLS handshake: far shorter than TEST_BLOCK_SECONDS.
+STALLED_CONNECT_SECONDS = 0.1
 OPERATION_ID = UUID(int=1)
 CREATED_AT = datetime(2026, 12, 1, tzinfo=UTC)
 REQUESTER = WorkItemPublishRequester(name="Ada Lovelace", email="ada@example.com")
@@ -264,7 +271,7 @@ def test_info_asks_for_the_parent_work_item_in_the_configured_project(types: tup
 
 def test_construction_and_check_fields_get_no_token() -> None:
     provider = AsyncMock(return_value=TOKEN)
-    with patch("pyrit.auth.get_azure_async_token_provider") as default_provider:
+    with patch(DEFAULT_TOKEN_PROVIDER) as default_provider:
         _publisher(token_provider=provider).check_fields(fields=FIELDS)
         _publisher(token_provider=None).check_fields(fields=FIELDS)
 
@@ -351,6 +358,11 @@ def _with_field(field: FindingField) -> FindingFields:
         ({"fixed_fields": {"System.AreaPath": "x"}}, FIELDS, "'System.AreaPath' is set by the publisher"),
         ({"fixed_fields": {"system.description": "x"}}, FIELDS, "Fixed field 'system.description' is also written"),
         ({"fixed_fields": {"Custom.Risk": "x"}}, FIELDS, "Fixed field 'Custom.Risk' is also written"),
+        (
+            {"fixed_fields": {"Custom.Source": "PyRIT", "custom.source": "Red team"}},
+            FIELDS,
+            "Only one fixed field can set 'Custom.Source', because an Azure DevOps field holds one value.",
+        ),
         (
             {"field_map": _field_map(fields={"summary": WorkItemField("Microsoft.VSTS.TCM.ReproSteps", TEXT)})},
             FIELDS,
@@ -600,6 +612,10 @@ async def test_preview_reports_a_missing_destination(ado: respx.MockRouter) -> N
         (httpx.Response(200, json={"id": 12345}), "Couldn't get an answer from Azure DevOps (unreadable response)"),
         (httpx.ConnectError("refused"), "Couldn't reach Azure DevOps"),
         (httpx.ConnectTimeout("slow"), "Couldn't reach Azure DevOps"),
+        (
+            httpx.ProxyError("407 Proxy Authentication Required"),
+            "Couldn't reach Azure DevOps. Check this machine's network and proxy settings, then try again.",
+        ),
         (httpx.ReadTimeout("slow"), "Couldn't get an answer from Azure DevOps (timed out)"),
         (httpx.RemoteProtocolError("dropped"), "Couldn't get an answer from Azure DevOps (no response)"),
     ],
@@ -611,6 +627,40 @@ async def test_preview_reports_azure_devops_as_unavailable(
 
     with pytest.raises(WorkItemPublisherUnavailableError, match=re.escape(message)):
         await _preview(_publisher())
+
+
+@pytest.mark.parametrize(
+    ("status", "advice"),
+    [
+        (
+            401,
+            (
+                "Azure DevOps didn't accept the publishing identity (HTTP 401). Ask an administrator to check that it "
+                "belongs to the organization."
+            ),
+        ),
+        (
+            403,
+            (
+                "The publishing identity isn't allowed to do this in Azure DevOps (HTTP 403). Ask an administrator to "
+                "check its permissions on the project's area."
+            ),
+        ),
+        (429, "Azure DevOps is throttling the publishing identity (HTTP 429). Try again in a few minutes."),
+    ],
+)
+@pytest.mark.parametrize("explained", [True, False], ids=["explained", "unexplained"])
+async def test_preview_follows_fixed_advice_with_what_azure_devops_said(
+    status: int, advice: str, explained: bool, ado: respx.MockRouter
+) -> None:
+    explanation = "TF400813: The user isn't authorized to access this resource."
+    response = httpx.Response(status, json={"message": explanation}) if explained else httpx.Response(status)
+    ado.get(WORK_ITEM_URL, params=API_VERSION).mock(side_effect=[response])
+
+    with pytest.raises(WorkItemPublisherUnavailableError) as raised:
+        await _preview(_publisher())
+
+    assert str(raised.value) == (f"{advice} Azure DevOps said: {explanation}" if explained else advice)
 
 
 @pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.WriteError])
@@ -626,6 +676,79 @@ async def test_preview_names_a_transport_error_by_its_type_only(
     formatted = "".join(traceback.format_exception(raised.value))
     assert TOKEN not in formatted
     assert "Illegal header value" not in formatted
+
+
+def _connect_error(error: type[httpx.TransportError], cause: OSError) -> httpx.TransportError:
+    """
+    Chain a connect error as httpx raises it: httpx's error from httpcore's, from the socket or TLS error.
+
+    Returns:
+        httpx.TransportError: The httpx error.
+    """
+    core_error = httpcore.ConnectError(str(cause))
+    core_error.__cause__ = cause
+    httpx_error = error(str(cause))
+    httpx_error.__cause__ = core_error
+    return httpx_error
+
+
+def _certificate_error() -> ssl.SSLCertVerificationError:
+    error = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] proxy.contoso.internal isn't trusted")
+    error.reason = "CERTIFICATE_VERIFY_FAILED"
+    return error
+
+
+def _refused_error() -> OSError:
+    """
+    Chain a refused connection as anyio raises it: an ``OSError`` for all the attempts, from the socket's own error.
+
+    Returns:
+        OSError: The outer error, whose cause is the ``ConnectionRefusedError``.
+    """
+    error = OSError("All connection attempts failed")
+    error.__cause__ = ConnectionRefusedError(10061, "proxy.contoso.internal refused")
+    return error
+
+
+@pytest.mark.parametrize(
+    ("error", "message", "diagnostics"),
+    [
+        (
+            _connect_error(httpx.ConnectError, _certificate_error()),
+            "Couldn't reach Azure DevOps: the secure connection (TLS) failed.",
+            {"error": "ConnectError", "cause": "SSLCertVerificationError", "reason": "CERTIFICATE_VERIFY_FAILED"},
+        ),
+        (
+            _connect_error(httpx.ConnectError, socket.gaierror(11001, "proxy.contoso.internal getaddrinfo failed")),
+            "Couldn't reach Azure DevOps: its address couldn't be looked up.",
+            {"error": "ConnectError", "cause": "gaierror"},
+        ),
+        (
+            _connect_error(httpx.ConnectError, _refused_error()),
+            "Couldn't reach Azure DevOps. Check this machine's network and proxy settings, then try again.",
+            {"error": "ConnectError", "cause": "ConnectionRefusedError"},
+        ),
+        (
+            _connect_error(httpx.ConnectTimeout, TimeoutError("proxy.contoso.internal timed out")),
+            "Couldn't reach Azure DevOps in time. Try again in a few minutes.",
+            {"error": "ConnectTimeout", "cause": "TimeoutError"},
+        ),
+    ],
+    ids=["tls", "dns", "refused", "timeout"],
+)
+async def test_preview_names_a_connect_failure_by_its_cause_without_its_text(
+    error: httpx.TransportError, message: str, diagnostics: dict[str, str]
+) -> None:
+    # respx re-raises a side effect from its own error, which replaces the chain httpx builds, so the client raises it.
+    with (
+        patch.object(httpx.AsyncClient, "request", AsyncMock(side_effect=error)),
+        pytest.raises(WorkItemPublisherUnavailableError) as raised,
+    ):
+        await _preview(_publisher())
+
+    assert str(raised.value).startswith(message)
+    assert raised.value.diagnostics == diagnostics
+    assert "proxy.contoso.internal" not in "".join(traceback.format_exception(raised.value))
 
 
 @pytest.mark.parametrize("asynchronous", [True, False], ids=["async provider", "sync provider"])
@@ -694,36 +817,31 @@ async def test_preview_accepts_a_synchronous_token_provider(destination_route: r
     assert destination_route.calls.last.request.headers["Authorization"] == f"Bearer {TOKEN}"
 
 
-async def test_publish_reports_a_blocking_synchronous_token_before_a_create_as_known(
+async def test_publish_reports_a_slow_synchronous_token_before_a_create_as_known(
     destination_route: respx.Route, create_route: respx.Route
 ) -> None:
     calls = 0
-    release = threading.Event()
 
     def provider() -> str:
         nonlocal calls
         calls += 1
         if calls == 2:
-            # Blocks the thread it runs in, as a credential refreshing against an unreachable endpoint does.
-            release.wait(TEST_BLOCK_SECONDS)
+            # Blocks the event loop past the create's time limit, as a credential waiting for a sign-in does.
+            time.sleep(SLOW_TOKEN_SECONDS)
         return TOKEN
 
     publisher = _publisher(token_provider=provider)
 
     def destination(request: httpx.Request) -> httpx.Response:
-        # Reading the destination is the last request that must succeed; only the create, whose token blocks, gets a
+        # Reading the destination is the last request that must succeed; only the create, whose token is slow, gets a
         # short time limit.
         publisher.REQUEST_TIMEOUT_SECONDS = SHORT_REQUEST_TIMEOUT_SECONDS
         return httpx.Response(200, json=_work_item())
 
     destination_route.mock(side_effect=destination)
-    started = time.monotonic()
-    try:
-        result = await _publish(publisher, _finding())
-    finally:
-        release.set()
 
-    assert time.monotonic() - started < TEST_BLOCK_SECONDS
+    result = await _publish(publisher, _finding())
+
     assert result.failure is not None
     assert not result.failure.outcome_unknown
     assert "Couldn't get a valid Azure DevOps token" in result.failure.message
@@ -749,7 +867,7 @@ async def test_preview_sends_a_request_when_exactly_a_request_timeout_is_left(de
 
 
 async def test_default_token_provider_uses_the_azure_devops_scope_once(destination_route: respx.Route) -> None:
-    with patch("pyrit.auth.get_azure_async_token_provider", return_value=AsyncMock(return_value=TOKEN)) as factory:
+    with patch(DEFAULT_TOKEN_PROVIDER, return_value=AsyncMock(return_value=TOKEN)) as factory:
         publisher = _publisher(token_provider=None)
         await _preview(publisher)
         await _preview(publisher)
@@ -759,7 +877,7 @@ async def test_default_token_provider_uses_the_azure_devops_scope_once(destinati
 
 async def test_default_token_provider_that_cannot_be_created_reports_unavailable(ado: respx.MockRouter) -> None:
     with (
-        patch("pyrit.auth.get_azure_async_token_provider", side_effect=ValueError("No credential.")),
+        patch(DEFAULT_TOKEN_PROVIDER, side_effect=ValueError("No credential.")),
         pytest.raises(WorkItemPublisherUnavailableError, match="Couldn't get a valid Azure DevOps token"),
     ):
         await _preview(_publisher(token_provider=None))
@@ -919,18 +1037,6 @@ async def test_publish_refuses_to_write_text_unescaped_into_a_built_in_html_fiel
     assert symptom == "<p>&lt;img src=&quot;https://attacker.example/p.png&quot;&gt;</p>"
 
 
-async def test_publish_refuses_rich_text_for_a_plain_built_in_field(
-    destination_route: respx.Route, create_route: respx.Route
-) -> None:
-    field_map = _field_map(fields={"steps": WorkItemField("Microsoft.VSTS.Common.Priority", RICH_TEXT)})
-
-    with pytest.raises(WorkItemPublisherConfigurationError, match="isn't an HTML field"):
-        await _publish(_publisher(field_map=field_map), _finding(field_values={"steps": "1. Ask"}))
-
-    assert not destination_route.called
-    assert not create_route.called
-
-
 async def test_publish_writes_evidence_links_into_the_body(
     destination_route: respx.Route, create_route: respx.Route
 ) -> None:
@@ -1019,6 +1125,7 @@ async def test_publish_creates_parents_first_and_links_every_finding_to_the_dest
         (WorkItemPublishRequester(name="Ada", email="ada@example.com"), "Ada (ada@example.com)", "ada@example.com"),
         (WorkItemPublishRequester(name="Ada"), "Ada", None),
         (WorkItemPublishRequester(email=" ada@example.com "), "ada@example.com", "ada@example.com"),
+        (WorkItemPublishRequester(name=" ", email="ada@example.com"), "ada@example.com", "ada@example.com"),
         (WorkItemPublishRequester(name=" ", email=""), "a PyRIT user", None),
         (None, "a PyRIT user", None),
     ],
@@ -1056,7 +1163,14 @@ async def test_publish_escapes_the_requester_in_the_history(
     ("response", "message", "outcome_unknown"),
     [
         (httpx.Response(401), "didn't accept the publishing identity (HTTP 401)", False),
-        (httpx.Response(403), "isn't allowed to do this in Azure DevOps (HTTP 403)", False),
+        (
+            httpx.Response(403, json={"message": "TF400813: Not authorized."}),
+            (
+                "(HTTP 403). Ask an administrator to check its permissions on the project's area. Azure DevOps said: "
+                "TF400813: Not authorized."
+            ),
+            False,
+        ),
         (httpx.Response(429, headers={"Retry-After": "30"}), "is throttling the publishing identity (HTTP 429)", False),
         (
             httpx.Response(404, json={"message": "TF1: Missing."}),
@@ -1065,7 +1179,10 @@ async def test_publish_escapes_the_requester_in_the_history(
         ),
         (
             httpx.Response(400, json={"message": "TF401320: Rule error for field Assigned To."}),
-            "couldn't assign the work item to ada@example.com (HTTP 400)",
+            (
+                "couldn't assign the work item to ada@example.com (HTTP 400). Ask the organization's administrators to "
+                "add you, or ask a member to publish. Azure DevOps said: TF401320: Rule error for field Assigned To."
+            ),
             False,
         ),
         (
@@ -1075,6 +1192,11 @@ async def test_publish_escapes_the_requester_in_the_history(
         ),
         (httpx.ConnectError("refused"), "Couldn't reach Azure DevOps", False),
         (httpx.ConnectTimeout("slow"), "Couldn't reach Azure DevOps", False),
+        (
+            httpx.ProxyError("407 Proxy Authentication Required"),
+            "Couldn't reach Azure DevOps. Check this machine's network and proxy settings, then try again.",
+            False,
+        ),
         (httpx.Response(500), "Couldn't get an answer from Azure DevOps (HTTP 500). This work item might exist", True),
         (httpx.Response(503), "Couldn't get an answer from Azure DevOps (HTTP 503). This work item might exist", True),
         (httpx.Response(302), "Couldn't get an answer from Azure DevOps (HTTP 302). This work item might exist", True),
@@ -1172,6 +1294,38 @@ async def test_publish_reports_a_create_that_times_out_after_sending_as_unknown(
     assert result.failure is not None
     assert result.failure.outcome_unknown
     assert "(timed out)" in result.failure.message
+
+
+async def test_publish_reports_a_create_whose_connection_stalls_as_unreachable_and_known(
+    destination_route: respx.Route, ado: respx.MockRouter
+) -> None:
+    # A real local server accepts the TCP connection and never answers the TLS handshake. The destination is read from
+    # the fake Azure DevOps; only the create passes through to the publisher's own client, whose connections go to the
+    # server. The request limit bounds the test if the connect limit doesn't end the create first.
+    ado.post(CREATE_URL, params=API_VERSION).pass_through()
+    connects: list[tuple[str, int]] = []
+    real_connect_tcp = httpcore.AnyIOBackend.connect_tcp
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server_host, server_port = server.getsockname()[:2]
+
+        async def connect_to_server(backend: Any, host: str, port: int, *args: Any, **kwargs: Any) -> Any:
+            connects.append((host, port))
+            return await real_connect_tcp(backend, server_host, server_port, *args, **kwargs)
+
+        with (
+            patch.object(httpcore.AnyIOBackend, "connect_tcp", connect_to_server),
+            # A proxy from the environment would otherwise take the connection instead of the server.
+            patch.dict("os.environ", {"NO_PROXY": "*", "no_proxy": "*"}),
+            patch.object(AzureDevOpsWorkItemPublisher, "CONNECT_TIMEOUT_SECONDS", STALLED_CONNECT_SECONDS),
+            patch.object(AzureDevOpsWorkItemPublisher, "REQUEST_TIMEOUT_SECONDS", TEST_BLOCK_SECONDS),
+        ):
+            result = await _publish(_publisher(), _finding())
+
+    assert connects == [("dev.azure.com", 443)]
+    assert result.failure is not None
+    assert not result.failure.outcome_unknown
+    assert result.failure.message == "Couldn't reach Azure DevOps in time. Try again in a few minutes."
 
 
 async def test_publish_cancelled_during_a_create_escapes_as_cancellation(
@@ -1340,14 +1494,15 @@ async def test_publish_warns_only_when_azure_devops_slows_requests(
     assert warnings == ([] if logged is None else [expected])
 
 
+@pytest.mark.parametrize("status", [400, 403], ids=["quoted", "after fixed advice"])
 async def test_publish_logs_no_tokens_names_emails_titles_values_or_service_messages(
-    destination_route: respx.Route, ado: respx.MockRouter, caplog: pytest.LogCaptureFixture
+    status: int, destination_route: respx.Route, ado: respx.MockRouter, caplog: pytest.LogCaptureFixture
 ) -> None:
     ado.post(CREATE_URL, params=API_VERSION).mock(
         side_effect=[
             _created(501),
             httpx.Response(
-                400,
+                status,
                 json={"message": "TF401326: Value 'private field text' is invalid.", "typeKey": "RuleValidation"},
             ),
         ]
@@ -1355,10 +1510,13 @@ async def test_publish_logs_no_tokens_names_emails_titles_values_or_service_mess
     first = _finding("Secret title one", field_values={"summary": "Private summary"})
 
     with caplog.at_level(logging.DEBUG, logger="pyrit"):
-        await _publish(_publisher(), first, _finding("Secret title two", minutes=1))
+        result = await _publish(_publisher(), first, _finding("Secret title two", minutes=1))
 
+    # The requester sees what Azure DevOps said; the log doesn't.
+    assert result.failure is not None
+    assert "private field text" in result.failure.message
     logged = " ".join(record.getMessage() for record in caplog.records)
-    assert "HTTP 400, typeKey RuleValidation, code TF401326" in logged
+    assert f"HTTP {status}, typeKey RuleValidation, code TF401326" in logged
     for private in (
         TOKEN,
         "ada@example.com",

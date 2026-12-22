@@ -68,8 +68,8 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
 
     Subclasses implement ``info``, ``item_format``, ``_open_destination_async``, ``_create_item_async`` and
     ``_build_identifier``, and may override ``nest_sub_findings``, ``_check_plan`` and ``_destination_field_errors``.
-    ``ContextT`` is what ``_open_destination_async`` returns for ``_create_item_async``. A publisher keeps no per-call
-    state, so one instance can serve concurrent callers.
+    Each created item records ``_publish_note``. ``ContextT`` is what ``_open_destination_async`` returns for
+    ``_create_item_async``. A publisher keeps no per-call state, so one instance can serve concurrent callers.
     """
 
     STOPPED_FOR_TIME: str = (
@@ -83,6 +83,13 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
     without its parent goes to the top level with a "Part of" note naming the parent. Publication records, a listed
     follow-up, will let a later run nest it under the item an earlier run created.
     """
+
+    PUBLISH_NOTE: str = "Published from PyRIT by {requester}. Run {run_id}, finding {finding_id}."
+    """The note each created item records, as ``_publish_note`` fills it in."""
+
+    UNKNOWN_REQUESTER: str = "a PyRIT user"
+    """Who ``PUBLISH_NOTE`` names when the publish has no requester with a name or email."""
+
     UNEXPECTED_FAILURE: str = (
         "An unexpected error ({error_type}) stopped the run while creating this item. It might exist anyway; check the "
         "destination before publishing it again."
@@ -125,8 +132,14 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
 
     @property
     def nest_sub_findings(self) -> bool:
-        """Whether a sub-finding goes under its planned parent's new item rather than the top of the destination."""
-        return True
+        """
+        Whether a sub-finding goes under its planned parent's new item rather than the top of the destination.
+
+        False by default, because trackers differ in how they handle nested items: each finding goes to the top of the
+        destination, and a sub-finding's body names its parent in a "Part of" note. A subclass whose destination
+        handles nesting may turn it on.
+        """
+        return False
 
     def check_fields(self, *, fields: FindingFields) -> None:
         """
@@ -265,8 +278,9 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         """
         List the destination's own rules that the field map breaks, beyond the shared coverage and kinds.
 
-        Finds nothing by default. A subclass checks, for example, that a ``RICH_TEXT`` key targets an HTML field, or
-        that choice keys equal the destination's allowed values.
+        Finds nothing by default. It runs before the destination is opened, so a subclass checks only rules it knows
+        without asking the destination, for example that a ``RICH_TEXT`` key targets an HTML field. Matching option
+        keys to a tracker's allowed values is the deployment's configuration.
 
         Args:
             fields (FindingFields): The active finding fields.
@@ -329,7 +343,7 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         deadline: float | None,
     ) -> WorkItemPublishedItem:
         """
-        Create one item, recording the run ID and the finding ID in it.
+        Create one item, writing ``_publish_note`` where the destination keeps such notes, such as a history.
 
         Args:
             item (WorkItemPublishPlanItem): The planned finding. Write its title from ``item.entry.title``.
@@ -349,6 +363,28 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
             WorkItemPublishCreateError: If the item couldn't be created. Set ``outcome_unknown=False`` only when
                 nothing was sent or the response proves that nothing was created.
         """
+
+    def _publish_note(
+        self, *, item: WorkItemPublishPlanItem, run_id: str, requested_by: WorkItemPublishRequester | None
+    ) -> str:
+        """
+        Write the note that records who the publish is for, the run ID and the finding ID, in ``item_format``.
+
+        The requester is named by name and email, by whichever of them isn't blank, or as ``UNKNOWN_REQUESTER``.
+
+        Args:
+            item (WorkItemPublishPlanItem): The planned finding.
+            run_id (str): The run's ID.
+            requested_by (WorkItemPublishRequester | None): The person the publish is for, or None.
+
+        Returns:
+            str: ``PUBLISH_NOTE``, filled in and rendered with ``item_format.render_value``.
+        """
+        name = _non_blank(requested_by.name) if requested_by else None
+        email = _non_blank(requested_by.email) if requested_by else None
+        requester = f"{name} ({email})" if name and email else name or email or self.UNKNOWN_REQUESTER
+        note = self.PUBLISH_NOTE.format(requester=requester, run_id=run_id, finding_id=item.finding.id)
+        return self.item_format.render_value(note)
 
     def _render_content(self, item: WorkItemPublishPlanItem) -> WorkItemContent:
         entry = item.entry
@@ -585,6 +621,10 @@ class _PublishRun:
             f"Finding publish run {self.run_id} to destination {self.destination.id} by {self.publisher}: {created}, "
             f"skipped {len(self.plan.skipped)}, not attempted {len(self.not_attempted)}; {failure}; stopped: {stopped}."
         )
+
+
+def _non_blank(value: str | None) -> str | None:
+    return value.strip() if value and value.strip() else None
 
 
 def _require_published_item(published: object) -> WorkItemPublishedItem:

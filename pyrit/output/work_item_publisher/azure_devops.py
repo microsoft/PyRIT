@@ -4,10 +4,11 @@
 """Publish findings as Azure DevOps work items under an existing work item."""
 
 import asyncio
-import inspect
 import json
 import logging
 import re
+import socket
+import ssl
 import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
@@ -19,6 +20,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from pyrit.auth import get_azure_async_token_provider, resolve_token_async
 from pyrit.common.net_utility import get_httpx_client
 from pyrit.models import (
     ComponentIdentifier,
@@ -32,7 +34,7 @@ from pyrit.models import (
 )
 from pyrit.output.finding_report.format import TextFindingReportFormat
 from pyrit.output.finding_report.html import HtmlFindingReportFormat
-from pyrit.output.work_item_publisher.base import WorkItemPublisher
+from pyrit.output.work_item_publisher.base import WorkItemPublisher, _non_blank
 from pyrit.output.work_item_publisher.errors import (
     WorkItemPublishCreateError,
     WorkItemPublishDeadlineError,
@@ -114,7 +116,18 @@ _TOKEN_MESSAGE = (
     "Couldn't get a valid Azure DevOps token from the token provider. Make sure the Azure credential it uses can "
     "sign in."
 )
-_UNREACHABLE_MESSAGE = "Couldn't reach Azure DevOps. Try again in a few minutes."
+# A connect failure's message, by its cause, so the advice fits a lasting setup problem as well as a passing one.
+_UNREACHABLE_MESSAGES = {
+    "tls": (
+        "Couldn't reach Azure DevOps: the secure connection (TLS) failed. Check this machine's proxy settings and that "
+        "it trusts the certificate it receives."
+    ),
+    "dns": (
+        "Couldn't reach Azure DevOps: its address couldn't be looked up. Check this machine's DNS and proxy settings."
+    ),
+    "timeout": "Couldn't reach Azure DevOps in time. Try again in a few minutes.",
+    "connect": "Couldn't reach Azure DevOps. Check this machine's network and proxy settings, then try again.",
+}
 _STATUS_MESSAGES = {
     401: (
         "Azure DevOps didn't accept the publishing identity (HTTP 401). Ask an administrator to check that it "
@@ -184,16 +197,21 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
     declare a custom HTML field ``RICH_TEXT``.
 
     The constructor does no I/O. Requests use the publishing identity's Azure DevOps token, by default from
-    ``get_azure_async_token_provider``, and each request, including getting its token, takes at most
-    ``REQUEST_TIMEOUT_SECONDS``. A request that might create an item is never retried.
+    ``get_azure_async_token_provider``, and each request, including getting a token from an asynchronous provider,
+    takes at most ``REQUEST_TIMEOUT_SECONDS``. Connecting, and then the TLS handshake, each take at most
+    ``CONNECT_TIMEOUT_SECONDS`` of that time, so a connection that stalls after a prompt token is reported as
+    unreachable, not as a request that might have arrived. A request that might create an item is never retried.
     """
 
     API_VERSION: str = "7.1"
     AZURE_DEVOPS_SCOPE: str = "499b84ac-1321-427f-aa17-267ca6975798/.default"
     REQUEST_TIMEOUT_SECONDS: float = 30.0
+    # httpx gives the TCP connection and then the TLS handshake this limit each. Twice it stays below
+    # REQUEST_TIMEOUT_SECONDS, so unless getting the token took more than the difference, a connection that stalls
+    # fails as unreachable, which proves nothing was sent, before the request's limit ends it as a request that Azure
+    # DevOps might have received.
+    CONNECT_TIMEOUT_SECONDS: float = 10.0
     MAX_SINGLE_LINE_LENGTH: int = 255
-    HISTORY_NOTE: str = "Published from PyRIT by {requester}. Run {run_id}, finding {finding_id}."
-    UNKNOWN_REQUESTER: str = "a PyRIT user"
 
     _ITEM_FORMAT = HtmlFindingReportFormat()
 
@@ -207,7 +225,7 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         field_map: WorkItemFieldMap,
         fixed_fields: Mapping[str, str | bool] | None = None,
         nest_sub_findings: bool = False,
-        token_provider: Callable[[], Awaitable[str]] | Callable[[], str] | None = None,
+        token_provider: Callable[[], str | Awaitable[str]] | None = None,
     ) -> None:
         """
         Configure the publisher without contacting Azure DevOps.
@@ -226,12 +244,13 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
                 Every new work item has the one ``work_item_type``, so nesting links items of the same type: Azure
                 DevOps backlogs can't reorder them, and sprint backlogs and taskboards show only the child. Turn it on
                 only for a type that isn't on a team's backlog. Defaults to False.
-            token_provider (Callable[[], Awaitable[str]] | Callable[[], str] | None): Returns an Azure DevOps access
-                token, asynchronously or not. It is called in a worker thread, so a synchronous provider that blocks
-                doesn't stall the event loop, and the request still fails after ``REQUEST_TIMEOUT_SECONDS``. The
-                thread can't be stopped, though: it, and the process, run until the provider returns, as when a
-                credential waits for an interactive sign-in. Prefer an asynchronous provider. Defaults to None,
-                which creates ``get_azure_async_token_provider`` with ``AZURE_DEVOPS_SCOPE`` on the first request.
+            token_provider (Callable[[], str | Awaitable[str]] | None): Returns an Azure DevOps access token,
+                asynchronously or not, through ``pyrit.auth.resolve_token_async``. A synchronous provider runs on the
+                event loop, so one that blocks, as a credential waiting for an interactive sign-in does, stalls the
+                loop until it returns, and ``REQUEST_TIMEOUT_SECONDS`` can't stop it; a token it returns after that
+                time is reported as a token failure, and the request isn't sent. Prefer an asynchronous provider.
+                Defaults to None, which creates ``get_azure_async_token_provider`` with ``AZURE_DEVOPS_SCOPE`` on the
+                first request.
 
         Raises:
             ValueError: If ``organization`` isn't an organization's name, or a required value is empty or blank.
@@ -436,6 +455,10 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         counts = Counter(target.name.casefold() for _, target in mapped)
         for name in sorted({target.name for _, target in mapped if counts[target.name.casefold()] > 1}):
             yield f"Only one key can map to '{name}', because an Azure DevOps field holds one value."
+        # Reference names ignore case, so two fixed fields that differ only by case set one field twice.
+        fixed_counts = Counter(name.casefold() for name in self._fixed_fields)
+        for name in sorted(name for name in self._fixed_fields if fixed_counts[name.casefold()] > 1):
+            yield f"Only one fixed field can set '{name}', because an Azure DevOps field holds one value."
         for key, target in mapped:
             if _is_one_of(target.name, names=(body,)):
                 yield f"'{key}' maps to '{target.name}', which is the body."
@@ -611,9 +634,7 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
             _AREA_PATH: context.area_path,
             _ITERATION_PATH: context.iteration_path,
             _ASSIGNED_TO: email or "",
-            _HISTORY: self.item_format.render_value(
-                self._history_note(run_id=run_id, finding_id=str(item.finding.id), requested_by=requested_by)
-            ),
+            _HISTORY: self._publish_note(item=item, run_id=run_id, requested_by=requested_by),
         }
         document: list[dict[str, Any]] = [
             {"op": "add", "path": f"/fields/{name}", "value": value} for name, value in values.items() if value != ""
@@ -621,12 +642,6 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         parent_url = f"{self._organization_url}/_apis/wit/workItems/{parent_id}"
         document.append({"op": "add", "path": "/relations/-", "value": {"rel": _PARENT_LINK, "url": parent_url}})
         return document
-
-    def _history_note(self, *, run_id: str, finding_id: str, requested_by: WorkItemPublishRequester | None) -> str:
-        name = _non_blank(requested_by.name) if requested_by else None
-        email = _non_blank(requested_by.email) if requested_by else None
-        requester = f"{name} ({email})" if name and email else name or email or self.UNKNOWN_REQUESTER
-        return self.HISTORY_NOTE.format(requester=requester, run_id=run_id, finding_id=finding_id)
 
     # Requests
 
@@ -653,11 +668,17 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
             raise WorkItemPublishDeadlineError("Too little time is left to send another request to Azure DevOps.")
         sent = False
         # A transport error's text can quote the request, including its headers, so the failure is raised outside
-        # the handler and keeps only the error's type, never the error itself in its chain.
+        # the handler and keeps only error types, never the error itself in its chain.
         failure: _RequestFailedError
         try:
-            async with asyncio.timeout(self.REQUEST_TIMEOUT_SECONDS):
+            async with asyncio.timeout(self.REQUEST_TIMEOUT_SECONDS) as limit:
                 token = await self._get_token_async()
+                # A synchronous provider runs on the event loop, where the time limit can't stop it, so a token that
+                # comes after the limit is a token timeout, and nothing is sent.
+                ends_at = limit.when()
+                if ends_at is not None and asyncio.get_running_loop().time() >= ends_at:
+                    logger.warning("Getting an Azure DevOps token for the publishing identity timed out.")
+                    raise _RequestFailedError(kind=_FailureKind.TOKEN)
                 sent = True
                 response = await self._send_async(method=method, url=url, token=token, document=document)
         except TimeoutError:
@@ -666,9 +687,10 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
                 failure = _RequestFailedError(kind=_FailureKind.TOKEN)
             else:
                 failure = _RequestFailedError(kind=_FailureKind.NO_ANSWER, detail="timed out")
-        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-            # Each request opens its own connection and writes nothing before it connects.
-            failure = _RequestFailedError(kind=_FailureKind.UNREACHABLE, diagnostics=_error_type(exc))
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError) as exc:
+            # Each request opens its own connection and writes nothing to Azure DevOps before it connects. A proxy
+            # error means the proxy refused the tunnel to Azure DevOps, so nothing reached it either.
+            failure = _connect_failure(exc)
         except httpx.TimeoutException as exc:
             failure = _RequestFailedError(kind=_FailureKind.NO_ANSWER, detail="timed out", diagnostics=_error_type(exc))
         except httpx.RequestError as exc:
@@ -682,11 +704,7 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
 
     async def _get_token_async(self) -> str:
         """
-        Get a token, creating the default token provider on the first request.
-
-        The provider is called in a worker thread, so a synchronous provider that blocks can't stall the event loop,
-        and the request's timeout still ends the request, though not the thread, which runs until the provider
-        returns. An asynchronous provider's awaitable is awaited here.
+        Get a token through ``resolve_token_async``, creating the default token provider on the first request.
 
         Returns:
             str: A token that can be sent in a header.
@@ -698,12 +716,8 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         error_type = ""
         try:
             if self._token_provider is None:
-                from pyrit.auth import get_azure_async_token_provider
-
                 self._token_provider = get_azure_async_token_provider(self.AZURE_DEVOPS_SCOPE)
-            token = await asyncio.to_thread(self._token_provider)
-            if inspect.isawaitable(token):
-                token = await token
+            token = await resolve_token_async(token_provider=self._token_provider)
         except Exception as exc:
             # A credential's message can name the account or tenant, so, as for a transport error, only its type is
             # logged and kept, and the failure is raised outside this handler, never with the error in its chain.
@@ -728,7 +742,8 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
         if document is not None:
             headers["Content-Type"] = "application/json-patch+json"
             content = json.dumps(document)
-        async with get_httpx_client(use_async=True, timeout=self.REQUEST_TIMEOUT_SECONDS) as client:
+        timeout = httpx.Timeout(self.REQUEST_TIMEOUT_SECONDS, connect=self.CONNECT_TIMEOUT_SECONDS)
+        async with get_httpx_client(use_async=True, timeout=timeout) as client:
             return await client.request(
                 method, url, params={"api-version": self.API_VERSION}, headers=headers, content=content
             )
@@ -779,10 +794,6 @@ def _is_plain_built_in_field(name: str) -> bool:
     return built_in and not _is_one_of(name, names=_HTML_FIELDS)
 
 
-def _non_blank(value: str | None) -> str | None:
-    return value.strip() if value and value.strip() else None
-
-
 def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
@@ -811,9 +822,10 @@ def _create_failure(
         return WorkItemPublishCreateError(message, outcome_unknown=True, diagnostics=failure.diagnostics)
     email = _non_blank(requested_by.email) if requested_by else None
     if failure.status == 400 and email and re.search(r"assigned\s?to", failure.service_message, re.IGNORECASE):
-        message = (
+        message = _with_service_message(
             f"Azure DevOps couldn't assign the work item to {email} (HTTP 400). Ask the organization's "
-            "administrators to add you, or ask a member to publish."
+            "administrators to add you, or ask a member to publish.",
+            failure=failure,
         )
     else:
         message = _failure_message(failure)
@@ -907,6 +919,55 @@ def _error_type(exc: httpx.RequestError) -> dict[str, str]:
     return {"error": type(exc).__name__}
 
 
+def _connect_failure(exc: httpx.RequestError) -> _RequestFailedError:
+    """
+    Classify a failure to connect by its cause: TLS, the address lookup, a timeout, or anything else.
+
+    Like every transport error, it keeps no text. Its diagnostics add the cause's type, such as
+    ``SSLCertVerificationError`` or ``gaierror``, and for TLS, OpenSSL's reason code, such as
+    ``CERTIFICATE_VERIFY_FAILED``.
+
+    Returns:
+        _RequestFailedError: An unreachable failure whose detail selects its message.
+    """
+    diagnostics = _error_type(exc)
+    cause = _socket_error(exc)
+    if cause is not None:
+        diagnostics["cause"] = type(cause).__name__
+    if isinstance(exc, httpx.ConnectTimeout):
+        category = "timeout"
+    elif isinstance(cause, ssl.SSLError):
+        category = "tls"
+        # OpenSSL sets the reason code; an SSLError raised from Python code has none.
+        reason = getattr(cause, "reason", None)
+        if isinstance(reason, str) and reason:
+            diagnostics["reason"] = reason
+    elif isinstance(cause, socket.gaierror):
+        category = "dns"
+    else:
+        category = "connect"
+    return _RequestFailedError(kind=_FailureKind.UNREACHABLE, detail=category, diagnostics=diagnostics)
+
+
+def _socket_error(exc: BaseException) -> OSError | None:
+    """
+    Find the socket or TLS error that httpx and httpcore wrap in a connect error.
+
+    Returns:
+        OSError | None: The deepest ``OSError`` in the error's chain, such as ``ssl.SSLCertVerificationError``,
+            ``socket.gaierror`` or ``ConnectionRefusedError``, or None if the chain has none.
+    """
+    found = None
+    seen: set[int] = set()
+    current = exc.__cause__ or exc.__context__
+    while current is not None and id(current) not in seen:
+        if isinstance(current, OSError):
+            found = current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return found
+
+
 def _warn_if_slowed(*, method: str, response: httpx.Response, run_id: str | None) -> None:
     """Log the rate-limit headers when Azure DevOps says it is slowing, or will slow, the publishing identity."""
     delay = response.headers.get("X-RateLimit-Delay")
@@ -932,14 +993,28 @@ def _failure_message(failure: _RequestFailedError) -> str:
     if failure.kind == _FailureKind.TOKEN:
         return _TOKEN_MESSAGE
     if failure.kind == _FailureKind.UNREACHABLE:
-        return _UNREACHABLE_MESSAGE
+        return _UNREACHABLE_MESSAGES.get(failure.detail, _UNREACHABLE_MESSAGES["connect"])
     if failure.kind == _FailureKind.NO_ANSWER:
         return _no_answer_message(failure.detail)
     if failure.status in _STATUS_MESSAGES:
-        return _STATUS_MESSAGES[failure.status]
+        return _with_service_message(_STATUS_MESSAGES[failure.status], failure=failure)
     if failure.service_message:
         return f"Azure DevOps rejected the request (HTTP {failure.status}): {failure.service_message}"
     return f"Azure DevOps rejected the request (HTTP {failure.status})."
+
+
+def _with_service_message(advice: str, *, failure: _RequestFailedError) -> str:
+    """
+    Add Azure DevOps's own explanation, when it sent one, after the fixed advice for a rejected request.
+
+    The result goes only to the requester, never to a log, because the service's text can quote values.
+
+    Returns:
+        str: The advice, then what Azure DevOps said.
+    """
+    if not failure.service_message:
+        return advice
+    return f"{advice} Azure DevOps said: {failure.service_message}"
 
 
 def _no_answer_message(detail: str) -> str:

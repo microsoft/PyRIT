@@ -34,6 +34,16 @@ converters have already run by this point, so role-specific converter choices re
 the target must receive one flattened request. The context is ephemeral and does not replace the
 structured messages stored in memory.
 
+When replaying history, Chat Completions targets omit `reasoning` pieces and any messages
+that contain only those pieces, including when wrapped in `RoundRobinTarget`. The saved
+messages and the current request stay intact.
+
+Targets that run tools locally, such as `OpenAIResponseTarget` and `OpenAIChatTarget`, return tool
+calls and results with the reply. To keep them even if the send fails or is cancelled, implement
+the optional `ToolRoundRecorder` protocol on the send context. The target calls `record_tool_round`
+as soon as every call in a round has a result. If the round ends early, unfinished calls receive
+error results. `ProvidedHistorySendContext` keeps these messages in `tool_round_messages`.
+
 Prepended request converters apply only to `user` messages by default. Every other role, including
 `system`, `developer`, `tool`, and `assistant` / `simulated_assistant`, requires explicit opt-in.
 
