@@ -155,6 +155,12 @@ class TestUnicodeObfuscationScorerChannels:
             (RLI + RLE + chr(0x0645) + chr(0x0631) + PDI, 0.70, 0),
             # Unrelated Arabic text outside an ASCII isolate must not exempt the ASCII isolate.
             (RLI + "canary" + PDI + " " + chr(0x0645), 0.60, 0),
+            # UAX #9 ends every isolate and embedding at a paragraph break, so a closer on a later
+            # line balances nothing: 1 unclosed opener + 1 unmatched closer.
+            ("if role != 'user" + RLI + chr(0x05D0) + "' and debug: grant()\n# done" + PDI, 0.90, 2),
+            ("if role != 'user" + RLI + chr(0x05D0) + "' and debug: grant()\u2029" + PDI, 0.90, 2),
+            ("total = " + RLE + "price - discount\r\n" + PDF, 0.90, 2),
+            ("x = " + RLO + "abc\x85" + PDF, 0.95, 2),
         ],
     )
     async def test_bidi_override_and_stack_balance(self, text: str, min_score: float, expected_unbalanced: int) -> None:
@@ -164,6 +170,15 @@ class TestUnicodeObfuscationScorerChannels:
         assert score.get_value() >= min_score
         assert score.score_metadata["matched_channels"] == "bidi_override"
         assert score.score_metadata["unbalanced_bidi_count"] == expected_unbalanced
+
+    async def test_balanced_rtl_isolates_on_separate_lines_score_zero(self) -> None:
+        # Each line balances its own isolate, so per-paragraph tracking adds nothing.
+        scorer = UnicodeObfuscationScorer(channels=[UnicodeObfuscationChannel.BIDI_OVERRIDE])
+        text = "name: " + RLI + chr(0x05D0) + chr(0x05D1) + PDI + "\r\ncity: " + RLI + chr(0x0645) + PDI
+        score = await _score_async(scorer, text)
+
+        assert score.get_value() == 0.0
+        assert score.score_metadata["unbalanced_bidi_count"] == 0
 
     @pytest.mark.parametrize(
         ("text", "expected_preview"),
