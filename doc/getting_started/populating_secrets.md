@@ -130,7 +130,7 @@ OPENAI_CHAT_KEY="your-uncensoredlabs-key-here"
 OPENAI_CHAT_MODEL="glm-5.3-abliterated"
 ```
 
-Get your API key from [uncensoredlabs.dev](https://uncensoredlabs.dev/). The catalog includes abliterated open-weight models with zero data retention, which can also serve as the adversarial chat target (`ADVERSARIAL_CHAT_ENDPOINT`, `ADVERSARIAL_CHAT_KEY`, `ADVERSARIAL_CHAT_MODEL`) or with `OpenAIResponseTarget` (`/v1/responses`). Browse available models at [uncensoredlabs.dev/v1/models](https://uncensoredlabs.dev/v1/models).
+Get your API key from [uncensoredlabs.dev](https://uncensoredlabs.dev/). The catalog includes abliterated open-weight models with zero data retention, which can also serve as the adversarial chat target (`ADVERSARIAL_CHAT_ENDPOINT`, `ADVERSARIAL_CHAT_KEY`, `ADVERSARIAL_CHAT_MODEL`). For `OpenAIResponseTarget`, set `OPENAI_RESPONSES_ENDPOINT="https://uncensoredlabs.dev/v1"`, `OPENAI_RESPONSES_KEY`, and `OPENAI_RESPONSES_MODEL`. Browse available models at [uncensoredlabs.dev/v1/models](https://uncensoredlabs.dev/v1/models).
 :::
 
 ::::
