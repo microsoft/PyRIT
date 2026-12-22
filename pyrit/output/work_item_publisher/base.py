@@ -72,16 +72,13 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
     ``_create_item_async``. A publisher keeps no per-call state, so one instance can serve concurrent callers.
     """
 
-    STOPPED_FOR_TIME: str = (
-        "Stopped to stay within the time limit. Publish the findings that weren't attempted again. A sub-finding "
-        'published again without its parent goes to the top level of the destination, with a "Part of" note.'
-    )
+    STOPPED_FOR_TIME: str = "Stopped to stay within the time limit. Publish the findings that weren't attempted again."
     """
     The stopped reason when the deadline passes.
 
-    Only a parent planned in the same run takes a sub-finding under its new item, so a sub-finding published again
-    without its parent goes to the top level with a "Part of" note naming the parent. Publication records, a listed
-    follow-up, will let a later run nest it under the item an earlier run created.
+    With ``nest_sub_findings`` on, only a parent planned in the same run takes a sub-finding under its new item, so a
+    sub-finding published again without its parent goes to the top level with a "Part of" note naming the parent.
+    Publication records, a listed follow-up, will let a later run nest it under the item an earlier run created.
     """
 
     PUBLISH_NOTE: str = "Published from PyRIT by {requester}. Run {run_id}, finding {finding_id}."

@@ -198,7 +198,9 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
 
     The constructor does no I/O. Requests use the publishing identity's Azure DevOps token, by default from
     ``get_azure_async_token_provider``, and each request, including getting a token from an asynchronous provider,
-    takes at most ``REQUEST_TIMEOUT_SECONDS``. Connecting, and then the TLS handshake, each take at most
+    takes at most ``REQUEST_TIMEOUT_SECONDS``. A request starts only while that much time is left before the caller's
+    deadline, so it ends by then; with less left, ``WorkItemPublishDeadlineError`` is raised before getting a token,
+    and nothing is sent. Connecting, and then the TLS handshake, each take at most
     ``CONNECT_TIMEOUT_SECONDS`` of that time, so a connection that stalls after a prompt token is reported as
     unreachable, not as a request that might have arrived. A request that might create an item is never retried.
     """
@@ -247,8 +249,9 @@ class AzureDevOpsWorkItemPublisher(WorkItemPublisher[_ParentWorkItem]):
             token_provider (Callable[[], str | Awaitable[str]] | None): Returns an Azure DevOps access token,
                 asynchronously or not, through ``pyrit.auth.resolve_token_async``. A synchronous provider runs on the
                 event loop, so one that blocks, as a credential waiting for an interactive sign-in does, stalls the
-                loop until it returns, and ``REQUEST_TIMEOUT_SECONDS`` can't stop it; a token it returns after that
-                time is reported as a token failure, and the request isn't sent. Prefer an asynchronous provider.
+                loop until it returns, and neither ``REQUEST_TIMEOUT_SECONDS`` nor the caller's deadline can stop it;
+                a token it returns after ``REQUEST_TIMEOUT_SECONDS`` is reported as a token failure, and the request
+                isn't sent. Prefer an asynchronous provider.
                 Defaults to None, which creates ``get_azure_async_token_provider`` with ``AZURE_DEVOPS_SCOPE`` on the
                 first request.
 

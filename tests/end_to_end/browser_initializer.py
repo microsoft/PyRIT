@@ -75,11 +75,6 @@ class BrowserWorkItemPublisher(WorkItemPublisher[None]):
     def item_format(self) -> MarkdownFindingReportFormat:
         return MarkdownFindingReportFormat()
 
-    @property
-    def nest_sub_findings(self) -> bool:
-        # Flat, like Azure DevOps by default: a sub-finding goes under the destination with a "Part of" note.
-        return False
-
     def _build_identifier(self) -> ComponentIdentifier:
         return ComponentIdentifier.of(self)
 
