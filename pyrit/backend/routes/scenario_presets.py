@@ -151,6 +151,7 @@ async def get_scenario_preset(name: IdentifierStr) -> ScenarioPresetResponse:  #
     },
 )
 async def create_scenario_preset(  # pyrit-async-suffix-exempt
+    *,
     preset: ScenarioPreset,
     author: Annotated[str | None, Depends(current_user_name)],
 ) -> ScenarioPresetResponse:
@@ -201,6 +202,7 @@ async def create_scenario_preset(  # pyrit-async-suffix-exempt
 )
 async def update_scenario_preset(  # pyrit-async-suffix-exempt
     name: IdentifierStr,
+    *,
     body: UpdateScenarioPresetRequest,
 ) -> ScenarioPresetResponse:
     """
@@ -265,6 +267,7 @@ async def update_scenario_preset(  # pyrit-async-suffix-exempt
 )
 async def delete_scenario_preset(  # pyrit-async-suffix-exempt
     name: IdentifierStr,
+    *,
     request: Request,
     expected_version: str | None = Query(None, description="Delete only if the stored preset still has this version"),
 ) -> JSONResponse | None:
@@ -316,6 +319,7 @@ async def delete_scenario_preset(  # pyrit-async-suffix-exempt
 )
 async def resolve_scenario_preset(  # pyrit-async-suffix-exempt
     name: IdentifierStr,
+    *,
     body: ResolveScenarioPresetRequest,
 ) -> RunScenarioRequest:
     """
