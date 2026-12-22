@@ -2429,6 +2429,91 @@ describe('ScenarioDetail', () => {
     expect(mockStartRun.mock.calls[0][0].include_baseline).toBe(false)
   })
 
+  describe('Unselect all', () => {
+    const PRESET_TOKEN = 'role_play:converter.translation_spanish'
+
+    it('clears selected techniques, preset tokens, and the baseline, keeping focus on the button', async () => {
+      const user = userEvent.setup()
+      mockGetPreset.mockResolvedValue(makePresetResponse({ techniques: ['crescendo', PRESET_TOKEN] }))
+      renderDetail('/scanner/launch/foundry.red_team_agent?preset=spanish_probe')
+      expect(await screen.findByTestId('techniques-without-checkbox')).toHaveTextContent(PRESET_TOKEN)
+      expect(screen.getByRole('checkbox', { name: 'crescendo' })).toBeChecked()
+      expect(screen.getByTestId('baseline-checkbox')).toBeChecked()
+
+      const unselectAll = screen.getByRole('button', { name: 'Unselect all' })
+      await user.click(unselectAll)
+
+      expect(screen.getByRole('checkbox', { name: 'crescendo' })).not.toBeChecked()
+      expect(screen.getByRole('checkbox', { name: 'default_technique' })).not.toBeChecked()
+      expect(screen.queryByTestId('techniques-without-checkbox')).not.toBeInTheDocument()
+      expect(screen.getByTestId('baseline-checkbox')).not.toBeChecked()
+      expect(unselectAll).toHaveAttribute('aria-disabled', 'true')
+      expect(unselectAll).toHaveFocus()
+    })
+
+    it('leaves a forbidden baseline disabled and unchecked', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ baseline_policy: 'forbidden' }))
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+      const unselectAll = await screen.findByRole('button', { name: 'Unselect all' })
+
+      await user.click(unselectAll)
+
+      expect(screen.getByTestId('technique-default_technique')).not.toBeChecked()
+      expect(screen.getByTestId('baseline-checkbox')).toBeDisabled()
+      expect(screen.getByTestId('baseline-checkbox')).not.toBeChecked()
+      expect(unselectAll).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('is disabled once nothing it would clear is selected', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+      const unselectAll = await screen.findByRole('button', { name: 'Unselect all' })
+
+      await user.click(screen.getByTestId('technique-default_technique'))
+      expect(unselectAll).not.toHaveAttribute('aria-disabled')
+      await user.click(screen.getByTestId('baseline-checkbox'))
+      expect(unselectAll).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('is disabled while the scan launches', async () => {
+      const user = userEvent.setup()
+      mockStartRun.mockReturnValue(new Promise(() => {}))
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+      expect(await screen.findByRole('button', { name: 'Unselect all' })).not.toHaveAttribute('aria-disabled')
+
+      await confirmRunPreview(user)
+
+      await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+      expect(screen.getByTestId('technique-default_technique')).toBeDisabled()
+      // The preview dialog stays open while the scan launches, so the form behind it is hidden from the tree.
+      expect(screen.getByRole('button', { name: 'Unselect all', hidden: true })).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('is absent when the scenario takes exactly one technique', async () => {
+      mockGetScenario.mockResolvedValue(makeScenario({ max_concrete_techniques: 1 }))
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+      await screen.findByRole('radio', { name: 'default_technique' })
+
+      expect(screen.queryByRole('button', { name: 'Unselect all' })).not.toBeInTheDocument()
+    })
+
+    it('leaves launch blocked by the empty-selection problem', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+
+      await user.click(await screen.findByRole('button', { name: 'Unselect all' }))
+
+      expect(screen.getByRole('alert')).toHaveTextContent('Select at least one attack technique.')
+      const launch = screen.getByRole('button', { name: 'Launch scan' })
+      await waitFor(() => expect(launch).toBeEnabled())
+      await user.click(launch)
+      expect(within(screen.getByTestId('launch-problems')).getAllByRole('listitem').map((item) => item.textContent))
+        .toEqual(['Select at least one attack technique.Go to techniques'])
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+  })
+
   it('renders scenario-specific parameters and omits common/opaque parameter names', async () => {
     mockGetScenario.mockResolvedValue(
       makeScenario({

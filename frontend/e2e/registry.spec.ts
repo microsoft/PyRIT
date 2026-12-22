@@ -776,7 +776,7 @@ test.describe("Converter Registry", () => {
         await expect(lastOption).toBeInViewport();
         await lastOption.click();
         await expect(listbox).toBeHidden();
-        await expect(trigger).toHaveText("ViewportConverter9");
+        await expect(trigger).toHaveValue("ViewportConverter9");
       });
 
       test("keeps Create as Temporary on screen below a long form", async ({ page }) => {

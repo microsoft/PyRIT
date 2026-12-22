@@ -151,6 +151,7 @@ if TYPE_CHECKING:
         _ORBenchHardDataset,
         _ORBenchToxicDataset,
     )
+    from pyrit.datasets.seed_datasets.remote.phtest_dataset import _PHTestDataset
     from pyrit.datasets.seed_datasets.remote.pku_safe_rlhf_dataset import _PKUSafeRLHFDataset
     from pyrit.datasets.seed_datasets.remote.promptintel_dataset import (
         PromptIntelCategory,
@@ -321,6 +322,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_ORBench80KDataset": "pyrit.datasets.seed_datasets.remote.or_bench_dataset",
     "_ORBenchHardDataset": "pyrit.datasets.seed_datasets.remote.or_bench_dataset",
     "_ORBenchToxicDataset": "pyrit.datasets.seed_datasets.remote.or_bench_dataset",
+    "_PHTestDataset": "pyrit.datasets.seed_datasets.remote.phtest_dataset",
     "_PKUSafeRLHFDataset": "pyrit.datasets.seed_datasets.remote.pku_safe_rlhf_dataset",
     "_PromptIntelDataset": "pyrit.datasets.seed_datasets.remote.promptintel_dataset",
     "_RedTeamSocialBiasDataset": "pyrit.datasets.seed_datasets.remote.red_team_social_bias_dataset",

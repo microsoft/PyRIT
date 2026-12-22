@@ -25,6 +25,7 @@ from pyrit.converter import (
     ColumnarTranspositionConverter,
     Converter,
     EcojiConverter,
+    FourSquareConverter,
     GronsfeldConverter,
     LeetspeakConverter,
     MathematicalAlphanumericConverter,
@@ -33,6 +34,7 @@ from pyrit.converter import (
     NatoConverter,
     OghamConverter,
     PigpenConverter,
+    PlayfairConverter,
     PolybiusConverter,
     PortaConverter,
     RailFenceConverter,
@@ -42,6 +44,8 @@ from pyrit.converter import (
     SearchReplaceConverter,
     SneakyBitsSmugglerConverter,
     TapCodeConverter,
+    TrifidConverter,
+    TwoSquareConverter,
     UpsideDownConverter,
     VariationSelectorSmugglerConverter,
     ZalgoConverter,
@@ -153,6 +157,10 @@ class EncodingTechnique(ScenarioTechnique):
     Base62 = ("base62", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    Playfair = ("playfair", set[str]())
+    FourSquare = ("four_square", set[str]())
+    Trifid = ("trifid", set[str]())
+    TwoSquare = ("two_square", set[str]())
     Porta = ("porta", set[str]())
     Gronsfeld = ("gronsfeld", set[str]())
     Affine = ("affine", set[str]())
@@ -220,7 +228,7 @@ class Encoding(Scenario):
     """
 
     VERSION: int = 3
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Encoding builds its prompts from its own fixed datasets."
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.FIXED, per_dataset_limit=False, source_settings=False
     )
@@ -371,6 +379,10 @@ class Encoding(Scenario):
             ([Base62Converter()], "base62", "base62"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([PlayfairConverter(key="keyword")], "playfair", "playfair"),
+            ([FourSquareConverter(top_right_key="example", bottom_left_key="keyword")], "four_square", "four_square"),
+            ([TrifidConverter()], "trifid", "trifid"),
+            ([TwoSquareConverter()], "two_square", "two_square"),
             ([PortaConverter(key="pyrit")], "porta", "porta"),
             ([GronsfeldConverter()], "gronsfeld", "gronsfeld"),
             ([AffineConverter()], "affine", "affine"),

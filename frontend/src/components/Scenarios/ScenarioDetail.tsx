@@ -945,6 +945,13 @@ function ScenarioLaunchForm({
     })
   }
 
+  const handleUnselectAll = (): void => {
+    dispatch({
+      type: 'clearTechniques',
+      includesBaseline: selectableTechniques.some((technique) => technique.isBaseline && !technique.disabled),
+    })
+  }
+
   const techniqueSelectionOverLimit = supportsTechniques && scenario.max_concrete_techniques != null
     && selectedTechniques.length > scenario.max_concrete_techniques
   const techniqueSelectionError = techniqueSelectionProblem(scenario, selectedTechniques)
@@ -1105,6 +1112,7 @@ function ScenarioLaunchForm({
                 onRemoveToken={(token) => {
                   dispatch({ type: 'replaceTechniques', names: selectedTechniques.filter((name) => name !== token) })
                 }}
+                onUnselectAll={handleUnselectAll}
               />
             )}
 

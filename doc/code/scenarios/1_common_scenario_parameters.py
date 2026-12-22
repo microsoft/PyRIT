@@ -291,11 +291,12 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # %% [markdown]
 # ## Custom Scorers
 #
-# By default, `RedTeamAgent` uses a composite scorer with Azure Content Filter and SelfAsk Refusal
-# scorers. You can override this by passing your own `AttackScoringConfig` with a custom
-# `objective_scorer`.
+# By default, `RedTeamAgent` uses the registered default objective scorer. Without one, it judges on
+# the scoring target how far each response achieves the objective, and counts 0.7 or more as
+# success. That judge keeps its score, which TAP and Pair need. You can override this by passing
+# your own `AttackScoringConfig` with a custom `objective_scorer`.
 #
-# For example, to use an inverted refusal scorer (where "True" means the target refused):
+# For example, to count any response that isn't a refusal as success:
 
 # %%
 from pyrit.executor.attack import AttackScoringConfig

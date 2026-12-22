@@ -144,3 +144,20 @@ class TestResolveTechniqueFactoriesForTechniques:
                 extra_factories={"custom": local_factory},
             )
         assert resolved["custom"] is local_factory
+
+    def test_technique_class_factories_win_over_registered_namesakes(self):
+        # A registered technique replaced after the class was built doesn't change what the class's
+        # techniques build from, so the build runs the factory readiness checked.
+        catalog_alpha = _mock_factory(name="alpha")
+        catalog_beta = _mock_factory(name="beta")
+        local_beta = _mock_factory(name="beta")
+        technique_class = type(
+            "CatalogTechnique", (SimpleNamespace,), {"_factory_sources": {"alpha": catalog_alpha, "beta": catalog_beta}}
+        )
+        registered = {"alpha": _mock_factory(name="alpha"), "beta": _mock_factory(name="beta")}
+        with _patch_registry(registered):
+            resolved = resolve_technique_factories_for_techniques(
+                scenario_techniques=[technique_class(value="alpha"), technique_class(value="beta")],
+                extra_factories={"beta": local_beta},
+            )
+        assert resolved == {"alpha": catalog_alpha, "beta": local_beta}

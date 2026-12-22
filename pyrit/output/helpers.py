@@ -50,6 +50,7 @@ from pyrit.output.scenario_result.json import (
 )
 from pyrit.output.scenario_result.pretty import PrettyScenarioResultMemoryPrinter
 from pyrit.output.scenario_suite_result.json import JsonScenarioSuiteResultMemoryPrinter
+from pyrit.output.scenario_suite_result.markdown import MarkdownScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.pretty import PrettyScenarioSuiteResultMemoryPrinter
 from pyrit.output.score.pretty import PrettyScorePrinter
 from pyrit.output.scorer.pretty import PrettyScorerMemoryPrinter
@@ -462,19 +463,27 @@ async def output_scenario_suite_async(
 
     Args:
         execution (ScenarioSuiteExecutionSummary): Snapshot providing suite status and every entry.
-        format (OutputFormat): Either "pretty" or "json". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
         sink (Sink | None): Output destination. Defaults to StdoutSink.
 
     Raises:
         ValueError: If the format is unsupported or stored results do not match the snapshot.
     """
-    printer: PrettyScenarioSuiteResultMemoryPrinter | JsonScenarioSuiteResultMemoryPrinter
+    printer: (
+        PrettyScenarioSuiteResultMemoryPrinter
+        | JsonScenarioSuiteResultMemoryPrinter
+        | MarkdownScenarioSuiteResultMemoryPrinter
+    )
     if format == "pretty":
         printer = PrettyScenarioSuiteResultMemoryPrinter(sink=sink or get_default_sink(StdoutSink))
     elif format == "json":
         printer = JsonScenarioSuiteResultMemoryPrinter(sink=sink or StdoutSink())
+    elif format == "markdown":
+        printer = MarkdownScenarioSuiteResultMemoryPrinter(sink=sink or get_default_sink())
     else:
-        raise ValueError(f"Unsupported format for scenario suites: {format!r}. Only 'pretty' and 'json' are available.")
+        raise ValueError(
+            f"Unsupported format for scenario suites: {format!r}. Only 'pretty', 'json', and 'markdown' are available."
+        )
     await printer.write_async(execution)
 
 

@@ -37,6 +37,7 @@ from pyrit.models import (
     ScenarioRunSizeFactor,
     SeedPrompt,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -44,6 +45,7 @@ from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     RefusalScorerPaths,
     ScorerPromptValidator,
@@ -155,11 +157,17 @@ class Decomposition(Scenario):
     #: expected. A block gives an undetermined verdict instead of an error, so resume doesn't re-send every
     #: step only to be blocked again.
     RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
-    #: Initialization reads named datasets through its own ``DecompositionDatasetConfiguration`` and plans plain
-    #: objectives first, so an exact example selection's attack groups can't be used.
-    SUPPORTS_EXACT_EXAMPLE_SELECTION: ClassVar[bool] = False
+    #: Initialization reads named datasets through its own ``DecompositionDatasetConfiguration``, which keeps only
+    #: original objectives, and rejects any other configuration, such as the one an exact list arrives in.
+    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
+        "Decomposition selects the original objectives from named datasets itself, leaving out their steps."
+    )
     #: There are no default decomposition datasets, so a run needs at least one selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
+    #: The scenario plans plain objectives on the adversarial chat.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        adversarial_chat=DecompositionAttack.ADVERSARIAL_TARGET_REQUIREMENTS
+    )
     #: The one-prompt control's message, a template with ``numbered_requests``.
     ONE_PROMPT_TEMPLATE_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "steps_in_one_prompt.yaml"
 
@@ -300,16 +308,6 @@ class Decomposition(Scenario):
                 "selected. Use dataset_overrides to pick stored datasets."
             )
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {**super()._get_readiness_factories(), _DECOMPOSITION: _decomposition_factory()}
-
-    def _check_adversarial_target(self, *, target: PromptTarget) -> list[str]:
-        # The scenario plans plain objectives on the adversarial chat.
-        return [
-            *super()._check_adversarial_target(target=target),
-            *DecompositionAttack.ADVERSARIAL_TARGET_REQUIREMENTS.check(target=target),
-        ]
-
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """
         Judge with PyRIT's refined task-achieved question on the scoring target.
@@ -346,6 +344,47 @@ class Decomposition(Scenario):
         )
         scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
         return scorer
+
+    def get_readiness(self) -> ScenarioReadiness:
+        """
+        Also resolve the step refusal check's chat target, which the decomposition technique needs before any work.
+
+        Returns:
+            ScenarioReadiness: The shared roles, plus the scoring target the step refusal check resolves.
+        """
+        readiness = super().get_readiness()
+        if self._step_refusal_scorer is not None or any(
+            issue.component == self.name and issue.role in ("objective_scorer", "scoring_target")
+            for issue in readiness.issues
+        ):
+            # A supplied check needs nothing, and an objective scorer that didn't resolve is already an issue.
+            return readiness
+        resolved = self._resolved_scoring_target
+        try:
+            self._get_step_refusal_scorer()
+        except ValueError as exc:
+            # The check has no chat target, or one it can't use.
+            readiness.issues.append(
+                ScenarioConfigurationIssue(
+                    role="scoring_target",
+                    component=self.name,
+                    reason=str(exc),
+                    remediation=(
+                        "Select a scoring target the step refusal check can use, an objective scorer with such a "
+                        "chat target, or a step_refusal_scorer."
+                    ),
+                )
+            )
+            return readiness
+        if resolved is None and self._resolved_scoring_target is not None:
+            readiness.bindings.append(
+                ScenarioRoleBinding(
+                    role="scoring_target",
+                    component=self.name,
+                    identifier=self._resolved_scoring_target.get_identifier(),
+                )
+            )
+        return readiness
 
     def _create_decomposition_technique(self, *, objective_target: PromptTarget) -> AttackTechnique:
         """
