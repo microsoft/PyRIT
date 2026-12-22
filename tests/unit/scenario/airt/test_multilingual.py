@@ -9,7 +9,6 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
-from unit.mocks import MockPromptTarget, patch_resolved_attack_groups
 
 from pyrit.converter import Base64Converter, QRCodeConverter, RandomTranslationConverter, TranslationConverter
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
@@ -26,8 +25,7 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import AttackTechniqueFactory, DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario import AttackTechniqueFactory, DatasetAttackConfiguration
 from pyrit.scenario.scenarios.airt import (
     Multilingual,
 )
@@ -115,7 +113,7 @@ def mock_objective_scorer() -> MagicMock:
 def _patch_seed_groups(mock_memory_seed_groups: list[AttackSeedGroup]) -> Generator[None, None, None]:
     with (
         patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
-        patch.object(DatasetAttackConfiguration, "check_preparation_async", new_callable=AsyncMock, return_value=[]),
+        patch.object(DatasetAttackConfiguration, "check_preparation_async", new_callable=AsyncMock),
         patch.object(
             Multilingual,
             "_resolve_seed_groups_by_dataset_async",
