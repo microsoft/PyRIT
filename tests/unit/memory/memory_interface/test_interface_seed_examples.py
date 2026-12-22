@@ -9,13 +9,14 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.dialects import mssql, sqlite
 from sqlalchemy.sql import Select, visitors
 from sqlalchemy.sql.elements import Tuple
 
 from pyrit.common.pagination import DecodedKeysetCursor
 from pyrit.common.utils import to_sha256
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import Seed, SeedObjective, SeedPrompt, SeedRecord, SeedSimulatedConversation
 
@@ -58,7 +59,8 @@ async def test_get_seed_group_page_orders_by_first_date_then_id_and_seeks(sqlite
 
     assert [group_id for _, group_id in [*first, *second]] == [newest, tied_high, tied_low, oldest]
     assert after is not None
-    assert (after.timestamp, after.identifier, after.name) == (T0 + timedelta(1), str(tied_high), DATASET)
+    # Group IDs are unique within one dataset, so its cursor needs no tiebreaker.
+    assert (after.timestamp, after.identifier, after.tiebreaker) == (T0 + timedelta(1), str(tied_high), None)
     assert last is None
     assert first_total == second_total == 4
 
@@ -122,7 +124,7 @@ async def test_get_seed_group_page_uses_textual_uuid_keys_on_both_dialects_async
         await sqlite_instance.get_seed_group_page_async(
             dataset_names=[DATASET],
             limit=1,
-            after=DecodedKeysetCursor(timestamp=T0, identifier="ffffffff-ffff-ffff-ffff-ffffffffffff", name=DATASET),
+            after=DecodedKeysetCursor(timestamp=T0, identifier="ffffffff-ffff-ffff-ffff-ffffffffffff"),
         )
     finally:
         event.remove(engine, "before_execute", capture)
@@ -451,16 +453,29 @@ async def test_get_seed_example_returns_empty_outside_its_dataset(sqlite_instanc
     assert await sqlite_instance.get_seed_example_async(dataset_name=None, example_id=group) == []
 
 
-async def test_seed_group_page_reads_several_datasets_and_breaks_ties_by_dataset_name(
+async def test_seed_group_page_reads_several_datasets_and_breaks_ties_by_smallest_seed_id(
     sqlite_instance: MemoryInterface,
 ) -> None:
     shared, newest, oldest = uuid4(), uuid4(), uuid4()
+    in_alpha, in_beta = UUID(int=1), UUID(int=2)
     await _add(
         sqlite_instance,
         SeedPrompt(value="newest", dataset_name="alpha", id=newest, date_added=T0 + timedelta(3)),
         # One group ID stored in two datasets is two seed groups with equal dates and IDs.
-        SeedPrompt(value="shared in alpha", dataset_name="alpha", prompt_group_id=shared, date_added=T0 + timedelta(2)),
-        SeedPrompt(value="shared in beta", dataset_name="beta", prompt_group_id=shared, date_added=T0 + timedelta(2)),
+        SeedPrompt(
+            value="shared in alpha",
+            dataset_name="alpha",
+            id=in_alpha,
+            prompt_group_id=shared,
+            date_added=T0 + timedelta(2),
+        ),
+        SeedPrompt(
+            value="shared in beta",
+            dataset_name="beta",
+            id=in_beta,
+            prompt_group_id=shared,
+            date_added=T0 + timedelta(2),
+        ),
         SeedPrompt(value="oldest", dataset_name="beta", id=oldest, date_added=T0),
         SeedPrompt(value="not requested", dataset_name="gamma", date_added=T0 + timedelta(4)),
     )
@@ -474,7 +489,8 @@ async def test_seed_group_page_reads_several_datasets_and_breaks_ties_by_dataset
 
     assert [*first, *second] == [("alpha", newest), ("beta", shared), ("alpha", shared), ("beta", oldest)]
     assert after is not None
-    assert (after.timestamp, after.identifier, after.name) == (T0 + timedelta(2), str(shared), "beta")
+    # The seed group with the larger smallest seed ID comes first, and the cursor carries that ID.
+    assert (after.timestamp, after.identifier, after.tiebreaker) == (T0 + timedelta(2), str(shared), str(in_beta))
     assert [seed.value for seed in second[("alpha", shared)]] == ["shared in alpha"]
     assert last is None
     assert first_total == second_total == 4
@@ -484,14 +500,17 @@ async def test_seed_group_page_reads_unnamed_seeds_beside_named_datasets_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
     shared, later, unnamed_newest = uuid4(), uuid4(), uuid4()
+    null_name, empty_name, named = UUID(int=1), UUID(int=2), UUID(int=3)
     await _add(
         sqlite_instance,
         SeedPrompt(value="unnamed newest", id=unnamed_newest, date_added=T0 + timedelta(2)),
         SeedPrompt(value="later", dataset_name="alpha", id=later, date_added=T0 + timedelta(1)),
-        SeedPrompt(value="named", dataset_name="alpha", prompt_group_id=shared, sequence=0, date_added=T0),
+        SeedPrompt(value="named", dataset_name="alpha", id=named, prompt_group_id=shared, sequence=0, date_added=T0),
         # NULL and empty names are one population with one seed group per group ID.
-        SeedPrompt(value="null name", prompt_group_id=shared, sequence=0, date_added=T0),
-        SeedPrompt(value="empty name", dataset_name="", prompt_group_id=shared, sequence=1, date_added=T0),
+        SeedPrompt(value="null name", id=null_name, prompt_group_id=shared, sequence=0, date_added=T0),
+        SeedPrompt(
+            value="empty name", dataset_name="", id=empty_name, prompt_group_id=shared, sequence=1, date_added=T0
+        ),
     )
 
     whole, total, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=["alpha", None], limit=10)
@@ -502,17 +521,17 @@ async def test_seed_group_page_reads_unnamed_seeds_beside_named_datasets_async(
         dataset_names=[None], limit=1, after=unnamed_after
     )
 
-    # On a tie, the seeds without a dataset name sort as the empty name, after every named dataset.
+    # On a tie, the seed group whose smallest seed ID is larger comes first, whichever dataset holds it.
     assert list(whole) == [(None, unnamed_newest), ("alpha", later), ("alpha", shared), (None, shared)]
     assert total == 4
     assert [seed.value for seed in whole[(None, shared)]] == ["null name", "empty name"]
     assert [*first, *rest] == list(whole)
     assert after is not None
-    assert (after.identifier, after.name) == (str(shared), "alpha")
+    assert (after.identifier, after.tiebreaker) == (str(shared), str(named))
     assert last is None
     assert [*unnamed_first, *unnamed_rest] == [(None, unnamed_newest), (None, shared)]
     assert unnamed_after is not None
-    assert unnamed_after.name == ""
+    assert unnamed_after.tiebreaker is None
 
 
 async def test_seed_group_page_matches_filters_within_each_dataset(sqlite_instance: MemoryInterface) -> None:
@@ -579,7 +598,11 @@ async def test_seed_group_page_matches_pairs_without_a_tuple_in_async(
             limit=1,
             seed_types=["prompt"],
             harm_categories=["violence"],
-            after=DecodedKeysetCursor(timestamp=T0, identifier="ffffffff-ffff-ffff-ffff-ffffffffffff", name="beta"),
+            after=DecodedKeysetCursor(
+                timestamp=T0,
+                identifier="ffffffff-ffff-ffff-ffff-ffffffffffff",
+                tiebreaker="ffffffff-ffff-ffff-ffff-ffffffffffff",
+            ),
         )
     finally:
         event.remove(engine, "before_execute", capture)
@@ -626,7 +649,7 @@ async def test_seed_group_page_binds_the_dataset_names_once_whatever_the_filters
     assert all(parameters.count("alpha") <= 1 for parameters in bound)
 
 
-async def test_seed_group_page_needs_one_to_1500_datasets_and_a_named_cursor(
+async def test_seed_group_page_needs_one_to_1500_datasets_and_a_cursor_with_a_tiebreaker(
     sqlite_instance: MemoryInterface,
 ) -> None:
     names = [f"dataset-{index}" for index in range(1_501)]
@@ -652,9 +675,11 @@ async def test_seed_group_page_needs_one_to_1500_datasets_and_a_named_cursor(
             await sqlite_instance.get_seed_group_page_async(dataset_names=names, limit=1)
         with pytest.raises(ValueError, match="at most 1,500 datasets, not 1,501"):
             await sqlite_instance.get_seed_group_page_async(dataset_names=["", *names[:1_500]], limit=1)
-        with pytest.raises(ValueError, match="names its dataset"):
+        with pytest.raises(ValueError, match="several datasets continues only from a cursor with a tiebreaker"):
             await sqlite_instance.get_seed_group_page_async(
-                dataset_names=["alpha"], limit=1, after=DecodedKeysetCursor(timestamp=T0, identifier=str(uuid4()))
+                dataset_names=["alpha", "beta"],
+                limit=1,
+                after=DecodedKeysetCursor(timestamp=T0, identifier=str(uuid4())),
             )
     finally:
         event.remove(engine, "before_cursor_execute", capture)
@@ -679,7 +704,7 @@ async def test_deprecated_one_dataset_reader_warns_and_keeps_its_released_shape_
         r"Use MemoryInterface\.get_seed_group_page_async instead\.",
     ):
         first, first_total, first_after = await sqlite_instance.get_seed_examples_async(dataset_name=DATASET, limit=1)
-    # A cursor of the released reader doesn't name its dataset; it continues in the one dataset read.
+    # A cursor of the released reader has no tiebreaker, which one dataset doesn't need.
     released_cursor = DecodedKeysetCursor(timestamp=T0 + timedelta(1), identifier=str(newest))
     with pytest.warns(DeprecationWarning):
         rest, _, last = await sqlite_instance.get_seed_examples_async(
@@ -694,3 +719,100 @@ async def test_deprecated_one_dataset_reader_warns_and_keeps_its_released_shape_
     assert list(rest) == [older]
     assert last is None
     assert list(unnamed_page) == [unnamed]
+
+
+async def test_one_dataset_page_groups_by_the_group_id_alone_async(sqlite_instance: MemoryInterface) -> None:
+    await _add(
+        sqlite_instance, SeedPrompt(value="prompt", dataset_name=DATASET, harm_categories=["violence"], date_added=T0)
+    )
+    statements: list[Select[Any]] = []
+
+    def capture(_connection: Any, statement: Any, *_args: Any) -> None:
+        if isinstance(statement, Select):
+            statements.append(statement)
+
+    engine = sqlite_instance._get_async_engine().sync_engine
+    event.listen(engine, "before_execute", capture)
+    try:
+        _, total, _ = await sqlite_instance.get_seed_group_page_async(
+            dataset_names=[DATASET], limit=1, harm_categories=["violence"], value_search="prompt"
+        )
+    finally:
+        event.remove(engine, "before_execute", capture)
+
+    assert total == 1
+    count, page = (
+        str(statement.compile(dialect=mssql.dialect(), compile_kwargs={"literal_binds": True})).lower()
+        for statement in statements[:2]
+    )
+    for statement in (count, page):
+        # SQL Server sorts to group by the unbounded name column, but hash-aggregates the group ID.
+        assert "dataset_name" not in statement.split("group by", 1)[1].split(") as anon_1", 1)[0]
+        # Each filter keeps the seed groups with a matching member in the dataset.
+        assert statement.count(f"[seedpromptentries].dataset_name = n'{DATASET}'") == 3
+    assert "order by anon_1.first_added desc, anon_1.group_id_key desc" in page
+
+
+async def _compare_dataset_names_ignoring_case(memory: MemoryInterface) -> None:
+    # SQL Server's default collation compares dataset names ignoring case; SQLite does when the column says so.
+    async with await memory.get_session_async() as session:
+        statement = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'SeedPromptEntries'"
+        create = (await session.execute(text(statement))).scalar_one()
+        assert create.count("dataset_name VARCHAR,") == 1
+        await session.execute(text('DROP TABLE "SeedPromptEntries"'))
+        await session.execute(text(create.replace("dataset_name VARCHAR,", "dataset_name VARCHAR COLLATE NOCASE,")))
+        await session.commit()
+
+
+async def test_one_dataset_reads_whole_seed_groups_for_a_name_the_database_matches_in_another_case_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    await _compare_dataset_names_ignoring_case(sqlite_instance)
+    group, split = uuid4(), uuid4()
+    await _add(
+        sqlite_instance,
+        SeedObjective(value="goal", dataset_name="Browse", prompt_group_id=group, date_added=T0 + timedelta(1)),
+        SeedPrompt(
+            value="turn", dataset_name="Browse", prompt_group_id=group, sequence=0, date_added=T0 + timedelta(1)
+        ),
+        # One seed group stored under two spellings the database compares as equal.
+        SeedObjective(value="split goal", dataset_name="Browse", prompt_group_id=split, date_added=T0),
+        SeedPrompt(value="split turn", dataset_name="BROWSE", prompt_group_id=split, sequence=0, date_added=T0),
+    )
+
+    page, total, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=["browse"], limit=10)
+    detail = await sqlite_instance.get_seed_example_async(dataset_name="browse", example_id=split)
+    by_id = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name="browse", example_ids=[group, split])
+
+    # Rows name the dataset as requested, and every reader returns each seed group whole.
+    assert list(page) == [("browse", group), ("browse", split)]
+    assert total == 2
+    assert [seed.value for seed in page[("browse", split)]] == ["split goal", "split turn"]
+    assert detail == page[("browse", split)]
+    assert by_id == {group: page[("browse", group)], split: page[("browse", split)]}
+
+
+@pytest.mark.parametrize("reader", ["one_dataset", "several_datasets", "detail", "by_id"])
+async def test_seed_readers_report_an_unreadable_stored_seed_as_damaged_data_async(
+    sqlite_instance: MemoryInterface, reader: str
+) -> None:
+    seed = SeedPrompt(value="prompt", dataset_name=DATASET, date_added=T0, added_by="test")
+    entry = SeedEntry(entry=seed)
+    entry.origin = "not an origin"
+    await _store(sqlite_instance, entry)
+    reads = {
+        "one_dataset": lambda: sqlite_instance.get_seed_group_page_async(dataset_names=[DATASET], limit=1),
+        "several_datasets": lambda: sqlite_instance.get_seed_group_page_async(
+            dataset_names=[DATASET, "other"], limit=1
+        ),
+        "detail": lambda: sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=seed.id),
+        "by_id": lambda: sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=[seed.id]),
+    }
+
+    # The stored row is damaged, not the request, so it isn't reported as a ValueError.
+    with pytest.raises(
+        MemoryDataException, match=f"Stored seed {seed.id} in dataset '{DATASET}' can't be read: "
+    ) as caught:
+        await reads[reader]()
+
+    assert isinstance(caught.value.__cause__, ValueError)

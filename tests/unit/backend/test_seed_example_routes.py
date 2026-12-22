@@ -95,7 +95,7 @@ async def test_list_seed_groups_pages_with_a_filter_bound_cursor(client: AsyncCl
 async def test_list_seed_groups_pages_a_dataset_with_the_longest_name_async(
     *, client: AsyncClient, sqlite_instance: MemoryInterface, editable: bool
 ) -> None:
-    # 128 characters outside the BMP are the 256 UTF-16 units an upload name may hold, and JSON escapes each unit.
+    # 128 characters outside the BMP are the 256 UTF-16 units an upload name may hold.
     name = "\U0001f600" * 128
     seeds = [SeedPrompt(value=f"prompt {index}", dataset_name=name, added_by="test") for index in range(3)]
     await _store(sqlite_instance, *seeds)
@@ -115,6 +115,25 @@ async def test_list_seed_groups_pages_a_dataset_with_the_longest_name_async(
     assert sorted(item["example_id"] for page in pages for item in page["items"]) == sorted(
         str(seed.id) for seed in seeds
     )
+
+
+@pytest.mark.parametrize("path", ["", "/{example_id}"], ids=["page", "detail"])
+async def test_list_seed_groups_reports_a_damaged_stored_seed_as_a_server_error_async(
+    *, client: AsyncClient, sqlite_instance: MemoryInterface, path: str
+) -> None:
+    seed = _prompt("prompt")
+    entry = SeedEntry(entry=seed)
+    entry.origin = "not an origin"
+    async with await sqlite_instance.get_session_async() as session:
+        session.add(entry)
+        await session.commit()
+
+    response = await client.get(URL + path.format(example_id=seed.id), params={"selection_key": NAMED})
+
+    # The stored row is damaged, not the request, so it is a logged server error naming the row, not a 400.
+    assert response.status_code == 500
+    assert response.json()["title"] == "Stored data unreadable"
+    assert response.json()["detail"].startswith(f"Stored seed {seed.id} in dataset '{DATASET}' can't be read: ")
 
 
 @pytest.mark.parametrize("editable", [False, True])

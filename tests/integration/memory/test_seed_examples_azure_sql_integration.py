@@ -57,7 +57,8 @@ async def test_seed_group_page_on_azure_sql(azuresql_instance: AzureSQLMemory):
             dataset_names=[dataset], limit=100, after=after
         )
         assert after is not None
-        assert (after.identifier, after.name) == (str(group), dataset)
+        # Group IDs are unique within one dataset, so its cursor needs no tiebreaker.
+        assert (after.identifier, after.tiebreaker) == (str(group), None)
         assert list(first) == [(dataset, newer), (dataset, group)]
         assert list(rest) == [(dataset, older)]
         assert last is None
@@ -82,22 +83,41 @@ async def test_seed_group_page_across_datasets_on_azure_sql(azuresql_instance: A
     test_id = str(uuid4())
     alpha, beta = f"2748-alpha-{test_id}", f"2748-beta-{test_id}"
     shared, newest, oldest = uuid4(), uuid4(), uuid4()
+    # The SQL text of a UUID sorts as Python's does, so the smallest IDs here are the smallest in the database.
+    in_alpha, in_beta = (sorted((uuid4() for _ in range(4)), key=str)[index : index + 2] for index in (0, 2))
     base_time = datetime(2024, 1, 1, tzinfo=UTC)
     seeds = [
         SeedPrompt(value="newest", dataset_name=alpha, id=newest, date_added=base_time + timedelta(3)),
-        # One group ID in two datasets: equal dates and IDs, told apart by the dataset name.
+        # One group ID in two datasets: equal dates and group IDs, told apart by the smallest seed ID.
         SeedObjective(
             value="objective",
             dataset_name=alpha,
+            id=in_alpha[0],
             prompt_group_id=shared,
             harm_categories=["Violence"],
             date_added=base_time + timedelta(2),
         ),
-        SeedPrompt(value="say hello", dataset_name=alpha, prompt_group_id=shared, date_added=base_time + timedelta(2)),
-        SeedObjective(
-            value="objective", dataset_name=beta, prompt_group_id=shared, date_added=base_time + timedelta(2)
+        SeedPrompt(
+            value="say hello",
+            dataset_name=alpha,
+            id=in_alpha[1],
+            prompt_group_id=shared,
+            date_added=base_time + timedelta(2),
         ),
-        SeedPrompt(value="say goodbye", dataset_name=beta, prompt_group_id=shared, date_added=base_time + timedelta(2)),
+        SeedObjective(
+            value="objective",
+            dataset_name=beta,
+            id=in_beta[0],
+            prompt_group_id=shared,
+            date_added=base_time + timedelta(2),
+        ),
+        SeedPrompt(
+            value="say goodbye",
+            dataset_name=beta,
+            id=in_beta[1],
+            prompt_group_id=shared,
+            date_added=base_time + timedelta(2),
+        ),
         SeedPrompt(value="oldest", dataset_name=beta, id=oldest, date_added=base_time),
     ]
     await azuresql_instance.add_seeds_to_memory_async(seeds=seeds, added_by=test_id)
@@ -123,10 +143,48 @@ async def test_seed_group_page_across_datasets_on_azure_sql(azuresql_instance: A
         )
         assert total == 4
         assert after is not None
-        assert (after.identifier, after.name) == (str(shared), beta)
+        assert (after.identifier, after.tiebreaker) == (str(shared), str(in_beta[0]))
         assert [*first, *rest] == await keys()
         assert [seed.value for seed in rest[(alpha, shared)]] == ["objective", "say hello"]
         assert last is None
+    finally:
+        async with await azuresql_instance.get_session_async() as session:
+            await session.execute(delete(SeedEntry).where(SeedEntry.added_by == test_id))
+            await session.commit()
+
+
+@pytest.mark.run_only_if_all_tests
+async def test_seed_group_reads_of_a_name_in_another_case_on_azure_sql(azuresql_instance: AzureSQLMemory):
+    test_id = str(uuid4())
+    dataset = f"2748-Case-{test_id}"
+    group, split = uuid4(), uuid4()
+    base_time = datetime(2024, 1, 1, tzinfo=UTC)
+    seeds = [
+        SeedObjective(value="goal", dataset_name=dataset, prompt_group_id=group, date_added=base_time + timedelta(1)),
+        SeedPrompt(
+            value="turn", dataset_name=dataset, prompt_group_id=group, sequence=0, date_added=base_time + timedelta(1)
+        ),
+        # One seed group stored under two spellings the default collation compares as equal.
+        SeedObjective(value="split goal", dataset_name=dataset, prompt_group_id=split, date_added=base_time),
+        SeedPrompt(
+            value="split turn", dataset_name=dataset.upper(), prompt_group_id=split, sequence=0, date_added=base_time
+        ),
+    ]
+    await azuresql_instance.add_seeds_to_memory_async(seeds=seeds, added_by=test_id)
+    requested = dataset.lower()
+
+    try:
+        page, total, _ = await azuresql_instance.get_seed_group_page_async(dataset_names=[requested], limit=10)
+        detail = await azuresql_instance.get_seed_example_async(dataset_name=requested, example_id=split)
+        by_id = await azuresql_instance.get_seed_examples_by_ids_async(
+            dataset_name=requested, example_ids=[group, split]
+        )
+        # Rows name the dataset as requested, and every reader returns each seed group whole.
+        assert list(page) == [(requested, group), (requested, split)]
+        assert total == 2
+        assert [seed.value for seed in page[(requested, split)]] == ["split goal", "split turn"]
+        assert detail == page[(requested, split)]
+        assert by_id == {group: page[(requested, group)], split: page[(requested, split)]}
     finally:
         async with await azuresql_instance.get_session_async() as session:
             await session.execute(delete(SeedEntry).where(SeedEntry.added_by == test_id))

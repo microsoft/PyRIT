@@ -32,7 +32,13 @@ from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 from pyrit.models.literals import PromptDataType, SeedType
 from pyrit.models.parameter import Parameter
-from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_LABEL_KEY_LENGTH, MAX_LABEL_VALUE_LENGTH
+from pyrit.models.request_limits import (
+    MAX_CURSOR_LENGTH,
+    MAX_IDENTIFIER_LENGTH,
+    MAX_ITEMS,
+    MAX_LABEL_KEY_LENGTH,
+    MAX_LABEL_VALUE_LENGTH,
+)
 from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
 from pyrit.models.scenario_dataset import (
@@ -53,8 +59,6 @@ from pyrit.models.technique_edit import TechniqueOverride
 
 # Technique tokens can append converter modifiers (``technique:converter.<name>:...``).
 _MAX_REQUEST_TECHNIQUE_LENGTH = 4_096
-# A seed-group search cursor also carries a dataset name, which JSON may escape to several times its length.
-_SEARCH_CURSOR_LENGTH = 4_096
 _RequestName = Annotated[str, Field(max_length=MAX_IDENTIFIER_LENGTH)]
 _RequestNames = Annotated[list[_RequestName], Field(max_length=MAX_ITEMS)]
 _RequestTechniques = Annotated[
@@ -639,7 +643,7 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
     limit: int = Field(20, ge=1, le=MAX_ITEMS, description="Maximum seed groups per page")
     cursor: str | None = Field(
         None,
-        max_length=_SEARCH_CURSOR_LENGTH,
+        max_length=MAX_CURSOR_LENGTH,
         description="The next_cursor of the previous page, valid only with the same datasets and filters",
     )
 
