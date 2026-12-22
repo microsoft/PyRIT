@@ -113,7 +113,9 @@ async def test_scalar_pattern_conflicts_async(sqlite_instance: MemoryInterface) 
     with pytest.raises(ValueError, match="either"):
         await sqlite_instance.get_attack_results_async(objective="", objective_pattern="")
     with pytest.raises(ValueError, match="either"):
-        await sqlite_instance.get_seed_examples_async(dataset_name=None, limit=1, value_search="", value_pattern="")
+        await sqlite_instance.get_seed_group_page_async(
+            dataset_names=[None], limit=1, value_search="", value_pattern=""
+        )
     with pytest.raises(ValueError, match="either"):
         await sqlite_instance.get_scenario_results_async(scenario_name="", scenario_name_pattern="")
     with pytest.raises(ValueError, match="either"):
@@ -153,9 +155,9 @@ async def test_empty_and_null_json_and_list_values_async(sqlite_instance: Memory
     assert [seed.value for seed in await sqlite_instance.get_seeds_async(value_pattern="")] == [""]
     assert [seed.value for seed in await sqlite_instance.get_seeds_async(authors_patterns=[""])] == [""]
     assert len(await sqlite_instance.get_seeds_async(value="")) == 2
-    examples, total, _ = await sqlite_instance.get_seed_examples_async(dataset_name=None, limit=10, value_pattern="")
+    groups, total, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=[None], limit=10, value_pattern="")
     assert total == 1
-    assert next(iter(examples.values()))[0].value == ""
+    assert next(iter(groups.values()))[0].value == ""
 
 
 async def test_exact_removal_and_dataset_precedence_async(sqlite_instance: MemoryInterface) -> None:
@@ -226,11 +228,11 @@ async def test_list_patterns_keep_all_and_example_exact_lists_keep_any_async(sql
     )
     seeds = await sqlite_instance.get_seeds_async(authors_patterns=["a%", "%b"])
     assert [seed.value for seed in seeds] == ["both"]
-    examples, total, _ = await sqlite_instance.get_seed_examples_async(
-        dataset_name=None, limit=10, harm_categories=["unknown", "WEB"]
+    groups, total, _ = await sqlite_instance.get_seed_group_page_async(
+        dataset_names=[None], limit=10, harm_categories=["unknown", "WEB"]
     )
     assert total == 2
-    assert {members[0].value for members in examples.values()} == {"both", "last"}
+    assert {members[0].value for members in groups.values()} == {"both", "last"}
 
 
 async def test_candidate_filter_uses_the_same_contract_async(sqlite_instance: MemoryInterface) -> None:

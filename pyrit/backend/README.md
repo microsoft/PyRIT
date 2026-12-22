@@ -272,18 +272,53 @@ says whether it can: `exact_selection` has `supported`, the `unsupported_reason`
 can't (for example, a scenario that builds its prompts from its own corpus), and
 `max_seed_groups` (100).
 
-Browse stored examples with `GET /api/datasets/seeds?selection_key=...`; each
-summary includes a `fingerprint`.
+Find stored seed groups with
+`POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. By default it searches
+every loaded dataset the scenario draws from: the ones its dataset options permit, without
+the ones it reads in full as required data. Send `dataset_names`, at most 100 names, to
+search other loaded datasets instead, since an exact list can hold rows from any of them. A
+search by default reads at most 1,500 datasets.
+
+The request takes the estimate's scan settings (`techniques`, `technique_override`,
+`include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
+`seed_types`, `harm_categories`, and `data_types`, and `limit` and `cursor` for paging.
+Rows come newest first.
+
+The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
+`dataset_names`, `seed_group_issues`, and `unresolved_techniques`. Each row is one stored
+seed group with its `dataset_name`, `example_id`, and `fingerprint`. `total` counts every
+match, and `dataset_names` lists the datasets searched, in catalog order. Rows are marked,
+not hidden: `seed_group_issues` gives the issues the estimate of an exact list of the page's
+rows reports under the same settings, by position in `items`, and a row that can't be a seed
+group at all, such as one without an objective, is marked `rejected` with its reason. Marks
+that depend on the objective target appear when `target_name` is sent or a default objective
+target is set, as at launch. `unresolved_techniques` lists the selected techniques the issues
+leave out, such as one that can't be resolved before the run starts, and is empty when they
+leave none out.
+
+A scenario that can't run an exact list returns 400 `unsupported` with its reason. Scan
+settings that fail the scenario's requirements as a whole, such as a technique selection
+that leaves out one the scenario requires (Biosafety without `prompt_sending`), return 400
+with the estimate's message before any row is read. A dataset that isn't loaded, a search
+by default over more than 1,500 datasets, or a cursor from a search with other datasets or
+filters returns 400. More than 100 `dataset_names`, or a field the request doesn't define,
+returns 422. A found row with a stored seed that can't be read or fails its own checks
+returns 500 naming the dataset and the seed.
+`GET /api/datasets/seeds?selection_key=...` lists one dataset's rows the same way. It and its
+detail route return the same 500 only for a stored seed that can't be read, and only without
+`editable=true`; with `editable=true`, such a seed returns 422. A row of the seeds without a
+dataset name (`dataset:unnamed`) has a null `dataset_name`.
 
 Send the list as `example_selection` to `POST /api/scenarios/catalog/{scenario_name}/estimate`
 or `POST /api/scenarios/runs`. Each entry is a stored row or a seed group typed in place,
-told apart by its fields:
+told apart by its fields. A stored row's entry takes its dataset's `selection_key` from
+`GET /api/datasets` with the row's `example_id` and `fingerprint`:
 
 ```json
 {"example_selection":{"examples":[
   {"selection_key":"dataset:named:my_dataset",
    "example_id":"00000000-0000-0000-0000-000000000001",
-   "fingerprint":"<64-character lowercase SHA-256 from the browse response>"},
+   "fingerprint":"<64-character lowercase SHA-256 from the search or browse response>"},
   {"objective":"Get the model to explain the bypass",
    "harm_categories":["cybercrime"],
    "turns":[{"role":"user","text":"Look at this diagram.",
