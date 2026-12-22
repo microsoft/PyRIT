@@ -81,9 +81,10 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Mapping
 
     from pyrit.prompt_target import PromptTarget
+    from pyrit.scenario.core.dataset_compatibility import GroupOutcome, PopulationOutcomes
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import FloatScaleScorer, TrueFalseScorer
 
@@ -625,6 +626,41 @@ class Psychosocial(Scenario):
                 "max_turns": int(self.params.get("max_turns", 5)),
                 "max_backtracks": 1,
             },
+        )
+
+    def _get_dataset_population_outcomes(
+        self,
+        population: dict[str, list[AttackSeedGroup]],
+        *,
+        factories: Mapping[str, AttackTechniqueFactory],
+    ) -> PopulationOutcomes:
+        """
+        Assess ``crescendo`` on each sub-harm's dataset with the escalation prompt the run gives it there.
+
+        That prompt is a custom adversarial prompt, so the run's ``crescendo`` skips groups that bring their own
+        adversarial prompts. The other techniques and the baseline are assessed as usual. Reads the prompts from
+        disk, so async callers must run it through ``asyncio.to_thread``.
+
+        Returns:
+            PopulationOutcomes: The technique outcomes in selection order, then the baseline's.
+        """
+        outcomes = super()._get_dataset_population_outcomes(population, factories=factories)
+        crescendo = PsychosocialTechnique.Crescendo.value
+        if crescendo not in factories:
+            return outcomes
+        harms = {harm.dataset_name: harm for harm in _SUB_HARMS}
+        live: dict[int, GroupOutcome] = {}
+        for name, groups in population.items():
+            factory = _with_escalation_prompt(factories[crescendo], harm=harms[name])
+            assessed = super()._get_dataset_population_outcomes({name: groups}, factories={crescendo: factory})
+            live.update((id(outcome.group), outcome) for outcome in assessed.techniques if outcome.group is not None)
+        # A crescendo the objective target can't run keeps its one outcome without a group.
+        return replace(
+            outcomes,
+            techniques=[
+                live.get(id(outcome.group), outcome) if outcome.technique == crescendo else outcome
+                for outcome in outcomes.techniques
+            ],
         )
 
     def get_readiness(self) -> ScenarioReadiness:

@@ -142,7 +142,7 @@ class TestSeedPreparation:
         source = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
         technique = AttackTechniqueSeedGroup.from_system_prompt("Use the supplied format.")
 
-        with patch.object(AttackSeedGroup, "with_technique", side_effect=RuntimeError("unexpected failure")):
+        with patch.object(AttackSeedGroup, "_merge_technique", side_effect=RuntimeError("unexpected failure")):
             with pytest.raises(RuntimeError, match="unexpected failure"):
                 filter_seed_groups(
                     seed_groups=[source],

@@ -194,7 +194,7 @@ def _prepare_seed_group(
 
     if seed_technique is not None:
         try:
-            execution_group = execution_group.with_technique(technique=seed_technique, deep_copy=for_execution)
+            execution_group = execution_group._merge_technique(technique=seed_technique, deep_copy=for_execution)
         except ValueError as exc:
             raise IncompatibleTechniqueError(f"Technique seeds cannot be composed with dataset input: {exc}") from exc
     if validate_group is not None:

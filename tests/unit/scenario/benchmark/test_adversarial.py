@@ -142,13 +142,20 @@ _DEFAULT_BENCHMARK_TECHNIQUE_NAMES = {
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_named_source_limits_keep_benchmark_selection_stable() -> None:
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="stable_adversarial")
     bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
-    bench._dataset_config = DatasetAttackConfiguration(
-        sources=[DatasetSource(name="a", max_size=2), DatasetSource(name="b", max_size=3)],
-        max_total=4,
+    bench.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "adversarial_targets": ["stable_adversarial"],
+            "scenario_techniques": [bench._technique_class("role_play_video_game")],
+            "dataset_config": DatasetAttackConfiguration(
+                sources=[DatasetSource(name="a", max_size=2), DatasetSource(name="b", max_size=3)],
+                max_total=4,
+            ),
+        }
     )
-    # Launch checks the selection before sampling it; the baseline can use every group.
-    bench._include_baseline = True
+    bench._resolve_runtime_configuration(require_objective_target=True)
     groups = {
         name: [
             AttackSeedGroup(seeds=[SeedObjective(value=f"{name}-{index}", harm_categories=[str(index % 2)])])

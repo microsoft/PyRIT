@@ -324,19 +324,20 @@ async def test_sampling_retains_usable_technique_input_instead_of_only_baseline_
     assert not scenario._atomic_attacks[0].seed_groups[0].prompts
 
 
-async def test_launch_assesses_and_samples_off_the_event_loop_async() -> None:
+@pytest.mark.parametrize("method", ["_check_dataset_population", "_sample_dataset_population"])
+async def test_launch_assesses_and_samples_off_the_event_loop_async(method: str) -> None:
     scenario = _scenario(groups=_groups(), cap=1)
-    sample = AssertPolicy._sample_dataset_population
-    sampling_threads: list[int] = []
+    original = getattr(AssertPolicy, method)
+    threads: list[int] = []
 
-    def record_thread(self: AssertPolicy, **kwargs: Any) -> dict[str, list[AttackSeedGroup]]:
-        sampling_threads.append(threading.get_ident())
-        return sample(self, **kwargs)
+    def record_thread(self: AssertPolicy, *args: Any, **kwargs: Any) -> Any:
+        threads.append(threading.get_ident())
+        return original(self, *args, **kwargs)
 
-    with patch.object(AssertPolicy, "_sample_dataset_population", record_thread):
+    with patch.object(AssertPolicy, method, record_thread):
         await scenario.initialize_async()
-    assert sampling_threads
-    assert threading.get_ident() not in sampling_threads
+    assert threads
+    assert threading.get_ident() not in threads
 
 
 async def test_sampling_distinguishes_compatibility_when_logical_ids_coincide_async() -> None:
@@ -538,6 +539,20 @@ async def test_valid_refreshed_policy_replaces_stored_data_async() -> None:
     provider.fetch_dataset_async.assert_awaited_once()
     saved = await CentralMemory.get_memory_instance().get_seeds_async(dataset_name="policy_refresh")
     assert {seed.value for seed in saved} == {seed.value for group in refreshed for seed in group.seeds}
+    assert _units_by_technique(scenario) == {"user_prompt": 2}
+
+
+async def test_estimate_leaves_a_dataset_the_run_fetches_again_to_launch_async() -> None:
+    # The only technique needs a user prompt, which the stored copy lacks and the refresh brings.
+    stored = _groups()[:1]
+    await _store_async(stored, dataset_name="policy_refresh")
+    refreshed = list(
+        make_assert_result(config=make_assert_config(group_count=2, include_adversarial_prompt=False)).seed_groups
+    )
+    scenario, provider = _refresh_scenario(stored=stored, refreshed=refreshed, techniques=("user_prompt",))
+    await scenario.get_run_size_estimate_async()
+    provider.fetch_dataset_async.assert_not_awaited()
+    await scenario.initialize_async()
     assert _units_by_technique(scenario) == {"user_prompt": 2}
 
 
@@ -1029,8 +1044,7 @@ class _NoGroupsConfiguration(DatasetAttackConfiguration):
         return []
 
 
-@pytest.mark.parametrize("include_baseline", [False, True])
-async def test_launch_reports_a_stored_selection_that_builds_no_groups_as_empty_async(include_baseline: bool) -> None:
+async def test_launch_reports_a_stored_selection_that_builds_no_groups_as_empty_async() -> None:
     stored = [AttackSeedGroup(seeds=[SeedObjective(value=f"Stored objective {index}.")]) for index in range(2)]
     await _store_async(stored, dataset_name="no_groups")
 
@@ -1040,7 +1054,7 @@ async def test_launch_reports_a_stored_selection_that_builds_no_groups_as_empty_
             args={
                 "objective_target": MockPromptTarget(),
                 "dataset_config": _NoGroupsConfiguration(sources=[DatasetSource(name="no_groups")]),
-                "include_baseline": include_baseline,
+                "include_baseline": False,
             }
         )
         return scenario

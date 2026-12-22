@@ -164,7 +164,7 @@ class AttackSeedGroup(SeedGroup):
         """
         return [sg for sg in seed_groups if sg.is_compatible_with_technique(technique=technique)]
 
-    def with_technique(self, *, technique: AttackTechniqueSeedGroup, deep_copy: bool = True) -> AttackSeedGroup:
+    def with_technique(self, *, technique: AttackTechniqueSeedGroup) -> AttackSeedGroup:
         """
         Return a new AttackSeedGroup with technique seeds merged in.
 
@@ -175,12 +175,30 @@ class AttackSeedGroup(SeedGroup):
 
         Args:
             technique: A validated AttackTechniqueSeedGroup whose seeds will be merged.
-            deep_copy: Whether each merged seed gets its own copy of nested values, such as metadata,
-                so the result is independent of this group and the technique. Pass False only to
-                inspect the merge: the result then shares those values and must not be changed or sent.
 
         Returns:
             A new AttackSeedGroup with the merged seeds.
+
+        Raises:
+            ValueError: If the technique contains a SeedSimulatedConversation whose
+                sequence range overlaps with existing prompt sequences.
+            ValueError: If preserving prompt placement combines conflicting roles at
+                the same sequence.
+        """
+        return self._merge_technique(technique=technique, deep_copy=True)
+
+    def _merge_technique(self, *, technique: AttackTechniqueSeedGroup, deep_copy: bool) -> AttackSeedGroup:
+        """
+        Merge technique seeds into a new group, as ``with_technique`` describes.
+
+        Args:
+            technique (AttackTechniqueSeedGroup): A validated technique whose seeds will be merged.
+            deep_copy (bool): Whether each merged seed gets its own copy of nested values, such as metadata,
+                so the result is independent of this group and the technique. Pass False only to inspect the
+                merge: the result then shares those values and must not be changed or sent.
+
+        Returns:
+            AttackSeedGroup: A new group with the merged seeds.
 
         Raises:
             ValueError: If the technique contains a SeedSimulatedConversation whose

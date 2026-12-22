@@ -83,8 +83,8 @@ dataset_config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=2
 # Before it samples, initialization checks every seed group in the selection against the selected
 # techniques (see **Incompatible techniques** below). It leaves out groups that no selected technique
 # or the baseline can use, with a warning that says why, and the sample keeps at least one group that a
-# selected technique can use. A scenario that samples its own way, such as `AdversarialBenchmark`, does
-# the same. One that builds its own seed groups, such as `Execute`, can differ.
+# selected technique can use. Scenarios that build their own seed groups instead of reading the
+# selection, such as `Execute`, skip this check.
 #
 # The scenario below runs three seed groups you pass in. It has two atomic attacks, Base64 and the
 # automatic baseline (see **Baseline Execution** below), and each runs all three objectives:
@@ -272,7 +272,8 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # This policy does not enable adaptation. It covers the whole selection, not only the sample: `raise`
 # stops a run when a selected technique would skip any selected group, even one the sample would leave
 # out. Initialization fails if no selected technique can run any selected group, even with a baseline.
-# For datasets already in memory, the run-size estimate runs the same checks, so it fails first.
+# For datasets already in memory that the run doesn't fetch again, the run-size estimate runs the same
+# checks, so it fails first.
 # Other construction errors are not skipped. The policy covers selected techniques only: an optional
 # baseline skips groups it can't use under either policy.
 

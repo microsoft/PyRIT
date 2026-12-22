@@ -1532,10 +1532,11 @@ class Scenario(ABC):
         Passed seed groups are reported, not rejected: see ``_get_seed_group_issues``. A scenario that
         reads required data may assemble its population from it, so its passed groups aren't assessed
         here: the report names every selected technique as unresolved instead. Stored named datasets
-        are checked as launch checks them, reading their full contents. A selection not stored yet, or
-        one a scenario that reads required data may assemble, is checked when the run is initialized
-        instead. A scenario with ``USES_DATASET_SIZE_LIMIT`` off builds its own groups from its datasets
-        as ingredients, so neither launch nor the estimate checks them as attack groups.
+        are checked as launch checks them, reading their full contents. A selection not stored yet, one
+        with a dataset the run fetches again (``DatasetFetchPolicy.ALWAYS``), or one a scenario that reads
+        required data may assemble, is checked when the run is initialized instead. A scenario with
+        ``USES_DATASET_SIZE_LIMIT`` off builds its own groups from its datasets as ingredients, so neither
+        launch nor the estimate checks them as attack groups.
 
         Returns:
             SeedGroupIssueReport | None: The passed seed groups' issues, or None without passed seed groups.
@@ -1554,6 +1555,9 @@ class Scenario(ABC):
         if self._required_data is not None or not self.USES_DATASET_SIZE_LIMIT:
             return None
         if not config.dataset_names and config.source_kind is not DatasetSourceKind.INLINE:
+            return None
+        # Launch checks what it fetches, not the stored copy it replaces.
+        if any(policy is DatasetFetchPolicy.ALWAYS for _, policy in config._preparation_sources()):
             return None
         if await config.get_missing_dataset_names_async():
             return None
