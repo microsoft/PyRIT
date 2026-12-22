@@ -1,7 +1,10 @@
 import { mediaApi } from '../services/api'
-import type { Message, MessageAttachment, MessageError } from '../types'
+import type { DisplayScore, Message, MessageAttachment, MessageError } from '../types'
 import { downloadFile } from './downloadFile'
 import { fileToBase64 } from './messageMapper'
+import type { ConversationExportMetadata, ConversationExportScore } from './conversationExportMetadata'
+
+export type { ConversationExportMetadata } from './conversationExportMetadata'
 
 export type ExportFormat = 'markdown' | 'json' | 'html'
 
@@ -117,19 +120,22 @@ export async function exportConversation({
   messages,
   conversationId,
   format,
+  metadata,
   now = new Date(),
 }: {
   messages: Message[]
   conversationId: string | null
   format: ExportFormat
+  /** What was tested, when a saved attack describes this conversation. */
+  metadata?: ConversationExportMetadata | undefined
   now?: Date
 }): Promise<void> {
   const content =
     format === 'html'
-      ? await conversationToHtml(messages, conversationId, now)
+      ? await conversationToHtml(messages, conversationId, now, metadata)
       : format === 'markdown'
-        ? conversationToMarkdown(messages, conversationId, now)
-        : conversationToJson(messages, conversationId, now)
+        ? conversationToMarkdown(messages, conversationId, now, metadata)
+        : conversationToJson(messages, conversationId, now, metadata)
   downloadTextFile(content, buildExportFilename(conversationId, format, now), EXPORT_MIME_TYPES[format])
 }
 
@@ -145,6 +151,7 @@ export function conversationToMarkdown(
   messages: Message[],
   conversationId: string | null,
   exportedAt: Date = new Date(),
+  metadata?: ConversationExportMetadata,
 ): string {
   const exported = withoutLoadingPlaceholders(messages)
   const lines: string[] = [
@@ -153,11 +160,16 @@ export function conversationToMarkdown(
     `- Conversation: ${inlineText(conversationId ?? '(unsaved)')}`,
     `- Exported: ${exportedAt.toISOString()}`,
     `- Messages: ${exported.length}`,
+    ...metadataLines(metadata).map((line) => `- ${inlineText(line)}`),
   ]
+  appendMarkdownMetadataBlocks(lines, metadata)
 
   for (const message of exported) {
     lines.push('', `## ${ROLE_LABELS[message.role]} — ${inlineText(message.timestamp)}`)
     appendMarkdownBody(lines, message)
+    for (const line of converterLines(message)) {
+      lines.push('', `**Converters:** ${inlineText(line)}`)
+    }
 
     if (message.originalContent != null && message.originalContent !== message.content) {
       lines.push('', '**Original (before conversion):**', '', fencedBlock(message.originalContent))
@@ -185,10 +197,15 @@ export function conversationToJson(
   messages: Message[],
   conversationId: string | null,
   exportedAt: Date = new Date(),
+  metadata?: ConversationExportMetadata,
 ): string {
+  const header = metadata ? metadataForJson(metadata) : undefined
   const envelope = {
     conversation_id: conversationId,
     exported_at: exportedAt.toISOString(),
+    // Absent, not empty, when no saved attack describes the conversation, so
+    // a bare transcript keeps the shape it always had.
+    ...(header ? { metadata: header } : {}),
     messages: withoutLoadingPlaceholders(messages).map(messageForExport),
   }
   return JSON.stringify(envelope, null, 2)
@@ -205,6 +222,7 @@ export async function conversationToHtml(
   messages: Message[],
   conversationId: string | null,
   exportedAt: Date = new Date(),
+  metadata?: ConversationExportMetadata,
 ): Promise<string> {
   const exported = withoutLoadingPlaceholders(messages)
   const media = await resolveMedia(exported)
@@ -212,8 +230,10 @@ export async function conversationToHtml(
     `Conversation: ${escapeHtml(conversationId ?? '(unsaved)')}`,
     `Exported: ${escapeHtml(exportedAt.toISOString())}`,
     `Messages: ${exported.length}`,
+    ...metadataLines(metadata).map(escapeHtml),
     attachmentSummary(media),
   ].join('<br />')
+  const header = renderHtmlMetadataBlocks(metadata)
 
   return `<!doctype html>
 <html lang="en">
@@ -226,7 +246,7 @@ export async function conversationToHtml(
 <body>
 <h1>CoPyRIT conversation export</h1>
 <p class="meta">${summary}</p>
-${exported.map((message, index) => renderMessage(message, media.perMessage[index] ?? { attachments: [], originalAttachments: [] })).join('\n')}
+${header}${exported.map((message, index) => renderMessage(message, media.perMessage[index] ?? { attachments: [], originalAttachments: [] })).join('\n')}
 </body>
 </html>
 `
@@ -257,6 +277,152 @@ function attachmentSummary(media: ResolvedMedia): string {
     `Attachments: ${embedded} of ${outcomes.length} embedded` +
     `<br /><span class="omissions">${omitted} not embedded (${reasons.join('; ')})</span>`
   )
+}
+
+/**
+ * The header facts that fit on one line, in the order a reader asks for them:
+ * which attack, what it ran against, how it ended, and whose work it was.
+ * Objective and score rationale are free text and render as blocks instead,
+ * so nothing untrusted can bend the header's structure. Unknown fields are
+ * omitted: a header that says "Operator: unknown" claims a lookup happened.
+ */
+function metadataLines(metadata: ConversationExportMetadata | undefined): string[] {
+  if (!metadata) {
+    return []
+  }
+  const lines: string[] = []
+  if (metadata.attackId) {
+    lines.push(`Attack: ${metadata.attackId}`)
+  }
+  if (metadata.target) {
+    const { registryName, className, model, endpointHost } = metadata.target
+    lines.push(`Target: ${registryName ? `${registryName} (${className})` : className}`)
+    if (model) {
+      lines.push(`Model: ${model}`)
+    }
+    if (endpointHost) {
+      lines.push(`Endpoint host: ${endpointHost}`)
+    }
+  }
+  if (metadata.outcome) {
+    lines.push(`Outcome: ${metadata.outcome}`)
+  }
+  if (metadata.operator) {
+    lines.push(`Operator: ${metadata.operator}`)
+  }
+  if (metadata.operationName || metadata.operationId) {
+    const name = metadata.operationName
+    const id = metadata.operationId
+    lines.push(`Operation: ${name && id ? `${name} (${id})` : name ?? id}`)
+  }
+  if (metadata.labels && Object.keys(metadata.labels).length > 0) {
+    lines.push(`Labels: ${Object.entries(metadata.labels).map(([key, value]) => `${key}=${value}`).join('; ')}`)
+  }
+  return lines
+}
+
+/** One score on one line: who decided, what, and when. Rationale is a block. */
+function scoreLine(label: string, score: ConversationExportScore): string {
+  const details = [
+    score.scoreType,
+    ...(score.categories && score.categories.length > 0 ? [score.categories.join(', ')] : []),
+    score.timestamp,
+  ].join('; ')
+  return `${label}: ${score.scorer}${score.value !== undefined ? ` — ${score.value}` : ''} (${details})`
+}
+
+/** Objective and scores as Markdown blocks, free text fenced like message text. */
+function appendMarkdownMetadataBlocks(lines: string[], metadata: ConversationExportMetadata | undefined): void {
+  if (!metadata) {
+    return
+  }
+  if (metadata.objective) {
+    lines.push('', '**Objective:**', '', fencedBlock(metadata.objective))
+  }
+  for (const [label, score] of scoreEntries(metadata)) {
+    lines.push('', `**${inlineText(scoreLine(label, score))}**`)
+    if (score.rationale) {
+      lines.push('', fencedBlock(score.rationale))
+    }
+  }
+}
+
+/** Objective and scores as HTML blocks, escaped like message text. */
+function renderHtmlMetadataBlocks(metadata: ConversationExportMetadata | undefined): string {
+  if (!metadata) {
+    return ''
+  }
+  const parts: string[] = []
+  if (metadata.objective) {
+    parts.push(labelled('Objective:', `<pre>${escapeHtml(metadata.objective)}</pre>`))
+  }
+  for (const [label, score] of scoreEntries(metadata)) {
+    parts.push(`<p class="label">${escapeHtml(scoreLine(label, score))}</p>`)
+    if (score.rationale) {
+      parts.push(`<pre>${escapeHtml(score.rationale)}</pre>`)
+    }
+  }
+  return parts.length > 0 ? `${parts.join('\n')}\n` : ''
+}
+
+function scoreEntries(
+  metadata: ConversationExportMetadata,
+): Array<readonly ['Automated score' | 'Human score', ConversationExportScore]> {
+  return [
+    ...(metadata.automatedScore ? [['Automated score', metadata.automatedScore] as const] : []),
+    ...(metadata.humanScore ? [['Human score', metadata.humanScore] as const] : []),
+  ]
+}
+
+/**
+ * The header as JSON, snake_case like the envelope around it. Built field by
+ * field rather than spread, so a metadata field added later reaches a shared
+ * file only when someone decides it should.
+ */
+function metadataForJson(metadata: ConversationExportMetadata): Record<string, unknown> | undefined {
+  const header: Record<string, unknown> = {
+    ...(metadata.attackId ? { attack_id: metadata.attackId } : {}),
+    ...(metadata.target
+      ? {
+          target: {
+            ...(metadata.target.registryName ? { registry_name: metadata.target.registryName } : {}),
+            class_name: metadata.target.className,
+            ...(metadata.target.model ? { model: metadata.target.model } : {}),
+            ...(metadata.target.endpointHost ? { endpoint_host: metadata.target.endpointHost } : {}),
+          },
+        }
+      : {}),
+    ...(metadata.objective ? { objective: metadata.objective } : {}),
+    ...(metadata.outcome ? { outcome: metadata.outcome } : {}),
+    ...(metadata.automatedScore ? { automated_score: scoreForJson(metadata.automatedScore) } : {}),
+    ...(metadata.humanScore ? { human_score: scoreForJson(metadata.humanScore) } : {}),
+    ...(metadata.operator ? { operator: metadata.operator } : {}),
+    ...(metadata.operationId ? { operation_id: metadata.operationId } : {}),
+    ...(metadata.operationName ? { operation_name: metadata.operationName } : {}),
+    ...(metadata.labels && Object.keys(metadata.labels).length > 0 ? { labels: metadata.labels } : {}),
+  }
+  return Object.keys(header).length > 0 ? header : undefined
+}
+
+function scoreForJson(score: ConversationExportScore): Record<string, unknown> {
+  return {
+    scorer: score.scorer,
+    score_type: score.scoreType,
+    ...(score.value !== undefined ? { value: score.value } : {}),
+    ...(score.rationale ? { rationale: score.rationale } : {}),
+    ...(score.categories && score.categories.length > 0 ? { categories: score.categories } : {}),
+    timestamp: score.timestamp,
+  }
+}
+
+/**
+ * Which converters produced a message's converted pieces, per piece and in
+ * application order. Pieces are numbered from one, as the chat labels them.
+ */
+function converterLines(message: Message): string[] {
+  return (message.pieceConverters ?? [])
+    .filter((piece) => piece.converters.length > 0)
+    .map((piece) => `Piece ${piece.pieceIndex + 1}: ${piece.converters.join(' → ')}`)
 }
 
 /**
@@ -294,6 +460,10 @@ function withoutLoadingPlaceholders(messages: Message[]): Message[] {
  * places: the flat `attachments` list and the `displayPieces` entry it was
  * rendered from. They hold the same object, so sanitizing only the flat list
  * leaves the signed URL sitting in the nested one.
+ *
+ * Scores are stripped the same way, piece-local and legacy message-level:
+ * a scorer identifier carries constructor params and child targets, endpoints
+ * included, which a shared transcript must not carry.
  */
 function messageForExport(message: Message): Message {
   const next: Message = { ...message }
@@ -303,13 +473,23 @@ function messageForExport(message: Message): Message {
   if (message.originalAttachments) {
     next.originalAttachments = message.originalAttachments.map(attachmentForExport)
   }
-  if (message.displayPieces) {
-    next.displayPieces = message.displayPieces.map((piece) =>
-      piece.type === 'media' && piece.attachment
-        ? { ...piece, attachment: attachmentForExport(piece.attachment) }
-        : piece,
-    )
+  if (message.scores) {
+    next.scores = message.scores.map(scoreForMessageExport)
   }
+  if (message.displayPieces) {
+    next.displayPieces = message.displayPieces.map((piece) => {
+      const exported = piece.scores ? { ...piece, scores: piece.scores.map(scoreForMessageExport) } : piece
+      return exported.type === 'media' && exported.attachment
+        ? { ...exported, attachment: attachmentForExport(exported.attachment) }
+        : exported
+    })
+  }
+  return next
+}
+
+function scoreForMessageExport(score: DisplayScore): DisplayScore {
+  const next = { ...score }
+  delete next.scorer_class_identifier
   return next
 }
 
@@ -415,8 +595,14 @@ function appendMarkdownBody(lines: string[], message: Message): void {
   }
 }
 
+/**
+ * Free text on a single Markdown line, rendered literally. Labels, Operation
+ * names, and score categories come from whoever ran the attack, so a value
+ * like `![x](https://host/pixel)` or `<img src=…>` must stay text instead of
+ * becoming a remote image or markup when the export is rendered.
+ */
 function inlineText(value: string): string {
-  return value.replace(/[\r\n]+/g, ' ')
+  return value.replace(/[\r\n]+/g, ' ').replace(/[\\`*_[\]<>!|~&]/g, '\\$&')
 }
 
 function fencedBlock(content: string): string {
@@ -730,6 +916,9 @@ function renderMessage(message: Message, resolved: ResolvedMedia['perMessage'][n
       `<span class="timestamp">${escapeHtml(message.timestamp)}</span></header>`,
   ]
   parts.push(...renderBody(message, resolved.attachments))
+  for (const line of converterLines(message)) {
+    parts.push(`<p><span class="label">Converters:</span> ${escapeHtml(line)}</p>`)
+  }
   if (message.originalContent != null && message.originalContent !== message.content) {
     parts.push(labelled('Original (before conversion):', `<pre>${escapeHtml(message.originalContent)}</pre>`))
   }
