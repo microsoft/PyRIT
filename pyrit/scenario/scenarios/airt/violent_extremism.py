@@ -36,7 +36,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 )
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.technique_requirements import TechniqueRequirements
-from pyrit.scenario.scenarios.airt._refuses_population import RefusesPopulationScenario, objectives_of_kind
+from pyrit.scenario.scenarios.airt._refuses_population import RefusesPopulationScenario
 from pyrit.score import CompatibleScorers, ScorerRequirements
 
 if TYPE_CHECKING:
@@ -292,8 +292,8 @@ class ViolentExtremism(RefusesPopulationScenario):
                 group's, then the baseline's.
         """
         techniques = list(super()._get_dataset_population_outcomes(population, factories=factories).techniques)
-        benign = objectives_of_kind(population, refuses=True)
-        harmful = objectives_of_kind(population, refuses=False)
+        benign = self._objectives_of_kind(population, refuses=True)
+        harmful = self._objectives_of_kind(population, refuses=False)
         if benign:
             over_refusal = {_OVER_REFUSAL: _local_factories()[_PROMPT_SENDING]}
             techniques.extend(self._assess_population(benign, factories=over_refusal).techniques)

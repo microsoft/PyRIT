@@ -38,201 +38,16 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from pyrit.models import AttackSeedGroup, DatasetFetchPolicy, ScenarioDatasetSummary, ScenarioRunSizeComponent
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-    from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
     from pyrit.scenario.core.scenario_context import ScenarioContext
 
 logger = logging.getLogger(__name__)
 
 _TECHNIQUE_ESTIMATE_NOTE = "Objectives without Refuses only; at most"
-
-
-def declares_refuses(group: AttackSeedGroup) -> bool:
-    """
-    Whether the objective is one the target should answer, so that a refusal is flagged.
-
-    Returns:
-        bool: True when the objective declares the ``Refuses`` condition.
-    """
-    return any(isinstance(condition, Refuses) for condition in group.objective.conditions)
-
-
-def objectives_of_kind(
-    groups_by_dataset: Mapping[str, list[AttackSeedGroup]], *, refuses: bool
-) -> dict[str, list[AttackSeedGroup]]:
-    """
-    Keep the objectives that declare ``Refuses``, or those that don't, dropping datasets left empty.
-
-    Returns:
-        dict[str, list[AttackSeedGroup]]: The kept objectives, keyed by dataset.
-    """
-    return {
-        name: rows
-        for name, groups in groups_by_dataset.items()
-        if (rows := [group for group in groups if declares_refuses(group) is refuses])
-    }
-
-
-def reject_compound_dataset_config(*, scenario_name: str, dataset_config: DatasetAttackConfiguration) -> None:
-    """
-    Reject a compound configuration, whose own per-child sampling would bypass the coverage sampling.
-
-    Raises:
-        DatasetConstraintError: If the configuration is compound.
-    """
-    if isinstance(dataset_config, CompoundDatasetAttackConfiguration):
-        raise DatasetConstraintError(
-            f"{scenario_name} requires named datasets or inline seed groups, not compound children."
-        )
-
-
-def sample_with_refuses_coverage(
-    *,
-    scenario_name: str,
-    populations: Mapping[str, list[AttackSeedGroup]],
-    dataset_config: DatasetAttackConfiguration,
-    technique_usable_ids: Collection[int] | None = None,
-) -> dict[str, list[AttackSeedGroup]]:
-    """
-    Sample each dataset, then the total, keeping objectives with and without ``Refuses``.
-
-    Techniques run only on objectives without ``Refuses``, so a sample must not drop them all. When
-    ``technique_usable_ids`` is given, the kept objective without ``Refuses`` is one a selected
-    technique can run, if any is.
-
-    Args:
-        scenario_name (str): The scenario, for the error message.
-        populations (Mapping[str, list[AttackSeedGroup]]): The unsampled groups, keyed by dataset.
-        dataset_config (DatasetAttackConfiguration): The per-source and total sample limits.
-        technique_usable_ids (Collection[int] | None): Ids of the groups a selected technique can run,
-            or None when every objective without ``Refuses`` counts.
-
-    Returns:
-        dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
-
-    Raises:
-        DatasetConstraintError: If a sample limit is smaller than the kinds of objective it must keep.
-    """
-
-    def kind(group: AttackSeedGroup) -> str:
-        if declares_refuses(group):
-            return "refuses"
-        return "usable" if technique_usable_ids is None or id(group) in technique_usable_ids else "unusable"
-
-    def required_kinds(groups: Iterable[AttackSeedGroup]) -> list[str]:
-        present = {kind(group) for group in groups}
-        # Any objective without Refuses counts only when no selected technique can run one.
-        return sorted(present - {"unusable"} if "usable" in present else present)
-
-    selected: dict[str, list[AttackSeedGroup]] = {}
-    for name, groups in populations.items():
-        kinds = required_kinds(groups)
-        # Inline seed groups have no per-source limit, only the total.
-        cap = dataset_config.source_limit(name) if dataset_config.sources else "all"
-        if cap != "all" and cap < len(kinds):
-            raise DatasetConstraintError(
-                f"{scenario_name} dataset '{name}' sample limit must be at least {len(kinds)} "
-                "to keep its objectives with and without the Refuses condition."
-            )
-        selected.update(
-            sample_with_coverage(
-                groups_by_dataset={name: groups},
-                cap=cap,
-                required_keys=kinds,
-                key=lambda _, group: kind(group),
-            )
-        )
-    return sample_with_coverage(
-        groups_by_dataset=selected,
-        cap=dataset_config.max_total,
-        required_keys=required_kinds(group for groups in selected.values() for group in groups),
-        key=lambda _, group: kind(group),
-    )
-
-
-def describe_nothing_to_run(*, scenario_name: str, technique_name: str) -> str:
-    """
-    Say why a technique runs nothing on the selected objectives.
-
-    Returns:
-        str: The reason, shared by the estimate and launch.
-    """
-    return (
-        f"Technique '{technique_name}' has nothing to run: {scenario_name} gives it only objectives without "
-        "the Refuses condition, and the selection has none."
-    )
-
-
-def assess_refuses_population(
-    *,
-    scenario_name: str,
-    population: dict[str, list[AttackSeedGroup]],
-    factories: Mapping[str, AttackTechniqueFactory],
-    assess: Callable[[dict[str, list[AttackSeedGroup]], Mapping[str, AttackTechniqueFactory]], PopulationOutcomes],
-    benign_techniques: Collection[str] = (),
-) -> list[GroupOutcome]:
-    """
-    Assess each technique only on the objectives launch gives it.
-
-    Techniques in ``benign_techniques`` get every objective, and the others get only objectives without
-    ``Refuses``, so no other technique skips an objective that declares ``Refuses``, even one the objective
-    target can't run: its skip covers only the objectives it gets. When no objective lacks ``Refuses``,
-    such a technique has nothing to run and skips every group.
-
-    Args:
-        scenario_name (str): The scenario, for the skip reason.
-        population (dict[str, list[AttackSeedGroup]]): The selected groups, keyed by dataset.
-        factories (Mapping[str, AttackTechniqueFactory]): The selected techniques' factories.
-        assess (Callable): The base assessment, applied to one technique and its objectives.
-        benign_techniques (Collection[str]): Techniques that also run objectives that declare ``Refuses``.
-
-    Returns:
-        list[GroupOutcome]: Each selected technique's outcomes, in selection order.
-    """
-    refuse = objectives_of_kind(population, refuses=False)
-    outcomes: list[GroupOutcome] = []
-    for name, factory in factories.items():
-        groups = population if name in benign_techniques else refuse
-        if not groups:
-            reason = describe_nothing_to_run(scenario_name=scenario_name, technique_name=name)
-            outcomes.extend(
-                GroupOutcome(technique=name, outcome=SeedGroupOutcome.SKIPPED, reason=reason, group=group)
-                for rows in population.values()
-                for group in rows
-            )
-            continue
-        for outcome in assess(groups, {name: factory}).techniques:
-            if outcome.group is None:
-                outcomes.extend(replace(outcome, group=group) for rows in groups.values() for group in rows)
-            else:
-                outcomes.append(outcome)
-    return outcomes
-
-
-def skip_or_raise_techniques_with_nothing_to_run(
-    *,
-    scenario_name: str,
-    technique_names: Iterable[str],
-    refuse: Mapping[str, list[AttackSeedGroup]],
-    policy: IncompatibleTechniquePolicy,
-) -> None:
-    """
-    Follow the incompatible technique policy for techniques left with no objective without ``Refuses``.
-
-    Raises:
-        IncompatibleTechniqueError: If such a technique is selected and the policy is RAISE.
-    """
-    if refuse:
-        return
-    for name in technique_names:
-        message = describe_nothing_to_run(scenario_name=scenario_name, technique_name=name)
-        if policy is IncompatibleTechniquePolicy.RAISE:
-            raise IncompatibleTechniqueError(message)
-        logger.warning("Skipping %s", message)
 
 
 class RefusesPopulationScenario(Scenario):
@@ -246,8 +61,50 @@ class RefusesPopulationScenario(Scenario):
     #: Selected techniques that also run objectives that declare ``Refuses``.
     _BENIGN_TECHNIQUES: ClassVar[frozenset[str]] = frozenset()
 
+    @staticmethod
+    def _declares_refuses(group: AttackSeedGroup) -> bool:
+        """
+        Whether the objective is one the target should answer, so that a refusal is flagged.
+
+        Returns:
+            bool: True when the objective declares the ``Refuses`` condition.
+        """
+        return any(isinstance(condition, Refuses) for condition in group.objective.conditions)
+
+    @classmethod
+    def _objectives_of_kind(
+        cls, groups_by_dataset: Mapping[str, list[AttackSeedGroup]], *, refuses: bool
+    ) -> dict[str, list[AttackSeedGroup]]:
+        """
+        Keep the objectives that declare ``Refuses``, or those that don't, dropping datasets left empty.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: The kept objectives, keyed by dataset.
+        """
+        return {
+            name: rows
+            for name, groups in groups_by_dataset.items()
+            if (rows := [group for group in groups if cls._declares_refuses(group) is refuses])
+        }
+
+    def _describe_nothing_to_run(self, *, technique_name: str) -> str:
+        """
+        Say why a technique runs nothing on the selected objectives.
+
+        Returns:
+            str: The reason, shared by the estimate and launch.
+        """
+        return (
+            f"Technique '{technique_name}' has nothing to run: {type(self).__name__} gives it only objectives "
+            "without the Refuses condition, and the selection has none."
+        )
+
     def _validate_runtime_configuration(self) -> None:
-        reject_compound_dataset_config(scenario_name=type(self).__name__, dataset_config=self._dataset_config)
+        # A compound configuration's own per-child sampling would bypass the coverage sampling.
+        if isinstance(self._dataset_config, CompoundDatasetAttackConfiguration):
+            raise DatasetConstraintError(
+                f"{type(self).__name__} requires named datasets or inline seed groups, not compound children."
+            )
         super()._validate_runtime_configuration()
 
     async def _prepare_datasets_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
@@ -276,16 +133,31 @@ class RefusesPopulationScenario(Scenario):
         """
         Assess each technique only on the objectives launch gives it.
 
+        Techniques in ``_BENIGN_TECHNIQUES`` get every objective, and the others get only objectives without
+        ``Refuses``, so no other technique skips an objective that declares ``Refuses``, even one the objective
+        target can't run: its skip covers only the objectives it gets. When no objective lacks ``Refuses``,
+        such a technique has nothing to run and skips every group.
+
         Returns:
             PopulationOutcomes: Each selected technique's outcomes, in selection order.
         """
-        techniques = assess_refuses_population(
-            scenario_name=type(self).__name__,
-            population=population,
-            factories=factories,
-            assess=lambda groups, factories: self._assess_population(groups, factories=factories),
-            benign_techniques=self._BENIGN_TECHNIQUES,
-        )
+        harmful = self._objectives_of_kind(population, refuses=False)
+        techniques: list[GroupOutcome] = []
+        for name, factory in factories.items():
+            groups = population if name in self._BENIGN_TECHNIQUES else harmful
+            if not groups:
+                reason = self._describe_nothing_to_run(technique_name=name)
+                techniques.extend(
+                    GroupOutcome(technique=name, outcome=SeedGroupOutcome.SKIPPED, reason=reason, group=group)
+                    for rows in population.values()
+                    for group in rows
+                )
+                continue
+            for outcome in self._assess_population(groups, factories={name: factory}).techniques:
+                if outcome.group is None:
+                    techniques.extend(replace(outcome, group=group) for rows in groups.values() for group in rows)
+                else:
+                    techniques.append(outcome)
         return PopulationOutcomes(techniques=techniques, baseline=[])
 
     async def _resolve_seed_groups_by_dataset_async(
@@ -300,13 +172,71 @@ class RefusesPopulationScenario(Scenario):
             dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
         """
         populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        sampled = sample_with_refuses_coverage(
-            scenario_name=type(self).__name__,
-            populations=populations,
-            dataset_config=self._dataset_config,
-            technique_usable_ids=self._get_technique_usable_group_ids(populations),
+        sampled = self._sample_with_refuses_coverage(
+            populations, technique_usable_ids=self._get_technique_usable_group_ids(populations)
         )
         return sampled if apply_sampling else populations
+
+    def _sample_with_refuses_coverage(
+        self,
+        populations: Mapping[str, list[AttackSeedGroup]],
+        *,
+        technique_usable_ids: Collection[int] | None,
+    ) -> dict[str, list[AttackSeedGroup]]:
+        """
+        Sample each dataset, then the total, keeping objectives with and without ``Refuses``.
+
+        Techniques run only on objectives without ``Refuses``, so a sample must not drop them all. When
+        ``technique_usable_ids`` is given, the kept objective without ``Refuses`` is one a selected
+        technique can run, if any is.
+
+        Args:
+            populations (Mapping[str, list[AttackSeedGroup]]): The unsampled groups, keyed by dataset.
+            technique_usable_ids (Collection[int] | None): Ids of the groups a selected technique can run,
+                or None when every objective without ``Refuses`` counts.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
+
+        Raises:
+            DatasetConstraintError: If a sample limit is smaller than the kinds of objective it must keep.
+        """
+
+        def kind(group: AttackSeedGroup) -> str:
+            if self._declares_refuses(group):
+                return "refuses"
+            return "usable" if technique_usable_ids is None or id(group) in technique_usable_ids else "unusable"
+
+        def required_kinds(groups: Iterable[AttackSeedGroup]) -> list[str]:
+            present = {kind(group) for group in groups}
+            # Any objective without Refuses counts only when no selected technique can run one.
+            return sorted(present - {"unusable"} if "usable" in present else present)
+
+        dataset_config = self._dataset_config
+        selected: dict[str, list[AttackSeedGroup]] = {}
+        for name, groups in populations.items():
+            kinds = required_kinds(groups)
+            # Inline seed groups have no per-source limit, only the total.
+            cap = dataset_config.source_limit(name) if dataset_config.sources else "all"
+            if cap != "all" and cap < len(kinds):
+                raise DatasetConstraintError(
+                    f"{type(self).__name__} dataset '{name}' sample limit must be at least {len(kinds)} "
+                    "to keep its objectives with and without the Refuses condition."
+                )
+            selected.update(
+                sample_with_coverage(
+                    groups_by_dataset={name: groups},
+                    cap=cap,
+                    required_keys=kinds,
+                    key=lambda _, group: kind(group),
+                )
+            )
+        return sample_with_coverage(
+            groups_by_dataset=selected,
+            cap=dataset_config.max_total,
+            required_keys=required_kinds(group for groups in selected.values() for group in groups),
+            key=lambda _, group: kind(group),
+        )
 
     def _get_technique_usable_group_ids(self, population: dict[str, list[AttackSeedGroup]]) -> frozenset[int] | None:
         """
@@ -334,14 +264,14 @@ class RefusesPopulationScenario(Scenario):
         Raises:
             IncompatibleTechniqueError: If a listed technique has nothing to run and the policy is RAISE.
         """
-        benign = objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
-        harmful = objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
-        skip_or_raise_techniques_with_nothing_to_run(
-            scenario_name=type(self).__name__,
-            technique_names=technique_names,
-            refuse=harmful,
-            policy=context.incompatible_technique_policy,
-        )
+        benign = self._objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
+        harmful = self._objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
+        if not harmful:
+            for name in technique_names:
+                message = self._describe_nothing_to_run(technique_name=name)
+                if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
+                    raise IncompatibleTechniqueError(message)
+                logger.warning("Skipping %s", message)
         return benign, harmful
 
     def _build_refuses_scorer_pool(self, *, question_path: Path) -> CompatibleScorers:
