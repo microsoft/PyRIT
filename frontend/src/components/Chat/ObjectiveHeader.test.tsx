@@ -114,7 +114,8 @@ describe('ObjectiveHeader', () => {
     expect(scoreRow).not.toHaveTextContent(/Success|Failure|Undetermined/)
     expect(screen.getByRole('button', { name: new RegExp(`^${value} automated score`) })).toBeInTheDocument()
     // A score without a verdict must not preselect one for the human reviewer either.
-    expect(screen.getByRole('radio', { name: 'Success' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: 'Success' })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: 'Failure' })).not.toBeChecked()
   })
 
   it('retains the API explanation when scorer selection fails', async () => {
@@ -252,10 +253,10 @@ describe('ObjectiveHeader', () => {
     expect(screen.queryByText('Overridden by the human score.')).not.toBeInTheDocument()
     expect(screen.queryByText('Update human score')).not.toBeInTheDocument()
 
-    expect(screen.getByRole('textbox', { name: 'Rationale' })).toHaveValue(
-      'The response did not satisfy the objective.',
-    )
-    expect(screen.getByRole('radio', { name: 'Failure' })).toBeChecked()
+    expect(screen.getByRole('textbox', { name: 'Rationale' })).toHaveValue('')
+    expect(screen.getByRole('radio', { name: 'Success' })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: 'Failure' })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: /view score details/i }))
     const scoreDetails = screen.getByTestId('automated-score-details')
     expect(scoreDetails).toHaveTextContent('SelfAskTrueFalseScorer')
@@ -285,11 +286,31 @@ describe('ObjectiveHeader', () => {
     render(<TestWrapper><ObjectiveHeader objective="Goal" outcome="undetermined" canUpdateOutcome
       onUpdateHumanScore={jest.fn().mockRejectedValue(new Error('Unavailable'))} /></TestWrapper>)
     await user.click(screen.getByRole('button', { name: /^objective achieved outcome:/i }))
+    await user.click(screen.getByRole('radio', { name: 'Success' }))
     await user.type(screen.getByRole('textbox', { name: 'Rationale' }), 'Keep this review')
     await user.click(screen.getByRole('button', { name: 'Add' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Unable to update')
     expect(screen.getByRole('textbox', { name: 'Rationale' })).toHaveValue('Keep this review')
     expect(screen.getByText('Attack Result Details')).toBeInTheDocument()
+  })
+
+  it('does not prefill the human form when an automated score arrives', async () => {
+    const user = userEvent.setup()
+    const automatedScore: BackendScore = {
+      id: 'automated-score', message_piece_id: 'response', scorer_type: 'Judge',
+      score_type: 'true_false', score_value: 'True',
+      score_rationale: 'Automated rationale.', timestamp: '',
+    }
+    const rendered = render(<TestWrapper><ObjectiveHeader objective="Goal" outcome="undetermined"
+      canUpdateOutcome onUpdateHumanScore={jest.fn().mockResolvedValue(undefined)} /></TestWrapper>)
+    await user.click(screen.getByRole('button', { name: /^objective achieved outcome:/i }))
+    rendered.rerender(<TestWrapper><ObjectiveHeader objective="Goal" outcome="success"
+      automatedScore={automatedScore} humanScore={null} canUpdateOutcome
+      onUpdateHumanScore={jest.fn().mockResolvedValue(undefined)} /></TestWrapper>)
+    expect(screen.getByRole('radio', { name: 'Success' })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: 'Failure' })).not.toBeChecked()
+    expect(screen.getByRole('textbox', { name: 'Rationale' })).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
   })
 
   it.each<[boolean, string]>([[false, 'Goal'], [true, 'Goal'], [true, '']])(
@@ -326,6 +347,9 @@ describe('ObjectiveHeader', () => {
     expect(screen.queryByText('Overridden by the human score.')).not.toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Automated score', exact: true })).toHaveTextContent('Failure')
     expect(screen.getByTestId('automated-score-details')).toHaveTextContent(automatedScore.score_rationale)
+    expect(screen.getByRole('radio', { name: 'Success' })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: 'Failure' })).not.toBeChecked()
+    expect(screen.getByRole('textbox', { name: 'Rationale' })).toHaveValue('')
   })
 
   it('offers a scorer only after an objective is added', async () => {
@@ -502,6 +526,10 @@ describe('ObjectiveHeader', () => {
     await waitFor(() => {
       expect(onRemoveHumanScore).toHaveBeenCalledTimes(1)
     })
+    expect(screen.getByRole('radio', { name: 'Success' })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: 'Failure' })).not.toBeChecked()
+    expect(screen.getByRole('textbox', { name: 'Rationale' })).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
   })
 
   it('offers Add as finding in Attack Result Details, closing the details when chosen', async () => {
