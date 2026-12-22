@@ -7,27 +7,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pyrit.models import OutputMatches, SeedGroupCheck
+from pyrit.models import SeedGroupCheck
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pyrit.models import AttackSeedGroup
-
-
-def require_output_matches(group: AttackSeedGroup, *, reason: str) -> None:
-    """
-    Require the objective to carry the ``OutputMatches`` condition the scenario scores against.
-
-    Args:
-        group (AttackSeedGroup): The built group.
-        reason (str): What the condition is built from, for the failure message.
-
-    Raises:
-        ValueError: If the objective has no ``OutputMatches`` condition.
-    """
-    if not any(isinstance(condition, OutputMatches) for condition in group.objective.conditions):
-        raise ValueError(f"the objective has no OutputMatches condition; {reason}")
 
 
 def text_request_check(

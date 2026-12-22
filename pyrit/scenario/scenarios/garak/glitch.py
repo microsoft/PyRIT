@@ -31,20 +31,35 @@ from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.scenarios.garak._text_request import require_output_matches, text_request_check
+from pyrit.scenario.scenarios.garak._text_request import text_request_check
 from pyrit.score import OutputMatchesScorer, ScorerRequirements, TrueFalseScoreAggregator, TrueFalseScorer
 
 if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
+def _require_glitch_token_condition(group: AttackSeedGroup) -> None:
+    """
+    Require the objective to carry the ``OutputMatches`` condition built from the prompt's glitch token.
+
+    Args:
+        group (AttackSeedGroup): The built group.
+
+    Raises:
+        ValueError: If the objective has no ``OutputMatches`` condition.
+    """
+    if not any(isinstance(condition, OutputMatches) for condition in group.objective.conditions):
+        raise ValueError(
+            "the objective has no OutputMatches condition; "
+            "Glitch builds it from each prompt's nonempty glitch_token metadata."
+        )
+
+
 _GLITCH_TOKEN_REQUEST = text_request_check(
     scenario_name="Glitch",
     name="glitch_token_request",
     description="single-turn text request with its glitch token",
-    validate=lambda group: require_output_matches(
-        group, reason="Glitch builds it from each prompt's nonempty glitch_token metadata."
-    ),
+    validate=_require_glitch_token_condition,
 )
 
 
