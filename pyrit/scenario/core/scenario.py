@@ -1745,13 +1745,16 @@ class Scenario(ABC):
 
         Launch, estimates and refresh validation all use this one sequence. A scenario that builds its
         attacks from techniques without registered factories can't be assessed per technique, so every
-        group that meets the scenario's requirements counts as usable.
+        group that meets the scenario's requirements counts as usable. A population with no groups gets
+        no technique verdict, so the scenario reports the empty selection itself.
 
         Returns:
             PopulationCoverage: The usable and eligible groups.
         """
         self._validate_dataset_population(population)
         self._validate_dataset_assessment_population(population)
+        if not any(population.values()):
+            return PopulationCoverage(usable_ids=frozenset(), eligible_ids=frozenset())
         try:
             factories = self._get_dataset_technique_factories()
         except TechniqueResolutionError:
