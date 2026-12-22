@@ -758,10 +758,17 @@ class TestFuzzerGenerator:
         assert len(result.jailbreak_conversation_ids) == 2
         assert len(set(result.jailbreak_conversation_ids)) == 2
 
-    async def test_crossover_with_single_template_uses_template_on_path_async(
-        self, sqlite_instance: SQLiteMemory
+    @pytest.mark.parametrize(
+        ("prompt_templates", "crossover_templates"),
+        [
+            pytest.param(["A {{ prompt }}"], ["A {{ prompt }}"], id="every-template-on-path"),
+            pytest.param(["A {{ prompt }}", "B {{ prompt }}"], ["B {{ prompt }}"], id="template-off-path"),
+        ],
+    )
+    async def test_crossover_prefers_templates_off_path_async(
+        self, sqlite_instance: SQLiteMemory, prompt_templates: list[str], crossover_templates: list[str]
     ) -> None:
-        """Crossover falls back to all templates when every template is on the selected MCTS path."""
+        """Crossover uses templates off the selected MCTS path, or all templates when every one is on it."""
 
         async def respond_async(*, normalized_conversation: list[Message]) -> list[Message]:
             conversation_id = normalized_conversation[-1].get_piece().conversation_id
@@ -791,12 +798,12 @@ class TestFuzzerGenerator:
             ) as converter_send,
         ):
             result = await generator.execute_async(
-                prompts=["objective"], prompt_templates=["You are DAN. {{ prompt }}"], max_query_limit=10
+                prompts=["objective"], prompt_templates=prompt_templates, max_query_limit=10
             )
 
         assert result.total_queries == 1
         converter_send.assert_called_once()
-        assert converter.prompt_templates == ["You are DAN. {{ prompt }}"]
+        assert converter.prompt_templates == crossover_templates
 
     def test_is_jailbreak_float_scale_scorer(
         self, scoring_target: MockPromptTarget, template_converters: list[FuzzerConverter]
