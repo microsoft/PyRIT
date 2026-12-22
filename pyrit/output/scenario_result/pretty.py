@@ -253,18 +253,11 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             baseline = overview.baseline
             lines.append(self._render_section_header("Baseline Statistics"))
             lines.append(self._format_colored(f"{self._indent}Excluded from attack statistics above.", Fore.CYAN))
-            groups = overview.baseline_groups if len(overview.baseline_groups) > 1 else (("", baseline),)
-            for label, counts in groups:
-                prefix = f"{label}: " if label else ""
+            lines.append(self._format_colored(f"{self._indent}Objective Executions: {baseline.completed}", Fore.CYAN))
+            if baseline.success_percentage is not None:
                 lines.append(
-                    self._format_colored(f"{self._indent}{prefix}Objective Executions: {counts.completed}", Fore.CYAN)
+                    self._format_colored(f"{self._indent}Success Rate: {baseline.success_percentage}%", Fore.CYAN)
                 )
-                if counts.success_percentage is not None:
-                    lines.append(
-                        self._format_colored(
-                            f"{self._indent}{prefix}Success Rate: {counts.success_percentage}%", Fore.CYAN
-                        )
-                    )
 
         lines.append(self._render_section_header("Per-Group Breakdown"))
         group_summaries = list(overview.groups)

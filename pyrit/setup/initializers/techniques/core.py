@@ -139,7 +139,6 @@ def get_technique_factories() -> list[AttackTechniqueFactory]:
             ),
             technique_tags=["single_turn", "light"],
             num_turns=2,
-            supports_additional_request_converters=True,
         ),
         AttackTechniqueFactory.with_simulated_conversation(
             name="role_play_trivia_game",

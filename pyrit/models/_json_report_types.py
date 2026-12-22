@@ -152,7 +152,6 @@ class ScenarioOverview(TypedDict):
     scorer: ScorerInfo | None
     stats: ScenarioStats
     baseline_statistics: BaselineStatistics | None
-    baseline_groups: NotRequired[dict[str, BaselineStatistics]]
     objective_scorers: list[ObjectiveScorerInfo]
     groups: list[GroupInfo]
 

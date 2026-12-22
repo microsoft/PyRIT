@@ -909,16 +909,11 @@ def compute_scenario_statistics(
     if plan is None and use_saved_plan:
         plan = load_scenario_run_plan(scenario_result)
     plan_lookup = ScenarioPlanLookup.from_plan(plan=plan)
-    baseline_labels = (
-        {
-            group.id: group.display_group
-            for group in plan.atomic_groups
-            if group.kind == ScenarioRunPlanGroupKind.BASELINE
-        }
+    baseline_ids = (
+        {group.id for group in plan.atomic_groups if group.kind == ScenarioRunPlanGroupKind.BASELINE}
         if plan is not None
-        else {}
+        else set()
     )
-    baseline_ids = baseline_labels.keys()
     attempts = []
     attack_objectives: set[str] = set()
     for atomic_attack_name, results in scenario_result.attack_results.items():
@@ -1018,15 +1013,6 @@ def compute_scenario_statistics(
     )
     attack_units = [unit for unit in counted_units if unit.atomic_group_id not in baseline_ids]
     attack_attempts = [attempt for attempt in attempts if attempt.unit.atomic_group_id not in baseline_ids]
-    baseline_units_by_label: dict[str, list[ScenarioExecutionUnit]] = {label: [] for label in baseline_labels.values()}
-    baseline_attempts_by_label: dict[str, list[ScenarioAttempt]] = {}
-    for unit in counted_units:
-        if unit.atomic_group_id in baseline_ids:
-            baseline_units_by_label[baseline_labels[unit.atomic_group_id]].append(unit)
-    for attempt in attempts:
-        group_id = attempt.unit.atomic_group_id
-        if group_id in baseline_ids:
-            baseline_attempts_by_label.setdefault(baseline_labels[group_id], []).append(attempt)
     attack_objective_scorers = (
         _compute_objective_scorer_statistics(
             units=attack_units,
@@ -1077,10 +1063,6 @@ def compute_scenario_statistics(
             if baseline_ids
             else None
         ),
-        baseline_display_groups={
-            label: _count(units, producer_attempts=baseline_attempts_by_label.get(label, ()))
-            for label, units in baseline_units_by_label.items()
-        },
         attack_attempts=sum(
             len(select_execution_attempts(unit_attempts))
             for unit, unit_attempts in attempts_by_unit.items()

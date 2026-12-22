@@ -101,7 +101,6 @@ class ScenarioOverview(NamedTuple):
     baseline: SuiteEntryStatistics | None = None
     technique_count: int = 0
     objective_count: int = 0
-    baseline_groups: tuple[tuple[str, SuiteEntryStatistics], ...] = ()
 
 
 def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
@@ -148,9 +147,6 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
         objective_scorers=tuple(statistics.attack_objective_scorers),
         objective_scorer_scope=objective_scorer_scope(statistics.attack_objective_scorers),
         baseline=(_suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None),
-        baseline_groups=tuple(
-            (label, _suite_entry_counts(counts)) for label, counts in statistics.baseline_display_groups.items()
-        ),
         technique_count=statistics.attack_technique_count,
         objective_count=statistics.attack_objective_count,
     )
