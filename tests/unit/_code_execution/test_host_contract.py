@@ -41,7 +41,7 @@ class _Bindings:
 @pytest.fixture(scope="module")
 def schema_root() -> Path:
     """Return the public schema import root (Path), independently of runtime imports."""
-    return Path(__file__).resolve().parents[3] / "contracts" / "code_execution" / "proto"
+    return Path(__file__).resolve().parents[3] / "contracts" / "proto"
 
 
 @pytest.fixture(scope="module")
