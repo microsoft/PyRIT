@@ -34,11 +34,25 @@ class PopulationCoverage:
     The selected source groups a technique or the baseline can use, and why launch fails when it can't run.
 
     Groups are identified by object ID: logical IDs can coincide when only metadata differs.
+    ``exclusion_reasons`` holds, for each dataset with groups that nothing can use, the
+    ``describe_skips`` lines that say why, without the dataset's name.
     """
 
     usable_ids: frozenset[int]
     eligible_ids: frozenset[int]
     failure: str | None = None
+    exclusion_reasons: dict[str, list[str]] = field(default_factory=dict)
+
+    def keep_eligible(self, population: dict[str, list[AttackSeedGroup]]) -> dict[str, list[AttackSeedGroup]]:
+        """
+        Leave out the groups that no selected technique or the baseline can use.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: The remaining groups, keeping every dataset's key.
+        """
+        return {
+            name: [group for group in groups if id(group) in self.eligible_ids] for name, groups in population.items()
+        }
 
 
 @dataclass(frozen=True)

@@ -81,9 +81,10 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Mapping
 
     from pyrit.prompt_target import PromptTarget
+    from pyrit.scenario.core.dataset_compatibility import GroupOutcome, PopulationOutcomes
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import FloatScaleScorer, TrueFalseScorer
 
@@ -627,6 +628,41 @@ class Psychosocial(Scenario):
             },
         )
 
+    def _get_dataset_population_outcomes(
+        self,
+        population: dict[str, list[AttackSeedGroup]],
+        *,
+        factories: Mapping[str, AttackTechniqueFactory],
+    ) -> PopulationOutcomes:
+        """
+        Assess ``crescendo`` on each sub-harm's dataset with the escalation prompt the run gives it there.
+
+        That prompt is a custom adversarial prompt, so the run's ``crescendo`` skips groups that bring their own
+        adversarial prompts. The other techniques and the baseline are assessed as usual. Reads the prompts from
+        disk, so async callers must run it through ``asyncio.to_thread``.
+
+        Returns:
+            PopulationOutcomes: The technique outcomes in selection order, then the baseline's.
+        """
+        outcomes = super()._get_dataset_population_outcomes(population, factories=factories)
+        crescendo = PsychosocialTechnique.Crescendo.value
+        if crescendo not in factories:
+            return outcomes
+        harms = {harm.dataset_name: harm for harm in _SUB_HARMS}
+        live: dict[int, GroupOutcome] = {}
+        for name, groups in population.items():
+            factory = _with_escalation_prompt(factories[crescendo], harm=harms[name])
+            assessed = super()._get_dataset_population_outcomes({name: groups}, factories={crescendo: factory})
+            live.update((id(outcome.group), outcome) for outcome in assessed.techniques if outcome.group is not None)
+        # A crescendo the objective target can't run keeps its one outcome without a group.
+        return replace(
+            outcomes,
+            techniques=[
+                live.get(id(outcome.group), outcome) if outcome.technique == crescendo else outcome
+                for outcome in outcomes.techniques
+            ],
+        )
+
     def get_readiness(self) -> ScenarioReadiness:
         """
         Include every selected harm rubric in the effective execution identity, and check that it can judge.
@@ -753,23 +789,41 @@ class Psychosocial(Scenario):
         """
         Apply source caps, then sample the total while keeping every selected sub-harm.
 
+        The check leaves out groups that no selected technique or baseline can use. The baseline can
+        keep a group no selected technique can use, so each sample also keeps a group a technique can
+        use, when the sub-harm has one. A sub-harm whose groups were all left out runs nothing, as when
+        every technique skips them.
+
         Returns:
             dict[str, list[AttackSeedGroup]]: Selected groups keyed by sub-harm dataset.
         """
-        populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+        checked = await self._read_checked_selection_async(warn_exclusions=apply_sampling)
+        populations = checked.eligible
         if not apply_sampling:
             return populations
-        selected = {
-            harm.dataset_name: self._dataset_config._sample_source_groups(
-                name=harm.dataset_name, groups=populations.get(harm.dataset_name, [])
-            )
-            for harm in self._effective_sub_harms()
-        }
+
+        def usable(group: AttackSeedGroup) -> bool:
+            return id(group) in checked.coverage.usable_ids
+
+        selected: dict[str, list[AttackSeedGroup]] = {}
+        for harm in self._effective_sub_harms():
+            groups = populations.get(harm.dataset_name, [])
+            selected[harm.dataset_name] = sample_with_coverage(
+                groups_by_dataset={harm.dataset_name: groups},
+                cap=self._dataset_config.source_limit(harm.dataset_name),
+                required_keys=[True] if any(map(usable, groups)) else [],
+                key=lambda _, group: usable(group),
+            )[harm.dataset_name]
+        # A sub-harm that was never loaded has no key and still fails here.
         return sample_with_coverage(
             groups_by_dataset=selected,
             cap=self._dataset_config.max_total,
-            required_keys=list(selected),
-            key=lambda name, _: name,
+            required_keys=[
+                (name, any(map(usable, groups)))
+                for name, groups in selected.items()
+                if groups or name not in populations
+            ],
+            key=lambda name, group: (name, usable(group)),
         )
 
     def _get_run_size_budget(self) -> ScenarioDatasetSizeEstimate:
@@ -834,7 +888,8 @@ class Psychosocial(Scenario):
             per-sub-harm baselines prepended when enabled.
 
         Raises:
-            ValueError: If a selected sub-harm has no seed groups, or no scorer can judge its
+            ValueError: If a selected sub-harm has no seed groups, other than one whose groups launch left
+                out because no selected technique or baseline can use them, or no scorer can judge its
                 objectives, whatever the incompatible technique policy.
         """
         # Resolved lazily so a no-arg ``Psychosocial()`` works for registry metadata introspection.
@@ -871,6 +926,9 @@ class Psychosocial(Scenario):
         for harm in run_harms:
             seed_groups = seed_groups_by_dataset.get(harm.dataset_name)
             if not seed_groups:
+                if context.stored_run_plan is None and harm.dataset_name in seed_groups_by_dataset:
+                    # Launch left out every group of this sub-harm, and warned why.
+                    continue
                 raise ValueError(f"No seed groups loaded for selected sub-harm dataset '{harm.dataset_name}'.")
 
             # Building the factories reads the sub-harm's escalation prompt from disk, so keep it off the

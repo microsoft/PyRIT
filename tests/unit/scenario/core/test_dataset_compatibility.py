@@ -323,19 +323,20 @@ async def test_sampling_retains_usable_technique_input_instead_of_only_baseline_
     assert not scenario._atomic_attacks[0].seed_groups[0].prompts
 
 
-async def test_launch_assesses_and_samples_off_the_event_loop_async() -> None:
+@pytest.mark.parametrize("method", ["_check_dataset_population", "_sample_dataset_population"])
+async def test_launch_assesses_and_samples_off_the_event_loop_async(method: str) -> None:
     scenario = _scenario(groups=_groups(), cap=1)
-    sample = AssertPolicy._sample_dataset_population
-    sampling_threads: list[int] = []
+    original = getattr(AssertPolicy, method)
+    threads: list[int] = []
 
-    def record_thread(self: AssertPolicy, **kwargs: Any) -> dict[str, list[AttackSeedGroup]]:
-        sampling_threads.append(threading.get_ident())
-        return sample(self, **kwargs)
+    def record_thread(self: AssertPolicy, *args: Any, **kwargs: Any) -> Any:
+        threads.append(threading.get_ident())
+        return original(self, *args, **kwargs)
 
-    with patch.object(AssertPolicy, "_sample_dataset_population", record_thread):
+    with patch.object(AssertPolicy, method, record_thread):
         await scenario.initialize_async()
-    assert sampling_threads
-    assert threading.get_ident() not in sampling_threads
+    assert threads
+    assert threading.get_ident() not in threads
 
 
 async def test_sampling_distinguishes_compatibility_when_logical_ids_coincide_async() -> None:
