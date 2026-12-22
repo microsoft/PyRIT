@@ -112,12 +112,13 @@ class ColloquialWordswapConverter(Converter):
         """
         normalized: dict[str, list[str]] = {}
         for key, value in substitutions.items():
-            if not isinstance(key, str) or not re.fullmatch(r"\w+", key):
+            # "İ" lowercases to "i" plus a combining dot, which \w does not match, so allow that pair.
+            if not isinstance(key, str) or not re.fullmatch(r"\w+", key.lower().replace("i\u0307", "i")):
                 raise ValueError(f"{source} keys must be a single word, got {key!r}.")
             lower_key = key.lower()
             if lower_key in normalized:
                 raise ValueError(f"{source} has more than one key for {lower_key!r}.")
-            normalized[lower_key] = value
+            normalized[lower_key] = list(value)
         return normalized
 
     def _build_identifier(self) -> ComponentIdentifier:

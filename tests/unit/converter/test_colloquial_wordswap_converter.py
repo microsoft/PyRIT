@@ -80,6 +80,21 @@ async def test_colloquial_custom_substitutions_uppercase_key_async() -> None:
     assert result.output_text == "mak and mak"
 
 
+@pytest.mark.parametrize("key", ["\u0130yi", "\u0130yi".lower()])
+async def test_colloquial_custom_substitutions_dotted_capital_i_key_async(key: str) -> None:
+    converter = ColloquialWordswapConverter(deterministic=True, custom_substitutions={key: ["guzel"]})
+    result = await converter.convert_async(prompt="\u0130yi")
+    assert result.output_text == "guzel"
+
+
+async def test_colloquial_custom_substitutions_ignore_later_caller_changes_async() -> None:
+    custom_substitutions = {"Mother": ["mak"]}
+    converter = ColloquialWordswapConverter(deterministic=True, custom_substitutions=custom_substitutions)
+    custom_substitutions["Mother"][0] = "changed"
+    result = await converter.convert_async(prompt="mother")
+    assert result.output_text == "mak"
+
+
 @pytest.mark.parametrize(
     "custom_substitutions,match",
     [
