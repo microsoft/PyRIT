@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
@@ -32,6 +33,27 @@ def _validate_generation_range(value: tuple[float, float]) -> tuple[float, float
 GenerationRange = Annotated[tuple[FiniteFloat, FiniteFloat], AfterValidator(_validate_generation_range)]
 
 
+class GrammarSpec(BaseModel):
+    """
+    A grammar that constrains the output of a single request.
+
+    The ``name`` travels with the request so a target can recognize the constrained output without keeping
+    per-request state on the target instance.
+    """
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    name: Annotated[str, Field(min_length=1, pattern=r"^[A-Za-z0-9_-]+$")]
+    definition: Annotated[str, Field(min_length=1)]
+    syntax: Literal["lark", "regex"] = "lark"
+    description: str | None = None
+
+    @property
+    def definition_sha256(self) -> str:
+        """The SHA-256 of the grammar definition, so evidence can identify it without storing it twice."""
+        return hashlib.sha256(self.definition.encode("utf-8")).hexdigest()
+
+
 class RequestGenerationConfig(BaseModel):
     """Request-local generation options, independent of the target's configured defaults."""
 
@@ -42,10 +64,12 @@ class RequestGenerationConfig(BaseModel):
         "temperature": CapabilityName.TEMPERATURE,
         "logprobs": CapabilityName.LOGPROBS,
         "top_logprobs": CapabilityName.LOGPROBS,
+        "grammar": CapabilityName.GRAMMAR,
     }
     temperature: float | None = None
     logprobs: bool | None = None
     top_logprobs: int | None = Field(default=None, ge=0)
+    grammar: GrammarSpec | None = None
 
     @model_validator(mode="after")
     def _validate_logprobs(self) -> Self:
@@ -135,6 +159,26 @@ class ParameterResolution(BaseModel, Generic[_ResolvedValueT]):
     source: Literal["request", "target_default", "provider_default"]
 
 
+class GrammarResolution(BaseModel):
+    """The grammar a target submitted for one request."""
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    name: str
+    syntax: Literal["lark", "regex"]
+    definition_sha256: str
+
+    @classmethod
+    def from_spec(cls, spec: GrammarSpec) -> GrammarResolution:
+        """
+        Describe the grammar a request selected.
+
+        Returns:
+            GrammarResolution: The name, syntax, and definition digest of the grammar.
+        """
+        return cls(name=spec.name, syntax=spec.syntax, definition_sha256=spec.definition_sha256)
+
+
 class RequestGenerationInfo(BaseModel):
     """Framework-authored generation evidence for one logical send, not a provider success claim."""
 
@@ -144,6 +188,7 @@ class RequestGenerationInfo(BaseModel):
     temperature: ParameterResolution[float]
     logprobs: ParameterResolution[bool] | None = None
     top_logprobs: ParameterResolution[int] | None = None
+    grammar: GrammarResolution | None = None
     request_piece_ids: tuple[str, ...] = ()
 
     def to_metadata(self) -> dict[str, Any]:
@@ -153,7 +198,7 @@ class RequestGenerationInfo(BaseModel):
         Returns:
             dict[str, Any]: JSON-compatible evidence metadata.
         """
-        excluded = {name for name in ("logprobs", "top_logprobs") if getattr(self, name) is None}
+        excluded = {name for name in ("logprobs", "top_logprobs", "grammar") if getattr(self, name) is None}
         return {self.METADATA_KEY: self.model_dump(mode="json", exclude=excluded)}
 
     @classmethod

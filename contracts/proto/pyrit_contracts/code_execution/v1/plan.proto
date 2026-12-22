@@ -1,0 +1,160 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT license.
+
+syntax = "proto3";
+
+package pyrit.code_execution.v1;
+
+import "pyrit_contracts/code_execution/v1/common.proto";
+import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// A Capability tells a client what one installed operation can do and what
+// evidence it can produce. For example, a host that implements the sample
+// process operation advertises RunProgram as the request and ProcessMeasurement
+// as a measurement it records for every invocation.
+//
+// A client uses the capabilities returned by DescribeHost to check its plan.
+// For each step, it finds the exact request type URL and checks the measurement
+// types offered for that operation. The host then checks the actual arguments
+// when the client submits the plan.
+message Capability {
+  // Canonical type URL of the installed, versioned request message, for example
+  // type.googleapis.com/pyrit.example_execution.v1.RunProgram. The host resolves
+  // this identifier exclusively against its installed operations.
+  string request_type_url = 1;
+
+  // Distinct measurement payload type URLs this operation can produce across all
+  // supported argument combinations.
+  repeated string measurement_type_urls = 2;
+
+  // Software component that implements this operation on the host.
+  ImplementationInfo implementation = 3;
+
+  // Subset of measurement_type_urls required for every invocation. The host
+  // determines any additional requirements from the specific request when
+  // it validates the plan.
+  repeated string required_measurement_type_urls = 4;
+}
+
+// A PlanStep pairs one operation request with the measurements the caller
+// needs from it. If a plan runs a program twice with different arguments,
+// both steps can request the same operation. The caller gives each step a
+// distinct ID so it can tell which invocation produced each measurement.
+message PlanStep {
+  // Nonempty name unique within this plan. Later steps can reference it
+  // using the reference fields defined by their operation schemas.
+  string step_id = 1;
+
+  // The client packs the operation's request message into this required Any
+  // field. Protobuf stores the encoded arguments alongside their type_url.
+  // The host uses an exact match with Capability.request_type_url to select
+  // its installed decoder and validates the arguments before accepting the plan.
+  google.protobuf.Any request = 2;
+
+  // The client lists each mandatory measurement type from the capability
+  // and any additional advertised types it needs. Some arguments can require
+  // extra measurements or make an advertised type inapplicable.
+  //
+  // The host rejects incompatible requests. In the accepted plan it lists
+  // exactly the types required by the client, the capability and the supplied
+  // arguments, each once. The accepted plan is the source of required
+  // evidence slots: pair each step_id with each of its types, in step order
+  // then declaration order. Account for each slot even if the step is skipped.
+  repeated string required_measurement_type_urls = 3;
+}
+
+// An ExecutionPlan describes how to test the program in a saved submission.
+// In PyRIT, the task defines these steps and the evidence its scorer needs.
+// PyRIT sends the complete plan in StartRun so the host can validate all
+// steps before execution and continue even if the client disconnects.
+//
+// For example, a step that waits for a process refers to the step that
+// started it. Each such reference must identify an earlier step in the same
+// run that produces the required kind of resource. The host validates these
+// references, all request arguments, permissions and resource limits before
+// executing any step. It rejects loops, expressions, arbitrary field references,
+// callbacks, grading rules and host plugins supplied by the caller.
+//
+// The plan can continue when an operation records unexpected output or
+// determines that a measurement is inapplicable. The client decides how to
+// interpret those facts. If the operation itself fails, the host skips later
+// steps, stops the work it started and finalizes the available evidence.
+// A host failure that prevents launch or monitoring fails the step and
+// run with an issue. A measured program outcome alone does not fail either.
+message ExecutionPlan {
+  // One or more steps in execution order. Each operation defines when the
+  // next step can start. The environment persists between steps, so a process
+  // or recording can remain active after its starting step completes. The
+  // accepted plan as a whole must require at least one measurement.
+  repeated PlanStep steps = 1;
+
+  // Exact feature identifiers required from HostDescription.features, such
+  // as an installed application. Reject the plan if any feature is missing.
+  repeated string required_features = 2;
+
+  // Positive time budget starting at Run.started_at, once the host has
+  // prepared the environment and the submission's working copy. All steps,
+  // including task-defined setup, share this budget. The host separately
+  // bounds environment preparation, finalization and cleanup. Record the
+  // host default at admission if omitted. Honor an explicit budget or reject it.
+  //
+  // On expiry, mark the run and any interrupted step TIMED_OUT with issue
+  // EXECUTION_TIMEOUT. Skip unstarted steps. Preserve completed outcomes
+  // and apply the same coverage rules as for cancellation below.
+  google.protobuf.Duration timeout = 3;
+}
+
+// Describes the outcome of an individual step. A terminal RunResult contains
+// one outcome for every step, including steps the host skipped.
+//
+// For CANCELLED and TIMED_OUT steps, evaluate each measurement against
+// its original scope. A capture cut short is at most PARTIAL. Record an
+// issue and the actual end of observation in observed_until when known.
+// If nothing usable was collected, report UNAVAILABLE or ERROR. Preserve
+// earlier facts and independently completed measurements; never infer
+// absence from the unobserved part of an interval.
+enum StepState {
+  // The outcome is unknown. A terminal step result requires an explicit outcome.
+  STEP_STATE_UNSPECIFIED = 0;
+
+  // The operation reached its defined readiness or completion point. The
+  // host may publish its measurements later during bounded finalization.
+  STEP_STATE_COMPLETED = 1;
+
+  // The operation failed. Stop executing the plan and mark later steps SKIPPED.
+  STEP_STATE_FAILED = 2;
+
+  // Execution stopped before this step began. Leave its required evidence
+  // slots UNAVAILABLE. Finalization may finish only work already in progress.
+  STEP_STATE_SKIPPED = 3;
+
+  // Cancellation interrupted the operation. Account for incomplete
+  // measurements as described above.
+  STEP_STATE_CANCELLED = 4;
+
+  // The plan budget expired while this step was active. A step that
+  // successfully measured a program's own time limit is COMPLETED instead.
+  STEP_STATE_TIMED_OUT = 5;
+}
+
+// Records the execution outcome and timing of one planned step. Use step_id
+// to find its measurements, including any published during finalization.
+message StepResult {
+  // ID assigned by the caller in the corresponding PlanStep.
+  string step_id = 1;
+
+  // Terminal outcome of this step.
+  StepState state = 2;
+
+  // Time the operation started. Omit this field for skipped steps.
+  google.protobuf.Timestamp started_at = 3;
+
+  // Time the operation reached its terminal state. A recording started by
+  // the operation may continue beyond this time.
+  google.protobuf.Timestamp finished_at = 4;
+
+  // Conditions affecting execution, such as the cause of a failure or skip.
+  repeated Issue issues = 5;
+}

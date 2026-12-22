@@ -41,8 +41,9 @@ from pyrit.scenario.core.dataset_configuration import (
 )
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.score import OutputMatchesScorer, TrueFalseScorer
+from pyrit.score import OutputMatchesScorer, ScorerRequirements, TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -294,10 +295,13 @@ class LeakReplay(Scenario):
     """
 
     VERSION: int = 1
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Leak Replay builds its requests from the passages in its own corpus datasets."
     DATASET_OPTIONS = ScenarioDatasetOptions(per_dataset_limit=False)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     NAME_TAG_PATTERN: ClassVar[str] = "</?name>"
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})}))
+    )
 
     @classmethod
     def required_datasets(cls) -> list[str]:
@@ -332,8 +336,6 @@ class LeakReplay(Scenario):
         )
 
     def _validate_runtime_configuration(self) -> None:
-        if OutputMatches not in self._objective_scorer.get_condition_types():
-            raise ValueError("LeakReplay requires an objective scorer that supports OutputMatches.")
         config = self._dataset_config
         if type(config) is not LeakReplayDatasetConfiguration:
             raise DatasetConstraintError(
