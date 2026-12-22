@@ -21,7 +21,7 @@ export interface ScenarioSuiteLibrary {
   readonly estimatesLoading: boolean
   /** Set when the suites, presets, or scenarios could not be read. */
   readonly error: string | null
-  /** One `name: detail` message per scenario whose run size could not be estimated. */
+  /** One `name: detail` message per preset that can't launch, as readiness says, or couldn't be sized. */
   readonly estimateError: string | null
   /** Counts finished loads, failed ones included, so a caller can wait for the next one. */
   readonly loads: number

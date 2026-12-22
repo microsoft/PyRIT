@@ -12,6 +12,11 @@ export type Readiness =
 
 export interface ReadinessCheck {
   readiness: Readiness
+  /**
+   * The last answer readiness gave, which can be for an earlier request or attempt. While readiness checks the
+   * current request, a form keeps showing what this answer found instead of clearing it.
+   */
+  lastAnswer: ScenarioReadiness | null
   /** Check the current request again, such as after a server or network failure. */
   retry: () => void
 }
@@ -29,6 +34,12 @@ interface UseReadinessCheckInput<Request> {
   delayMs?: number
 }
 
+interface Answer {
+  requestKey: string
+  attempt: number
+  readiness: Readiness
+}
+
 const IDLE: Readiness = { state: 'idle' }
 const LOADING: Readiness = { state: 'loading' }
 
@@ -40,6 +51,9 @@ export function readinessRetryable(readiness: Readiness): boolean {
 /**
  * Ask the server whether the current request can launch. An answer for an earlier request or attempt is stale, so
  * it reads as loading until the current one arrives.
+ *
+ * One check runs at a time. The server finishes a check even when the form moves on, so a change while one runs
+ * waits for it, then checks the latest request.
  */
 export function useReadinessCheck<Request>({
   request,
@@ -49,14 +63,12 @@ export function useReadinessCheck<Request>({
   delayMs = 0,
 }: UseReadinessCheckInput<Request>): ReadinessCheck {
   const [attempt, setAttempt] = useState(0)
-  const [answer, setAnswer] = useState<{
-    requestKey: string
-    attempt: number
-    readiness: Readiness
-  } | null>(null)
+  const [answer, setAnswer] = useState<Answer | null>(null)
+  const [lastAnswer, setLastAnswer] = useState<ScenarioReadiness | null>(null)
   // Check by request key, not object, so edits that rebuild an identical request don't check it again.
   const requestRef = useRef(request)
   const checkRef = useRef(check)
+  const inFlightRef = useRef<AbortController | null>(null)
   useEffect(() => {
     requestRef.current = request
     checkRef.current = check
@@ -65,31 +77,44 @@ export function useReadinessCheck<Request>({
   useEffect(() => {
     const current = requestRef.current
     if (!enabled || current === null || requestKey === null) return
-    const controller = new AbortController()
+    // A settled check sets its answer, which runs this again for the latest request.
+    if (inFlightRef.current !== null) return
+    if (answer?.requestKey === requestKey && answer.attempt === attempt) return
     const run = () => {
-      checkRef.current(current, controller.signal)
-        .then((readiness: ScenarioReadiness) => {
-          if (controller.signal.aborted) return
-          setAnswer({ requestKey, attempt, readiness: { state: 'ready', readiness } })
-        })
-        .catch((err: unknown) => {
-          if (controller.signal.aborted) return
+      const controller = new AbortController()
+      inFlightRef.current = controller
+      const settle = (readiness: Readiness) => {
+        if (controller.signal.aborted) return
+        inFlightRef.current = null
+        setAnswer({ requestKey, attempt, readiness })
+        if (readiness.state === 'ready') setLastAnswer(readiness.readiness)
+      }
+      checkRef.current(current, controller.signal).then(
+        (readiness: ScenarioReadiness) => settle({ state: 'ready', readiness }),
+        (err: unknown) => {
           const error = toApiError(err)
-          setAnswer({ requestKey, attempt, readiness: { state: 'error', detail: apiErrorMessage(error), status: error.status } })
-        })
+          settle({ state: 'error', detail: apiErrorMessage(error), status: error.status })
+        },
+      )
     }
-    const timer = delayMs > 0 ? window.setTimeout(run, delayMs) : null
-    if (timer === null) run()
-    return () => {
-      if (timer !== null) window.clearTimeout(timer)
-      controller.abort()
+    if (delayMs <= 0) {
+      run()
+      return
     }
-  }, [enabled, requestKey, attempt, delayMs])
+    const timer = window.setTimeout(run, delayMs)
+    return () => window.clearTimeout(timer)
+  }, [enabled, requestKey, attempt, delayMs, answer])
+
+  // Leaving the form stops the check it no longer needs.
+  useEffect(() => () => {
+    inFlightRef.current?.abort()
+    inFlightRef.current = null
+  }, [])
 
   const retry = useCallback(() => {
     setAttempt((value) => value + 1)
   }, [])
-  if (!enabled || request === null || requestKey === null) return { readiness: IDLE, retry }
+  if (!enabled || request === null || requestKey === null) return { readiness: IDLE, lastAnswer: null, retry }
   const current = answer?.requestKey === requestKey && answer.attempt === attempt
-  return { readiness: current ? answer.readiness : LOADING, retry }
+  return { readiness: current ? answer.readiness : LOADING, lastAnswer, retry }
 }

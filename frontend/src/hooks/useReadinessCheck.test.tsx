@@ -55,15 +55,47 @@ describe('useReadinessCheck', () => {
       .mockReturnValueOnce(new Promise((resolve) => { answerFirst = resolve }))
       .mockReturnValueOnce(new Promise((resolve) => { answerSecond = resolve }))
     const { result, rerender } = renderCheck(check, { request: 'first' })
-    const firstSignal = check.mock.calls[0]?.[1] as AbortSignal
 
     rerender({ request: 'second' })
     await act(async () => { answerFirst(BLOCKED) })
 
-    expect(firstSignal.aborted).toBe(true)
     expect(result.current.readiness).toEqual({ state: 'loading' })
+    // The earlier answer stays available, so a form can keep showing what it found.
+    expect(result.current.lastAnswer).toEqual(BLOCKED)
     await act(async () => { answerSecond(READY) })
     expect(result.current.readiness).toEqual({ state: 'ready', readiness: READY })
+    expect(result.current.lastAnswer).toEqual(READY)
+  })
+
+  it('keeps one check in flight: a change waits for it, then checks only the latest request', async () => {
+    let answerFirst: (readiness: ScenarioReadiness) => void = () => undefined
+    const check = jest.fn()
+      .mockReturnValueOnce(new Promise((resolve) => { answerFirst = resolve }))
+      .mockResolvedValueOnce(READY)
+    const { result, rerender } = renderCheck(check, { request: 'first' })
+    const firstSignal = check.mock.calls[0]?.[1] as AbortSignal
+
+    rerender({ request: 'second' })
+    rerender({ request: 'third' })
+    // The server finishes a check the form moved past, so it isn't aborted and nothing else is sent yet.
+    expect(check).toHaveBeenCalledTimes(1)
+    expect(firstSignal.aborted).toBe(false)
+
+    await act(async () => { answerFirst(BLOCKED) })
+
+    await waitFor(() => expect(result.current.readiness).toEqual({ state: 'ready', readiness: READY }))
+    expect(check).toHaveBeenCalledTimes(2)
+    expect(check).toHaveBeenLastCalledWith('third', expect.any(AbortSignal))
+  })
+
+  it('stops the check in flight when the form goes away', () => {
+    const check = jest.fn().mockReturnValue(new Promise(() => undefined))
+    const { unmount } = renderCheck(check, { request: 'a' })
+    const signal = check.mock.calls[0]?.[1] as AbortSignal
+
+    unmount()
+
+    expect(signal.aborted).toBe(true)
   })
 
   it('checks nothing while disabled or before the form can build a request', () => {

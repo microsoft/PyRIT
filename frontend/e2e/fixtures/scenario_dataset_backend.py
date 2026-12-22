@@ -21,6 +21,7 @@ import pyrit.score
 from frontend.e2e.fixtures import analytics_backend
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from pyrit.backend.models import DatasetListResponse
@@ -409,7 +410,12 @@ def _install_controls(
         )
         return listing.model_copy(update={"items": [*listing.items, background]})
 
-    async def prepare_async(self: DatasetConfiguration, *, fetch: DatasetFetchPolicy | None = None) -> None:
+    async def prepare_async(
+        self: DatasetConfiguration,
+        *,
+        fetch: DatasetFetchPolicy | None = None,
+        validate_assembly: Callable[[], Awaitable[object]] | None = None,
+    ) -> None:
         nonlocal preparations, preparations_active
         if estimating.get():
             raise AssertionError("A Scenario estimate attempted to prepare datasets.")
@@ -417,7 +423,7 @@ def _install_controls(
         preparations_active += 1
         preparation_idle.clear()
         try:
-            await original_prepare(self, fetch=fetch)
+            await original_prepare(self, fetch=fetch, validate_assembly=validate_assembly)
         finally:
             preparations_active -= 1
             if not preparations_active:

@@ -38,6 +38,7 @@ const BLANK_DATASET_NAME = {
 
 interface Props {
   requestResult?: BuildRunRequestResult
+  awaitingReadiness?: boolean
   submitBlocked?: boolean
   launchBlocked?: boolean
 }
@@ -46,8 +47,8 @@ function renderLaunch(initial: Props = {}) {
   const onLaunched = jest.fn()
   const revealProblems = jest.fn()
   const view = renderHook(
-    ({ requestResult = VALID, submitBlocked = false, launchBlocked = false }: Props) =>
-      useScenarioLaunch({ requestResult, revealProblems, submitBlocked, launchBlocked, onLaunched }),
+    ({ requestResult = VALID, awaitingReadiness = false, submitBlocked = false, launchBlocked = false }: Props) =>
+      useScenarioLaunch({ requestResult, awaitingReadiness, revealProblems, submitBlocked, launchBlocked, onLaunched }),
     { initialProps: initial },
   )
   return { view, onLaunched, revealProblems }
@@ -102,6 +103,30 @@ describe('useScenarioLaunch', () => {
 
     act(() => view.result.current.submitForm(submitEvent()))
     expect(view.result.current.launchProblems).toEqual([TOO_FEW_DATASETS])
+  })
+
+  it('keeps following the form while readiness checks an edit, and clears the list only once readiness answers', () => {
+    const { view } = renderLaunch({ requestResult: invalid(NO_TECHNIQUE) })
+    act(() => view.result.current.submitForm(submitEvent()))
+
+    // An edit readiness hasn't answered yet isn't fixed, so the next answer's problems show without another press.
+    view.rerender({ requestResult: VALID, awaitingReadiness: true })
+    view.rerender({ requestResult: invalid(NO_TECHNIQUE) })
+    expect(view.result.current.launchProblems).toEqual([NO_TECHNIQUE])
+
+    view.rerender({ requestResult: VALID })
+    view.rerender({ requestResult: invalid(NO_TECHNIQUE) })
+    expect(view.result.current.launchProblems).toEqual([])
+  })
+
+  it('opens the confirmation while readiness checks, even beside problems it found for an earlier request', () => {
+    const { view, revealProblems } = renderLaunch({ requestResult: invalid(NO_TECHNIQUE), awaitingReadiness: true })
+
+    act(() => view.result.current.submitForm(submitEvent()))
+
+    expect(view.result.current.previewOpen).toBe(true)
+    expect(view.result.current.launchProblems).toEqual([])
+    expect(revealProblems).not.toHaveBeenCalled()
   })
 
   it('does not open the confirmation while submitting is blocked', () => {
@@ -224,6 +249,29 @@ describe('useScenarioLaunch', () => {
     act(() => view.result.current.dismissPreview())
 
     expect(view.result.current.previewOpen).toBe(false)
+    expect(view.result.current.launchProblems).toEqual([])
     expect(startRun).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Cancel', (launch: ReturnType<typeof useScenarioLaunch>) => launch.dismissPreview()],
+    ['Escape', (launch: ReturnType<typeof useScenarioLaunch>) => launch.changePreviewOpen(false)],
+  ])('lists the problems the confirmation showed when it closes on %s', async (_, close) => {
+    const { view, revealProblems } = renderLaunch()
+    const button = document.createElement('button')
+    document.body.append(button)
+    view.result.current.launchButtonRef.current = button
+    act(() => view.result.current.submitForm(submitEvent()))
+    // Readiness answered after the press, so the open confirmation lists what blocks the scan.
+    view.rerender({ requestResult: invalid(NO_TECHNIQUE) })
+
+    act(() => close(view.result.current))
+
+    expect(view.result.current.previewOpen).toBe(false)
+    expect(view.result.current.launchProblems).toEqual([NO_TECHNIQUE])
+    // Focus returns to Launch scan, right below the list, as the confirm guard does.
+    await waitFor(() => expect(button).toHaveFocus())
+    expect(revealProblems).not.toHaveBeenCalled()
+    button.remove()
   })
 })

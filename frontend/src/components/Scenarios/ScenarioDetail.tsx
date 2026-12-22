@@ -692,7 +692,7 @@ function ScenarioLaunchForm({
     [scenario.scenario_name],
   )
   // Too few datasets is the picker's own problem; readiness would report it again as a configuration issue.
-  const { readiness, retry: retryReadiness } = useReadinessCheck({
+  const { readiness, lastAnswer: lastReadiness, retry: retryReadiness } = useReadinessCheck({
     request: estimateRequest,
     requestKey: readinessKey,
     check: checkReadiness,
@@ -700,7 +700,12 @@ function ScenarioLaunchForm({
     delayMs: ESTIMATE_DEBOUNCE_MS,
   })
   const datasetsShown = supportsDatasets || datasetDefaults.sources.length > 0
-  const readinessIssues = readiness.state === 'ready' ? readiness.readiness.issues : null
+  // While readiness checks an edit, the form keeps what its last answer found, so the list and the field messages
+  // don't vanish and come back with each change.
+  const shownReadiness = readiness.state === 'ready'
+    ? readiness.readiness
+    : readiness.state === 'loading' ? lastReadiness : null
+  const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
   const launchRequestResult = useMemo(
     () => withReadinessProblems(requestResult, readinessIssues === null ? [] : readinessProblems({
       scenario, issues: readinessIssues, targetName, datasetNames: selectedDatasetNames, datasetsShown,
@@ -708,7 +713,7 @@ function ScenarioLaunchForm({
     [requestResult, readinessIssues, scenario, targetName, selectedDatasetNames, datasetsShown],
   )
   // The library loads these before it checks the selection, so readiness leaves their contents to launch.
-  const datasetsLoadedAtLaunch = readiness.state === 'ready' ? readiness.readiness.datasets_loaded_at_launch ?? [] : []
+  const datasetsLoadedAtLaunch = shownReadiness?.datasets_loaded_at_launch ?? []
   const datasetSelectionKey = JSON.stringify(selectedDatasetNames)
   const reloadDatasetMetadata = datasetMetadata.reload
   const previousDatasetSelection = useRef(datasetSelectionKey)
@@ -876,6 +881,7 @@ function ScenarioLaunchForm({
     confirmLaunch,
   } = useScenarioLaunch({
     requestResult: launchRequestResult,
+    awaitingReadiness: requestResult.ok && readiness.state !== 'ready',
     revealProblems: revealLaunchProblems,
     submitBlocked: conversationBusy || Boolean(techniqueEditError),
     launchBlocked: conversationBusy || Boolean(techniqueEditError) || !runtime.ready || !defaultsReady
@@ -1092,7 +1098,7 @@ function ScenarioLaunchForm({
               <MessageBar intent="warning" data-testid="preset-issues">
                 <MessageBarBody>
                   This preset may not run as saved here:
-                  <ul className={styles.presetIssueList}>
+                  <ul className={styles.issueList}>
                     {preset.issues.map((issue) => (
                       <li key={`${issue.field}:${issue.message}`}><Text size={200}>{issue.message}</Text></li>
                     ))}

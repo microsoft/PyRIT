@@ -74,11 +74,9 @@ interface ScenarioRunPreviewDialogProps {
   /** Preset parameters sent verbatim that have no rendered field, already formatted. */
   carriedParameters?: { name: string, value: string }[]
   estimateState: ScenarioRunEstimateState
-  /** Confirm stays disabled until readiness answers with no issues. */
-  readiness?: ReadinessPreview
+  /** What readiness says about the previewed scan. The caller also disables Confirm through `confirmDisabled`. */
+  readiness: ReadinessPreview
 }
-
-const NO_READINESS_CHECK: ReadinessPreview = { checking: false, error: null, issues: [] }
 
 export default function ScenarioRunPreviewDialog({
   open,
@@ -98,7 +96,7 @@ export default function ScenarioRunPreviewDialog({
   scenarioParamValues,
   carriedParameters = [],
   estimateState,
-  readiness = NO_READINESS_CHECK,
+  readiness,
 }: ScenarioRunPreviewDialogProps) {
   const styles = useScenarioDetailStyles()
   const estimate = estimateFromState(estimateState)
@@ -111,7 +109,7 @@ export default function ScenarioRunPreviewDialog({
             {readiness.checking && <Text role="status">Checking whether this scan can launch...</Text>}
             {readiness.issues.length > 0 && <MessageBar intent="warning" aria-label="Scan configuration issues">
               <MessageBarBody>
-                <ul>
+                <ul className={styles.issueList}>
                   {readiness.issues.map((issue) => <li key={issue}>{issue}</li>)}
                 </ul>
               </MessageBarBody>

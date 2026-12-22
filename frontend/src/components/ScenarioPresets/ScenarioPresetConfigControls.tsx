@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useState } from 'react'
 
-import { MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
+import { Button, MessageBar, MessageBarActions, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
 
 import ParameterField from '@/components/Parameters/ParameterField'
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
@@ -20,6 +20,8 @@ import {
   scenarioDynamicParameters,
   usesCompatibleDatasetPicker,
 } from '@/components/Scenarios/scenarioLaunchRequest'
+import { presetReadinessProblems } from '@/components/Scenarios/scenarioReadiness'
+import { readinessRetryable, useReadinessCheck } from '@/hooks/useReadinessCheck'
 import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
@@ -90,6 +92,27 @@ export default function ScenarioPresetConfigControls({
   const projectionIsCurrent = datasetProjectionResult?.request === estimateRequest
     && datasetProjectionResult.scenarioName === scenarioName
   const datasetProjectionLoading = Boolean(estimateRequest && !projectionIsCurrent)
+
+  // Readiness says whether this configuration can launch; the estimate only sizes the dataset preview. While readiness
+  // checks an edit, what it last found stays shown.
+  const checkReadiness = useCallback(
+    (request: ScenarioConfigFields, signal: AbortSignal) => scenariosApi.getReadiness(scenarioName, request, signal),
+    [scenarioName],
+  )
+  const { readiness, lastAnswer: lastReadiness, retry: retryReadiness } = useReadinessCheck({
+    request: estimateRequest,
+    requestKey: estimateRequest === null ? null : JSON.stringify([scenarioName, estimateRequest]),
+    check: checkReadiness,
+    enabled: true,
+    delayMs: DATASET_PROJECTION_DEBOUNCE_MS,
+  })
+  const shownReadiness = readiness.state === 'ready'
+    ? readiness.readiness
+    : readiness.state === 'loading' ? lastReadiness : null
+  // A request readiness rejects is its own reason; a server or network failure may pass on another try.
+  const launchProblems = shownReadiness !== null
+    ? presetReadinessProblems(shownReadiness)
+    : readiness.state === 'error' && !readinessRetryable(readiness) ? [readiness.detail] : []
   const datasetProjectionError = projectionIsCurrent ? datasetProjectionResult.error : null
 
   useEffect(() => {
@@ -144,10 +167,28 @@ export default function ScenarioPresetConfigControls({
             />
           ))}
           {datasetProjectionLoading && <Spinner size="tiny" label="Updating dataset preview..." />}
-          {datasetProjectionError && (
+          {launchProblems.length > 0 && (
+            <MessageBar intent="warning" data-testid="preset-launch-problems">
+              <MessageBarBody>
+                This configuration can't launch: {launchProblems.join(' ')}
+              </MessageBarBody>
+            </MessageBar>
+          )}
+          {readiness.state === 'error' && readinessRetryable(readiness) && (
+            <MessageBar intent="error" aria-label="Preset readiness error">
+              <MessageBarBody>Could not check whether this preset can launch: {readiness.detail}</MessageBarBody>
+              <MessageBarActions>
+                <Button className={styles.touchTarget} onClick={retryReadiness}>Retry</Button>
+              </MessageBarActions>
+            </MessageBar>
+          )}
+          {datasetProjectionError !== null && (
             <MessageBar intent="warning">
               <MessageBarBody>
-                Dataset preview could not be updated: {datasetProjectionError}
+                {/* A problem readiness reports is shown once, above; the preview then only says it couldn't update. */}
+                {launchProblems.length > 0
+                  ? 'Dataset preview could not be updated.'
+                  : `Dataset preview could not be updated: ${datasetProjectionError}`}
               </MessageBarBody>
             </MessageBar>
           )}

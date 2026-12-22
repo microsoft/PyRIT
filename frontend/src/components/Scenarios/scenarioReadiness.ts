@@ -1,4 +1,4 @@
-import type { RegisteredScenario, ScenarioConfigurationIssue } from '@/types'
+import type { RegisteredScenario, ScenarioConfigurationIssue, ScenarioReadiness } from '@/types'
 
 import {
   type BuildRunRequestResult,
@@ -72,4 +72,17 @@ export function withReadinessProblems(result: BuildRunRequestResult, problems: r
     ok: false,
     problems: orderedProblems([...formProblems, ...problems.filter((problem) => !formMessages.has(problem.message))]),
   }
+}
+
+/**
+ * Readiness roles a preset is held to. A preset names no objective target, scorer or adversarial target, so
+ * readiness's issues about those belong to whoever launches it.
+ */
+const PRESET_ISSUE_ROLES = new Set(['configuration', 'datasets'])
+
+/** Why readiness says a preset's configuration can't launch, one message per issue the preset owns. */
+export function presetReadinessProblems(readiness: ScenarioReadiness): string[] {
+  return readiness.issues
+    .filter((issue) => PRESET_ISSUE_ROLES.has(issue.role))
+    .map((issue) => `${issue.reason} ${issue.remediation}`.trim())
 }

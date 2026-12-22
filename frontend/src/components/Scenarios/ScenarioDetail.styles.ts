@@ -301,7 +301,7 @@ export const useScenarioDetailStyles = makeStyles({
     flexDirection: 'column',
     gap: tokens.spacingVerticalXS,
   },
-  presetIssueList: {
+  issueList: {
     display: 'flex',
     flexDirection: 'column',
     gap: tokens.spacingVerticalXXS,

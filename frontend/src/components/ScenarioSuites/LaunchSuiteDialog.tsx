@@ -21,6 +21,7 @@ import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import TargetSelect from '@/components/Config/TargetSelect'
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
+import { readinessRetryable } from '@/hooks/useReadinessCheck'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useRuntime } from '@/hooks/useRuntime'
 import { type SuiteReadiness, useSuiteReadiness } from '@/hooks/useSuiteReadiness'
@@ -203,8 +204,6 @@ export default function LaunchSuiteDialog({
   )
   // A 409 means the reviewed suite or a preset changed; the catalog refreshes instead of reporting an error.
   const suiteChanged = readiness.state === 'error' && readiness.status === 409
-  // A server or network failure may pass on another try; a rejected request (4xx) would fail the same way.
-  const readinessRetryable = readiness.state === 'error' && (readiness.status === null || readiness.status >= 500)
   // The library reports these for the current selection; launching would refuse them.
   const blockingIssues = readiness.state === 'ready' ? readiness.readiness.issues : []
   // The empty Target field already asks for a target; the library's hint stays only when none exists to select.
@@ -312,7 +311,7 @@ export default function LaunchSuiteDialog({
               {readiness.state === 'error' && !suiteChanged && (
                 <MessageBar intent="error" aria-label="Preset readiness error" className={styles.issueBar}>
                   <MessageBarBody>Could not check whether this preset can launch: {readiness.detail}</MessageBarBody>
-                  {readinessRetryable && (
+                  {readinessRetryable(readiness) && (
                     <MessageBarActions>
                       <Button className={styles.touchTarget} onClick={retryReadiness}>Retry</Button>
                     </MessageBarActions>
