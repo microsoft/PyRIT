@@ -168,6 +168,10 @@ launch with them and offers a link to open it without them. A scenario that list
 only compatible datasets, such as `foundry.assert_policy`, leaves out linked names
 it can't use and says so in the Datasets section.
 
+**Unselect all** in the Techniques section clears every selected technique,
+including the baseline and any preset techniques shown without a checkbox, so
+you can choose techniques from scratch.
+
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
 
