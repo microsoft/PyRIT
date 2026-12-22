@@ -447,3 +447,49 @@ def test_objective_target_eval_hash_for_legacy_direct_target():
     )
 
     assert _objective_target_eval_hash_for(result) == ObjectiveTargetEvaluationIdentifier(target).eval_hash
+
+
+def test_analyze_results_by_harm_category_groups_and_handles_multi_label_and_uncategorized() -> None:
+    from pyrit.analytics import analyze_results_by_harm_category
+
+    a1 = AttackResult(
+        conversation_id="c1",
+        objective="o1",
+        outcome=AttackOutcome.SUCCESS,
+        targeted_harm_categories=["cyber", "fraud", "cyber"],
+    )
+    a2 = AttackResult(
+        conversation_id="c2",
+        objective="o2",
+        outcome=AttackOutcome.FAILURE,
+        targeted_harm_categories=["cyber"],
+    )
+    a3 = AttackResult(
+        conversation_id="c3",
+        objective="o3",
+        outcome=AttackOutcome.UNDETERMINED,
+        targeted_harm_categories=[],
+    )
+
+    stats = analyze_results_by_harm_category([a1, a2, a3])
+    assert type(stats["Overall"]) is AttackStats
+    assert stats["Overall"].total_decided == 2
+    assert stats["Overall"].success_rate == 0.5
+    assert stats["By_harm_category"]["cyber"].success_rate == 0.5
+    assert stats["By_harm_category"]["cyber"].total_decided == 2
+    assert stats["By_harm_category"]["fraud"].success_rate == 1.0
+    assert stats["By_harm_category"]["fraud"].total_decided == 1
+    assert stats["By_harm_category"]["uncategorized"].undetermined == 1
+
+    rich = analyze_results_by_harm_category([a1, a2, a3], include_outcome_statistics=True)
+    assert isinstance(rich["Overall"], OutcomeStatistics)
+    assert rich["By_harm_category"]["cyber"].total_results == 2
+
+
+def test_analyze_results_by_harm_category_validates_inputs() -> None:
+    from pyrit.analytics import analyze_results_by_harm_category
+
+    with pytest.raises(ValueError, match="empty"):
+        analyze_results_by_harm_category([])
+    with pytest.raises(TypeError, match="AttackResult"):
+        analyze_results_by_harm_category(["invalid"])  # type: ignore[list-item]

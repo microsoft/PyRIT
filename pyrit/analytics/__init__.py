@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from pyrit.analytics.result_analysis import (
         AttackStats,
         analyze_results,
+        analyze_results_by_harm_category,
         get_cached_results_for_technique,
         get_cached_results_for_technique_async,
     )
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "analyze_results": "pyrit.analytics.result_analysis",
+    "analyze_results_by_harm_category": "pyrit.analytics.result_analysis",
     "ApproximateTextMatching": "pyrit.analytics.text_matching",
     "AttackResultAnalytics": "pyrit.analytics.attack_result_analytics",
     "AttackStats": "pyrit.analytics.result_analysis",

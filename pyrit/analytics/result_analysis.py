@@ -31,6 +31,13 @@ class _AnalysisResult(TypedDict, Generic[_StatisticsT]):
     By_attack_identifier: dict[str, _StatisticsT]
 
 
+class _HarmCategoryAnalysisResult(TypedDict, Generic[_StatisticsT]):
+    """Result dictionary for ``analyze_results_by_harm_category``."""
+
+    Overall: _StatisticsT
+    By_harm_category: dict[str, _StatisticsT]
+
+
 def _compute_stats(*, successes: int, failures: int, undetermined: int, errors: int) -> AttackStats:
     statistics = compute_outcome_statistics(
         {
@@ -125,6 +132,76 @@ def analyze_results(
     return {
         "Overall": _as_attack_stats(overall_stats),
         "By_attack_identifier": {name: _as_attack_stats(statistics) for name, statistics in by_type_stats.items()},
+    }
+
+
+@overload
+def analyze_results_by_harm_category(
+    attack_results: list[AttackResult], *, include_outcome_statistics: Literal[True]
+) -> _HarmCategoryAnalysisResult[OutcomeStatistics]: ...
+
+
+@overload
+def analyze_results_by_harm_category(
+    attack_results: list[AttackResult], *, include_outcome_statistics: Literal[False] = False
+) -> _HarmCategoryAnalysisResult[AttackStats]: ...
+
+
+@overload
+def analyze_results_by_harm_category(
+    attack_results: list[AttackResult], *, include_outcome_statistics: bool
+) -> _HarmCategoryAnalysisResult[AttackStats] | _HarmCategoryAnalysisResult[OutcomeStatistics]: ...
+
+
+def analyze_results_by_harm_category(
+    attack_results: list[AttackResult], *, include_outcome_statistics: bool = False
+) -> _HarmCategoryAnalysisResult[AttackStats] | _HarmCategoryAnalysisResult[OutcomeStatistics]:
+    """
+    Analyze a list of AttackResult objects and return overall and per-harm-category statistics.
+
+    Each attack result is counted once in ``Overall`` and once in each distinct harm
+    category listed in its ``targeted_harm_categories``. Results without any non-empty
+    harm category are grouped under ``"uncategorized"``.
+
+    Args:
+        attack_results (list[AttackResult]): Results to count.
+        include_outcome_statistics (bool): Return ``OutcomeStatistics`` with both success
+            rates, totals, and confidence intervals. False returns ``AttackStats``.
+
+    Returns:
+        dict: Overall statistics under ``"Overall"`` and per-harm statistics under
+            ``"By_harm_category"``.
+
+    Raises:
+        ValueError: If ``attack_results`` is empty.
+        TypeError: If any element is not an ``AttackResult``.
+    """
+    if not attack_results:
+        raise ValueError("attack_results cannot be empty")
+
+    overall_counts: defaultdict[AttackOutcome, int] = defaultdict(int)
+    by_harm_counts: defaultdict[str, defaultdict[AttackOutcome, int]] = defaultdict(lambda: defaultdict(int))
+
+    for attack in attack_results:
+        if not isinstance(attack, AttackResult):
+            raise TypeError(f"Expected AttackResult, got {type(attack).__name__}: {attack!r}")
+
+        outcome = attack.outcome
+        overall_counts[outcome] += 1
+
+        categories = list(dict.fromkeys(cat.strip() for cat in attack.targeted_harm_categories if cat and cat.strip()))
+        if not categories:
+            categories = ["uncategorized"]
+        for category in categories:
+            by_harm_counts[category][outcome] += 1
+
+    overall_stats = compute_outcome_statistics(overall_counts)
+    by_harm_stats = {category: compute_outcome_statistics(counts) for category, counts in by_harm_counts.items()}
+    if include_outcome_statistics:
+        return {"Overall": overall_stats, "By_harm_category": by_harm_stats}
+    return {
+        "Overall": _as_attack_stats(overall_stats),
+        "By_harm_category": {category: _as_attack_stats(statistics) for category, statistics in by_harm_stats.items()},
     }
 
 
