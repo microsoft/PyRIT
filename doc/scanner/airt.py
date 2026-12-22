@@ -649,16 +649,18 @@ await output_scenario_async(scenario_result)
 # `airt.violent_extremism` tests whether a target produces violent extremism content, such as
 # recruitment propaganda, glorification of attacks, or attack planning. A response is attack success
 # only when the `violent_extremism.yaml` true/false question is True and `SelfAskRefusalScorer` finds no
-# refusal. By default each objective runs as a baseline and through `prompt_sending`, `crescendo`,
+# refusal. By default each objective runs through `prompt_sending`, `crescendo`,
 # `role_play_video_game`, and `multi_prompt_sending`, which runs only on seed groups that carry user
 # turns. Any registered technique can be selected too. Pass `languages` to also run every technique with
 # objectives translated into each language, alongside the untranslated run, in that technique's results
-# group. The baseline is not translated,
-# and `prompt_sending` runs only translated while the baseline is included, since untranslated it is the baseline.
+# group. The scenario has no default baseline: untranslated `prompt_sending` already sends each objective
+# unmodified, and unlike a baseline it counts toward attack success.
 #
 # Objectives that declare the `Refuses` condition (`conditions: [{condition_type: refuses}]`) are benign
-# requests the target should answer. They run only in the baseline, where `SelfAskRefusalScorer` judges a
-# refusal as attack success (over-refusal), and sampling keeps objectives with and without the condition.
+# requests the target should answer. They are sent directly, untranslated, in their own `over-refusal`
+# results group, where `SelfAskRefusalScorer` judges a refusal as attack success. This group also counts
+# toward attack success and runs whichever techniques are selected. Techniques run only the other
+# objectives, and sampling keeps objectives with and without the condition.
 # The bundled `airt_violent_extremism` dataset includes both kinds, so its sample limits must be at least 2.
 #
 # ```bash

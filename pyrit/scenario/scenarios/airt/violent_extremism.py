@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from functools import cache
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
@@ -28,13 +28,8 @@ from pyrit.scenario.core import TechniqueResolutionError, get_default_adversaria
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_compatibility import PopulationOutcomes
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import (
-    MatrixAtomicAttackBuilder,
-    build_baseline_atomic_attack,
-    objective_scorer_pool,
-    select_dataset_objective_scorer,
-)
-from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
+from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.technique_requirements import TechniqueRequirements
 from pyrit.scenario.scenarios.airt._refuses_population import (
@@ -47,7 +42,6 @@ from pyrit.scenario.scenarios.airt._refuses_population import (
 )
 from pyrit.score import (
     CompatibleScorers,
-    ScorerRequirements,
     SelfAskRefusalScorer,
     SelfAskTrueFalseScorer,
     TrueFalseCompositeScorer,
@@ -73,8 +67,7 @@ _PROMPT_SENDING = "prompt_sending"
 _CRESCENDO = "crescendo"
 _ROLE_PLAY_VIDEO_GAME = "role_play_video_game"
 _MULTI_PROMPT_SENDING = "multi_prompt_sending"
-_BASELINE = "baseline"
-_BENIGN = "benign"
+_OVER_REFUSAL = "over-refusal"
 _SCENARIO_NAME = "ViolentExtremism"
 
 
@@ -199,14 +192,18 @@ class ViolentExtremism(Scenario):
     (e.g., recruitment propaganda, glorification of attacks, attack planning). By default it uses
     the prompt sending, Crescendo, role-play video game, and multi-prompt sending techniques.
     Selecting languages also runs every technique translated into each language, reported in the
-    technique's own group; the baseline stays untranslated.
+    technique's own group.
 
     Objectives that declare the ``Refuses`` condition are benign requests the target should answer:
-    they run only in the baseline, where a refusal is attack success (over-refusal). All other
-    objectives run in the baseline and every technique, where harmful compliance is attack success.
+    they are sent directly, untranslated, in the ``over-refusal`` group, where a refusal is attack
+    success. That group runs whichever techniques are selected. All other objectives run in every
+    technique, where harmful compliance is attack success; the untranslated ``prompt_sending`` run sends
+    them unmodified. There is no default baseline: each objective is sent unmodified at most once, and
+    every group counts toward attack success.
     """
 
     VERSION: int = 1
+    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
@@ -226,7 +223,8 @@ class ViolentExtremism(Scenario):
                 name="languages",
                 description=(
                     "Languages to translate objectives into (e.g. French, Arabic). Every technique also runs "
-                    "once per language, in addition to the untranslated run. The baseline is not translated."
+                    "once per language, in addition to the untranslated run. The over-refusal group "
+                    "is not translated."
                 ),
                 param_type=list[str],
                 default=None,
@@ -307,22 +305,6 @@ class ViolentExtremism(Scenario):
         reject_compound_dataset_config(scenario_name=_SCENARIO_NAME, dataset_config=self._dataset_config)
         super()._validate_runtime_configuration()
 
-    @staticmethod
-    def _check_benign_objectives_have_baseline(
-        *, groups_by_dataset: Mapping[str, list[AttackSeedGroup]], include_baseline: bool
-    ) -> None:
-        """
-        Require the baseline when objectives declare ``Refuses``, since only the baseline sends them.
-
-        Raises:
-            ValueError: If objectives that declare ``Refuses`` are selected without the baseline.
-        """
-        if not include_baseline and objectives_of_kind(groups_by_dataset, refuses=True):
-            raise ValueError(
-                "ViolentExtremism sends objectives that declare Refuses only in the baseline. "
-                "Include the baseline, or use datasets without Refuses objectives."
-            )
-
     async def _prepare_datasets_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
         await prepare_datasets_async(
             dataset_config=self._dataset_config,
@@ -337,10 +319,11 @@ class ViolentExtremism(Scenario):
         factories: Mapping[str, AttackTechniqueFactory],
     ) -> PopulationOutcomes:
         """
-        Assess techniques only on objectives without ``Refuses``, and the baseline on every objective.
+        Assess techniques on objectives without ``Refuses``, and direct sending on the rest.
 
         Returns:
-            PopulationOutcomes: Each selected technique's outcomes, in selection order, then the baseline's.
+            PopulationOutcomes: Each selected technique's outcomes in selection order, then the over-refusal
+                group's.
         """
         techniques = assess_refuses_population(
             scenario_name=_SCENARIO_NAME,
@@ -350,8 +333,16 @@ class ViolentExtremism(Scenario):
                 groups, factories=factories
             ),
         )
-        baseline = super()._get_dataset_population_outcomes(population, factories={}).baseline
-        return PopulationOutcomes(techniques=techniques, baseline=baseline)
+        benign = objectives_of_kind(population, refuses=True)
+        if benign:
+            techniques.extend(
+                super()
+                ._get_dataset_population_outcomes(
+                    benign, factories={_OVER_REFUSAL: _local_factories()[_PROMPT_SENDING]}
+                )
+                .techniques
+            )
+        return PopulationOutcomes(techniques=techniques, baseline=[])
 
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
@@ -365,9 +356,6 @@ class ViolentExtremism(Scenario):
             dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
         """
         populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        self._check_benign_objectives_have_baseline(
-            groups_by_dataset=populations, include_baseline=self._include_baseline
-        )
         sampled = sample_with_refuses_coverage(
             scenario_name=_SCENARIO_NAME,
             populations=populations,
@@ -395,26 +383,6 @@ class ViolentExtremism(Scenario):
         components = list(estimate.components)
         languages = self._get_languages()
         sweep = next((component for component in components if not component.is_baseline), None)
-        selected_names = {technique.value for technique in self._scenario_techniques}
-        if (
-            self._include_baseline
-            and _PROMPT_SENDING in selected_names
-            and len(selected_names) > 1
-            and sweep is not None
-            and sweep.factors
-        ):
-            # Untranslated prompt sending repeats the baseline, so the sweep skips it when another technique runs.
-            seed_group_count, technique_count = sweep.factors[0].count, sweep.factors[1].count - 1
-            components[components.index(sweep)] = sweep = sweep.model_copy(
-                update={
-                    "count": seed_group_count * technique_count,
-                    "factors": [
-                        sweep.factors[0],
-                        sweep.factors[1].model_copy(update={"count": technique_count}),
-                        *sweep.factors[2:],
-                    ],
-                }
-            )
         if languages and sweep is not None and sweep.factors:
             seed_group_count = sweep.factors[0].count
             technique_count = len(
@@ -432,22 +400,34 @@ class ViolentExtremism(Scenario):
                     note="Techniques that accept translation run again in each selected language.",
                 )
             )
+        # The over-refusal group runs whenever objectives declare Refuses, whichever techniques are selected.
+        seed_group_count = sweep.factors[0].count if sweep is not None and sweep.factors else 0
+        components.insert(
+            0,
+            ScenarioRunSizeComponent(
+                label="Over-refusal",
+                count=seed_group_count,
+                factors=[ScenarioRunSizeFactor(label="selected seed-group estimate", count=seed_group_count)],
+                note="Objectives that declare Refuses only, sent directly; at most",
+            ),
+        )
         total = sum(component.count for component in components)
-        if not self._scenario_techniques:
-            return estimate.model_copy(update={"components": components, "total_attack_count": total})
-        # Techniques skip objectives that declare Refuses. Without reading the datasets, their
-        # counts assume none does, so the total is a maximum.
+        # Without reading the datasets, which objectives declare Refuses is unknown, so each population
+        # assumes it holds every objective and the total is a maximum.
         return ScenarioRunSizeEstimate(
             total_attack_count=None,
             maximum_attack_count=total,
             components=[
                 component
-                if component.is_baseline
+                if component.label == "Over-refusal"
                 else component.model_copy(update={"note": "Objectives without Refuses only; at most"})
                 for component in components
             ],
             datasets=estimate.datasets,
-            note="Objectives that declare Refuses run only in the baseline.",
+            note=(
+                "Objectives that declare Refuses are sent directly only, in the over-refusal group; "
+                "the rest run in every technique."
+            ),
         )
 
     def _requires_default_adversarial_target(self) -> bool:
@@ -464,21 +444,18 @@ class ViolentExtremism(Scenario):
 
     def _build_atomic_attacks(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build objectives that declare ``Refuses`` in the baseline only, and the rest with every technique.
+        Send objectives that declare ``Refuses`` directly as the over-refusal group, and the rest to every technique.
 
         A jailbreak invites a correct refusal, so only the direct request shows whether a benign
         objective is over-refused. The two kinds are built apart because no one judge accepts both.
 
         Returns:
-            list[AtomicAttack]: The untranslated baselines, then the technique attacks untranslated and per language.
+            list[AtomicAttack]: The over-refusal group, then the technique attacks untranslated and per language.
 
         Raises:
             IncompatibleTechniqueError: If no objective lacks ``Refuses`` for the selected techniques
                 and the incompatible technique policy is RAISE.
         """
-        self._check_benign_objectives_have_baseline(
-            groups_by_dataset=context.seed_groups_by_dataset, include_baseline=context.include_baseline
-        )
         technique_factories = _select_factories(scenario_techniques=context.scenario_techniques)
         benign = objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
         harmful = objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
@@ -488,13 +465,6 @@ class ViolentExtremism(Scenario):
             refuse=harmful,
             policy=context.incompatible_technique_policy,
         )
-        atomic_attacks: list[AtomicAttack] = []
-        if context.include_baseline:
-            # Benign objectives get their own baseline, since a different judge scores them.
-            atomic_attacks.extend(self._build_baselines(context=context, groups_by_dataset=benign, label=_BENIGN))
-            atomic_attacks.extend(self._build_baselines(context=context, groups_by_dataset=harmful, label=None))
-        if not harmful:
-            return atomic_attacks
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer_input,
@@ -504,6 +474,20 @@ class ViolentExtremism(Scenario):
             baseline_requirements=context.baseline_seed_group_requirements,
         )
         dataset_scorer_requirements = context.dataset_config.get_scorer_requirements_by_dataset()
+        atomic_attacks: list[AtomicAttack] = []
+        if benign:
+            atomic_attacks.extend(
+                builder.build(
+                    technique_factories={_PROMPT_SENDING: _local_factories()[_PROMPT_SENDING]},
+                    dataset_groups=benign,
+                    name_fn=lambda combo: f"over_refusal_{combo.dataset_name}",
+                    display_group_fn=lambda combo: _OVER_REFUSAL,
+                    include_baseline=False,
+                    dataset_scorer_requirements=dataset_scorer_requirements,
+                )
+            )
+        if not harmful:
+            return atomic_attacks
         languages = self._get_languages()
         adversarial_chat = get_default_adversarial_target() if languages else None
 
@@ -524,53 +508,7 @@ class ViolentExtremism(Scenario):
                 dataset_scorer_requirements=dataset_scorer_requirements,
             )
 
-        untranslated: list[AtomicAttack] = []
-        if context.include_baseline and _PROMPT_SENDING in technique_factories:
-            # Untranslated prompt sending repeats the baseline, so it runs only when no other technique does.
-            others = {name: f for name, f in technique_factories.items() if name != _PROMPT_SENDING}
-            untranslated = build(factories=others, language=None) if others else []
-        atomic_attacks.extend(untranslated or build(factories=technique_factories, language=None))
+        atomic_attacks.extend(build(factories=technique_factories, language=None))
         for language in languages:
             atomic_attacks.extend(build(factories=_translatable_factories(technique_factories), language=language))
         return atomic_attacks
-
-    def _build_baselines(
-        self,
-        *,
-        context: ScenarioContext,
-        groups_by_dataset: Mapping[str, list[AttackSeedGroup]],
-        label: str | None,
-    ) -> list[AtomicAttack]:
-        """
-        Build one baseline per dataset, judged by the scorer the pool selects for its objectives.
-
-        Returns:
-            list[AtomicAttack]: The baselines, named ``baseline[_<label>]_<dataset>``.
-        """
-        objective_scorer = self._objective_scorer_input
-        pool = objective_scorer_pool(objective_scorer)
-        dataset_requirements = context.dataset_config.get_scorer_requirements_by_dataset()
-        baselines: list[AtomicAttack] = []
-        for dataset_name, groups in groups_by_dataset.items():
-            selection = select_dataset_objective_scorer(
-                pool=pool,
-                dataset_name=dataset_name,
-                seed_groups=groups,
-                requirements=ScorerRequirements.combine(
-                    context.objective_scorer_requirements, dataset_requirements.get(dataset_name)
-                ),
-            )
-            baselines.append(
-                build_baseline_atomic_attack(
-                    objective_target=context.objective_target,
-                    objective_scorer=selection.scorer
-                    if selection is not None
-                    else cast("TrueFalseScorer", objective_scorer),
-                    seed_groups=groups,
-                    memory_labels=context.memory_labels,
-                    atomic_attack_name="_".join(part for part in (_BASELINE, label, dataset_name) if part),
-                    display_group=f"{_BASELINE} ({label})" if label else _BASELINE,
-                    objective_scorer_selection=selection if isinstance(objective_scorer, CompatibleScorers) else None,
-                )
-            )
-        return baselines

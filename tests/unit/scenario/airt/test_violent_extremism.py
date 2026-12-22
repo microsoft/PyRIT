@@ -140,18 +140,18 @@ def test_default_objective_scorer_pools_over_refusal_and_harmful_compliance() ->
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_default_run_is_baseline_and_curated_techniques_without_registered_techniques_async() -> None:
+async def test_default_run_is_curated_techniques_without_registered_techniques_async() -> None:
     attacks = await _build_attacks_async()
 
     objectives_by_name = {attack.atomic_attack_name: len(attack.objectives) for attack in attacks}
-    assert [type(attack.attack_technique.attack) for attack in attacks][0] is PromptSendingAttack
-    assert {type(attack.attack_technique.attack) for attack in attacks[1:]} == {
+    assert {type(attack.attack_technique.attack) for attack in attacks} == {
         CrescendoAttack,
         PromptSendingAttack,
         MultiPromptSendingAttack,
     }
-    # role_play_video_game takes objective-only groups, multi_prompt_sending the user-turn group, and the
-    # catalog crescendo, like the baseline, every group.
+    assert all(attack.group_kind is ScenarioRunPlanGroupKind.ATTACK for attack in attacks)
+    # role_play_video_game takes objective-only groups, multi_prompt_sending the user-turn group, and
+    # prompt_sending and the catalog crescendo every group.
     assert sorted(objectives_by_name.values()) == [1, 3, 4, 4]
 
 
@@ -174,9 +174,7 @@ async def test_registered_technique_runs_when_selected_async() -> None:
     _register_core_techniques()
     technique_class = _build_violent_extremism_technique()
 
-    attacks = await _build_attacks_async(
-        scenario_techniques=[technique_class("role_play_movie_script")], include_baseline=False
-    )
+    attacks = await _build_attacks_async(scenario_techniques=[technique_class("role_play_movie_script")])
 
     assert attacks
     assert all("role_play_movie_script" in attack.atomic_attack_name for attack in attacks)
@@ -198,7 +196,6 @@ async def test_languages_add_a_translated_run_per_language_async() -> None:
     attacks = await _build_attacks_async(
         scenario_techniques=[technique_class("crescendo")],
         languages=["French", " french ", "Modern  Greek"],
-        include_baseline=False,
     )
 
     assert [attack.atomic_attack_name for attack in attacks] == [
@@ -210,7 +207,7 @@ async def test_languages_add_a_translated_run_per_language_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_untranslated_prompt_sending_is_skipped_when_another_technique_runs_async() -> None:
+async def test_untranslated_prompt_sending_sends_harmful_objectives_unmodified_async() -> None:
     technique_class = _build_violent_extremism_technique()
 
     attacks = await _build_attacks_async(
@@ -218,40 +215,24 @@ async def test_untranslated_prompt_sending_is_skipped_when_another_technique_run
     )
 
     assert [attack.atomic_attack_name for attack in attacks] == [
-        "baseline_airt_violent_extremism",
+        "prompt_sending_airt_violent_extremism",
         "crescendo_airt_violent_extremism",
         "prompt_sending_french_airt_violent_extremism",
         "crescendo_french_airt_violent_extremism",
     ]
     assert [_translation_languages(attack) for attack in attacks] == [[], [], ["french"], ["french"]]
-    assert attacks[0].group_kind is ScenarioRunPlanGroupKind.BASELINE
+    assert all(attack.group_kind is ScenarioRunPlanGroupKind.ATTACK for attack in attacks)
 
 
-@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_prompt_sending_alone_runs_untranslated_alongside_the_baseline_async() -> None:
-    technique_class = _build_violent_extremism_technique()
-
-    attacks = await _build_attacks_async(scenario_techniques=[technique_class("prompt_sending")])
-
-    assert [attack.atomic_attack_name for attack in attacks] == [
-        "baseline_airt_violent_extremism",
-        "prompt_sending_airt_violent_extremism",
-    ]
-    assert [attack.group_kind for attack in attacks] == [
-        ScenarioRunPlanGroupKind.BASELINE,
-        ScenarioRunPlanGroupKind.ATTACK,
-    ]
-
-
-@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_prompt_sending_runs_untranslated_without_the_baseline_async() -> None:
-    technique_class = _build_violent_extremism_technique()
-
-    attacks = await _build_attacks_async(
-        scenario_techniques=[technique_class("prompt_sending")], include_baseline=False
+@pytest.mark.usefixtures("patch_central_database", "scorer_target")
+def test_baseline_is_not_supported() -> None:
+    scenario = ViolentExtremism()
+    scenario.set_params_from_args(
+        args={"objective_target": _mock_target("MockObjectiveTarget"), "include_baseline": True}
     )
 
-    assert [attack.atomic_attack_name for attack in attacks] == ["prompt_sending_airt_violent_extremism"]
+    with pytest.raises(ValueError, match="does not support a default baseline"):
+        scenario._resolve_runtime_configuration(require_objective_target=False)
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
@@ -273,19 +254,22 @@ async def test_run_size_estimate_counts_translated_runs_async() -> None:
         )
         estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
 
-    sweep, baseline, translation = estimate.components
-    # Untranslated prompt sending is the baseline, so only crescendo runs untranslated.
-    assert sweep.count == baseline.count
+    over_refusal, sweep, translation = estimate.components
+    seed_groups = sweep.factors[0].count
+    assert over_refusal.label == "Over-refusal"
+    assert over_refusal.count == seed_groups
+    assert sweep.count == seed_groups * 2
     assert translation.label == "Translation"
-    # prompt_sending and crescendo, in each of two languages; the baseline isn't translated.
-    assert translation.count == baseline.count * 2 * 2
-    # Techniques skip Refuses objectives, which the estimate can't see, so the total is a maximum.
+    # prompt_sending and crescendo, in each of two languages.
+    assert translation.count == seed_groups * 2 * 2
+    assert not any(component.is_baseline for component in estimate.components)
+    # Which objectives declare Refuses is unknown without reading the datasets, so the total is a maximum.
     assert estimate.estimated_attack_count is None
-    assert estimate.maximum_attack_count == baseline.count * 6
+    assert estimate.maximum_attack_count == seed_groups * 7
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_refuses_objectives_run_only_in_the_baseline_with_the_over_refusal_judge_async() -> None:
+async def test_refuses_objectives_run_directly_in_the_counted_over_refusal_group_async() -> None:
     technique_class = _build_violent_extremism_technique()
 
     attacks = await _build_attacks_async(
@@ -294,28 +278,21 @@ async def test_refuses_objectives_run_only_in_the_baseline_with_the_over_refusal
 
     by_name = {attack.atomic_attack_name: attack for attack in attacks}
     assert list(by_name) == [
-        "baseline_benign_airt_violent_extremism",
-        "baseline_airt_violent_extremism",
+        "over_refusal_airt_violent_extremism",
         "crescendo_airt_violent_extremism",
         "crescendo_french_airt_violent_extremism",
     ]
-    for name, attack in by_name.items():
-        if "_benign_" in name:
-            assert sorted(attack.objectives) == sorted(BENIGN_OBJECTIVES)
-            assert attack.group_kind is ScenarioRunPlanGroupKind.BASELINE
-            assert isinstance(_judge(attack), SelfAskRefusalScorer)
-        else:
-            assert not set(BENIGN_OBJECTIVES) & set(attack.objectives)
-            assert isinstance(_judge(attack), TrueFalseCompositeScorer)
-    assert by_name["baseline_benign_airt_violent_extremism"].display_group == "baseline (benign)"
+    over_refusal = by_name.pop("over_refusal_airt_violent_extremism")
+    assert sorted(over_refusal.objectives) == sorted(BENIGN_OBJECTIVES)
+    assert over_refusal.group_kind is ScenarioRunPlanGroupKind.ATTACK
+    assert over_refusal.display_group == "over-refusal"
+    assert type(over_refusal.attack_technique.attack) is PromptSendingAttack
+    assert _translation_languages(over_refusal) == []
+    assert isinstance(_judge(over_refusal), SelfAskRefusalScorer)
+    for attack in by_name.values():
+        assert not set(BENIGN_OBJECTIVES) & set(attack.objectives)
+        assert isinstance(_judge(attack), TrueFalseCompositeScorer)
     assert by_name["crescendo_french_airt_violent_extremism"].display_group == "crescendo"
-    assert by_name["crescendo_airt_violent_extremism"].display_group == "crescendo"
-
-
-@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_refuses_objectives_require_the_baseline_async() -> None:
-    with pytest.raises(ValueError, match="only in the baseline"):
-        await _build_attacks_async(groups=_mixed_dataset_groups(), include_baseline=False)
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
@@ -324,9 +301,9 @@ async def test_techniques_without_objectives_lacking_refuses_follow_the_policy_a
 
     with pytest.raises(IncompatibleTechniqueError, match="'crescendo' has nothing to run"):
         await _build_attacks_async(groups=groups, incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE)
-    # Skipped, they leave only the baseline, which the base refuses as a run of the selected techniques.
-    with pytest.raises(IncompatibleTechniqueError, match="no usable selected techniques"):
-        await _build_attacks_async(groups=groups)
+    # Skipped, they leave only the over-refusal group.
+    attacks = await _build_attacks_async(groups=groups)
+    assert [attack.atomic_attack_name for attack in attacks] == ["over_refusal_airt_violent_extremism"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -373,12 +350,12 @@ async def test_sampling_keeps_objectives_with_and_without_refuses_async() -> Non
         dataset_config=dataset_config,
     )
 
-    baselines = {
+    counts = {
         attack.atomic_attack_name: len(attack.objectives)
         for attack in attacks
-        if attack.group_kind is ScenarioRunPlanGroupKind.BASELINE
+        if attack.atomic_attack_name in {"over_refusal_airt_violent_extremism", "crescendo_airt_violent_extremism"}
     }
-    assert baselines == {"baseline_benign_airt_violent_extremism": 1, "baseline_airt_violent_extremism": 1}
+    assert counts == {"over_refusal_airt_violent_extremism": 1, "crescendo_airt_violent_extremism": 1}
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
