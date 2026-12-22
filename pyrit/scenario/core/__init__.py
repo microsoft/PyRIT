@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from pyrit.models.parameter import Parameter
     from pyrit.scenario.core._technique_resolution import (
         TechniqueResolutionError,
+        merge_technique_factories,
         resolve_technique_factories,
         resolve_technique_factories_for_techniques,
     )
@@ -91,6 +92,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "get_default_adversarial_target": "pyrit.scenario.core.scenario_target_defaults",
     "override_default_adversarial_target": "pyrit.scenario.core.scenario_target_defaults",
     "parse_technique_token": "pyrit.scenario.core.technique_tokens",
+    "merge_technique_factories": "pyrit.scenario.core._technique_resolution",
     "resolve_technique_factories": "pyrit.scenario.core._technique_resolution",
     "resolve_technique_factories_for_techniques": "pyrit.scenario.core._technique_resolution",
     "resolve_preset_techniques": "pyrit.scenario.core.technique_tokens",

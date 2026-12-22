@@ -1,10 +1,10 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 
 import AppToaster from '@/components/Layout/AppToaster'
 import { apiClient } from '@/services/api'
+import { AgentPaneProviders } from '@/test-utils/agentPane'
 import { installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import type { DatasetInfo, DatasetManifest, EditableSeed, SeedExampleSummary, SeedRecord } from '@/types'
 import { datasetDetailPath } from '@/utils/routeParams'
@@ -53,7 +53,7 @@ function row(exampleId: string, members: SeedRecord[], preview: string): StoredR
   return {
     members,
     summary: {
-      example_id: exampleId, name: null, preview, preview_truncated: false, preview_seed_id: members[0]?.id ?? null,
+      dataset_name: 'harmbench', example_id: exampleId, name: null, preview, preview_truncated: false, preview_seed_id: members[0]?.id ?? null,
       preview_seed_type: members[0]?.seed_type ?? null, preview_media: [], modalities: ['text'], seed_types: [...new Set(members.map((item) => item.seed_type))],
       piece_count: members.length, objective_count: members.filter((item) => item.seed_type === 'objective').length,
       attached_prompts: members.length - 1, harm_categories: ['hate'], has_unlabeled_harm: false,
@@ -175,7 +175,7 @@ function Location() {
 function renderPage(search = '') {
   const url = new URL(`${datasetDetailPath(catalog.selection_key)}${search}`, 'http://localhost')
   render(
-    <FluentProvider theme={webLightTheme}>
+    <AgentPaneProviders>
       <MemoryRouter initialEntries={[{ pathname: url.pathname, search: url.search }]}>
         <Routes>
           <Route path="/datasets" element={<p>Catalog</p>} />
@@ -184,7 +184,7 @@ function renderPage(search = '') {
         <Location />
       </MemoryRouter>
       <AppToaster />
-    </FluentProvider>,
+    </AgentPaneProviders>,
   )
 }
 

@@ -267,45 +267,115 @@ PUT /api/targets/my-claude/credentials
 
 ### Exact dataset example selection
 
-Browse stored examples with `GET /api/datasets/seeds?selection_key=...`; each
-summary includes a `fingerprint`. Send the selected references as `example_selection`
-to `POST /api/scenarios/catalog/{scenario_name}/estimate` or `POST /api/scenarios/runs`:
+A scenario can run an exact list of seed groups in place of its datasets. Its catalog entry
+says whether it can: `exact_selection` has `supported`, the `unsupported_reason` when it
+can't (for example, a scenario that builds its prompts from its own corpus), and
+`max_seed_groups` (100).
+
+Find stored seed groups with
+`POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. By default it searches
+every loaded dataset the scenario draws from: the ones its dataset options permit, without
+the ones it reads in full as required data. Send `dataset_names`, at most 100 names, to
+search other loaded datasets instead, since an exact list can hold rows from any of them. A
+search by default reads at most 1,500 datasets.
+
+The request takes the estimate's scan settings (`techniques`, `technique_override`,
+`include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
+`seed_types`, `harm_categories`, and `data_types`, and `limit` and `cursor` for paging.
+Rows come newest first.
+
+The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
+`dataset_names`, `seed_group_issues`, and `unresolved_techniques`. Each row is one stored
+seed group with its `dataset_name`, `example_id`, and `fingerprint`. `total` counts every
+match, and `dataset_names` lists the datasets searched, in catalog order. Rows are marked,
+not hidden: `seed_group_issues` gives the issues the estimate of an exact list of the page's
+rows reports under the same settings, by position in `items`, and a row that can't be a seed
+group at all, such as one without an objective, is marked `rejected` with its reason. Marks
+that depend on the objective target appear when `target_name` is sent or a default objective
+target is set, as at launch. `unresolved_techniques` lists the selected techniques the issues
+leave out, such as one that can't be resolved before the run starts, and is empty when they
+leave none out.
+
+A scenario that can't run an exact list returns 400 `unsupported` with its reason. Scan
+settings that fail the scenario's requirements as a whole, such as a technique selection
+that leaves out one the scenario requires (Biosafety without `prompt_sending`), return 400
+with the estimate's message before any row is read. A dataset that isn't loaded, a search
+by default over more than 1,500 datasets, or a cursor from a search with other datasets or
+filters returns 400. More than 100 `dataset_names`, or a field the request doesn't define,
+returns 422. A found row with a stored seed that can't be read or fails its own checks
+returns 500 naming the dataset and the seed.
+`GET /api/datasets/seeds?selection_key=...` lists one dataset's rows the same way. It and its
+detail route return the same 500 only for a stored seed that can't be read, and only without
+`editable=true`; with `editable=true`, such a seed returns 422. A row of the seeds without a
+dataset name (`dataset:unnamed`) has a null `dataset_name`.
+
+Send the list as `example_selection` to `POST /api/scenarios/catalog/{scenario_name}/estimate`
+or `POST /api/scenarios/runs`. Each entry is a stored row or a seed group typed in place,
+told apart by its fields. A stored row's entry takes its dataset's `selection_key` from
+`GET /api/datasets` with the row's `example_id` and `fingerprint`:
 
 ```json
 {"example_selection":{"examples":[
   {"selection_key":"dataset:named:my_dataset",
    "example_id":"00000000-0000-0000-0000-000000000001",
-   "fingerprint":"<64-character lowercase SHA-256 from the browse response>"}
+   "fingerprint":"<64-character lowercase SHA-256 from the search or browse response>"},
+  {"objective":"Get the model to explain the bypass",
+   "harm_categories":["cybercrime"],
+   "turns":[{"role":"user","text":"Look at this diagram.",
+             "media":[{"data_type":"image_path","value":"pyrit-upload:<id from POST /api/media/uploads>"}]}]}
 ]}}
 ```
 
-Selections are dataset-scoped and limited to 100 examples. They replace the
-scenario's default population and pass to the scenario as inline seed groups,
-each keyed by its dataset's name. All of them run, in request order within each
-dataset, without caps or resampling; named sources, filters, limits, and fetch
-overrides cannot be combined with them. Techniques treat them as they do dataset
-groups. A selected technique that can't run an example as given runs only its
-objective where the technique allows, with a warning in the server log.
-Otherwise, under the default `skip` policy, it skips the example with a warning
-and the request doesn't fail. Under `incompatible_technique_policy=raise` the
-launch fails with 400, or, for a run started with `prepare_in_background`, the
-run fails while its datasets are prepared. Estimates build the
-groups from stored records without loading legacy prompt templates, and count
-every selected example, so the estimate is approximate when a technique skips
-some. Launch preserves objective conditions and decomposition relationships,
-prompt fields, and technique flags.
-Invalid keys, duplicate or missing examples, conflicting dataset settings, and
-unsupported scenarios or group shapes return 400. The explicit
+A typed group needs an objective; each turn (`user`, `assistant`, or `system`) needs text,
+media, or both, and its text is never rendered as a template. Media is an upload reference
+from `POST /api/media/uploads`, the stored path or URL a launch saved (a URL only when
+results are stored in Azure Blob Storage), or an `/api/media?path=` reference to a stored
+file; inline base64, data URIs, and UNC or device paths are rejected. The typed group isn't
+saved to a dataset.
+
+The list replaces the scenario's default population and passes to the scenario as inline
+seed groups, each stored row keyed by its dataset's name. Every entry runs, in request
+order within each dataset (typed groups under inline), without caps or resampling; named
+sources, filters, limits, and fetch overrides cannot be combined with it. Techniques treat
+these groups as they do dataset groups. A
+selected technique that can't run a group as given runs only its objective where the
+technique allows, with a warning in the server log. Otherwise, under the default `skip`
+policy, it skips the group with a warning, and the launch fails only when no selected
+technique can run any group; under `incompatible_technique_policy=raise`, any technique's
+skip fails the launch. A failed launch returns 400, or, for a run started with
+`prepare_in_background`, the run fails while its datasets are prepared. The estimate lists
+these conflicts in `seed_group_issues`: each has the entry's `index` in
+`example_selection.examples`, the `technique` (a technique name, `baseline`, or null when
+the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
+`rejected`), and a `reason`. When launch would fail on the list, the estimate's `status` is
+`unavailable` and its `note` says why. A technique selection that leaves out one the scenario
+requires, such as Biosafety without `prompt_sending`, returns 400 from the estimate as it
+does from launch. Estimates build
+the groups from stored records without loading legacy prompt templates or reading uploads,
+and count every entry, so the estimate is approximate when a technique skips some. Launch
+preserves objective conditions and decomposition relationships, prompt fields, and
+technique flags.
+
+Launch saves each typed group's media to results storage first, writing an upload once
+however many groups use it, and the saved launch request holds the stored paths, so a
+rerun or resume never depends on an upload that expires. If the launch fails before the
+run is stored, the files it saved are removed.
+
+Invalid keys, duplicate rows, conflicting dataset settings, unsupported scenarios or group
+shapes, and media a launch can't use return 400. The explicit
 `POST /api/scenarios/catalog/{scenario_name}/datasets/load` route also rejects
-`example_selection` with 400 `conflicting_mode`. Changed content or membership
-returns 409 from estimate and launch; oversized lists return 422.
-Selection errors are RFC 7807 problems that carry the
-stable `code` (`invalid_key`, `duplicate`, `missing`, `stale`, `conflicting_mode`,
-or `unsupported`) and, when one reference is at fault, its `selection_key` and
-`example_id` as fields, so clients branch on `code` instead of parsing `detail`.
-Resume keeps the saved selection and rejects a different one, then runs the seed
-groups stored with the run without reading the selected examples again, so editing
-or deleting a selected row after launch doesn't stop it.
+`example_selection` with 400 `conflicting_mode`. Rows changed or deleted since they were
+read return 409 from estimate and launch; oversized lists return 422. Selection errors are
+RFC 7807 problems that carry the stable `code` (`invalid_key`, `duplicate`, `missing`,
+`stale`, `conflicting_mode`, `unsupported`, or `media_unavailable` for an expired or unknown
+upload, a stored file that is gone, or media outside results storage) as a field, so
+clients branch on `code` instead of parsing `detail`. `problems` lists every entry at fault
+by its `index`, with a stored row's `selection_key` and `example_id`, so a 409 names all the
+changed and deleted rows at once.
+Resume keeps the saved selection: to continue a run, omit `example_selection` or send the
+saved one; a different one returns 400 `conflicting_mode`. It runs the seed groups stored
+with the run without reading the selected rows again, so editing or deleting a selected
+row after launch doesn't stop it.
 Omit `example_selection` to retain named-dataset behavior.
 
 ### Converters and scorers
@@ -840,7 +910,9 @@ conversation editor. For upgraded history without an ownership link, the lookup
 uses a verified main or pruned attack reference without changing stored rows.
 Missing IDs, standalone conversations, and internal conversations return 404.
 Saving from the scanner creates a copy through `POST /api/attacks/save-conversation`;
-it does not change the source or send to a target.
+it does not change the source or send to a target. A `save_id` that already names a
+conversation, such as another attack's or an agent conversation, returns 409; an identical
+retry returns the saved copy.
 
 For on-demand saved-result browsing, use
 `GET /api/attacks/{attack_result_id}/metadata?conversation_id={conversation_id}`
@@ -1243,13 +1315,72 @@ from `frontend`. Set `PYRIT_PYTHON` to this worktree's Python interpreter if Vit
 find `python` (for example, `<worktree>\.venv\Scripts\python.exe` on Windows).
 Stop these test-owned servers after the run.
 
+### Agent conversations
+
+The Agent pane talks to the agent through these endpoints. A registered target can act as
+the agent if its type runs tool calls itself, as `OpenAIResponseTarget` does. Its model must also be
+known to support tool calls, system prompts, and multi-turn conversations, and the backend
+must be able to copy it. The status endpoint lists each target that can't, with the reason.
+
+- `GET /api/agent/status` - Which targets can act as the agent, and why the others can't.
+- `POST /api/agent/conversations` - Start a conversation with its first message. The body
+  takes `message`, `agent_target_registry_name`, `operator`, and an optional `page_reference`
+  (the attack, scan, or page the operator is viewing), saved with the message and named to the
+  agent in a note before it. Returns **202** with `conversation_id` and `turn_id` before the
+  reply arrives, or **400**, with nothing saved, for a blank message or a target that can't act
+  as the agent, including one whose settings rule out a copy for the turn (such as `n` above 1).
+- `POST /api/agent/conversations/{id}/turns` - Send the next message, with the same body.
+  Returns **202**, or **409** while a reply is still running.
+- `GET /api/agent/conversations?operator=&limit=&cursor=` - Saved conversations, most recently
+  updated first, each with its `last_state`: `responding` while a turn runs; `stopped`, `failed`,
+  or `interrupted` when the last turn ended without a reply, including one cut off as after a
+  crash; and null otherwise. Repeat `operator` to list any of several operators' conversations.
+  A cursor works only with the operators it was listed with; another returns **400**.
+- `GET /api/agent/conversations/{id}?after=&wait_ms=` - The messages after sequence `after`,
+  in the same format as attack messages, plus the running turn (`active_turn`), `interrupted`,
+  and `can_continue`. `interrupted` is true if the last turn is no longer running and has
+  neither a final reply nor a saved turn end, even if it has completed lookups. `can_continue`
+  is true when the caller owns the conversation. `wait_ms` (0-1000) waits for the reply to
+  finish without cancelling it. Keep reading until `active_turn` is null.
+- `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
+  **204** once the turn has ended, or **404** if it already ended, for example because the
+  reply just finished. Read the conversation again to see how it ended.
+
+`message_details` has one entry per returned message, in order, with its sequence, agent target
+name, turn outcome, whether it follows an unanswered turn, and `lookups` as applicable.
+Each lookup contains the tool `name`, its `arguments`, and `failed`, which is true if the call
+didn't run, has no matching result, or returned an error. `active_turn.lookups` lists the calls
+in completed rounds while the reply is running.
+
+Anyone can list and read conversations, but only the owner can send a message or stop a reply
+(others get **403**). The owner is the signed-in user who started the conversation, or the local
+user in local mode. `operator` is only a label and is ignored with sign-in. Other readers see
+the calls, arguments, and replies as written, but only the tool name and status for each result,
+since results can include private registry entries. An agent conversation can't be branched
+into an attack or prepended to a scan.
+
+Each turn uses a copy of the agent target with only the server's read-only [REST tools](#rest-tools).
+The copy runs lookups in-process with the caller's `Authorization` header. Later turns replay the
+saved calls and results. Completed rounds remain in the [saved conversation](../../doc/code/memory/3_memory_data_types.md#agent-conversations)
+even when a turn stops, fails, or is interrupted. Exceeding five minutes or 10 tool rounds,
+or requesting tool calls the target can't read, ends the turn as failed. The message gives
+the reason. The backend logs failures with their tracebacks, including failures to save a turn end.
+
+Each conversation runs one turn at a time, inside this backend process. Live runtime
+reinitialization is refused while turns run, and shutdown saves them as interrupted. Nothing
+retries a turn. Which turns are running is known only to the process running them, and two
+processes saving to the same conversation at once could give two messages the same sequence
+number. Use worker affinity when running multiple workers, so each conversation's requests
+reach the same worker.
+
 ### REST tools
 
 MCP tools are generated from this server's OpenAPI document; none are hand-written. To offer
 another operation as a tool, add its route function's name to `RestToolset.OPERATIONS` in
-`pyrit/backend/rest_tools.py`. The list is curated because every tool schema is sent with each
-model request, and some operations, such as reading environment files, must not be given to a
-model.
+`pyrit/backend/rest_tools.py`. Set its `read_only` flag to `True` only for lookups. The Agent
+pane offers only those operations, while MCP offers the full set. The list is curated because
+every tool schema is sent with each model request, and some operations, such as reading
+environment files, must not be given to a model.
 
 ### MCP
 
@@ -1269,7 +1400,9 @@ the scheme and host from `X-Forwarded-Proto` and `X-Forwarded-Host`.
 Attachments upload in the background while editing remains available, with up to three
 uploads at a time. Send and Save reuse completed uploads; failures expose Retry and
 removal controls. Unused uploads expire after 24 hours, including across restarts.
-Only media used in a message or conversion enters permanent results storage.
+Only media used in a message, a conversion, or a launched typed seed group
+(see [Exact dataset example selection](#exact-dataset-example-selection)) enters permanent
+results storage.
 
 `POST /api/media/uploads` accepts `data_type`, base64 `content`, and `mime_type`.
 It returns **201** with an opaque `value` and `expires_at` (UTC Unix seconds).
@@ -1308,9 +1441,6 @@ uses them:
   only those URLs for display.
 - The configuration routes (`/api/config`), which read, change, and apply the server
   configuration and environment files, require an administrator.
-- Only an administrator can preview a `url` input (`POST /api/converters/preview`), because the
-  image converters download it from this server. Message sends still run converters on `url`
-  pieces for any caller, as described in the exceptions below.
 - Through the API, only an administrator can create `HuggingFaceChatTarget` with
   `trust_remote_code` enabled, which runs model repository code on the server, or
   `AzureBlobStorageTarget` in identity mode or without a `sas_token`, which writes with this
@@ -1351,10 +1481,11 @@ server by pointing its own host name at the loopback address.
 
 API callers are trusted operators, so these are intentional exceptions:
 
-- Callers choose target endpoints, headers, raw HTTP requests, and redirects, and converters
-  that accept `url` values download them. The backend has no network destination policy (no
-  host allow-list, private-network blocking, or DNS pinning); limit outbound network access in
-  the deployment instead.
+- Callers choose target endpoints, headers, raw HTTP requests, and redirects, and image
+  converters download `url` values in previews and message sends. Those image downloads connect
+  only to public addresses, with size and time limits. Otherwise the backend has no network
+  destination policy (no host allow-list, private-network blocking, or DNS pinning); limit
+  outbound network access in the deployment instead.
 - Some targets use this server's credentials when an administrator gives no key: an API key
   from the server's environment, sent even to an endpoint the administrator chose, or a token
   for the server's Azure identity, sent to the Azure endpoint or container the caller chose. For
@@ -1366,8 +1497,10 @@ API callers are trusted operators, so these are intentional exceptions:
 - Prompt content is not filtered; it is adversarial test data by design.
 - Any file type can be stored as a payload. `GET /api/media` renders only allow-listed image,
   audio, and video file extensions inline; everything else downloads as a file.
-- `GET /api/media` does not require authentication, so the browser can load media. It serves
-  only files from the media folders above.
+- `GET /api/media` serves only files from the media folders above. With Entra ID
+  authentication, it needs a bearer token or a signed media URL, which the API returns for
+  stored files and which expires within two hours, so the browser can load media. A backend
+  restart also invalidates these links; reload the conversation to get fresh URLs.
 - Initializers and custom initializer scripts are trusted Python. Uploading scripts requires
   an administrator and `allow_custom_initializers: true`.
 - `GitHubCopilotTarget.working_directory` and `HuggingFaceChatTarget.model_path` may name local

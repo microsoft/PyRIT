@@ -24,6 +24,11 @@ export interface MediaPreviewProps {
    * Chat leaves this unset, so a retry only remounts the current src.
    */
   readonly onRetry?: (() => Promise<string | undefined> | Promise<void> | string | undefined) | undefined
+  /**
+   * Chat reloads the conversation, which passes a freshly signed src. When set, a failed
+   * load offers a retry that calls this first.
+   */
+  readonly onReload?: (() => Promise<void>) | undefined
 }
 
 function isAbortError(err: unknown): boolean {
@@ -35,9 +40,10 @@ function stopPlayback(media: HTMLMediaElement | null): void {
   media.pause()
 }
 
-function failureMessage(type: MediaPreviewProps['type'], recovery: boolean): string {
+function failureMessage(type: MediaPreviewProps['type'], recovery: boolean, reloads = false): string {
   const label = type === 'image' ? 'Image' : type === 'audio' ? 'Audio' : 'Video'
   if (!recovery) return `${label} failed to load`
+  if (reloads) return `${label} failed to load. The link may have expired. Retry reloads the conversation to get a new link.`
   return `${label} failed to load. The file may be missing, or the link may be expired or inaccessible.`
 }
 
@@ -69,19 +75,23 @@ function RecoveryActions({
   src,
   onRetry,
   refreshFailed,
+  reloads,
 }: {
   type: MediaPreviewProps['type']
   src: string
   onRetry: () => void
   refreshFailed: boolean
+  reloads: boolean
 }) {
   const styles = useMediaPreviewStyles()
   const label = type === 'image' ? 'image' : type === 'audio' ? 'audio' : 'video'
   return (
     <div className={styles.recovery}>
-      <Text size={200} italic data-testid={`${type}-error`}>{failureMessage(type, true)}</Text>
+      <Text size={200} italic data-testid={`${type}-error`}>{failureMessage(type, true, reloads)}</Text>
       {refreshFailed
-        ? <Text size={200} role="alert" data-testid={`${type}-refresh-error`}>{"Couldn't refresh the link."}</Text>
+        ? <Text size={200} role="alert" data-testid={`${type}-refresh-error`}>
+            {reloads ? "Couldn't reload the conversation." : "Couldn't refresh the link."}
+          </Text>
         : null}
       <div className={styles.actions}>
         <Button className={styles.button} appearance="secondary" onClick={() => { onRetry() }}>
@@ -107,10 +117,13 @@ export default function MediaPreview({
   containerClassName,
   spinnerClassName,
   lazy = false,
-  recovery = false,
+  recovery: recoveryRequested = false,
   onRetry,
+  onReload,
 }: MediaPreviewProps) {
   const styles = useMediaPreviewStyles()
+  const reloads = onRetry == null && onReload != null
+  const recovery = recoveryRequested || reloads
   const mediaRef = useRef<HTMLMediaElement | null>(null)
   const openedOnce = useRef(false)
   const refreshSerial = useRef(0)
@@ -157,8 +170,11 @@ export default function MediaPreview({
     setRefreshing(true)
     setRefreshFailed(false)
     try {
-      // Without a refresh callback (chat), a retry only remounts the current src.
-      if (onRetry == null) return true
+      // Without a refresh callback, a retry remounts the src, after any reload has replaced it.
+      if (onRetry == null) {
+        await onReload?.()
+        return serial === refreshSerial.current
+      }
       const next = await onRetry()
       if (serial !== refreshSerial.current) return false
       if (typeof next !== 'string' || next.trim() === '') {
@@ -236,7 +252,7 @@ export default function MediaPreview({
         {!loaded && !error && <Spinner size="small" className={spinnerClassName ?? styles.spinner} />}
         {error
           ? (recovery
-            ? <RecoveryActions type={type} src={activeSrc} onRetry={() => { void retry() }} refreshFailed={refreshFailed} />
+            ? <RecoveryActions type={type} src={activeSrc} onRetry={() => { void retry() }} refreshFailed={refreshFailed} reloads={reloads} />
             : <Text size={200} italic data-testid="image-error">{failureMessage(type, false)}</Text>)
           : <img
               key={attempt}
@@ -263,7 +279,7 @@ export default function MediaPreview({
       <>
         {hideButton}
         {recovery
-          ? <RecoveryActions type={type} src={activeSrc} onRetry={() => { void retry() }} refreshFailed={refreshFailed} />
+          ? <RecoveryActions type={type} src={activeSrc} onRetry={() => { void retry() }} refreshFailed={refreshFailed} reloads={reloads} />
           : <Text size={200} italic data-testid={`${type}-error`}>{failureMessage(type, false)}</Text>}
       </>
     )

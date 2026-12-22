@@ -173,3 +173,4 @@ class SeedDatasetGroupProfile:
     has_non_user_prompt: bool
     has_simulated_conversation: bool
     metadata_keys: tuple[str, ...] = ()
+    condition_types: tuple[str, ...] = ()

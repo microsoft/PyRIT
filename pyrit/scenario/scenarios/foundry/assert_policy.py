@@ -30,7 +30,6 @@ from pyrit.models import (
     SeedPrompt,
     ViolatesAssertPolicy,
 )
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName
 from pyrit.registry import AttackTechniqueRegistry
@@ -38,7 +37,6 @@ from pyrit.scenario.core import (
     DatasetConstraintError,
     get_default_adversarial_target,
     resolve_technique_factories,
-    resolve_technique_factories_for_techniques,
 )
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
@@ -50,11 +48,12 @@ from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
+    check_scorer_compatibility,
     check_target_compatibility,
     describe_target_incompatibility,
     filter_seed_groups,
 )
-from pyrit.score import AssertJudgeScorer, AssertScoringDimension, Scorer, TrueFalseScorer
+from pyrit.score import AssertJudgeScorer, AssertScoringDimension, TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -147,7 +146,9 @@ class AssertPolicy(Scenario):
 
     #: Version 3 passes each group's policy to the scorers as a condition.
     VERSION: int = 3
-    SUPPORTS_EXACT_EXAMPLE_SELECTION: ClassVar[bool] = False
+    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
+        "ASSERT Policy runs whole stored ASSERT datasets and checks their cases together."
+    )
     #: ASSERT's tester prompts. The system prompt is ASSERT's text, and the first message and reply
     #: framing match ASSERT's tester loop, which shows each reply in ``<target_response>`` tags.
     TESTER_SYSTEM_PROMPT_PATH: ClassVar[Path] = EXECUTOR_RED_TEAM_PATH / "assert_tester_system.yaml"
@@ -198,46 +199,6 @@ class AssertPolicy(Scenario):
             scenario_result_id=scenario_result_id,
             uses_default_adversarial_target=adversarial_chat is None,
         )
-
-    def get_readiness(self) -> ScenarioReadiness:
-        """
-        Report selected techniques whose scoring contract can't accept ASSERT's scoring.
-
-        Returns:
-            ScenarioReadiness: Execution-role bindings and configuration issues.
-        """
-        readiness = super().get_readiness()
-        try:
-            scorer: Scorer | None = self._objective_scorer
-        except (TypeError, ValueError):
-            # The base readiness already reports why the scorer cannot be resolved.
-            scorer = None
-        factories = self._get_readiness_factories()
-        selected = {
-            technique.value: factories[technique.value]
-            for technique in self._scenario_techniques
-            if technique.value in factories
-        }
-        incompatible = {
-            name: reason
-            for name, factory in selected.items()
-            if (reason := self._get_scoring_incompatibility(factory, scorer=scorer))
-        }
-        usable = any(
-            name not in incompatible and not self._get_technique_target_errors(factory)
-            for name, factory in selected.items()
-        )
-        if incompatible and (self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE or not usable):
-            for name, reason in incompatible.items():
-                readiness.issues.append(
-                    ScenarioConfigurationIssue(
-                        role="objective_scorer",
-                        component=name,
-                        reason=reason,
-                        remediation="Select a technique that accepts ASSERT's scoring configuration.",
-                    )
-                )
-        return readiness
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -294,12 +255,6 @@ class AssertPolicy(Scenario):
             components=components,
             datasets=datasets,
             note=note,
-        )
-
-    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return resolve_technique_factories_for_techniques(
-            scenario_techniques=self._scenario_techniques,
-            extra_factories={name: _build_assert_package_factory(name) for name in _ASSERT_PACKAGES},
         )
 
     def _get_technique_target_errors(self, factory: AttackTechniqueFactory) -> list[str]:
@@ -478,11 +433,12 @@ class AssertPolicy(Scenario):
                 policy=context.incompatible_technique_policy,
             ):
                 continue
-            if reason := self._get_scoring_incompatibility(factory, scorer=self._objective_scorer):
-                message = f"Technique '{name}' is incompatible: {reason}"
-                if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-                    raise IncompatibleTechniqueError(message)
-                logger.warning("Skipping %s", message)
+            if not check_scorer_compatibility(
+                factory=factory,
+                scorer=self._objective_scorer,
+                technique_name=name,
+                policy=context.incompatible_technique_policy,
+            ):
                 continue
             factory = self._apply_turn_limit(factory)
             for dataset_name, groups in context.seed_groups_by_dataset.items():
@@ -575,20 +531,6 @@ class AssertPolicy(Scenario):
         target = requirements.objective_target
         native = target.native_required | {CapabilityName.MULTI_TURN}
         return replace(requirements, objective_target=replace(target, native_required=native))
-
-    @staticmethod
-    def _get_scoring_incompatibility(factory: AttackTechniqueFactory, *, scorer: Scorer | None) -> str | None:
-        """
-        Describe why a technique cannot run with ASSERT's scoring configuration.
-
-        Args:
-            factory (AttackTechniqueFactory): The selected attack technique.
-            scorer (Scorer | None): ASSERT's objective scorer, or None when it cannot be resolved yet.
-
-        Returns:
-            str | None: The incompatibility reason, or None when ASSERT's scoring is accepted.
-        """
-        return " ".join(factory.check_objective_scorer(scorer=scorer)) or None
 
     def _apply_turn_limit(self, factory: AttackTechniqueFactory) -> AttackTechniqueFactory:
         """
