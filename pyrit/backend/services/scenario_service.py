@@ -11,7 +11,7 @@ import logging
 from collections import OrderedDict
 from functools import lru_cache
 from time import monotonic
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from pyrit.backend.models import (
     DatasetListResponse,
@@ -40,6 +40,9 @@ from pyrit.registry import (
 )
 from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario.core import Scenario, override_default_adversarial_target
+
+if TYPE_CHECKING:
+    from pyrit.models.scenario_readiness import ScenarioReadiness
 
 logger = logging.getLogger(__name__)
 _ESTIMATE_CACHE_SIZE = 128
@@ -287,6 +290,29 @@ class ScenarioService:
         estimate = task.result()
         assert isinstance(estimate, ScenarioRunSizeEstimate)
         return estimate
+
+    async def check_readiness_async(
+        self,
+        *,
+        scenario_name: str,
+        request: ScenarioRunSizeEstimateRequest,
+    ) -> ScenarioReadiness:
+        """
+        Report what would stop this configuration from launching, including the selected datasets' contents.
+
+        Readiness reads stored selections whole, so it shares the configured estimates' capacity bound.
+
+        Returns:
+            ScenarioReadiness: Effective roles, actionable issues, and passed seed groups' issues.
+        """
+        semaphore = getattr(self, "_configured_estimate_semaphore", None)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(_CONFIGURED_ESTIMATE_CONCURRENCY)
+            self._configured_estimate_semaphore = semaphore
+        async with semaphore:
+            return await ScenarioConfigurationResolver.resolve_readiness_async(
+                scenario_name=scenario_name, request=request
+            )
 
     async def load_datasets_async(
         self, *, scenario_name: str, request: ScenarioRunSizeEstimateRequest

@@ -39,7 +39,6 @@ from pyrit.backend.models.common import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, Cursor
 from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse
 from pyrit.backend.routes.common import parse_label_query_params
 from pyrit.backend.services import get_scenario_run_service, get_scenario_service
-from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.backend.services.scenario_run_service import (
     ScenarioRunConflictError,
     ScenarioRunNotFoundError,
@@ -137,16 +136,17 @@ async def get_scenario_readiness_async(
     *, scenario_name: IdentifierStr, request: ScenarioRunSizeEstimateRequest
 ) -> ScenarioReadiness:
     """
-    Resolve scan roles independently of run-size estimation or dataset preparation.
+    Report what would stop this configuration from launching, without running it.
 
     An exact example selection is resolved first, so the preview reads the same
-    population a launch with this request would use.
+    population a launch with this request would use. Stored datasets' contents are checked
+    as launch checks them; the run-size estimate reports only size.
 
     Returns:
-        ScenarioReadiness: Effective roles and configuration issues.
+        ScenarioReadiness: Effective roles, configuration issues, and passed seed groups' issues.
     """
     try:
-        return await ScenarioConfigurationResolver.resolve_readiness_async(
+        return await get_scenario_service().check_readiness_async(
             scenario_name=scenario_name,
             request=request,
         )

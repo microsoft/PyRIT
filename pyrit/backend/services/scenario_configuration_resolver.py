@@ -109,24 +109,35 @@ class ScenarioConfigurationResolver:
                 )
                 readiness = scenario.get_readiness()
             except ValueError as exc:
-                selected = configured.objective_scorer
-                if isinstance(exc, ObjectiveScorerRequirementError) and selected is not None:
-                    # The selected scorer, not the scenario configuration, is what the operator must change.
-                    issue = ScenarioConfigurationIssue(
-                        role="objective_scorer",
-                        component=selected.registry_name,
-                        reason=str(exc),
-                        remediation="Select a scorer that serves the required evaluations, or use the scenario "
-                        "default scorer.",
-                    )
-                else:
-                    issue = ScenarioConfigurationIssue(
-                        role="configuration",
-                        component=scenario_name,
-                        reason=str(exc),
-                        remediation="Correct the selected scenario parameters, datasets, or techniques.",
-                    )
-                readiness = ScenarioReadiness(issues=[issue])
+                readiness = cls._readiness_for_error(exc, scenario_name=scenario_name, request=configured)
+        return cls._with_role_issues(readiness, issues=issues)
+
+    @staticmethod
+    def _readiness_for_error(
+        exc: ValueError, *, scenario_name: str, request: RunScenarioRequest | ScenarioRunSizeEstimateRequest
+    ) -> ScenarioReadiness:
+        selected = request.objective_scorer
+        if isinstance(exc, ObjectiveScorerRequirementError) and selected is not None:
+            # The selected scorer, not the scenario configuration, is what the operator must change.
+            issue = ScenarioConfigurationIssue(
+                role="objective_scorer",
+                component=selected.registry_name,
+                reason=str(exc),
+                remediation="Select a scorer that serves the required evaluations, or use the scenario default scorer.",
+            )
+        else:
+            issue = ScenarioConfigurationIssue(
+                role="configuration",
+                component=scenario_name,
+                reason=str(exc),
+                remediation="Correct the selected scenario parameters, datasets, or techniques.",
+            )
+        return ScenarioReadiness(issues=[issue])
+
+    @staticmethod
+    def _with_role_issues(
+        readiness: ScenarioReadiness, *, issues: list[ScenarioConfigurationIssue]
+    ) -> ScenarioReadiness:
         invalid_roles = {issue.role for issue in issues}
         readiness.bindings = [binding for binding in readiness.bindings if binding.role not in invalid_roles]
         readiness.issues = issues + [issue for issue in readiness.issues if issue.role not in invalid_roles]
@@ -141,14 +152,14 @@ class ScenarioConfigurationResolver:
         memory: MemoryInterface | None = None,
     ) -> ScenarioReadiness:
         """
-        Preview roles with the dataset population the run would use.
+        Preview roles, then check the selected datasets' contents as launch will.
 
         An exact example selection replaces the population, so it is resolved first and
-        readiness runs on the same dataset configuration a launch receives. Without a
-        selection this matches ``resolve_readiness``.
+        readiness runs on the same dataset configuration a launch receives. The contents are
+        checked with ``Scenario.get_readiness_async`` once every role resolves.
 
         Returns:
-            ScenarioReadiness: Effective bindings and actionable issues.
+            ScenarioReadiness: Effective bindings, actionable issues, and passed seed groups' issues.
 
         Raises:
             DatasetExampleSelectionError: If the exact selection is stale, missing,
@@ -159,7 +170,7 @@ class ScenarioConfigurationResolver:
             try:
                 scenario_class = cls.resolve_scenario_class(scenario_name=scenario_name)
             except ValueError:
-                # The sync path reports the unknown scenario as a configuration issue.
+                # Resolving the scenario below reports the unknown scenario as a configuration issue.
                 scenario_class = None
             if scenario_class is not None:
                 dataset_config = await cls.resolve_exact_dataset_configuration_async(
@@ -169,9 +180,22 @@ class ScenarioConfigurationResolver:
                     memory=memory,
                     inspect_only=True,
                 )
-        return await asyncio.to_thread(
-            cls.resolve_readiness, scenario_name=scenario_name, request=request, dataset_config=dataset_config
+        issues, updates, target = await asyncio.to_thread(
+            cls.resolve_named_roles, scenario_name=scenario_name, request=request
         )
+        configured = request.model_copy(update=updates)
+        with override_default_adversarial_target(target):
+            try:
+                scenario = await asyncio.to_thread(
+                    cls.create_configured_scenario,
+                    scenario_name=scenario_name,
+                    request=configured,
+                    dataset_config=dataset_config,
+                )
+                readiness = await scenario.get_readiness_async()
+            except ValueError as exc:
+                readiness = cls._readiness_for_error(exc, scenario_name=scenario_name, request=configured)
+        return cls._with_role_issues(readiness, issues=issues)
 
     @classmethod
     def resolve_named_roles(

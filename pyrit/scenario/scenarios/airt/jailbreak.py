@@ -396,12 +396,11 @@ class Jailbreak(Scenario):
         """
         Estimate the template axis for one trial, preserving the target capability caveat.
 
+        A delivery the selected target can't run counts no units. When that would stop launch, the estimate
+        is unavailable; readiness says why.
+
         Returns:
             ScenarioRunSizeEstimate: Conditional target-aware estimate.
-
-        Raises:
-            ValueError: If a capability-gated delivery cannot run on the selected target
-                under the active compatibility policy.
         """
         seed_group_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         template_count = len(self.params.get("jailbreak_names") or []) or (
@@ -425,32 +424,18 @@ class Jailbreak(Scenario):
             if multi_turn_selected and self._objective_target is not None
             else None
         )
-        has_compatible_technique = (
-            converter_count > 0
-            or (system_delivery_selected and system_delivery_supported is not False)
-            or (multi_turn_selected and multi_turn_supported is not False)
+
+        unsupported = (system_delivery_selected and system_delivery_supported is False) or (
+            multi_turn_selected and multi_turn_supported is False
         )
-        if (
-            system_delivery_selected
-            and system_delivery_supported is False
-            and (
-                not has_compatible_technique or self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
-            )
-        ):
-            raise ValueError(
-                "Technique 'jailbreak_system_prompt' requires an objective target with editable history "
-                "and system-prompt support."
-            )
-        if (
-            multi_turn_selected
-            and multi_turn_supported is False
-            and (
-                not has_compatible_technique or self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
-            )
-        ):
-            raise ValueError(
-                "Technique 'jailbreak_multi_turn' requires an objective target with native multi-turn support."
-            )
+        nothing_runs = (
+            converter_count == 0
+            and (not system_delivery_selected or system_delivery_supported is False)
+            and (not multi_turn_selected or multi_turn_supported is False)
+        )
+        if unsupported and (nothing_runs or self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE):
+            # Launch would fail; readiness reports the target problem, so the size is not a plan.
+            return ScenarioRunSizeEstimate.unavailable(note="Run size is unavailable for this configuration.")
 
         components: list[ScenarioRunSizeComponent] = []
         if self._include_baseline:

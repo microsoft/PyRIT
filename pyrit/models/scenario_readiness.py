@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from pyrit.models.catalog.scenario import SeedGroupIssue
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 
 SCENARIO_ROLE_REFERENCES_METADATA_KEY = "scenario_role_references_v1"
@@ -51,6 +52,17 @@ class ScenarioReadiness(BaseModel):
 
     bindings: list[ScenarioRoleBinding] = Field(default_factory=list)
     issues: list[ScenarioConfigurationIssue] = Field(default_factory=list)
+    seed_group_issues: list[SeedGroupIssue] = Field(
+        default_factory=list,
+        description=(
+            "Passed seed groups that a technique or the baseline skips or adapts, or that the scenario rejects, "
+            "ordered by position. Only a content check fills it; empty for named datasets."
+        ),
+    )
+    unresolved_techniques: list[str] = Field(
+        default_factory=list,
+        description="Selected techniques whose use of the passed seed groups is checked only when the run starts.",
+    )
 
     @property
     def ready(self) -> bool:

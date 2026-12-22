@@ -977,11 +977,6 @@ class Scenario(ABC):
     #: instead of the attack groups on ``dataset_config``.
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = None
 
-    _SEED_GROUP_ISSUES_NOTE: ClassVar[str] = (
-        "Seed-group issues come from seed-group and target requirements; "
-        "a technique the objective scorer can't serve is skipped as a whole at launch."
-    )
-
     @classmethod
     def get_exact_selection_unsupported_reason(cls) -> str | None:
         """
@@ -1003,46 +998,26 @@ class Scenario(ABC):
         """
         Estimate without preparation and expose resolved defaults separately from edits.
 
-        A passed seed group that a technique or the baseline skips or adapts, or that fails
-        ``get_requirements().seed_group``, is listed in ``seed_group_issues`` by position. When launch
-        would fail on the passed groups, the estimate is unavailable and its note says why; the scenario's
-        checks of the selection as a whole still raise, as they do at launch, and so does a selection that
-        leaves out a technique in ``get_requirements().required_techniques``. The note names any selected
-        technique the estimate can't resolve before the run is initialized, since the issues leave it out.
+        The estimate only sizes the run. Whether the run can launch, including the target's and the
+        technique selection's requirements and the selected datasets' contents, is ``get_readiness_async``'s
+        to say.
 
         Returns:
-            ScenarioRunSizeEstimate: Estimate with dataset defaults, effective settings, and seed-group issues.
+            ScenarioRunSizeEstimate: Estimate with dataset defaults and effective settings.
 
         Raises:
-            ValueError: If the selection leaves out a required technique, selected stored datasets fail the
-                scenario's requirements or no selected technique or baseline can use them, or the scenario
-                rejects passed seed groups as a whole.
+            ValueError: If the scenario parameters can't be resolved, so there is no run to size.
         """
         estimate = await self._get_run_size_estimate_async(target_is_configured=target_is_configured)
-        report = await self._check_selected_stored_datasets_async()
-        if report is not None and report.launch_failure is not None:
-            estimate = ScenarioRunSizeEstimate.unavailable(
-                note=report.launch_failure, dataset_size=estimate.dataset_size, dataset_limit=estimate.dataset_limit
-            )
-        update: dict[str, Any] = {
-            "dataset_options": self.get_dataset_options(),
-            "dataset_defaults": project_dataset_settings(
-                self._resolved_default_dataset_config, required_data=self.get_required_data()
-            ),
-            "effective_datasets": project_dataset_settings(self._dataset_config, required_data=self._required_data),
-        }
-        notes: list[str] = []
-        if report is not None and report.issues:
-            update["seed_group_issues"] = report.issues
-            notes.append(self._SEED_GROUP_ISSUES_NOTE)
-        if report is not None and report.unresolved_techniques:
-            notes.append(
-                f"Seed-group issues leave out {', '.join(report.unresolved_techniques)}, "
-                "which the estimate can't resolve before the run is initialized."
-            )
-        if notes:
-            update["note"] = " ".join([estimate.note or "", *notes]).strip()
-        return estimate.model_copy(update=update)
+        return estimate.model_copy(
+            update={
+                "dataset_options": self.get_dataset_options(),
+                "dataset_defaults": project_dataset_settings(
+                    self._resolved_default_dataset_config, required_data=self.get_required_data()
+                ),
+                "effective_datasets": project_dataset_settings(self._dataset_config, required_data=self._required_data),
+            }
+        )
 
     async def _get_run_size_estimate_async(self, *, target_is_configured: bool = False) -> ScenarioRunSizeEstimate:
         """
@@ -1063,7 +1038,7 @@ class Scenario(ABC):
             ValueError: If target certainty is asserted without a resolved target.
             DatasetConstraintError: If a configuration-only estimate has invalid dataset inputs.
         """
-        self._resolve_runtime_configuration(require_objective_target=False)
+        self._resolve_runtime_configuration(require_objective_target=False, validate_requirements=False)
         if target_is_configured and self._objective_target is None:
             raise ValueError("target_is_configured requires a resolved objective_target")
         budget = self._get_run_size_budget()
@@ -2476,6 +2451,57 @@ class Scenario(ABC):
                     )
                 )
         return result
+
+    @final
+    async def get_readiness_async(self) -> ScenarioReadiness:
+        """
+        Report every problem that would stop launch, including the selected datasets' contents.
+
+        ``get_readiness`` checks the roles and never reads a dataset; launch, retry and suites call it.
+        This adds the content checks launch applies when it prepares the population, without fetching
+        providers or calling a model. Stored named datasets are read whole and checked against the
+        scenario's requirements and the selected techniques. Each passed seed group a technique or the
+        baseline skips or adapts, or that fails ``get_requirements().seed_group``, is listed in
+        ``seed_group_issues`` by position. Selections not stored yet, or assembled from required data, are
+        checked when the run is initialized. The contents aren't checked while the configuration, a
+        technique, or a selected objective target has an issue, because the same cause would fail them.
+        Override ``get_readiness`` to add role checks; launch still enforces everything at initialization.
+
+        Returns:
+            ScenarioReadiness: Effective bindings, actionable issues, and the passed seed groups' issues.
+
+        Raises:
+            ValueError: If scenario parameters cannot be resolved.
+        """
+        readiness = await asyncio.to_thread(self.get_readiness)
+        if any(self._fails_content_checks(issue) for issue in readiness.issues):
+            return readiness
+        try:
+            report = await self._check_selected_stored_datasets_async()
+        except ValueError as exc:
+            readiness.issues.append(self._dataset_issue(str(exc)))
+            return readiness
+        if report is not None:
+            readiness.seed_group_issues = report.issues
+            readiness.unresolved_techniques = report.unresolved_techniques
+            if report.launch_failure is not None:
+                readiness.issues.append(self._dataset_issue(report.launch_failure))
+        return readiness
+
+    def _fails_content_checks(self, issue: ScenarioConfigurationIssue) -> bool:
+        # The content checks report these again: technique requirements and a selected target's
+        # capabilities. A missing target, scorer, or adversarial target leaves the contents' own problems.
+        return issue.role == "configuration" or (
+            issue.role == "objective_target" and self._objective_target is not None
+        )
+
+    def _dataset_issue(self, reason: str) -> ScenarioConfigurationIssue:
+        return ScenarioConfigurationIssue(
+            role="datasets",
+            component=self.name,
+            reason=reason,
+            remediation="Select datasets or seed groups the selected techniques can use, or other techniques.",
+        )
 
     def _prepare_runtime_components(self) -> ScenarioReadiness:
         readiness = self.get_readiness()
