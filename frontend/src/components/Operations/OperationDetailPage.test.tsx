@@ -136,6 +136,25 @@ it('shows Publish findings with the first publisher when one is registered', asy
   expect(within(dialog).getByText('Paste its ID.')).toBeInTheDocument()
 })
 
+it('reads the publishers again when a reinitialize changes the runtime', async () => {
+  jest.mocked(findingPublishersApi.list).mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({
+    items: [{
+      name: 'azure_devops',
+      info: { display_name: 'Azure DevOps', destination_label: 'Work item', destination_hint: 'Paste its ID.' },
+    }],
+  })
+  const renderAgain = renderPage()
+  expect(await screen.findByRole('button', { name: 'Export findings' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Publish findings' })).not.toBeInTheDocument()
+
+  // The new initializers register a publisher.
+  jest.mocked(useRuntime).mockReturnValue({ ready: true, state: 'ready', generation: 'two' })
+  await act(async () => { renderAgain() })
+
+  expect(await screen.findByRole('button', { name: 'Publish findings' })).toBeInTheDocument()
+  expect(findingPublishersApi.list).toHaveBeenCalledTimes(2)
+})
+
 it('renames the operation and edits its description, keeping the draft after a failed or conflicting save', async () => {
   const user = userEvent.setup()
   const onOperationChanged = jest.fn()

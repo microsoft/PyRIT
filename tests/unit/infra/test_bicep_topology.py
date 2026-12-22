@@ -241,8 +241,9 @@ class TestBicepTopology(unittest.TestCase):
         }
         public_origin = environment["PYRIT_PUBLIC_ORIGIN"]
         assert "parameters('enableFrontDoor')" in public_origin
-        assert ".hostName" in public_origin
-        assert ".defaultDomain" in public_origin
+        # Bicep compiles the ternary to if(condition, whenTrue, whenFalse), so with Front Door the origin is its host
+        # (.hostName), and without it the Container App's (.defaultDomain).
+        assert public_origin.index(".hostName") < public_origin.index(".defaultDomain")
 
     def test_aca_nat_network_is_static_and_delegated(self):
         template = _compile_bicep(NETWORK_BICEP, self.output_directory / "network.json")

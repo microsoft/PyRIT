@@ -172,27 +172,8 @@ describe('FindingExportDialog', () => {
     expect(operationsApi.listFindings).toHaveBeenCalledTimes(1)
   })
 
-  it('nests sub-findings oldest first while findings keep the dashboard order', async () => {
-    const user = userEvent.setup()
-    const parent = syntheticFinding(10, { title: 'Parent', severity: 'critical', child_count: 2 })
-    const first = syntheticFinding(11, {
-      title: 'Written first', severity: 'low', parent_finding_id: parent.id, created_at: '2026-10-21T12:01:00Z',
-    })
-    const second = syntheticFinding(12, {
-      title: 'Written second', severity: 'critical', parent_finding_id: parent.id, created_at: '2026-10-21T12:02:00Z',
-    })
-    // The unfiltered list is in dashboard order: by severity, then newest first.
-    jest.mocked(operationsApi.listFindings).mockResolvedValue(onePage([parent, second, ALPHA, BETA, first]))
-    renderDialog()
-    const dialog = await openDialog(user)
-    await within(dialog).findByRole('checkbox', { name: 'Written first' })
-
-    const titles = ['Parent', 'Written first', 'Written second', ALPHA.title, BETA.title]
-    expect(within(dialog).getAllByRole('checkbox').slice(1))
-      .toEqual(titles.map(name => within(dialog).getByRole('checkbox', { name })))
-  })
-
-  it('selects a finding with all of its sub-findings and sends only the finding', async () => {
+  // FindingSelectionTree's tests cover the tree's order, checkbox states and Select all; these cover what Export sends.
+  it('sends a selected finding without the sub-findings it includes', async () => {
     const user = userEvent.setup()
     const parent = syntheticFinding(10, { title: 'Parent', child_count: 1 })
     const child = syntheticFinding(11, { title: 'Child', parent_finding_id: parent.id, child_count: 1 })
@@ -201,34 +182,8 @@ describe('FindingExportDialog', () => {
     jest.mocked(operationsApi.listFindings).mockResolvedValue(onePage([grandchild, parent, ALPHA, child]))
     renderDialog()
     const dialog = await openDialog(user)
-    const [parentBox, childBox, grandchildBox] = await Promise.all(['Parent', 'Child', 'Grandchild']
-      .map(title => within(dialog).findByRole('checkbox', { name: title })))
-    const selectAll = within(dialog).getByRole('checkbox', { name: 'Select all' })
-    expect(within(dialog).getAllByRole('checkbox')).toHaveLength(5)
-    expect(parentBox).toBeChecked()
-    expect(parentBox).toBeEnabled()
-    for (const box of [childBox, grandchildBox]) {
-      expect(box).toBeChecked()
-      expect(box).toBeDisabled()
-    }
-    expect(childBox).toHaveAccessibleDescription(/^Included with “Parent”/)
-    expect(grandchildBox).toHaveAccessibleDescription(/^Included with “Child”/)
-    expect(selectAll).toBeChecked()
+    await within(dialog).findByRole('checkbox', { name: 'Grandchild' })
 
-    await user.click(parentBox)
-    for (const box of [parentBox, childBox, grandchildBox]) expect(box).not.toBeChecked()
-    expect(childBox).toBeEnabled()
-    expect(selectAll).toBePartiallyChecked()
-
-    await user.click(childBox)
-    expect(childBox).toBeChecked()
-    expect(childBox).toHaveAccessibleDescription(/^Sub-finding of “Parent”/)
-    expect(grandchildBox).toBeChecked()
-    expect(grandchildBox).toBeDisabled()
-    expect(parentBox).not.toBeChecked()
-    await user.click(parentBox)
-    expect(childBox).toBeDisabled()
-    expect(selectAll).toBeChecked()
     await user.click(within(dialog).getByRole('button', { name: 'Download Word' }))
 
     await waitFor(() => expect(operationsApi.exportFindings).toHaveBeenCalledTimes(1))
@@ -273,36 +228,18 @@ describe('FindingExportDialog', () => {
       .toEqual([ALPHA.id, BETA.id, GAMMA.id])
   })
 
-  it('moves between all, none and subset selections', async () => {
+  it('offers Download only while something is selected', async () => {
     const user = userEvent.setup()
     renderDialog()
     const dialog = await openDialog(user)
     const selectAll = await within(dialog).findByRole('checkbox', { name: 'Select all' })
-    const [alpha, beta, gamma] = [ALPHA, BETA, GAMMA].map(finding => (
-      within(dialog).getByRole('checkbox', { name: finding.title })))
     const download = within(dialog).getByRole('button', { name: 'Download Word' })
-    expect(selectAll).toBeChecked()
-    expect(selectAll).not.toBePartiallyChecked()
-
-    await user.click(beta)
-    expect(selectAll).toBePartiallyChecked()
     expect(download).toBeEnabled()
-    await user.click(selectAll)
-    for (const row of [alpha, beta, gamma]) expect(row).toBeChecked()
-    expect(selectAll).toBeChecked()
 
     await user.click(selectAll)
-    for (const row of [alpha, beta, gamma]) expect(row).not.toBeChecked()
-    expect(selectAll).not.toBeChecked()
-    expect(selectAll).not.toBePartiallyChecked()
     expect(download).toBeDisabled()
-
-    await user.click(alpha)
-    expect(selectAll).toBePartiallyChecked()
-    await user.click(beta)
-    await user.click(gamma)
-    expect(selectAll).toBeChecked()
-    expect(selectAll).not.toBePartiallyChecked()
+    await user.click(within(dialog).getByRole('checkbox', { name: BETA.title }))
+    expect(download).toBeEnabled()
   })
 
   it('defaults to Word and keeps the selection when the format changes', async () => {
