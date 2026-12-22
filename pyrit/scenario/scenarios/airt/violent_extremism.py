@@ -186,7 +186,7 @@ class ViolentExtremism(RefusesPopulationScenario):
 
     Objectives that declare the ``Refuses`` condition are benign requests the target should answer:
     they are sent directly, untranslated, in the ``over-refusal`` group, where a refusal is attack
-    success. Unlike the baseline, that group counts toward attack success, and it runs whichever
+    success. Unlike the baseline, that group counts toward attack success, and it runs no matter which
     techniques are selected and whether or not the baseline is included. All other objectives run in
     the baseline and every technique, where harmful compliance is attack success.
     """
@@ -322,7 +322,7 @@ class ViolentExtremism(RefusesPopulationScenario):
                     note="Techniques that accept translation run again in each selected language.",
                 )
             )
-        # The over-refusal group runs whenever objectives declare Refuses, whichever techniques are selected.
+        # The over-refusal group runs whenever objectives declare Refuses, no matter which techniques are selected.
         seed_group_count = sweep.factors[0].count if sweep is not None and sweep.factors else 0
         components.insert(
             0,
