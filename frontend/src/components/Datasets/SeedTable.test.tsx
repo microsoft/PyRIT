@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
 import AppToaster from '@/components/Layout/AppToaster'
 import { apiClient } from '@/services/api'
+import { AgentPaneProviders } from '@/test-utils/agentPane'
 import type { SeedExampleDetailResponse, SeedExampleSummary, SeedRecord } from '@/types'
 
 import SeedTable, { type SeedTableProps } from './SeedTable'
@@ -12,6 +12,7 @@ const KEY = 'dataset:named:harmbench'
 
 function summary(overrides: Partial<SeedExampleSummary> & Pick<SeedExampleSummary, 'example_id' | 'preview'>): SeedExampleSummary {
   return {
+    dataset_name: 'harmbench',
     name: null,
     preview_truncated: false,
     preview_seed_id: `${overrides.example_id}-main`,
@@ -68,7 +69,7 @@ function renderTable(props: Partial<SeedTableProps> & Pick<SeedTableProps, 'item
     onRefreshPreviewMedia: jest.fn().mockResolvedValue(undefined),
   }
   render(
-    <FluentProvider theme={webLightTheme}>
+    <AgentPaneProviders>
       <SeedTable
         selectionKey={KEY}
         generation="gen-1"
@@ -81,7 +82,7 @@ function renderTable(props: Partial<SeedTableProps> & Pick<SeedTableProps, 'item
         {...props}
       />
       <AppToaster />
-    </FluentProvider>,
+    </AgentPaneProviders>,
   )
   return handlers
 }

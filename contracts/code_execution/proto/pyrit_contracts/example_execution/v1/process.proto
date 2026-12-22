@@ -1,0 +1,39 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT license.
+
+syntax = "proto3";
+
+package pyrit.example_execution.v1;
+
+import "pyrit_contracts/code_execution/v1/common.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+
+// Example operation that uses the shared pyrit.code_execution.v1.ProcessMeasurement.
+// A host offering RunProgram advertises that measurement as required. The
+// client packs RunProgram into PlanStep.request and requests the same type.
+//
+// Run the selected program only in the run's isolated environment. Resolve
+// working directories against its working copy of the submission. An empty
+// working directory selects the root. Account for both output streams and
+// stop the process tree before completing the step. Follow ProcessMeasurement
+// for the distinction between a program outcome and a host failure.
+message RunProgram {
+  // Select exactly one launch source. Reject an unset choice at admission
+  // with INVALID_ARGUMENT, including a choice this host does not recognize.
+  oneof launch {
+    // Use this complete command, including any interpreter, instead of the
+    // saved entry point. Do not merge arguments or input from the submission.
+    pyrit.code_execution.v1.CommandSpec command = 1;
+
+    // Launch the submitted program directly using its saved path, working
+    // directory, arguments and stdin. StartRun checks that the entry point
+    // names a regular file in the submission. If the launch attempt later
+    // confirms a defect in the program, report COMPLETED with START_FAILED.
+    google.protobuf.Empty submission_entrypoint = 3;
+  }
+
+  // Positive limit for this process. Report TIME_LIMIT if it expires first,
+  // or PLAN_TIMEOUT if the plan deadline interrupts the process.
+  google.protobuf.Duration timeout = 2;
+}

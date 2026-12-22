@@ -32,6 +32,7 @@ const QUERY: SeedBrowserQuery = {
 
 function summary(exampleId: string, preview: string): SeedExampleSummary {
   return {
+    dataset_name: 'harmbench',
     example_id: exampleId,
     name: null,
     preview,

@@ -50,6 +50,18 @@ async def test_render_async_names_the_selection_its_requirements_and_each_reject
     ) in output
 
 
+async def test_render_async_names_each_required_condition_set() -> None:
+    printer = PrettyScorerSelectionReportPrinter(enable_colors=False)
+    entry = _entry(required_conditions=[["discloses_secret", "output_matches"], ["refuses"]])
+
+    output = await printer.render_async(ScorerSelectionReport(entries=[entry]))
+
+    assert (
+        "requires true_false, condition discloses_secret or output_matches, condition refuses, "
+        "evaluation 'harm.violence'"
+    ) in output
+
+
 async def test_render_async_marks_baselines_and_groups_without_a_technique() -> None:
     printer = PrettyScorerSelectionReportPrinter(enable_colors=False)
     entry = _entry(

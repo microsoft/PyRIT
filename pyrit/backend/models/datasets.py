@@ -18,7 +18,15 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from pyrit.backend.models.common import MAX_CURSOR_LENGTH, PaginationInfo
-from pyrit.models import DatasetProviderInfo, Modality, PromptDataType, ScenarioDatasetSettings, SeedRecord, SeedType
+from pyrit.models import (
+    DatasetProviderInfo,
+    Modality,
+    PromptDataType,
+    ScenarioDatasetSettings,
+    SeedGroupIssue,
+    SeedRecord,
+    SeedType,
+)
 
 
 class DatasetInfo(BaseModel):
@@ -221,9 +229,12 @@ class SeedPreviewMedia(BaseModel):
     value_url: str | None = Field(None, description="Client-fetchable media URL, as on SeedMemberView")
 
 
-class SeedExampleSummary(BaseModel):
-    """One logical seed example: the seeds that share a group ID, or one seed without a group."""
+class SeedGroupSummary(BaseModel):
+    """One stored seed group: the seeds in one dataset that share a group ID, or one seed without a group."""
 
+    dataset_name: str | None = Field(
+        ..., description="The dataset the seed group is stored in; null for the seeds stored without a dataset name"
+    )
     example_id: UUID = Field(..., description="The prompt_group_id, or the seed ID of a seed without a group")
     name: str | None = Field(None, description="The previewed seed's name, else the first member name, if any")
     preview: str = Field(..., description="Text preview of at most 500 characters, or a type label")
@@ -255,13 +266,39 @@ class SeedExampleSummary(BaseModel):
     editable_seeds: list[dict[str, Any]] | None = Field(None, description="Opt-in submit-ready seed replacements")
 
 
-class SeedExampleListResponse(BaseModel):
-    """One page of logical seed examples."""
+class SeedGroupListResponse(BaseModel):
+    """One page of stored seed groups."""
 
-    items: list[SeedExampleSummary]
+    items: list[SeedGroupSummary]
     pagination: PaginationInfo
-    total: int = Field(..., description="Number of logical examples that match the filters")
+    total: int = Field(..., description="Number of seed groups that match the filters")
     version: str | None = Field(None, description="Opt-in token from the same snapshot as editable_seeds")
+
+
+class ScenarioSeedGroupSearchResponse(SeedGroupListResponse):
+    """A page of stored seed groups found for a scenario, marked with the issues an exact list of them reports."""
+
+    dataset_names: list[str] = Field(
+        ...,
+        description=(
+            "The datasets searched, in catalog order: the requested ones, or else every loaded dataset "
+            "the scenario draws from under these scan settings"
+        ),
+    )
+    seed_group_issues: list[SeedGroupIssue] = Field(
+        default_factory=list,
+        description=(
+            "Why a selected technique or the baseline would skip or adapt a row, or why the scenario rejects it, "
+            "by the row's position in items, as the estimate of an exact list of these rows gives them. "
+            "Rows with issues stay listed"
+        ),
+    )
+    unresolved_techniques: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Selected techniques the issues leave out, since they can't be resolved before the run is initialized"
+        ),
+    )
 
 
 class SeedMemberView(SeedRecord):
@@ -276,7 +313,7 @@ class SeedMemberView(SeedRecord):
     )
 
 
-class SeedExampleDetailResponse(SeedExampleSummary):
+class SeedExampleDetailResponse(SeedGroupSummary):
     """One logical seed example with all of its stored seeds."""
 
     members: list[SeedMemberView] = Field(

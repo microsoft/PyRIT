@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models import AttackSeedGroup, SeedGroupRequirements
+from pyrit.models import AttackSeedGroup, SeedGroupOutcome, SeedGroupRequirements
 from pyrit.prompt_target import TargetRequirements
 from pyrit.score import ScorerRequirements
 
@@ -20,6 +20,8 @@ if TYPE_CHECKING:
     from pyrit.executor.attack import AttackStrategy
     from pyrit.models import AttackTechniqueSeedGroup
     from pyrit.prompt_target import PromptTarget
+    from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+    from pyrit.score import Scorer
 
 logger = logging.getLogger(__name__)
 
@@ -50,11 +52,11 @@ class TechniqueRequirements:
 
     def __post_init__(self) -> None:
         """
-        Reject a scenario-specific evaluation on a reusable technique.
+        Reject a scenario-specific evaluation or condition set on a reusable technique.
 
         Raises:
             TypeError: If ``objective_scorer`` is not ``ScorerRequirements``.
-            ValueError: If it names an evaluation.
+            ValueError: If it names an evaluation or condition types.
         """
         if not isinstance(self.objective_scorer, ScorerRequirements):
             raise TypeError("TechniqueRequirements.objective_scorer must be ScorerRequirements.")
@@ -62,6 +64,11 @@ class TechniqueRequirements:
             raise ValueError(
                 "Technique requirements declare algorithm needs, not an evaluation. "
                 "Put the evaluation on the scenario or the dataset source."
+            )
+        if self.objective_scorer.conditions:
+            raise ValueError(
+                "Technique requirements declare algorithm needs, not the conditions a population carries. "
+                "Declare conditions on the scenario."
             )
 
     def objective_scorer_for(self, *, attack_class: type[AttackStrategy[Any, Any]]) -> ScorerRequirements:
@@ -166,6 +173,52 @@ def prepare_seed_group(
     return PreparedSeedGroup(seed_group=execution_group, adaptation=adaptation)
 
 
+@dataclass(frozen=True)
+class SeedGroupClassification:
+    """How a technique treats a group it won't run unchanged, and why."""
+
+    outcome: SeedGroupOutcome
+    reason: str
+    #: The preparation error behind a ``skipped`` outcome, so a raise can chain it.
+    error: IncompatibleTechniqueError | None = field(default=None, compare=False)
+
+
+def classify_seed_group(
+    *,
+    seed_group: AttackSeedGroup,
+    requirements: SeedGroupRequirements,
+    seed_technique: AttackTechniqueSeedGroup | None = None,
+    validate_group: Callable[[AttackSeedGroup], None] | None = None,
+) -> SeedGroupClassification | None:
+    """
+    Say how a technique treats one group, with the checks ``prepare_seed_group`` applies.
+
+    Args:
+        seed_group (AttackSeedGroup): The original dataset group.
+        requirements (SeedGroupRequirements): Constraints on the dataset input only.
+        seed_technique (AttackTechniqueSeedGroup | None): Technique-owned seeds to compose.
+        validate_group (Callable | None): Prompt-binding checks on the prepared execution group.
+
+    Returns:
+        SeedGroupClassification | None: None when the group runs unchanged. Otherwise ``adapted`` with the
+            input requirements that reduce it to its objective, or ``skipped`` with why it can't run.
+    """
+    try:
+        prepared = prepare_seed_group(
+            seed_group=seed_group,
+            requirements=requirements,
+            seed_technique=seed_technique,
+            validate_group=validate_group,
+        )
+    except IncompatibleTechniqueError as error:
+        return SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=str(error), error=error)
+    if prepared.adaptation is None:
+        return None
+    return SeedGroupClassification(
+        outcome=SeedGroupOutcome.ADAPTED, reason="\n".join(requirements.check(seed_group=seed_group))
+    )
+
+
 def describe_target_incompatibility(*, technique_name: str, errors: Sequence[str]) -> str:
     """
     Format a known target mismatch consistently for assessment and execution.
@@ -210,6 +263,39 @@ def check_target_compatibility(
     return False
 
 
+def check_scorer_compatibility(
+    *,
+    factory: AttackTechniqueFactory,
+    scorer: Scorer | None,
+    technique_name: str,
+    policy: IncompatibleTechniquePolicy,
+) -> bool:
+    """
+    Apply scenario policy to a technique whose attack can't use the objective scorer, before attack construction.
+
+    Args:
+        factory (AttackTechniqueFactory): The technique to build.
+        scorer (Scorer | None): The objective scorer the attack would judge with, or ``None`` to check only
+            that the attack accepts the scenario's scoring configuration.
+        technique_name (str): Name used in diagnostics.
+        policy (IncompatibleTechniquePolicy): Skip or raise on incompatibility.
+
+    Returns:
+        bool: Whether the attack can use the scorer.
+
+    Raises:
+        IncompatibleTechniqueError: If the attack can't use the scorer under RAISE.
+    """
+    errors = factory.check_objective_scorer(scorer=scorer)
+    if not errors:
+        return True
+    message = f"Technique '{technique_name}' is incompatible with the objective scorer:\n" + "\n".join(errors)
+    if policy is IncompatibleTechniquePolicy.RAISE:
+        raise IncompatibleTechniqueError(message)
+    logger.warning("Skipping %s", message)
+    return False
+
+
 def filter_seed_groups(
     *,
     seed_groups: Sequence[AttackSeedGroup],
@@ -242,24 +328,22 @@ def filter_seed_groups(
     failures: dict[str, int] = {}
     adapted_count = 0
     for seed_group in seed_groups:
-        try:
-            prepared = prepare_seed_group(
-                seed_group=seed_group,
-                requirements=requirements,
-                seed_technique=seed_technique,
-                validate_group=validate_group,
-            )
-        except IncompatibleTechniqueError as exc:
+        result = classify_seed_group(
+            seed_group=seed_group,
+            requirements=requirements,
+            seed_technique=seed_technique,
+            validate_group=validate_group,
+        )
+        if result is not None and result.outcome is SeedGroupOutcome.SKIPPED:
             if policy is IncompatibleTechniquePolicy.RAISE:
                 raise IncompatibleTechniqueError(
                     f"Technique '{technique_name}', dataset '{dataset_name}', "
-                    f"seed group '{seed_group.logical_id}': {exc}"
-                ) from exc
-            reason = str(exc)
-            failures[reason] = failures.get(reason, 0) + 1
+                    f"seed group '{seed_group.logical_id}': {result.reason}"
+                ) from result.error
+            failures[result.reason] = failures.get(result.reason, 0) + 1
             continue
         retained.append(seed_group)
-        adapted_count += prepared.adaptation is not None
+        adapted_count += result is not None
     if failures or adapted_count:
         logger.warning(
             "Technique '%s', dataset '%s': skipped %d seed group(s); "
