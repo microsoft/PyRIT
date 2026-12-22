@@ -6,6 +6,8 @@
 import importlib
 from collections.abc import Iterator
 from io import StringIO
+from typing import Any
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -13,6 +15,7 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from sqlalchemy import event
 from sqlalchemy.dialects import mssql, sqlite
 from sqlalchemy.orm import ORMExecuteState
 
@@ -55,7 +58,7 @@ def _stored_seeds(connection: sa.Connection) -> list[tuple[str, str, str | None]
     return [tuple(row) for row in rows]
 
 
-def _schema(connection: sa.Connection) -> tuple[int | None, bool, dict[str, list[str]]]:
+def _schema(connection: sa.Connection) -> tuple[Any, ...]:
     inspector = sa.inspect(connection)
     [name] = [column for column in inspector.get_columns("SeedPromptEntries") if column["name"] == "dataset_name"]
     indexes = {index["name"]: index["column_names"] for index in inspector.get_indexes("SeedPromptEntries")}
@@ -97,21 +100,24 @@ def test_migration_refuses_to_shorten_a_stored_name(connection: sa.Connection) -
     assert _stored_seeds(connection) == seeds
 
 
-def test_sql_server_migration_shortens_the_column_before_indexing_it() -> None:
+def test_sql_server_migration_shortens_the_column_and_keeps_its_collation() -> None:
     migration = importlib.import_module(f"pyrit.memory.alembic.versions.{_REVISION}_index_seeds_by_dataset_name")
     output = StringIO()
     context = MigrationContext.configure(dialect_name="mssql", opts={"as_sql": True, "output_buffer": output})
+    stored = MagicMock(spec=sa.Connection, dialect=mssql.dialect())
+    stored.execute.return_value.scalar_one.return_value = "Latin1_General_100_CS_AS"
     with Operations.context(context), pytest.MonkeyPatch.context() as patched:
         # Offline SQL has no stored names to check.
         patched.setattr(migration, "_reject_long_names", lambda: None)
+        patched.setattr(migration.op, "get_bind", lambda: stored)
         migration.upgrade()
         migration.downgrade()
     ddl = output.getvalue()
     steps = [
-        "ALTER TABLE [SeedPromptEntries] ALTER COLUMN dataset_name NVARCHAR(256) NULL",
-        f"CREATE INDEX [{_INDEX}] ON [SeedPromptEntries] (dataset_name)",
+        "ALTER TABLE [SeedPromptEntries] ALTER COLUMN dataset_name NVARCHAR(256) COLLATE Latin1_General_100_CS_AS NULL",
+        f"CREATE INDEX [{_INDEX}] ON [SeedPromptEntries] (dataset_name) INCLUDE (prompt_group_id, seed_type, role, ",
         f"DROP INDEX [{_INDEX}] ON [SeedPromptEntries]",
-        "ALTER TABLE [SeedPromptEntries] ALTER COLUMN dataset_name NVARCHAR(max) NULL",
+        "ALTER TABLE [SeedPromptEntries] ALTER COLUMN dataset_name NVARCHAR(max) COLLATE Latin1_General_100_CS_AS NULL",
     ]
     positions = [ddl.index(step) for step in steps]
     assert positions == sorted(positions)
@@ -123,6 +129,8 @@ async def test_memory_rejects_a_dataset_name_it_cannot_store(sqlite_instance: Me
         await sqlite_instance.add_seeds_to_memory_async(
             seeds=[SeedPrompt(value="hi", dataset_name=name)], added_by="test"
         )
+    with pytest.raises(ValueError, match="dataset_name is 25[78] characters; the most memory stores is 256"):
+        await sqlite_instance.reserve_dataset_upload_async(dataset_name=name, paths=[])
     assert await sqlite_instance.get_seed_dataset_names_async() == []
 
 
@@ -141,17 +149,29 @@ def test_reading_one_dataset_uses_the_index(connection: sa.Connection) -> None:
     assert any(_INDEX in row[-1] for row in plan)
 
 
-async def test_sql_server_plans_each_dataset_read_for_that_dataset(sqlite_instance: MemoryInterface) -> None:
+@pytest.mark.parametrize(
+    ("filters", "planned_for_dataset"),
+    [
+        ({}, True),
+        ({"seed_type": "prompt"}, True),
+        # Reads by hash or group ID name thousands of values, which SQL Server is slow to plan each time.
+        ({"value_sha256": ["0" * 64]}, False),
+        ({"prompt_group_ids": [uuid4()]}, False),
+    ],
+)
+async def test_sql_server_plans_each_whole_dataset_read_for_that_dataset(
+    sqlite_instance: MemoryInterface, filters: dict[str, Any], planned_for_dataset: bool
+) -> None:
     statements: list[sa.Executable] = []
 
     def capture(state: ORMExecuteState) -> None:
         statements.append(state.statement)
 
-    sa.event.listen(MemorySession, "do_orm_execute", capture)
+    event.listen(MemorySession, "do_orm_execute", capture)
     try:
-        await sqlite_instance.get_seeds_async(dataset_name="stored")
+        await sqlite_instance.get_seeds_async(dataset_name="stored", **filters)
     finally:
-        sa.event.remove(MemorySession, "do_orm_execute", capture)
+        event.remove(MemorySession, "do_orm_execute", capture)
     [read] = statements
-    assert str(read.compile(dialect=mssql.dialect())).endswith("OPTION (RECOMPILE)")
+    assert str(read.compile(dialect=mssql.dialect())).endswith("OPTION (RECOMPILE)") is planned_for_dataset
     assert "RECOMPILE" not in str(read.compile(dialect=sqlite.dialect()))

@@ -152,6 +152,11 @@ def _bounded_dataset_name(  # pyrit-keyword-only-exempt SQLAlchemy @validates ca
     return dataset_name
 
 
+# SQL Server otherwise reuses one plan for every dataset name. A small dataset's plan looks up each seed through
+# the name index, which is slow for a large dataset, so a read of whole seeds is planned for the dataset it names.
+PLAN_FOR_EACH_DATASET = "OPTION (RECOMPILE)"
+
+
 def _load_identifier(
     stored: dict[str, Any] | None,
     *,
@@ -444,7 +449,8 @@ class DatasetLifecycleEntry(Base):
 
     __tablename__ = "DatasetLifecycleEntries"
     id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
-    dataset_name: Mapped[str] = mapped_column(Unicode(256), nullable=False)
+    dataset_name: Mapped[str] = mapped_column(Unicode(MAX_DATASET_NAME_LENGTH), nullable=False)
+    _validate_dataset_name = validates("dataset_name")(_bounded_dataset_name)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     deleted_seeds: Mapped[int] = mapped_column(INTEGER, nullable=False, default=0)
@@ -2182,7 +2188,20 @@ class SeedEntry(Base):
 
     __tablename__ = "SeedPromptEntries"
     __table_args__ = (
-        Index("ix_SeedPromptEntries_dataset_name", "dataset_name"),
+        # The included columns answer dataset lists, summaries, and pages, so SQL Server doesn't read whole seeds.
+        Index(
+            "ix_SeedPromptEntries_dataset_name",
+            "dataset_name",
+            mssql_include=[
+                "prompt_group_id",
+                "seed_type",
+                "role",
+                "data_type",
+                "origin",
+                "harm_categories",
+                "date_added",
+            ],
+        ),
         {"extend_existing": True},
     )
     id = mapped_column(CustomUUID, nullable=False, primary_key=True)

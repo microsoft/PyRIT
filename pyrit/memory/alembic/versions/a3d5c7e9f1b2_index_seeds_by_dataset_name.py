@@ -4,6 +4,9 @@
 """
 Index seeds by dataset name, so reading one dataset doesn't scan every stored seed.
 
+On SQL Server the index also holds the columns that dataset lists, summaries, and pages read, about a
+tenth of the table, so they don't read whole seeds.
+
 SQL Server can't index unbounded text, so dataset names are limited to 256 characters, as in the
 other tables that store them.
 
@@ -30,19 +33,35 @@ _MAX_LENGTH = 256
 def upgrade() -> None:
     """Limit dataset names to 256 characters and index them."""
     _reject_long_names()
-    with op.batch_alter_table(_TABLE) as batch_op:
-        batch_op.alter_column(
-            "dataset_name", existing_type=sa.Unicode(), type_=sa.Unicode(_MAX_LENGTH), existing_nullable=True
-        )
-    op.create_index(_INDEX, _TABLE, ["dataset_name"])
+    _change_name_length(old=None, new=_MAX_LENGTH)
+    op.create_index(
+        _INDEX,
+        _TABLE,
+        ["dataset_name"],
+        mssql_include=["prompt_group_id", "seed_type", "role", "data_type", "origin", "harm_categories", "date_added"],
+    )
 
 
 def downgrade() -> None:
     """Drop the index and restore unbounded dataset names."""
     op.drop_index(_INDEX, table_name=_TABLE)
+    _change_name_length(old=_MAX_LENGTH, new=None)
+
+
+def _change_name_length(*, old: int | None, new: int | None) -> None:
+    """Change the length of the name column and nothing else."""
+    connection = op.get_bind()
+    collation = None
+    if connection.dialect.name == "mssql":
+        # SQL Server resets a changed column to the database's collation unless the statement names one.
+        query = f"SELECT collation_name FROM sys.columns WHERE object_id = OBJECT_ID('{_TABLE}') AND name = :name"
+        collation = connection.execute(sa.text(query), {"name": "dataset_name"}).scalar_one()
     with op.batch_alter_table(_TABLE) as batch_op:
         batch_op.alter_column(
-            "dataset_name", existing_type=sa.Unicode(_MAX_LENGTH), type_=sa.Unicode(), existing_nullable=True
+            "dataset_name",
+            existing_type=sa.Unicode(old),
+            type_=sa.Unicode(new, collation=collation),
+            existing_nullable=True,
         )
 
 

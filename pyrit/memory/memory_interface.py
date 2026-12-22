@@ -112,6 +112,7 @@ if TYPE_CHECKING:
 from pyrit.memory.memory_models import (
     _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY,
     LEGACY_PYRIT_VERSION,
+    PLAN_FOR_EACH_DATASET,
     AgentConversationEntry,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
@@ -3477,6 +3478,7 @@ class MemoryInterface(abc.ABC):
         join_scores: bool = False,
         order_by: Any | None = None,
         limit: int | None = None,
+        plan_for_dataset: bool = False,
     ) -> MutableSequence[Model]:
         """
         Fetch data from the specified table model with optional conditions.
@@ -3489,6 +3491,8 @@ class MemoryInterface(abc.ABC):
             order_by: A single SQLAlchemy order_by clause, or a list/tuple of clauses for
                 multi-column ordering (Optional).
             limit (int | None): Maximum number of rows to return. Defaults to None (no limit).
+            plan_for_dataset (bool): Whether the conditions select a whole dataset, so SQL Server plans the
+                read for that dataset's size. Defaults to False.
 
         Returns:
             List of model instances representing the rows fetched from the table.
@@ -3507,10 +3511,8 @@ class MemoryInterface(abc.ABC):
                         joinedload(AttackResultEntry.automated_score),
                         joinedload(AttackResultEntry.human_score),
                     )
-                elif model_class == SeedEntry:
-                    # Datasets differ widely in size, so plan each read for the dataset it names. SQL Server would
-                    # otherwise reuse a small dataset's plan, which looks up each of a large dataset's seeds one by one.
-                    query = query.with_statement_hint("OPTION (RECOMPILE)", dialect_name="mssql")
+                if plan_for_dataset:
+                    query = query.with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
                 if conditions is not None:
                     query = query.filter(conditions)
                 if order_by is not None:
@@ -5933,6 +5935,8 @@ class MemoryInterface(abc.ABC):
             memory_entries: Sequence[SeedEntry] = self._query_entries(
                 SeedEntry,
                 conditions=and_(*conditions) if conditions else None,
+                # Reads by hash or group ID come in batches of thousands of values, which are slow to plan.
+                plan_for_dataset=bool(dataset_name) and value_sha256 is None and prompt_group_ids is None,
             )
             return [memory_entry.get_seed() for memory_entry in memory_entries]
         except Exception as e:
@@ -7131,8 +7135,9 @@ class MemoryInterface(abc.ABC):
                 func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).label("group_id"),
                 # Standalone seed IDs and explicit group IDs occupy different grouping namespaces.
                 case((SeedEntry.prompt_group_id.is_(None), 1), else_=0).label("ungrouped"),
-                SeedEntry.seed_type,
-                SeedEntry.role,
+                # Bounded, because SQL Server is slow to group rows that carry unbounded text.
+                sql_cast(SeedEntry.seed_type, String(MemoryInterface._MAX_GROUPED_KEYWORD)).label("seed_type"),
+                sql_cast(SeedEntry.role, String(MemoryInterface._MAX_GROUPED_KEYWORD)).label("role"),
                 *flags,
             )
             .where(SeedEntry.dataset_name.is_not(None), SeedEntry.dataset_name != "")
@@ -7220,7 +7225,7 @@ class MemoryInterface(abc.ABC):
 
     # Longest text SQL Server groups by hash; NVARCHAR can't be bounded higher.
     _MAX_GROUPED_TEXT: ClassVar[int] = 4000
-    # Longer than any data type or seed type.
+    # Longer than any data type, seed type, or role.
     _MAX_GROUPED_KEYWORD: ClassVar[int] = 64
 
     @staticmethod
@@ -7444,6 +7449,7 @@ class MemoryInterface(abc.ABC):
             select(SeedEntry.authors, SeedEntry.groups, func.min(SeedEntry.date_added).label("first_added_at"))
             .where(scope)
             .group_by(SeedEntry.authors, SeedEntry.groups)
+            .with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
         )
 
     def _execute_get_seed_dataset_summary(self, *, dataset_name: str | None) -> SeedDatasetSummary | None:
@@ -7519,8 +7525,8 @@ class MemoryInterface(abc.ABC):
 
         ``scope`` selects the dataset's seeds. Each filter keeps the seed groups with a member in the dataset
         that matches it, through a subquery over the dataset's seeds, so different members can satisfy
-        different filters. Rows group by the group ID alone: SQL Server hash-aggregates that key, but sorts
-        to group by the unbounded name column. The subqueries use the unaliased table because the dialect
+        different filters. Rows group by the group ID alone, since they all belong to one dataset. The
+        subqueries use the unaliased table because the dialect
         JSON array match emits SQL text that references the table name.
 
         Returns:
@@ -13196,9 +13202,8 @@ class MemoryInterface(abc.ABC):
         media are never hydrated, so callers can build dataset cards without materializing
         every prompt or fetching providers.
 
-        Named dataset grouping and metadata matching stay on the original collated
-        dataset_name column. NULL and empty names are aggregated separately into the
-        unnamed population so their shared logical groups are counted exactly once.
+        Datasets group by the collated ``dataset_name`` column. NULL and empty names form one
+        dataset, so a seed group stored under both is counted once.
 
         The media rows show beside their main prompt are not counted, so ``inline_media``
         and ``attached_prompts`` are None: counting them groups every row's seeds. Authors,
@@ -13206,8 +13211,8 @@ class MemoryInterface(abc.ABC):
         ``get_seed_dataset_summary_async`` counts and reads them for one dataset.
 
         Returns:
-            Sequence[SeedDatasetSummary]: One summary for each stored dataset, including
-            a single deterministic entry for seeds without a dataset name.
+            Sequence[SeedDatasetSummary]: One summary for each stored dataset, ordered by name,
+            then a single deterministic entry for seeds without a dataset name.
         """
         return await self._run_database_operation_async(self._execute_get_seed_dataset_summaries)
 
