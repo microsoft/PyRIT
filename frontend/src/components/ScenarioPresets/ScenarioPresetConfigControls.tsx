@@ -1,10 +1,11 @@
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useState } from 'react'
 
-import { Button, MessageBar, MessageBarActions, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
+import { MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
 
 import ParameterField from '@/components/Parameters/ParameterField'
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
 import DatasetActions from '@/components/Scenarios/DatasetActions'
+import ReadinessMessages from '@/components/Scenarios/ReadinessMessages'
 import ScenarioDatasetTable from '@/components/Scenarios/ScenarioDatasetTable'
 import ScenarioTechniqueSelector from '@/components/Scenarios/ScenarioTechniqueSelector'
 import {
@@ -25,7 +26,9 @@ import { readinessRetryable, useReadinessCheck } from '@/hooks/useReadinessCheck
 import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
-import type { RegisteredScenario, ScenarioRunSizeEstimateResponse } from '@/types'
+import type {
+  RegisteredComponentReference, RegisteredScenario, ScenarioRunSizeEstimateRequest, ScenarioRunSizeEstimateResponse,
+} from '@/types'
 
 import { useScenarioPresetConfigControlsStyles } from './ScenarioPresetConfigControls.styles'
 
@@ -49,6 +52,8 @@ interface ScenarioPresetConfigControlsProps {
   onDatasetValidationChange: (error: string | null) => void
   /** False inside a dialog: Generate datasets opens another page, which would drop the dialog's edits. */
   offerGenerateDatasets?: boolean
+  /** The registered objective scorer the configuration names, which readiness checks it with; null when none. */
+  objectiveScorer?: RegisteredComponentReference | null
   /** Controls listed first under Parameters, such as the objective scorer. */
   children?: ReactNode
 }
@@ -66,6 +71,7 @@ export default function ScenarioPresetConfigControls({
   onScenarioParamChange,
   onDatasetValidationChange,
   offerGenerateDatasets = true,
+  objectiveScorer = null,
   children,
 }: ScenarioPresetConfigControlsProps) {
   const styles = useScenarioPresetConfigControlsStyles()
@@ -93,26 +99,33 @@ export default function ScenarioPresetConfigControls({
     && datasetProjectionResult.scenarioName === scenarioName
   const datasetProjectionLoading = Boolean(estimateRequest && !projectionIsCurrent)
 
-  // Readiness says whether this configuration can launch; the estimate only sizes the dataset preview. While readiness
-  // checks an edit, what it last found stays shown.
+  // Readiness says whether this configuration, with the scorer it names, can launch; the estimate only sizes the
+  // dataset preview. While readiness checks an edit, what it last found stays shown.
+  const readinessRequest = useMemo<ScenarioRunSizeEstimateRequest | null>(
+    () => (estimateRequest === null ? null : {
+      ...estimateRequest,
+      ...(objectiveScorer ? { objective_scorer: objectiveScorer } : {}),
+    }),
+    [estimateRequest, objectiveScorer],
+  )
   const checkReadiness = useCallback(
-    (request: ScenarioConfigFields, signal: AbortSignal) => scenariosApi.getReadiness(scenarioName, request, signal),
+    (request: ScenarioRunSizeEstimateRequest, signal: AbortSignal) =>
+      scenariosApi.getReadiness(scenarioName, request, signal),
     [scenarioName],
   )
-  const { readiness, lastAnswer: lastReadiness, retry: retryReadiness } = useReadinessCheck({
-    request: estimateRequest,
-    requestKey: estimateRequest === null ? null : JSON.stringify([scenarioName, estimateRequest]),
+  const { readiness, shown: shownReadiness, retry: retryReadiness } = useReadinessCheck({
+    request: readinessRequest,
+    requestKey: readinessRequest === null ? null : JSON.stringify([scenarioName, readinessRequest]),
     check: checkReadiness,
     enabled: true,
     delayMs: DATASET_PROJECTION_DEBOUNCE_MS,
   })
-  const shownReadiness = readiness.state === 'ready'
-    ? readiness.readiness
-    : readiness.state === 'loading' ? lastReadiness : null
-  // A request readiness rejects is its own reason; a server or network failure may pass on another try.
-  const launchProblems = shownReadiness !== null
-    ? presetReadinessProblems(shownReadiness)
-    : readiness.state === 'error' && !readinessRetryable(readiness) ? [readiness.detail] : []
+  const launchProblems = shownReadiness === null ? [] : presetReadinessProblems({
+    readiness: shownReadiness,
+    techniques: scenario.all_techniques,
+    namesObjectiveScorer: Boolean(objectiveScorer),
+  })
+  const readinessFailure = readiness.state === 'error' ? readiness : null
   const datasetProjectionError = projectionIsCurrent ? datasetProjectionResult.error : null
 
   useEffect(() => {
@@ -167,26 +180,21 @@ export default function ScenarioPresetConfigControls({
             />
           ))}
           {datasetProjectionLoading && <Spinner size="tiny" label="Updating dataset preview..." />}
-          {launchProblems.length > 0 && (
-            <MessageBar intent="warning" data-testid="preset-launch-problems">
-              <MessageBarBody>
-                This configuration can't launch: {launchProblems.join(' ')}
-              </MessageBarBody>
-            </MessageBar>
-          )}
-          {readiness.state === 'error' && readinessRetryable(readiness) && (
-            <MessageBar intent="error" aria-label="Preset readiness error">
-              <MessageBarBody>Could not check whether this preset can launch: {readiness.detail}</MessageBarBody>
-              <MessageBarActions>
-                <Button className={styles.touchTarget} onClick={retryReadiness}>Retry</Button>
-              </MessageBarActions>
-            </MessageBar>
-          )}
+          <ReadinessMessages
+            subject="this preset"
+            checking={readiness.state === 'loading'}
+            issues={launchProblems}
+            failure={readinessFailure}
+            issuesLabel="Preset configuration issues"
+            errorLabel="Preset readiness error"
+            issuesTitle="This configuration can't launch:"
+            onRetry={retryReadiness}
+          />
           {datasetProjectionError !== null && (
             <MessageBar intent="warning">
               <MessageBarBody>
                 {/* A problem readiness reports is shown once, above; the preview then only says it couldn't update. */}
-                {launchProblems.length > 0
+                {launchProblems.length > 0 || (readinessFailure !== null && !readinessRetryable(readinessFailure))
                   ? 'Dataset preview could not be updated.'
                   : `Dataset preview could not be updated: ${datasetProjectionError}`}
               </MessageBarBody>

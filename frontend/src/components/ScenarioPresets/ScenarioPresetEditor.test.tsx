@@ -489,6 +489,31 @@ describe('ScenarioPresetEditor edit mode', () => {
       ))
     })
 
+    it('checks readiness with the stored scorer and shows what readiness finds wrong with it', async () => {
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [],
+      })
+      mockGetReadiness.mockResolvedValue({
+        bindings: [],
+        issues: [{
+          role: 'objective_scorer', component: 'foundry.red_team_agent',
+          reason: 'TrueFalseInverterScorer does not support OutputMatches conditions.',
+          remediation: "Select an objective scorer that meets this scenario's requirements.",
+        }],
+      })
+      renderEdit('nightly_probe', [REFUSAL, ALLOW])
+
+      const problems = await screen.findByLabelText('Preset configuration issues')
+      expect(problems).toHaveTextContent('TrueFalseInverterScorer does not support OutputMatches conditions.')
+      expect(mockGetReadiness).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({ objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } }),
+        expect.any(AbortSignal),
+      )
+    })
+
     it('leaves a stored scorer clean and guards an edit that only changes the scorer', async () => {
       const user = userEvent.setup()
       mockUseNavigate.mockImplementation(
@@ -1304,9 +1329,10 @@ describe('ScenarioPresetEditor dataset projection', () => {
 
     renderEdit()
 
-    expect(await screen.findByTestId('preset-launch-problems')).toHaveTextContent(
-      "This configuration can't launch: This scenario requires techniques: crescendo. "
-        + 'Select every technique this scenario requires.',
+    const problems = await screen.findByLabelText('Preset configuration issues')
+    expect(problems).toHaveTextContent("This configuration can't launch:")
+    expect(within(problems).getByRole('listitem')).toHaveTextContent(
+      'This scenario requires techniques: crescendo. Select every technique this scenario requires.',
     )
     expect(await screen.findByText('Dataset preview could not be updated.')).toBeInTheDocument()
     expect(screen.getAllByText(/This scenario requires techniques: crescendo\./)).toHaveLength(1)
@@ -1327,12 +1353,12 @@ describe('ScenarioPresetEditor dataset projection', () => {
 
     const failure = await screen.findByLabelText('Preset readiness error')
     expect(failure).toHaveTextContent('Could not check whether this preset can launch: Try again later.')
-    expect(screen.queryByTestId('preset-launch-problems')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Preset configuration issues')).not.toBeInTheDocument()
     await user.click(within(failure).getByRole('button', { name: 'Retry' }))
 
     await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(screen.queryByLabelText('Preset readiness error')).not.toBeInTheDocument())
-    expect(screen.queryByTestId('preset-launch-problems')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Preset configuration issues')).not.toBeInTheDocument()
   })
 
   it('ignores a pending projection after the operator resets the datasets', async () => {

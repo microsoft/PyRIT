@@ -1,7 +1,5 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTarget } from '@/styles/touchTargets'
-
 export const useScenarioPresetConfigControlsStyles = makeStyles({
   section: {
     display: 'flex',
@@ -16,8 +14,5 @@ export const useScenarioPresetConfigControlsStyles = makeStyles({
     display: 'flex',
     flexDirection: 'column',
     gap: tokens.spacingVerticalM,
-  },
-  touchTarget: {
-    ...mobileTouchTarget,
   },
 })

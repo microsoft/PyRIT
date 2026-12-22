@@ -10,6 +10,8 @@ export type SuiteReadiness = Exclude<Readiness, { state: 'idle' }>
 
 export interface SuiteReadinessCheck {
   readiness: SuiteReadiness
+  /** The current answer, or while readiness checks the current request, the last answer it gave. */
+  shown: ScenarioReadiness | null
   /** Check the current request again, such as after a server or network failure. */
   retry: () => void
 }
@@ -32,6 +34,6 @@ export function useSuiteReadiness(
     [suiteName],
   )
   const requestKey = useMemo(() => JSON.stringify([suiteName, request]), [suiteName, request])
-  const { readiness, retry } = useReadinessCheck({ request, requestKey, check, enabled })
-  return { readiness: readiness.state === 'idle' ? LOADING : readiness, retry }
+  const { readiness, shown, retry } = useReadinessCheck({ request, requestKey, check, enabled })
+  return { readiness: readiness.state === 'idle' ? LOADING : readiness, shown, retry }
 }

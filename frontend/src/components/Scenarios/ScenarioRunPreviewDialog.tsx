@@ -8,14 +8,15 @@ import {
   DialogSurface,
   DialogTitle,
   MessageBar,
-  MessageBarActions,
   MessageBarBody,
   Text,
 } from '@fluentui/react-components'
 
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
+import type { ReadinessFailure } from '@/hooks/useReadinessCheck'
 import type { Parameter, ScenarioRunEstimateState, TechniqueOverride } from '@/types'
 
+import ReadinessMessages from './ReadinessMessages'
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import { ScenarioRunEstimateDetails } from './ScenarioRunEstimate'
 import { estimateFromState, formatEffectiveParameterPreview } from './scenarioLaunchPresentation'
@@ -34,12 +35,11 @@ export interface DatasetRefreshPreview {
 /** The library's answer to whether the previewed scan can launch. */
 export interface ReadinessPreview {
   checking: boolean
-  /** Why the check itself failed, or null. */
-  error: string | null
-  /** Why the scan can't launch yet, as Launch scan lists them. */
+  /** The failed check of the current request, or null. */
+  failure: ReadinessFailure | null
+  /** Why the scan can't launch yet, as Launch scan lists them, from the current answer only. */
   issues: string[]
-  /** Checks again; set only when another try could succeed. */
-  onRetry?: () => void
+  onRetry: () => void
 }
 
 /** The datasets section of the run preview, or null when the scenario takes no dataset input. */
@@ -106,20 +106,15 @@ export default function ScenarioRunPreviewDialog({
         <DialogBody>
           <DialogTitle>Run preview</DialogTitle>
           <DialogContent className={styles.dialogContent}>
-            {readiness.checking && <Text role="status">Checking whether this scan can launch...</Text>}
-            {readiness.issues.length > 0 && <MessageBar intent="warning" aria-label="Scan configuration issues">
-              <MessageBarBody>
-                <ul className={styles.issueList}>
-                  {readiness.issues.map((issue) => <li key={issue}>{issue}</li>)}
-                </ul>
-              </MessageBarBody>
-            </MessageBar>}
-            {readiness.error !== null && <MessageBar intent="error" aria-label="Scan readiness error">
-              <MessageBarBody>Could not check whether this scan can launch: {readiness.error}</MessageBarBody>
-              {readiness.onRetry && <MessageBarActions>
-                <Button className={styles.touchTarget} onClick={readiness.onRetry}>Retry</Button>
-              </MessageBarActions>}
-            </MessageBar>}
+            <ReadinessMessages
+              subject="this scan"
+              checking={readiness.checking}
+              issues={readiness.issues}
+              failure={readiness.failure}
+              issuesLabel="Scan configuration issues"
+              errorLabel="Scan readiness error"
+              onRetry={readiness.onRetry}
+            />
             {refresh.checking && <Text role="status">Checking dataset refresh policies...</Text>}
             {refresh.unconfirmed && <MessageBar intent="warning">
               <MessageBarBody role="alert">

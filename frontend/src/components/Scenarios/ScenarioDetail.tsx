@@ -39,7 +39,7 @@ import { useRunTechniqueEditor } from '@/hooks/useRunTechniqueEditor'
 import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { useScenarioDetail } from '@/hooks/useScenarioDetail'
 import { useScenarioPreset } from '@/hooks/useScenarioPreset'
-import { readinessRetryable, useReadinessCheck } from '@/hooks/useReadinessCheck'
+import { useReadinessCheck } from '@/hooks/useReadinessCheck'
 import { useScenarioLaunch } from '@/hooks/useScenarioLaunch'
 import { ESTIMATE_DEBOUNCE_MS, useScenarioRunEstimate } from '@/hooks/useScenarioRunEstimate'
 import ParameterField from '@/components/Parameters/ParameterField'
@@ -692,7 +692,9 @@ function ScenarioLaunchForm({
     [scenario.scenario_name],
   )
   // Too few datasets is the picker's own problem; readiness would report it again as a configuration issue.
-  const { readiness, lastAnswer: lastReadiness, retry: retryReadiness } = useReadinessCheck({
+  // While readiness checks an edit, the form keeps what its last answer found, so the list and the field messages
+  // don't vanish and come back with each change.
+  const { readiness, shown: shownReadiness, retry: retryReadiness } = useReadinessCheck({
     request: estimateRequest,
     requestKey: readinessKey,
     check: checkReadiness,
@@ -700,11 +702,6 @@ function ScenarioLaunchForm({
     delayMs: ESTIMATE_DEBOUNCE_MS,
   })
   const datasetsShown = supportsDatasets || datasetDefaults.sources.length > 0
-  // While readiness checks an edit, the form keeps what its last answer found, so the list and the field messages
-  // don't vanish and come back with each change.
-  const shownReadiness = readiness.state === 'ready'
-    ? readiness.readiness
-    : readiness.state === 'loading' ? lastReadiness : null
   const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
   const launchRequestResult = useMemo(
     () => withReadinessProblems(requestResult, readinessIssues === null ? [] : readinessProblems({
@@ -1355,7 +1352,7 @@ function ScenarioLaunchForm({
             />
 
             <ScenarioLaunchProblems problems={launchProblems} onGoTo={goToProblem} containerRef={launchProblemsRef}
-              firstLinkRef={firstGoToRef} />
+              firstLinkRef={firstGoToRef} checking={readiness.state === 'loading'} />
             <section className={styles.launchSection} aria-label="Launch scan">
               <Button
                 ref={fluentRef(launchButtonRef)}
@@ -1449,9 +1446,11 @@ function ScenarioLaunchForm({
             estimateState={estimateState}
             readiness={{
               checking: readiness.state === 'loading',
-              error: readiness.state === 'error' ? readiness.detail : null,
-              issues: launchRequestResult.ok ? [] : launchRequestResult.problems.map((problem) => problem.message),
-              ...(readinessRetryable(readiness) ? { onRetry: retryReadiness } : {}),
+              failure: readiness.state === 'error' ? readiness : null,
+              // The kept list is the last answer's; the preview lists only what the current answer found.
+              issues: launchRequestResult.ok || readiness.state === 'loading'
+                ? [] : launchRequestResult.problems.map((problem) => problem.message),
+              onRetry: retryReadiness,
             }}
           />
         </div>

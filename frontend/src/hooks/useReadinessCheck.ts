@@ -13,13 +13,16 @@ export type Readiness =
 export interface ReadinessCheck {
   readiness: Readiness
   /**
-   * The last answer readiness gave, which can be for an earlier request or attempt. While readiness checks the
-   * current request, a form keeps showing what this answer found instead of clearing it.
+   * The answer to show: the current one, or while readiness checks the current request, the last answer it gave, so a
+   * form keeps what that answer found instead of clearing it. Null after a failed check.
    */
-  lastAnswer: ScenarioReadiness | null
+  shown: ScenarioReadiness | null
   /** Check the current request again, such as after a server or network failure. */
   retry: () => void
 }
+
+/** A failed check. */
+export type ReadinessFailure = Extract<Readiness, { state: 'error' }>
 
 interface UseReadinessCheckInput<Request> {
   /** The request to check, or null when the form can't build one yet. */
@@ -46,6 +49,20 @@ const LOADING: Readiness = { state: 'loading' }
 /** Whether checking again could succeed: a server or network failure may pass, a rejected request (4xx) would not. */
 export function readinessRetryable(readiness: Readiness): boolean {
   return readiness.state === 'error' && (readiness.status === null || readiness.status >= 500)
+}
+
+/** A readiness request that failed, as the check's answer. */
+export function readinessFailure(err: unknown): ReadinessFailure {
+  const error = toApiError(err)
+  return { state: 'error', detail: apiErrorMessage(error), status: error.status }
+}
+
+/**
+ * How a failed check reads on every surface. A request the server rejects is why it can't launch; a server or network
+ * failure only means the check didn't run, since another try may pass.
+ */
+export function readinessErrorMessage(failure: ReadinessFailure, subject: string): string {
+  return readinessRetryable(failure) ? `Could not check whether ${subject} can launch: ${failure.detail}` : failure.detail
 }
 
 /**
@@ -91,10 +108,7 @@ export function useReadinessCheck<Request>({
       }
       checkRef.current(current, controller.signal).then(
         (readiness: ScenarioReadiness) => settle({ state: 'ready', readiness }),
-        (err: unknown) => {
-          const error = toApiError(err)
-          settle({ state: 'error', detail: apiErrorMessage(error), status: error.status })
-        },
+        (err: unknown) => settle(readinessFailure(err)),
       )
     }
     if (delayMs <= 0) {
@@ -114,7 +128,8 @@ export function useReadinessCheck<Request>({
   const retry = useCallback(() => {
     setAttempt((value) => value + 1)
   }, [])
-  if (!enabled || request === null || requestKey === null) return { readiness: IDLE, lastAnswer: null, retry }
-  const current = answer?.requestKey === requestKey && answer.attempt === attempt
-  return { readiness: current ? answer.readiness : LOADING, lastAnswer, retry }
+  if (!enabled || request === null || requestKey === null) return { readiness: IDLE, shown: null, retry }
+  const readiness = answer?.requestKey === requestKey && answer.attempt === attempt ? answer.readiness : LOADING
+  const shown = readiness.state === 'ready' ? readiness.readiness : readiness.state === 'loading' ? lastAnswer : null
+  return { readiness, shown, retry }
 }

@@ -4065,12 +4065,16 @@ describe('ScenarioDetail', () => {
       await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
       await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
 
-      // Readiness hasn't answered the edit yet, so what it last found stays in the list and at the field.
+      // Readiness hasn't answered the edit yet, so what it last found stays in the list and at the field, and the list
+      // says it is being checked again.
       const datasets = screen.getByRole('region', { name: 'Datasets' })
       expect(screen.getByTestId('launch-problems')).toHaveTextContent(message)
+      expect(within(screen.getByTestId('launch-problems')).getByRole('status'))
+        .toHaveTextContent('Checking whether this scan can launch...')
       expect(within(datasets).getByTestId('dataset-launch-issue')).toHaveTextContent(message)
       await answerEdit(refused)
 
+      expect(within(screen.getByTestId('launch-problems')).queryByRole('status')).not.toBeInTheDocument()
       expect(screen.getByTestId('launch-problems')).toHaveTextContent(message)
       expect(within(datasets).getByTestId('dataset-launch-issue')).toHaveTextContent(message)
       expect(mockStartRun).not.toHaveBeenCalled()
@@ -4094,6 +4098,8 @@ describe('ScenarioDetail', () => {
       // The edit may have fixed what readiness found, so Launch scan opens the preview, which waits for the answer.
       const dialog = await openRunPreview(user)
       expect(within(dialog).getByText('Checking whether this scan can launch...')).toBeInTheDocument()
+      // The preview lists only what the current answer finds.
+      expect(dialog).not.toHaveTextContent('No seed group can run.')
       expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
       await answerEdit(READY)
 
@@ -4117,6 +4123,26 @@ describe('ScenarioDetail', () => {
 
       await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
       expect(dialog).not.toHaveTextContent('Could not check whether this scan can launch')
+    })
+
+    it('should keep the note of the datasets the scan loads first while readiness checks an edit', async () => {
+      const user = userEvent.setup()
+      jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
+      jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => undefined))
+      mockGetReadiness.mockResolvedValue({ ...READY, datasets_loaded_at_launch: ['harmbench'] })
+      renderDetail(LAUNCH_PATH)
+      const datasets = await screen.findByRole('region', { name: 'Datasets' })
+      expect(await within(datasets).findByTestId('datasets-loaded-at-launch')).toBeInTheDocument()
+      const callsBeforeEdit = mockGetReadiness.mock.calls.length
+
+      const answerEdit = deferReadiness()
+      await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
+
+      // Readiness hasn't answered the edit, so the note from its last answer stays.
+      expect(within(datasets).getByTestId('datasets-loaded-at-launch')).toHaveTextContent('after harmbench loads.')
+      await answerEdit(READY)
+      await waitFor(() => expect(within(datasets).queryByTestId('datasets-loaded-at-launch')).not.toBeInTheDocument())
     })
 
     it('should note by the dataset picker the datasets the scan loads before checking them, until they load', async () => {

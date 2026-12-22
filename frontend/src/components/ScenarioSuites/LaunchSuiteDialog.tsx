@@ -10,7 +10,6 @@ import {
   DialogSurface,
   DialogTitle,
   MessageBar,
-  MessageBarActions,
   MessageBarBody,
   Text,
   mergeClasses,
@@ -21,7 +20,7 @@ import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import TargetSelect from '@/components/Config/TargetSelect'
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
-import { readinessRetryable } from '@/hooks/useReadinessCheck'
+import ReadinessMessages from '@/components/Scenarios/ReadinessMessages'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useRuntime } from '@/hooks/useRuntime'
 import { type SuiteReadiness, useSuiteReadiness } from '@/hooks/useSuiteReadiness'
@@ -199,17 +198,18 @@ export default function LaunchSuiteDialog({
     ...(adversarialTargetName === '' ? {} : { adversarial_target_name: adversarialTargetName }),
     ...(scorerOverride ? { objective_scorer: scorerOverride } : {}),
   }), [suite.version, members, targetName, adversarialTargetName, scorerOverride])
-  const { readiness, retry: retryReadiness } = useSuiteReadiness(
+  const { readiness, shown: shownReadiness, retry: retryReadiness } = useSuiteReadiness(
     suite.suite.name, readinessRequest, !staleSelection && runtime.ready,
   )
   // A 409 means the reviewed suite or a preset changed; the catalog refreshes instead of reporting an error.
   const suiteChanged = readiness.state === 'error' && readiness.status === 409
   // The library reports these for the current selection; launching would refuse them.
   const blockingIssues = readiness.state === 'ready' ? readiness.readiness.issues : []
-  // The empty Target field already asks for a target; the library's hint stays only when none exists to select.
-  const shownIssues = targetName === '' && targets.length > 0
-    ? blockingIssues.filter((issue) => issue.role !== 'objective_target')
-    : blockingIssues
+  // While readiness checks an edit, the list keeps what its last answer found. The empty Target field already asks
+  // for a target; the library's hint stays only when none exists to select.
+  const shownIssues = (shownReadiness?.issues ?? []).filter(
+    (issue) => !(targetName === '' && targets.length > 0 && issue.role === 'objective_target'),
+  )
   const issueMessages = suiteIssueMessages(shownIssues, suite.entry_statuses)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -297,27 +297,16 @@ export default function LaunchSuiteDialog({
                   ))}
                 </ol>
               </div>
-              {shownIssues.length > 0 && (
-                <MessageBar intent="warning" aria-label="Preset configuration issues" className={styles.issueBar}>
-                  <MessageBarBody>
-                    <ul className={styles.issueList}>
-                      {issueMessages.map((message) => (
-                        <li key={message}>{message}</li>
-                      ))}
-                    </ul>
-                  </MessageBarBody>
-                </MessageBar>
-              )}
-              {readiness.state === 'error' && !suiteChanged && (
-                <MessageBar intent="error" aria-label="Preset readiness error" className={styles.issueBar}>
-                  <MessageBarBody>Could not check whether this preset can launch: {readiness.detail}</MessageBarBody>
-                  {readinessRetryable(readiness) && (
-                    <MessageBarActions>
-                      <Button className={styles.touchTarget} onClick={retryReadiness}>Retry</Button>
-                    </MessageBarActions>
-                  )}
-                </MessageBar>
-              )}
+              <ReadinessMessages
+                subject="this preset"
+                checking={readiness.state === 'loading' && runtime.ready && !staleSelection}
+                issues={issueMessages}
+                failure={readiness.state === 'error' && !suiteChanged ? readiness : null}
+                issuesLabel="Preset configuration issues"
+                errorLabel="Preset readiness error"
+                onRetry={retryReadiness}
+                className={styles.issueBar}
+              />
               {error && (
                 <MessageBar intent="error">
                   <MessageBarBody>{error}</MessageBarBody>

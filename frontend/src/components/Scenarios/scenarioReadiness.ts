@@ -75,14 +75,26 @@ export function withReadinessProblems(result: BuildRunRequestResult, problems: r
 }
 
 /**
- * Readiness roles a preset is held to. A preset names no objective target, scorer or adversarial target, so
+ * Readiness roles a preset is always held to. A preset names no objective target or default adversarial target, so
  * readiness's issues about those belong to whoever launches it.
  */
 const PRESET_ISSUE_ROLES = new Set(['configuration', 'datasets'])
 
-/** Why readiness says a preset's configuration can't launch, one message per issue the preset owns. */
-export function presetReadinessProblems(readiness: ScenarioReadiness): string[] {
+interface PresetReadinessInput {
+  readiness: ScenarioReadiness
+  /** The preset's techniques. An issue about one of them, such as its own adversarial target, is the preset's. */
+  techniques: readonly string[]
+  /** Whether the request named the preset's objective scorer, whose issues are then the preset's too. */
+  namesObjectiveScorer: boolean
+}
+
+/** Why readiness says a preset's configuration can't launch, one message per issue the preset can fix. */
+export function presetReadinessProblems({ readiness, techniques, namesObjectiveScorer }: PresetReadinessInput): string[] {
   return readiness.issues
-    .filter((issue) => PRESET_ISSUE_ROLES.has(issue.role))
-    .map((issue) => `${issue.reason} ${issue.remediation}`.trim())
+    .filter((issue) => PRESET_ISSUE_ROLES.has(issue.role) || techniques.includes(issue.component)
+      || (namesObjectiveScorer && issue.role === 'objective_scorer'))
+    .map((issue) => {
+      const named = techniques.includes(issue.component) && !issue.reason.includes(issue.component)
+      return `${named ? `${issue.component}: ` : ''}${issue.reason} ${issue.remediation}`.trim()
+    })
 }

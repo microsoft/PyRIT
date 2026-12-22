@@ -60,11 +60,21 @@ describe('useReadinessCheck', () => {
     await act(async () => { answerFirst(BLOCKED) })
 
     expect(result.current.readiness).toEqual({ state: 'loading' })
-    // The earlier answer stays available, so a form can keep showing what it found.
-    expect(result.current.lastAnswer).toEqual(BLOCKED)
+    // The earlier answer stays shown, so a form can keep what it found.
+    expect(result.current.shown).toEqual(BLOCKED)
     await act(async () => { answerSecond(READY) })
     expect(result.current.readiness).toEqual({ state: 'ready', readiness: READY })
-    expect(result.current.lastAnswer).toEqual(READY)
+    expect(result.current.shown).toEqual(READY)
+  })
+
+  it('shows no answer after a failed check', async () => {
+    const check = jest.fn().mockRejectedValue({ isAxiosError: true, response: { status: 503, data: { detail: 'Busy.' } } })
+    const { result } = renderCheck(check, { request: 'first' })
+
+    await act(async () => { jest.advanceTimersByTime(300) })
+
+    expect(result.current.readiness).toEqual({ state: 'error', detail: 'Busy.', status: 503 })
+    expect(result.current.shown).toBeNull()
   })
 
   it('keeps one check in flight: a change waits for it, then checks only the latest request', async () => {

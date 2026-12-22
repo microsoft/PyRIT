@@ -22,16 +22,21 @@ interface ScenarioLaunchProblemsProps {
   containerRef?: Ref<HTMLDivElement>
   /** The first problem's Go to link; it stays unset when that problem has no field to go to. */
   firstLinkRef?: Ref<HTMLElement>
+  /** Whether readiness is checking an edit, so the list is what its last answer found. */
+  checking?: boolean
 }
 
 /** Everything that keeps the scan from launching, each with a link to its field when it has one. */
-export default function ScenarioLaunchProblems({ problems, onGoTo, containerRef, firstLinkRef }: ScenarioLaunchProblemsProps) {
+export default function ScenarioLaunchProblems({
+  problems, onGoTo, containerRef, firstLinkRef, checking = false,
+}: ScenarioLaunchProblemsProps) {
   const styles = useScenarioDetailStyles()
   if (problems.length === 0) return null
   return (
     <div ref={containerRef} className={styles.launchProblems} role="alert" tabIndex={-1}
       data-testid="launch-problems">
       <Text weight="semibold">This scan can&apos;t launch yet:</Text>
+      {checking && <Text role="status">Checking whether this scan can launch...</Text>}
       <ul className={styles.launchProblemList}>
         {problems.map((problem, index) => (
           <li key={`${problem.field ?? ''}:${problem.message}`} className={styles.launchProblem}>

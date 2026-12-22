@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { estimatePresetRunSizes, retainPresetRunSizes } from '@/components/ScenarioPresets/presetRunSizes'
+import { checkPresets, retainPresetRunSizes } from '@/components/ScenarioPresets/presetRunSizes'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { useRuntime } from '@/hooks/useRuntime'
 import { scenarioPresetsApi, scenariosApi, scenarioSuitesApi } from '@/services/api'
@@ -18,11 +18,11 @@ export interface ScenarioSuiteLibrary {
   /** Registered scenarios by name, for descriptions, picker options, and technique sets. */
   readonly scenarios: ReadonlyMap<string, RegisteredScenario>
   readonly loading: boolean
-  readonly estimatesLoading: boolean
+  readonly presetChecksLoading: boolean
   /** Set when the suites, presets, or scenarios could not be read. */
   readonly error: string | null
   /** One `name: detail` message per preset that can't launch, as readiness says, or couldn't be sized. */
-  readonly estimateError: string | null
+  readonly presetProblems: string | null
   /** Counts finished loads, failed ones included, so a caller can wait for the next one. */
   readonly loads: number
   readonly reload: () => void
@@ -46,9 +46,9 @@ export function useScenarioSuiteLibrary(): ScenarioSuiteLibrary {
   const [presets, setPresets] = useState<ScenarioPresetResponse[]>([])
   const [scenarios, setScenarios] = useState<RegisteredScenario[]>([])
   const [loading, setLoading] = useState(true)
-  const [estimatesLoading, setEstimatesLoading] = useState(true)
+  const [presetChecksLoading, setPresetChecksLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [estimateError, setEstimateError] = useState<string | null>(null)
+  const [presetProblems, setPresetProblems] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   const [loads, setLoads] = useState(0)
   const pending = useRef(false)
@@ -75,7 +75,7 @@ export function useScenarioSuiteLibrary(): ScenarioSuiteLibrary {
         if (cancelled) return
         setError(toApiError(err).detail)
         setLoading(false)
-        setEstimatesLoading(false)
+        setPresetChecksLoading(false)
         setLoads((current) => current + 1)
         return
       }
@@ -89,20 +89,20 @@ export function useScenarioSuiteLibrary(): ScenarioSuiteLibrary {
       setLoading(false)
       setLoads((current) => current + 1)
 
-      const toEstimate = referencedPresets(nextSuites, nextPresets)
-      if (toEstimate.length === 0) {
-        setEstimateError(null)
-        setEstimatesLoading(false)
+      const toCheck = referencedPresets(nextSuites, nextPresets)
+      if (toCheck.length === 0) {
+        setPresetProblems(null)
+        setPresetChecksLoading(false)
         return
       }
-      const { runSizes, failures } = await estimatePresetRunSizes(toEstimate, controller.signal)
+      const { runSizes, problems } = await checkPresets(toCheck, controller.signal)
       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets cancelled during the await; TS narrowing cannot see assignments from other closures
       if (cancelled) return
       setPresets((current) => current.map((item) => (
         runSizes.has(item.preset.name) ? { ...item, run_size: runSizes.get(item.preset.name) ?? null } : item
       )))
-      setEstimateError(failures.length > 0 ? failures.join('; ') : null)
-      setEstimatesLoading(false)
+      setPresetProblems(problems.length > 0 ? problems.join('; ') : null)
+      setPresetChecksLoading(false)
     }
 
     void load().finally(() => { if (!cancelled) pending.current = false })
@@ -132,9 +132,9 @@ export function useScenarioSuiteLibrary(): ScenarioSuiteLibrary {
     presets: presetsByName,
     scenarios: scenariosByName,
     loading,
-    estimatesLoading,
+    presetChecksLoading,
     error,
-    estimateError,
+    presetProblems,
     loads,
     reload,
   }
