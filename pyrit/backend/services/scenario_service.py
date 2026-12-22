@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 from collections import OrderedDict
 from functools import lru_cache
@@ -31,7 +30,11 @@ from pyrit.backend.services.dataset_example_selection import (
     selected_groups_dataset_configuration,
 )
 from pyrit.backend.services.dataset_service import get_dataset_service
-from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
+from pyrit.backend.services.scenario_configuration_resolver import (
+    ScenarioConfigurationResolver,
+    _RegistryView,
+    _RequestKey,
+)
 from pyrit.models import (
     DatasetExampleReference,
     DatasetExampleSelection,
@@ -64,11 +67,10 @@ _ESTIMATE_CONCURRENCY = 4
 _DEFAULT_ESTIMATE_TIMEOUT_SECONDS = 3.0
 _ESTIMATE_INFLIGHT_SIZE = 256
 _UNAVAILABLE_CACHE_TTL_SECONDS = 30.0
-_RegistryView = tuple[str | None, ...]
 _EstimateCacheKey = tuple[str, int, tuple[object, int, str | None], _RegistryView]
 _EstimateCacheValue = tuple[ScenarioRunSizeEstimate, float | None]
 _EstimateTask = asyncio.Task[ScenarioRunSizeEstimate]
-_ConfiguredEstimateKey = tuple[str, type[Scenario], str, tuple[object, int, str | None], _RegistryView]
+_ConfiguredEstimateKey = tuple[_RequestKey, type[Scenario]]
 
 
 def _metadata_to_registered_scenario(
@@ -133,7 +135,6 @@ class ScenarioService:
         self._estimate_semaphore = asyncio.Semaphore(_ESTIMATE_CONCURRENCY)
         self._timed_out_estimate_workers: set[_EstimateTask] = set()
         self._configured_estimate_tasks: dict[_ConfiguredEstimateKey, _EstimateTask] = {}
-        self._configured_estimate_task_lock = asyncio.Lock()
 
     def outstanding_estimates(self) -> int:
         """Return the number of owned background estimates still running."""
@@ -253,39 +254,15 @@ class ScenarioService:
                 owner=scenario_name,
             )
 
-        estimate_key = self._build_configured_estimate_key(
-            scenario_name=scenario_name, scenario_class=scenario_class, request=request
+        estimate_key: _ConfiguredEstimateKey = (
+            ScenarioConfigurationResolver.request_key(scenario_name=scenario_name, request=request),
+            scenario_class,
         )
-        task_lock = getattr(self, "_configured_estimate_task_lock", None)
-        if task_lock is None:
-            task_lock = asyncio.Lock()
-            self._configured_estimate_task_lock = task_lock
-        async with task_lock:
-            tasks = getattr(self, "_configured_estimate_tasks", None)
-            if tasks is None:
-                tasks = {}
-                self._configured_estimate_tasks = tasks
-            task = tasks.get(estimate_key)
-            if task is None:
-                # The estimate runs as the requesting caller. Its key holds what that caller can see, so it is
-                # shared only with callers who see the same entries.
-                task = asyncio.create_task(
-                    self._estimate_configured_run_size_async(
-                        scenario_name=scenario_name,
-                        request=request,
-                    )
-                )
-                tasks[estimate_key] = task
-
-                def clear_estimate_task(completed_task: _EstimateTask) -> None:
-                    self._clear_configured_estimate_task(task=completed_task, estimate_key=estimate_key)
-
-                task.add_done_callback(clear_estimate_task)
-
-        await asyncio.wait({task})
-        estimate = task.result()
-        assert isinstance(estimate, ScenarioRunSizeEstimate)
-        return estimate
+        return await ScenarioConfigurationResolver.share_task_async(
+            self._configured_estimate_tasks,
+            estimate_key,
+            lambda: self._estimate_configured_run_size_async(scenario_name=scenario_name, request=request),
+        )
 
     async def load_datasets_async(
         self, *, scenario_name: str, request: ScenarioRunSizeEstimateRequest
@@ -730,19 +707,6 @@ class ScenarioService:
         if not task.cancelled():
             task.exception()
 
-    def _clear_configured_estimate_task(
-        self,
-        *,
-        task: _EstimateTask,
-        estimate_key: _ConfiguredEstimateKey,
-    ) -> None:
-        """Remove a completed configured estimate task without disturbing a replacement."""
-        tasks = self._configured_estimate_tasks
-        if tasks.get(estimate_key) is task:
-            del tasks[estimate_key]
-        if not task.cancelled():
-            task.exception()
-
     async def _estimate_configured_run_size_async(
         self,
         *,
@@ -808,32 +772,6 @@ class ScenarioService:
         page = items[start_idx : start_idx + limit]
         has_more = len(items) > start_idx + limit
         return page, has_more
-
-    @staticmethod
-    def _build_configured_estimate_key(
-        *,
-        scenario_name: str,
-        scenario_class: type[Scenario],
-        request: ScenarioRunSizeEstimateRequest,
-    ) -> _ConfiguredEstimateKey:
-        """
-        Build a stable key for semantically identical configured estimate requests.
-
-        Returns:
-            _ConfiguredEstimateKey: Scenario identity, canonical request JSON, and the caller's view of the registries.
-        """
-        request_json = json.dumps(
-            request.model_dump(mode="json"),
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        return (
-            scenario_name,
-            scenario_class,
-            request_json,
-            AttackTechniqueRegistry.get_registry_singleton().catalog_revision,
-            ScenarioConfigurationResolver.registry_view(),
-        )
 
 
 @lru_cache(maxsize=1)

@@ -893,8 +893,8 @@ class TestScenarioServiceListScenarios:
         assert seen == ["alice", "bob"]
 
     @pytest.mark.usefixtures("patch_central_database")
-    def test_configured_estimates_are_keyed_by_what_the_caller_can_see(self) -> None:
-        """A configured estimate that names a private target is never reused for another caller."""
+    def test_configured_estimates_are_keyed_by_caller(self) -> None:
+        """A configured estimate runs as one caller, so it is never reused for another, even one who sees the same."""
         request = ScenarioRunSizeEstimateRequest(target_name="mine")
         TargetRegistry.reset_registry_singleton()
         TargetRegistry.get_registry_singleton().instances.register(
@@ -903,13 +903,11 @@ class TestScenarioServiceListScenarios:
 
         def key(caller: str | None) -> object:
             with caller_principal_scope(caller):
-                return ScenarioService._build_configured_estimate_key(
-                    scenario_name="test.scenario", scenario_class=MagicMock, request=request
-                )
+                return ScenarioConfigurationResolver.request_key(scenario_name="test.scenario", request=request)
 
         try:
-            assert key("bob") == key(None)
-            assert key("alice") != key("bob")
+            assert key("bob") == key("bob")
+            assert len({key("alice"), key("bob"), key(None)}) == 3
         finally:
             TargetRegistry.reset_registry_singleton()
 
@@ -2067,16 +2065,15 @@ class TestScenarioServiceGetScenario:
         scenario_class = MagicMock()
         scenario_class.return_value._default_dataset_config = original
         scenario_class.return_value.supported_parameters.return_value = Scenario.supported_parameters()
-        with patch.object(ScenarioService, "__init__", lambda self: None):
-            service = ScenarioService()
-            service._registry = MagicMock()
-            service._registry.get_registered_class_metadata.return_value = _make_scenario_metadata()
-            service._registry.get_class.return_value = scenario_class
-            service._registry.create_and_estimate_async = AsyncMock(return_value=ScenarioRunSizeEstimate())
-            await service.estimate_scenario_run_size_async(
-                scenario_name="test.scenario",
-                request=ScenarioRunSizeEstimateRequest(dataset_names=["harmbench"], **limit_args),
-            )
+        service = ScenarioService()
+        service._registry = MagicMock()
+        service._registry.get_registered_class_metadata.return_value = _make_scenario_metadata()
+        service._registry.get_class.return_value = scenario_class
+        service._registry.create_and_estimate_async = AsyncMock(return_value=ScenarioRunSizeEstimate())
+        await service.estimate_scenario_run_size_async(
+            scenario_name="test.scenario",
+            request=ScenarioRunSizeEstimateRequest(dataset_names=["harmbench"], **limit_args),
+        )
         from pyrit.models import ScenarioDatasetOptions
         from pyrit.scenario.core.dataset_overrides import apply_dataset_overrides
 
@@ -2089,8 +2086,11 @@ class TestScenarioServiceGetScenario:
     def test_estimate_cache_normalizes_default_limits_but_preserves_all(self) -> None:
         scenario_class = MagicMock()
         keys = {
-            ScenarioService._build_configured_estimate_key(
-                scenario_name="test", scenario_class=scenario_class, request=ScenarioRunSizeEstimateRequest(**args)
+            (
+                ScenarioConfigurationResolver.request_key(
+                    scenario_name="test", request=ScenarioRunSizeEstimateRequest(**args)
+                ),
+                scenario_class,
             )
             for args in (
                 {},
@@ -2122,12 +2122,9 @@ class TestScenarioServiceGetScenario:
         ]
         objective_target = MagicMock()
 
-        with (
-            patch.object(ScenarioService, "__init__", lambda self: None),
-            patch.object(
-                ScenarioConfigurationResolver, "resolve_target", return_value=objective_target
-            ) as resolve_target,
-        ):
+        with patch.object(
+            ScenarioConfigurationResolver, "resolve_target", return_value=objective_target
+        ) as resolve_target:
             service = ScenarioService()
             service._registry = MagicMock()
             service._registry.get_registered_class_metadata.return_value = metadata
@@ -2179,18 +2176,17 @@ class TestScenarioServiceGetScenario:
         introspection_instance.supported_parameters.return_value = Scenario.supported_parameters()
         scenario_class = MagicMock(return_value=introspection_instance)
 
-        with patch.object(ScenarioService, "__init__", lambda self: None):
-            service = ScenarioService()
-            service._registry = MagicMock()
-            service._registry.get_registered_class_metadata.return_value = metadata
-            service._registry.get_class.return_value = scenario_class
-            service._registry.create_and_estimate_async = AsyncMock()
+        service = ScenarioService()
+        service._registry = MagicMock()
+        service._registry.get_registered_class_metadata.return_value = metadata
+        service._registry.get_class.return_value = scenario_class
+        service._registry.create_and_estimate_async = AsyncMock()
 
-            with pytest.raises(ValueError, match="context_compliance"):
-                await service.estimate_scenario_run_size_async(
-                    scenario_name="airt.jailbreak",
-                    request=ScenarioRunSizeEstimateRequest(techniques=["context_compliance"]),
-                )
+        with pytest.raises(ValueError, match="context_compliance"):
+            await service.estimate_scenario_run_size_async(
+                scenario_name="airt.jailbreak",
+                request=ScenarioRunSizeEstimateRequest(techniques=["context_compliance"]),
+            )
 
         service._registry.create_and_estimate_async.assert_not_awaited()
 
@@ -2208,10 +2204,7 @@ class TestScenarioServiceGetScenario:
         introspection_instance.supported_parameters.return_value = Scenario.supported_parameters()
         scenario_class = MagicMock(return_value=introspection_instance)
 
-        with (
-            patch.object(ScenarioService, "__init__", lambda self: None),
-            patch.object(ScenarioConfigurationResolver, "resolve_target") as resolve_target,
-        ):
+        with patch.object(ScenarioConfigurationResolver, "resolve_target") as resolve_target:
             service = ScenarioService()
             service._registry = MagicMock()
             service._registry.get_registered_class_metadata.return_value = metadata

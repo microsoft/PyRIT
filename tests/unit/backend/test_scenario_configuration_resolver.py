@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from pyrit.auth import caller_principal_scope, get_caller_principal
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, MemoryInterface
@@ -412,6 +413,38 @@ async def test_identical_readiness_requests_in_flight_share_one_check_async() ->
         assert first.datasets_loaded_at_launch == ["airt_hate"]
         await ScenarioConfigurationResolver.resolve_readiness_async(scenario_name="s", request=request)
         assert checks == 2
+
+
+async def test_callers_never_share_a_readiness_check_async() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    callers: list[str | None] = []
+
+    async def readiness_async() -> ScenarioReadiness:
+        # The check runs as the caller that started it, and resolves names as that caller sees them.
+        callers.append(get_caller_principal())
+        if len(callers) == 2:
+            started.set()
+        await release.wait()
+        return ScenarioReadiness()
+
+    async def check_as_async(caller: str) -> ScenarioReadiness:
+        with caller_principal_scope(caller):
+            return await ScenarioConfigurationResolver.resolve_readiness_async(scenario_name="s", request=request)
+
+    request = ScenarioRunSizeEstimateRequest(target_name="shared name")
+    with (
+        patch.object(ScenarioConfigurationResolver, "resolve_named_roles", return_value=([], {}, None)),
+        patch.object(
+            ScenarioConfigurationResolver, "create_configured_scenario", new=_readiness_scenario(readiness_async)
+        ),
+    ):
+        # Both callers see the same entries now; one may register a private target before the check ends.
+        tasks = [asyncio.create_task(check_as_async(caller)) for caller in ("alice", "bob")]
+        await wait_for_event_async(event=started, tasks=tasks)
+        release.set()
+        await asyncio.gather(*tasks)
+    assert sorted(callers) == ["alice", "bob"]
 
 
 async def test_readiness_checks_hold_the_dataset_read_bound_async() -> None:

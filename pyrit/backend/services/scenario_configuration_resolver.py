@@ -8,9 +8,11 @@ from __future__ import annotations
 import asyncio
 import json
 import weakref
+from collections.abc import Hashable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
+from pyrit.auth import get_caller_principal
 from pyrit.backend.services.dataset_example_selection import (
     resolve_dataset_example_selection_async,
     selected_examples_dataset_configuration,
@@ -30,7 +32,9 @@ from pyrit.scenario.core.scenario_target_defaults import validate_default_advers
 from pyrit.score import TrueFalseScorer
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Coroutine, Mapping
+
+    from pydantic import BaseModel
 
     from pyrit.converter import Converter
     from pyrit.memory import MemoryInterface
@@ -46,7 +50,11 @@ if TYPE_CHECKING:
 _DATASET_READ_CONCURRENCY = 4
 
 _RegistryView = tuple[str | None, ...]
-_ReadinessKey = tuple[str, str, tuple[object, int, str | None], _RegistryView, int | None]
+#: Scenario name, canonical request JSON, technique catalog revision, registry view and caller principal.
+_RequestKey = tuple[str, str, tuple[object, int, str | None], _RegistryView, str | None]
+_ReadinessKey = tuple[_RequestKey, int | None]
+_KeyT = TypeVar("_KeyT", bound=Hashable)
+_ResultT = TypeVar("_ResultT")
 
 
 @dataclass
@@ -99,6 +107,65 @@ class ScenarioConfigurationResolver:
             registry.get_registry_singleton().instances.visibility_key
             for registry in (TargetRegistry, ScorerRegistry, ConverterRegistry)
         )
+
+    @classmethod
+    def request_key(cls, *, scenario_name: str, request: BaseModel) -> _RequestKey:
+        """
+        Key a scenario request, so identical requests from one caller can share work.
+
+        The key holds the canonical request, the technique catalog revision, what the caller sees in the
+        registries, and the caller itself. Work runs as the caller that started it, so it answers only
+        that caller: a key never matches another caller's, even one who sees the same entries now.
+
+        Args:
+            scenario_name: Registry name of the scenario.
+            request: The request body.
+
+        Returns:
+            _RequestKey: The key.
+        """
+        return (
+            scenario_name,
+            json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":")),
+            AttackTechniqueRegistry.get_registry_singleton().catalog_revision,
+            cls.registry_view(),
+            get_caller_principal(),
+        )
+
+    @staticmethod
+    async def share_task_async(
+        tasks: dict[_KeyT, asyncio.Task[_ResultT]],
+        key: _KeyT,
+        start: Callable[[], Coroutine[Any, Any, _ResultT]],
+    ) -> _ResultT:
+        """
+        Run ``start()`` once for every caller that asks with the same key while it is in flight.
+
+        The task is forgotten when it finishes, so the next request starts fresh, and a caller that
+        disconnects doesn't cancel the task another caller still waits for.
+
+        Args:
+            tasks: The in-flight tasks, by key.
+            key: The request's key, from ``request_key``.
+            start: Starts the work, when no task with this key is in flight.
+
+        Returns:
+            The task's result. Callers share it, so copy it before changing it.
+        """
+        task = tasks.get(key)
+        if task is None:
+            task = asyncio.create_task(start())
+            tasks[key] = task
+
+            def forget(completed: asyncio.Task[_ResultT]) -> None:
+                if tasks.get(key) is completed:
+                    del tasks[key]
+                if not completed.cancelled():
+                    completed.exception()
+
+            task.add_done_callback(forget)
+        await asyncio.wait({task})
+        return task.result()
 
     @classmethod
     def create_configured_scenario(
@@ -192,8 +259,8 @@ class ScenarioConfigurationResolver:
 
         An exact example selection replaces the population, so it is resolved first and readiness runs on
         the same dataset configuration a launch receives. Readiness reads the selection, so it shares
-        ``dataset_read_capacity`` with the dataset listing and the seed-group search, and identical
-        requests in flight at once share one check.
+        ``dataset_read_capacity`` with the dataset listing and the seed-group search, and one caller's
+        identical requests in flight at once share one check.
 
         Returns:
             ScenarioReadiness: Effective bindings and actionable issues.
@@ -203,32 +270,15 @@ class ScenarioConfigurationResolver:
                 conflicting, or unsupported.
         """
         key: _ReadinessKey = (
-            scenario_name,
-            json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":")),
-            AttackTechniqueRegistry.get_registry_singleton().catalog_revision,
-            cls.registry_view(),
+            cls.request_key(scenario_name=scenario_name, request=request),
             id(memory) if memory is not None else None,
         )
-        tasks = _get_dataset_read_state().readiness_tasks
-        task = tasks.get(key)
-        if task is None:
-            # The check runs as the requesting caller. Its key holds what that caller can see, so it is
-            # shared only with callers who see the same entries.
-            task = asyncio.create_task(
-                cls._check_readiness_async(scenario_name=scenario_name, request=request, memory=memory)
-            )
-            tasks[key] = task
-
-            def forget(completed: asyncio.Task[ScenarioReadiness]) -> None:
-                if tasks.get(key) is completed:
-                    del tasks[key]
-                if not completed.cancelled():
-                    completed.exception()
-
-            task.add_done_callback(forget)
-        # A caller that disconnects doesn't cancel the check another caller still waits for.
-        await asyncio.wait({task})
-        return task.result().model_copy(deep=True)
+        readiness = await cls.share_task_async(
+            _get_dataset_read_state().readiness_tasks,
+            key,
+            lambda: cls._check_readiness_async(scenario_name=scenario_name, request=request, memory=memory),
+        )
+        return readiness.model_copy(deep=True)
 
     @classmethod
     async def _check_readiness_async(
