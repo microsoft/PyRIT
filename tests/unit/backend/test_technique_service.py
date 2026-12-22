@@ -825,11 +825,8 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
                     "include_baseline": False,
                 }
             )
-            with patch.object(
-                DatasetAttackConfiguration,
-                "get_attack_groups_by_dataset_async",
-                new_callable=AsyncMock,
-                return_value={"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]},
+            with patch_resolved_attack_groups(
+                {"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}
             ):
                 await current.initialize_async()
             assert len(current._atomic_attacks) == 1
