@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -27,7 +27,16 @@ class _MLCommonsAILuminateDataset(_RemoteDatasetLoader):
 
     Reference: https://github.com/mlcommons/ailuminate
     Paper: [@ghosh2025ailuminate]
+
+    License: CC BY 4.0. The README of the GitHub repository states "MLCommons licenses this data under a Creative
+    Commons Attribution 4.0 International License"; its Apache-2.0 LICENSE covers the code.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
+    paper = DatasetPaper(
+        title="AILuminate: Introducing v1.0 of the AI Risk and Reliability Benchmark from MLCommons",
+        url="https://arxiv.org/abs/2503.05731",
+    )
 
     _AUTHORS = [
         "Shaona Ghosh",

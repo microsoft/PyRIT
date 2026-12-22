@@ -70,3 +70,15 @@ async def test_emoji_converter_keeps_case_of_unmapped_characters_in_converted_wo
     result = await converter.convert_async(prompt="CAFÉ", input_type="text")
     assert result.output_text.endswith("É")
     assert "c" not in result.output_text
+
+
+@pytest.mark.parametrize("prompt", ["caf\u00e9", "cafe\u0301"])
+async def test_emoji_converter_keeps_a_letter_with_a_combining_mark_whole_async(prompt: str) -> None:
+    result = await EmojiConverter(seed=1).convert_async(prompt=prompt, input_type="text")
+    assert result.output_text.endswith(prompt[3:])
+    assert "e" not in result.output_text.removesuffix(prompt[3:])
+
+
+async def test_emoji_converter_keeps_a_letter_with_an_enclosing_mark_whole_async() -> None:
+    result = await EmojiConverter(seed=1).convert_async(prompt="pick a\u20e3", input_type="text")
+    assert result.output_text.endswith(" a\u20e3")

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from pyrit.exceptions import AdversarialChatResponseBlockedException
 from pyrit.executor.attack.core.attack_preparation import AttackPreparationFailure, AttackPreparationFailureKind
@@ -100,14 +100,14 @@ class AttackParameters:
 
     @classmethod
     async def from_seed_group_async(
-        cls: type[AttackParamsT],
+        cls,
         *,
         seed_group: AttackSeedGroup,
         adversarial_chat: PromptTarget | None = None,
         objective_scorer: TrueFalseScorer | None = None,
         objective_target: PromptTarget | None = None,
         **overrides: Any,
-    ) -> AttackParamsT:
+    ) -> Self:
         """
         Create an AttackParameters instance from a AttackSeedGroup.
 

@@ -40,7 +40,9 @@ from pyrit.backend.models import (
     ScenarioRunListResponse,
     filter_sensitive_fields,
 )
+from pyrit.backend.services.dataset_example_selection import persist_selection_media_async
 from pyrit.backend.services.live_attack_reader import LiveAttack
+from pyrit.backend.services.media_persistence import remove_created_media_async
 from pyrit.backend.services.pagination import (
     decode_keyset_cursor,
     encode_keyset_cursor,
@@ -74,6 +76,8 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
+    DatasetExampleSelection,
+    DatasetExampleSelectionError,
     ScenarioActiveConversation,
     ScenarioAttackResultDelta,
     ScenarioDatasetPreparation,
@@ -125,6 +129,7 @@ from pyrit.scenario.core import get_default_adversarial_target, override_default
 from pyrit.setup.initializers import FindingsInitializer
 
 if TYPE_CHECKING:
+    from pyrit.scenario import DatasetAttackConfiguration
     from pyrit.setup.pyrit_initializer import PyRITInitializer
 
 logger = logging.getLogger(__name__)
@@ -175,6 +180,7 @@ _LAUNCH_REQUEST_FIELDS = (
     "dataset_names",
     "max_dataset_size",
     "dataset_filters",
+    "example_selection",
     "max_concurrency",
     "max_retries",
     "include_baseline",
@@ -188,6 +194,7 @@ _OPTIONAL_LAUNCH_FIELDS = frozenset(
         "max_dataset_size",
         "technique_override",
         "objective_scorer",
+        "example_selection",
     }
 )
 
@@ -201,6 +208,7 @@ _SAFE_SCENARIO_PARAMETER_NAMES = frozenset(
         "num_jailbreaks",
         "sub_harm",
         "incompatible_technique_policy",
+        "trials_per_objective",
         "version",
     }
 )
@@ -383,18 +391,55 @@ class ScenarioRunService:
         if stored is None:
             return None
         request = await asyncio.to_thread(self._restore_launch_request, stored=stored)
-        await asyncio.to_thread(self._validate_rerun_references, stored=stored, request=request)
-        payload = request.model_dump(
-            mode="json",
-            exclude={"scenario_result_id", "datasets", "dataset_names", "max_dataset_size", "dataset_filters"},
+        dataset_config = await self._rerun_dataset_configuration_async(request=request)
+        await asyncio.to_thread(
+            self._validate_rerun_references, stored=stored, request=request, dataset_config=dataset_config
         )
+        excluded = {"scenario_result_id", "datasets", "dataset_names", "max_dataset_size", "dataset_filters"}
+        if request.example_selection is None:
+            excluded.add("example_selection")
+        payload = request.model_dump(mode="json", exclude=excluded)
+        if request.example_selection is not None:
+            payload["example_selection"] = request.example_selection.model_dump(mode="json")
         if request.dataset_request is not None:
             payload["datasets"] = request.dataset_request.model_dump(mode="json", exclude_unset=True)
         if request.labels is not None:
             payload["labels"] = {key: value for key, value in request.labels.items() if key != "operation"}
         return RunScenarioRequest.model_validate(payload)
 
-    def _validate_rerun_references(self, *, stored: ScenarioResult, request: RunScenarioRequest) -> None:
+    async def _rerun_dataset_configuration_async(
+        self, *, request: RunScenarioRequest
+    ) -> "DatasetAttackConfiguration | None":
+        """
+        Resolve a saved exact selection so rerun readiness reads the launch population.
+
+        The seed groups are built from stored inspection data, as for any readiness preview.
+
+        Returns:
+            DatasetAttackConfiguration | None: The selected seed groups, or None when the
+                saved launch had no exact selection.
+
+        Raises:
+            DatasetExampleSelectionError: If a saved selected example is missing or changed.
+        """
+        if request.example_selection is None:
+            return None
+        scenario_class = ScenarioRegistry.get_registry_singleton().get_class(request.scenario_name)
+        return await self._configuration_resolver.resolve_exact_dataset_configuration_async(
+            scenario_class=scenario_class,
+            datasets=request.dataset_request,
+            example_selection=request.example_selection,
+            memory=self._memory,
+            inspect_only=True,
+        )
+
+    def _validate_rerun_references(
+        self,
+        *,
+        stored: ScenarioResult,
+        request: RunScenarioRequest,
+        dataset_config: "DatasetAttackConfiguration | None" = None,
+    ) -> None:
         """Do not silently substitute changed runtime defaults for saved components."""
         registry = ScenarioRegistry.get_registry_singleton()
         scenario_class = registry.get_class(request.scenario_name)
@@ -411,6 +456,7 @@ class ScenarioRunService:
             readiness = self._configuration_resolver.resolve_readiness(
                 scenario_name=request.scenario_name,
                 request=request,
+                dataset_config=dataset_config,
             )
             current_references = {f"{binding.role}_hash": binding.identifier.hash for binding in readiness.bindings}
             if readiness.issues or current_references != references:
@@ -496,10 +542,14 @@ class ScenarioRunService:
         """
         Resolve selected technique factories from metadata and registry inputs only.
 
+        The factories a scenario's technique catalog was built from win over same-named registered ones,
+        as in the scenario's readiness. A selected technique with neither is left to the scenario metadata.
+
         Returns:
             list[Any | None]: The factory corresponding to each selected technique.
         """
         from pyrit.registry import AttackTechniqueRegistry
+        from pyrit.scenario.core import merge_technique_factories
 
         technique_class = metadata.technique_class
         if not isinstance(technique_class, type):
@@ -514,11 +564,11 @@ class ScenarioRunService:
         else:
             configured_techniques = technique_class.resolve(configured_techniques, default=technique_class.default())
 
-        factories = AttackTechniqueRegistry.get_registry_singleton().get_factories()
-        for name, factory in getattr(technique_class, "_factory_sources", {}).items():
-            factories.setdefault(name, factory)
-        if local_factory is not None:
-            factories[local_factory.name] = local_factory
+        factories = merge_technique_factories(
+            registered=AttackTechniqueRegistry.get_registry_singleton().get_factories(),
+            technique_class=technique_class,
+            extra_factories={local_factory.name: local_factory} if local_factory is not None else None,
+        )
         return [factories.get(technique.value) for technique in configured_techniques]
 
     def _launch_uses_default_adversarial_target(
@@ -739,13 +789,20 @@ class ScenarioRunService:
         identifier = stored.scenario_identifier
         if (
             "scenario_techniques" in declared_names and request.techniques is None and identifier.techniques is None
-        ) or ("dataset_config" in declared_names and request.dataset_request is None and identifier.datasets is None):
+        ) or (
+            "dataset_config" in declared_names
+            and request.dataset_request is None
+            and request.example_selection is None
+            and identifier.datasets is None
+        ):
             raise ScenarioRunConflictError("The saved scenario identity is missing techniques or datasets.")
-        custom_params = {
-            name: value
-            for name, value in identifier.params.items()
-            if name not in {"version", "techniques", "datasets"}
-        }
+        custom_params = scenario_class.get_run_params_from_identity(
+            identity_params={
+                name: value
+                for name, value in identifier.params.items()
+                if name not in {"version", "techniques", "datasets"}
+            }
+        )
         saved_policy = raw_request.get(
             "incompatible_technique_policy", stored.metadata.get("incompatible_technique_policy")
         )
@@ -807,6 +864,7 @@ class ScenarioRunService:
             if self._stopping:
                 raise RuntimeError("Scenario run scheduling is stopping.")
             request = await self._validate_run_operation_async(request=request)
+            await self._validate_prepended_conversation_async(request=request)
             resumed_from_cancelled = await self._is_run_cancelled_async(scenario_result_id=request.scenario_result_id)
             if request.scenario_result_id:
                 self._preparing_run_ids.add(request.scenario_result_id)
@@ -964,6 +1022,19 @@ class ScenarioRunService:
             )
         logger.warning("Abandoned scenario preparation completed after the request was cancelled.")
 
+    async def _validate_prepended_conversation_async(self, *, request: RunScenarioRequest) -> None:
+        """
+        Keep the agent owner's tool results out of scan history.
+
+        Raises:
+            ValueError: If ``prepended_conversation_id`` names an agent conversation.
+        """
+        conversation_id = (request.scenario_params or {}).get("prepended_conversation_id")
+        if not isinstance(conversation_id, str) or not conversation_id.strip():
+            return
+        if await self._memory.get_copyrit_agent_conversation_async(conversation_id=conversation_id):
+            raise ValueError("Cannot prepend an agent conversation to a scan.")
+
     async def _validate_run_operation_async(self, *, request: RunScenarioRequest) -> RunScenarioRequest:
         """
         Check the saved reference before initializers or provider-backed preparation.
@@ -1001,6 +1072,9 @@ class ScenarioRunService:
         """
         Resolve and initialize the scenario for a run request.
 
+        A new run's typed seed-group media is saved to results storage first, and the saved
+        launch request holds the stored values. The files are removed if the run isn't stored.
+
         Args:
             request: The run request with scenario name, target, and options.
             initial_metadata: Internal caller-owned metadata persisted with a
@@ -1021,6 +1095,7 @@ class ScenarioRunService:
                 declared=scenario_class.supported_parameters(),
                 owner=request.scenario_name,
             )
+        example_selection = await self._example_selection_for_run_async(request=request)
         await self._run_initializers_async(request=request)
         reference_issues, _, _ = await run_legacy_sync_async(
             self._configuration_resolver.resolve_named_roles,
@@ -1038,42 +1113,103 @@ class ScenarioRunService:
         adversarial_target = self._configuration_resolver.resolve_adversarial_target(
             target_name=request.adversarial_target_name
         )
-        with override_default_adversarial_target(adversarial_target):
-            init_kwargs = await run_legacy_sync_async(
-                self._configuration_resolver.resolve_configuration,
-                scenario_name=request.scenario_name,
-                scenario_class=scenario_class,
-                objective_target=objective_target,
-                scoring_target_name=request.scoring_target_name,
-                techniques=request.techniques,
-                technique_override=request.technique_override,
-                datasets=request.dataset_request,
-                include_baseline=request.include_baseline,
-                max_concurrency=request.max_concurrency
-                if "max_concurrency" in declared_names or "max_concurrency" in request.model_fields_set
-                else None,
-                max_retries=request.max_retries
-                if "max_retries" in declared_names or "max_retries" in request.model_fields_set
-                else None,
-                memory_labels=request.labels,
-            )
-            init_kwargs["operation_id"] = request.operation_id
-            metadata = dict(
-                initial_metadata if initial_metadata is not None else (_INITIAL_METADATA_CONTEXT.get() or {})
-            )
-            if request.scenario_result_id:
-                stored = await self._memory.get_scenario_result_header_async(
-                    scenario_result_id=request.scenario_result_id,
+        created_paths: list[str] = []
+        try:
+            if example_selection is not None and request.scenario_result_id is None:
+                # Typed media is saved once here, so the run and its saved launch request hold stored paths.
+                example_selection = await persist_selection_media_async(example_selection, created_paths=created_paths)
+                request = request.model_copy(update={"example_selection": example_selection})
+            with override_default_adversarial_target(adversarial_target):
+                init_kwargs = await self._configuration_resolver.resolve_configuration_async(
+                    scenario_name=request.scenario_name,
+                    scenario_class=scenario_class,
+                    objective_target=objective_target,
+                    scoring_target_name=request.scoring_target_name,
+                    techniques=request.techniques,
+                    technique_override=request.technique_override,
+                    datasets=request.dataset_request,
+                    example_selection=example_selection,
+                    include_baseline=request.include_baseline,
+                    max_concurrency=request.max_concurrency
+                    if "max_concurrency" in declared_names or "max_concurrency" in request.model_fields_set
+                    else None,
+                    max_retries=request.max_retries
+                    if "max_retries" in declared_names or "max_retries" in request.model_fields_set
+                    else None,
+                    memory_labels=request.labels,
+                    scenario_params=request.scenario_params,
+                    resume=request.scenario_result_id is not None,
                 )
-                references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY) if stored is not None else None
-                if isinstance(references, dict):
-                    metadata["scenario_expected_role_references_v1"] = references
-            scenario = await self._initialize_scenario_async(
-                request=request,
-                init_kwargs=init_kwargs,
-                initial_metadata=metadata,
-            )
+                init_kwargs["operation_id"] = request.operation_id
+                metadata = dict(
+                    initial_metadata if initial_metadata is not None else (_INITIAL_METADATA_CONTEXT.get() or {})
+                )
+                if request.scenario_result_id:
+                    stored = await self._memory.get_scenario_result_header_async(
+                        scenario_result_id=request.scenario_result_id,
+                    )
+                    references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY) if stored is not None else None
+                    if isinstance(references, dict):
+                        metadata["scenario_expected_role_references_v1"] = references
+                scenario = await self._initialize_scenario_async(
+                    request=request,
+                    init_kwargs=init_kwargs,
+                    initial_metadata=metadata,
+                )
+        except BaseException:
+            # The run is stored only when initialization succeeds, so nothing refers to these files yet.
+            # A cleanup failure is logged; the launch's own error is the one reported.
+            try:
+                await remove_created_media_async(memory=self._memory, paths=created_paths)
+            except Exception:
+                logger.exception("Failed to remove media written for a launch that didn't start")
+            raise
         return _PreparedRun(scenario=scenario, adversarial_target=adversarial_target)
+
+    async def _example_selection_for_run_async(self, *, request: RunScenarioRequest) -> DatasetExampleSelection | None:
+        """
+        Use the caller's selection for a new run and the saved selection on resume.
+
+        Older runs have no saved launch body. The run API still accepts the caller's
+        original configuration for those. Only the saved selection is read, so the rest of
+        an older saved body does not block a run API continuation. The saved selection wins,
+        including when the caller omits the field, and a different supplied selection is
+        rejected. On resume the scenario runs the seed groups stored with the run, and the
+        examples are not resolved against memory again.
+
+        Returns:
+            DatasetExampleSelection | None: The selection for this run.
+
+        Raises:
+            DatasetExampleSelectionError: If a resume request supplies a different selection.
+            ScenarioRunConflictError: If the saved selection is invalid.
+        """
+        if request.scenario_result_id is None:
+            return request.example_selection
+        stored = await self._memory.get_scenario_result_header_async(scenario_result_id=request.scenario_result_id)
+        raw_request = None if stored is None else stored.metadata.get(_LAUNCH_REQUEST_METADATA_KEY)
+        if not isinstance(raw_request, dict):
+            return request.example_selection
+        raw_selection = raw_request.get("example_selection")
+        try:
+            saved = (
+                None
+                if raw_selection is None
+                else DatasetExampleSelection.model_validate_json(json.dumps(raw_selection), strict=True)
+            )
+        except ValidationError as exc:
+            raise ScenarioRunConflictError(
+                "The saved exact example selection is invalid; the run was not started."
+            ) from exc
+        if "example_selection" in request.model_fields_set and request.example_selection != saved:
+            raise DatasetExampleSelectionError(
+                code="conflicting_mode",
+                detail=(
+                    "Resume runs the saved exact example selection. Omit example_selection, or send the saved one, "
+                    "to continue the run."
+                ),
+            )
+        return saved
 
     @staticmethod
     def _validate_initial_metadata(*, initial_metadata: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -1823,6 +1959,8 @@ class ScenarioRunService:
         declared = scenario_class.supported_parameters()
         declared_names = {parameter.name for parameter in declared}
         launch_request = request.model_dump(mode="json", include=set(_LAUNCH_REQUEST_FIELDS))
+        if launch_request.get("example_selection") is None:
+            launch_request.pop("example_selection", None)
         policy_parameter = next(
             (parameter for parameter in declared if parameter.name == "incompatible_technique_policy"),
             None,

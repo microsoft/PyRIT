@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -180,6 +181,51 @@ async def test_summary_leaves_media_shown_with_a_main_prompt_out_of_attached_pro
     assert (unnamed.inline_media, unnamed.attached_prompts) == (1, 0)
 
 
+async def test_summary_lists_authors_and_groups_in_the_order_seeds_were_added(sqlite_instance: MemoryInterface) -> None:
+    """The earliest-added seeds' lists come first, then names not yet listed; lists added together sort by name."""
+    first = datetime(2026, 11, 1, 12, tzinfo=UTC)
+
+    def prompt(value: str, *, days: int, authors: list[str] | None, groups: list[str] | None = None) -> SeedPrompt:
+        return SeedPrompt(
+            value=value,
+            dataset_name="papers",
+            authors=authors,
+            groups=groups,
+            date_added=first + timedelta(days=days),
+        )
+
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            prompt("later", days=1, authors=["Mantas Mazeika", "Long Phan"], groups=["Center for AI Safety"]),
+            prompt("earliest", days=0, authors=["Ada First"], groups=["Early Lab"]),
+            prompt("no authors", days=1, authors=None),
+            prompt("latest", days=2, authors=["Long Phan", "Xuwang Yin", " "], groups=["Center for AI Safety"]),
+            prompt("tie b", days=3, authors=["Zoe Tie"]),
+            prompt("tie a", days=3, authors=["Yan Tie"]),
+            SeedPrompt(value="other dataset", dataset_name="other", authors=["Not Listed"]),
+        ],
+        added_by="tester",
+    )
+
+    summary = await sqlite_instance.get_seed_dataset_summary_async(dataset_name="papers")
+
+    assert summary.authors == ("Ada First", "Mantas Mazeika", "Long Phan", "Xuwang Yin", "Yan Tie", "Zoe Tie")
+    assert summary.groups == ("Early Lab", "Center for AI Safety")
+    assert summary.first_added_at == first
+
+
+async def test_catalog_summaries_leave_authors_and_first_added_unread(sqlite_instance: MemoryInterface) -> None:
+    """Listing every dataset reads no authors, groups, or first added time, so the catalog keeps its cost."""
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedPrompt(value="one", dataset_name="papers", authors=["Ada First"], groups=["Early Lab"])],
+        added_by="tester",
+    )
+
+    [listed] = await sqlite_instance.get_seed_dataset_summaries_async()
+
+    assert (listed.authors, listed.groups, listed.first_added_at) == (None, None, None)
+
+
 async def test_rows_attached_prompts_add_up_to_the_summary(sqlite_instance: MemoryInterface) -> None:
     """Each listed row's attached prompts, counted in Python, add up to the dataset's count from SQL."""
     await _store_turn_rows(sqlite_instance)
@@ -187,7 +233,9 @@ async def test_rows_attached_prompts_add_up_to_the_summary(sqlite_instance: Memo
 
     for listed in await sqlite_instance.get_seed_dataset_summaries_async():
         summary = await sqlite_instance.get_seed_dataset_summary_async(dataset_name=listed.dataset_name)
-        rows, total, _ = await sqlite_instance.get_seed_examples_async(dataset_name=summary.dataset_name, limit=100)
+        rows, total, _ = await sqlite_instance.get_seed_group_page_async(
+            dataset_names=[summary.dataset_name], limit=100
+        )
         assert total == len(rows) == summary.logical_examples
         row_counts = [SeedDatasetSummary.count_row_attached_prompts(seeds) for seeds in rows.values()]
         assert sum(row_counts) == summary.attached_prompts, summary.dataset_name

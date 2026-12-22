@@ -79,10 +79,10 @@ the technique produces, on top of any converters the technique already bakes in.
 
 ```bash
 # Add the registered "translation_spanish" converter to role_play_movie_script only
-pyrit> run airt.rapid_response --target my_target --initializers target -t role_play_movie_script:converter.translation_spanish
+pyrit> run technique.sweep --target my_target --initializers target scorer --datasets airt_hate -t role_play_movie_script:converter.translation_spanish
 
 # Chain multiple converters (applied in order) and combine with plain techniques
-pyrit> run airt.rapid_response --target my_target --initializers target -t role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
+pyrit> run technique.sweep --target my_target --initializers target scorer --datasets airt_hate -t role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
 ```
 
 ### With Runtime Parameters
@@ -120,7 +120,7 @@ pyrit> run garak.encoding --target my_target --initializers target --log-level D
 --initializers <name> ...       Built-in initializers to run before the scenario (REQUIRED)
 --techniques, -t <s1> <s2> ...  Technique names to use
 --max-concurrency <N>           Maximum concurrent operations
---max-retries <N>               Maximum retry attempts
+--max-retries <N>               Budget of unplanned failures before the run fails
 --memory-labels <JSON>          JSON string of labels
 --operation-id <UUID>          Saved Operation ID for this run
 --log-level <level>             Override default log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)

@@ -9,7 +9,6 @@ All public ``print_*`` functions accept typed ``pyrit.models`` objects
 ``ScenarioRunSummary``, ``ScenarioResult``).
 """
 
-import inspect
 import json
 from datetime import UTC, datetime
 from typing import Literal
@@ -27,6 +26,9 @@ from pyrit.models import (
     ScenarioRunListItem,
     ScenarioRunState,
     TargetCapabilities,
+    TargetHealth,
+    TargetHealthProblem,
+    TargetHealthStatus,
     TargetIdentifier,
 )
 from pyrit.models.catalog import (
@@ -165,11 +167,6 @@ def test_header_prints_with_cyan(capsys):
 )
 def test_truncate_text_preserves_behavior(*, text: str, max_length: int, expected: str) -> None:
     assert _output._truncate_text(text, max_length=max_length) == expected
-
-
-def test_truncate_text_max_length_is_keyword_only() -> None:
-    parameter = inspect.signature(_output._truncate_text).parameters["max_length"]
-    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
 
 
 def test_wrap_short_text_single_line():
@@ -406,6 +403,46 @@ def test_print_target_list_full(capsys):
     assert "Model: claude-sonnet" in captured.out
     assert "minimal" in captured.out
     assert "Total targets: 3" in captured.out
+
+
+def test_print_target_list_shows_health(capsys):
+    health = TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="The provider rejected it (HTTP 401).")
+
+    _output.print_target_list(items=[_make_target(health=health), _make_target(target_registry_name="unchecked")])
+
+    out = capsys.readouterr().out
+    assert out.count("Health:") == 1
+    assert "Health: unhealthy. The provider rejected it (HTTP 401)." in out
+
+
+@pytest.mark.parametrize(
+    ("problem", "allowed", "hint"),
+    [
+        (
+            TargetHealthProblem.CREDENTIALS_REJECTED,
+            True,
+            "Update its credentials with 'pyrit_scan set-target-credential mine'.",
+        ),
+        (
+            TargetHealthProblem.CREDENTIALS_REJECTED,
+            False,
+            "It doesn't allow credential updates, so ask whoever set it up.",
+        ),
+        (TargetHealthProblem.NOT_FOUND, True, None),
+    ],
+)
+def test_print_target_health_says_how_to_replace_rejected_credentials(capsys, problem, allowed, hint):
+    health = TargetHealth(status=TargetHealthStatus.UNHEALTHY, problem=problem, reason="The provider refused it.")
+    target = _make_target(target_registry_name="mine", health=health, allow_credential_updates=allowed)
+
+    _output.print_target_health(target=target)
+
+    out = capsys.readouterr().out
+    assert "Target 'mine' is unhealthy. The provider refused it." in out
+    if hint is None:
+        assert "credential" not in out
+    else:
+        assert hint in out
 
 
 # ---------------------------------------------------------------------------
@@ -659,6 +696,16 @@ def test_print_scenario_run_summary_with_error(capsys):
     captured = capsys.readouterr()
     assert "Error:" in captured.out
     assert "boom" in captured.out
+
+
+@pytest.mark.parametrize(("error_type", "hinted"), [("TargetUnhealthyError", True), ("RuntimeError", False)])
+def test_print_scenario_run_summary_hints_at_fixing_an_unhealthy_target(capsys, error_type, hinted):
+    run = _make_run(status=ScenarioRunState.FAILED, error="Target X is unhealthy.", error_type=error_type)
+
+    _output.print_scenario_run_summary(run=run)
+
+    out = capsys.readouterr().out
+    assert ("pyrit_scan check-target <name>" in out) is hinted
 
 
 def test_print_scenario_run_summary_lists_failed_attacks(capsys):

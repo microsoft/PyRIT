@@ -11,7 +11,6 @@ from dataclasses import asdict
 from dataclasses import fields as dc_fields
 from traceback import walk_tb
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
 
 from pydantic import TypeAdapter, ValidationError
 from tqdm import tqdm
@@ -23,7 +22,8 @@ from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetLoadTime,
     SeedDatasetMetadata,
 )
-from pyrit.models import SeedDataset
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset
+from pyrit.models.dataset_license import _is_public_link
 
 logger = logging.getLogger(__name__)
 
@@ -38,19 +38,35 @@ _LOADER_CLAUSE = re.compile(r"Loader for (?:the )?")
 # A first paragraph that only names the dataset, such as "Loader for the HarmBench dataset.": every word of the
 # name starts with a capital, digit, or punctuation, so "the human-translated prompts in the X dataset" is kept.
 _NAME_ONLY_LOADER = re.compile(r"Loader for (?:the )?(?:[^a-z\s]\S*\s+)+[Dd]ataset(?: from HuggingFace)?\.")
+# The first line of a docstring section whose facts the descriptor states itself, as its paper and license.
+_FACT_SECTION = re.compile(r"[ \t]*(?:References?|Papers?|License)[ \t]*:")
+# Blank lines left where a section was removed between two paragraphs.
+_EXTRA_BLANK_LINES = re.compile(r"\n(?:[ \t]*\n){2,}")
 
 
 def _docstring_text(provider_class: type) -> str:
     """
-    Read a provider's docstring without its "Loader for" wording, which describes the code, not the data.
+    Read the parts of a provider's docstring that describe its data.
 
-    A first paragraph that only names the dataset is dropped. Otherwise only its leading "Loader for (the)" goes,
-    so a sentence that says what the data is stays.
+    A "Reference:", "References:", "Paper:", or "License:" section is dropped from that line to the end of its
+    paragraph, because the descriptor's paper and license state those facts; paragraphs after it, such as warnings,
+    stay. The "Loader for" wording describes the code, not the data: a first paragraph that only names the dataset is
+    dropped, and otherwise only its leading "Loader for (the)" goes, so a sentence that says what the data is stays.
 
     Returns:
         str: The remaining docstring text.
     """
     text = inspect.cleandoc(provider_class.__doc__ or "")
+    kept = []
+    in_fact_section = False
+    for line in text.splitlines():
+        if _FACT_SECTION.match(line):
+            in_fact_section = True
+        elif not line.strip():
+            in_fact_section = False
+        if not in_fact_section:
+            kept.append(line)
+    text = _EXTRA_BLANK_LINES.sub("\n\n", "\n".join(kept)).strip()
     clause = _LOADER_CLAUSE.match(text)
     if clause is None:
         return text
@@ -77,6 +93,16 @@ def _without_citations(text: str) -> str | None:
     return "\n".join(kept).strip() or None
 
 
+def _public_url(value: object) -> str | None:
+    """
+    Keep a source or access link only when it passes the check a declared paper or license link must pass.
+
+    Returns:
+        str | None: The link, or None when it is not one.
+    """
+    return value if isinstance(value, str) and _is_public_link(value) else None
+
+
 def _description_error_context(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
         return "; ".join(
@@ -84,6 +110,10 @@ def _description_error_context(exc: Exception) -> str:
             for error in exc.errors(include_url=False, include_context=False, include_input=False)
         )
     return " -> ".join(f"{frame.f_code.co_name}:{line}" for frame, line in walk_tb(exc.__traceback__))
+
+
+class DatasetDeclarationError(ValueError):
+    """A dataset file declares a license or paper PyRIT can't show, so the catalog fails instead of hiding it."""
 
 
 class SeedDatasetProvider(ABC):
@@ -103,7 +133,9 @@ class SeedDatasetProvider(ABC):
     analysis more difficult.
 
     Providers can declare ``source_url`` when their fetch source is a repository ID
-    rather than a public URL. Descriptor links always pass the same public-URL checks.
+    rather than a public URL. They declare ``license`` only when their source states one,
+    and ``paper`` for the paper that introduces the dataset; a license or paper link that is not
+    a public https URL raises where it is declared. Descriptor links always pass the same check.
     """
 
     _registry: dict[str, type["SeedDatasetProvider"]] = {}
@@ -111,7 +143,8 @@ class SeedDatasetProvider(ABC):
     load_time: SeedDatasetLoadTime = SeedDatasetLoadTime.UNINITIALIZED
     description: str | None = None
     source_url: str | None = None
-    license_url: ClassVar[str | None] = None
+    license: DatasetLicense | None = None
+    paper: DatasetPaper | None = None
     access_url: ClassVar[str | None] = None
     required_environment_variables: ClassVar[tuple[str, ...]] = ()
 
@@ -237,30 +270,13 @@ class SeedDatasetProvider(ABC):
         source = self.source_url or getattr(self, "source", None)
         if not source and (hub_name := getattr(self, "HF_DATASET_NAME", None)):
             source = f"https://huggingface.co/datasets/{hub_name}"
-        urls = []
-        for value in (source, self.license_url, self.access_url):
-            # Links must not expose credentials in user info, queries, or fragments.
-            try:
-                parsed = urlsplit(value) if isinstance(value, str) else None
-                urls.append(
-                    value
-                    if parsed
-                    and parsed.scheme == "https"
-                    and parsed.hostname
-                    and not parsed.username
-                    and not parsed.password
-                    and not parsed.query
-                    and not parsed.fragment
-                    else None
-                )
-            except ValueError:
-                urls.append(None)
         return SeedDatasetDescriptor(
             name=self.dataset_name,
             description=_without_citations(self.description or _docstring_text(type(self))),
-            source_url=urls[0],
-            license_url=urls[1],
-            access_url=urls[2],
+            source_url=_public_url(source),
+            license=self.license,
+            paper=self.paper,
+            access_url=_public_url(self.access_url),
             required_environment_variables=self.required_environment_variables,
             metadata=metadata,
             unavailable_reason=unavailable_reason,
@@ -273,6 +289,9 @@ class SeedDatasetProvider(ABC):
 
         Returns:
             Descriptors indexed by the existing dataset names.
+
+        Raises:
+            DatasetDeclarationError: If a dataset file declares a malformed license or paper.
         """
         provider_classes = await asyncio.to_thread(cls.get_all_providers)
         descriptors = {}
@@ -282,6 +301,8 @@ class SeedDatasetProvider(ABC):
                 descriptor = await provider.describe_async()
                 if descriptor.name:
                     descriptors.setdefault(descriptor.name, descriptor)
+            except DatasetDeclarationError:
+                raise
             except Exception as exc:
                 logger.warning(
                     "Default configuration unavailable for %s (%s): %s",

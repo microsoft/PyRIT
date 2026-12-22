@@ -12,7 +12,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 from pathlib import Path
-from typing import Any, Literal, Union, get_args, get_origin
+from typing import Any, Literal, Self, Union, get_args, get_origin
 
 from pydantic import (
     BaseModel,
@@ -364,7 +364,7 @@ class Parameter(BaseModel):
             )
         return _is_non_path_json_type(param_type)
 
-    def for_external_catalog(self) -> Parameter:
+    def for_external_catalog(self) -> Self:
         """
         Describe this parameter in the form external callers send it.
 

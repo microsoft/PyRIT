@@ -366,6 +366,10 @@ class AttackMetadata(BaseModel):
     objective: str
     labels: dict[str, str] = Field(default_factory=dict)
     operator: str | None = None
+    operation_id: str | None = None
+    operation_name: str | None = Field(
+        default=None, description="Current saved Operation name, or the historical name for legacy activity"
+    )
     target: TargetInfo | None = None
     target_unbound: bool = False
     outcome: AttackOutcome

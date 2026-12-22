@@ -88,7 +88,8 @@ class SelfAskGeneralTrueFalseScorer(MessageTrueFalseScorer):
                 with the default response handler. Defaults to None.
             response_handler (ResponseHandler | None): Parser for the target's raw output. Defaults
                 to a ``JsonSchemaResponseHandler`` built from the ``*_output_key`` arguments that
-                uses ``CategoryConflictPolicy.PREFER_CONFIGURED``.
+                uses ``CategoryConflictPolicy.PREFER_CONFIGURED``. A ``CallableResponseHandler``
+                must supply a non-secret ``parser_fingerprint`` for the scorer's identifier.
             validator (ScorerPromptValidator | None): Custom validator. If omitted, a default
                 validator will be used requiring text input.
             score_aggregator (TrueFalseAggregatorFunc): Aggregator for combining scores. Defaults to
@@ -121,6 +122,7 @@ class SelfAskGeneralTrueFalseScorer(MessageTrueFalseScorer):
         self._prompt_format_string = prompt_format_string
 
         self._score_category = category
+
         wire_format_handler = response_handler or JsonSchemaResponseHandler(
             score_value_output_key=score_value_output_key,
             rationale_output_key=rationale_output_key,
@@ -148,6 +150,7 @@ class SelfAskGeneralTrueFalseScorer(MessageTrueFalseScorer):
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
+            children={"response_handler": self._response_handler.get_identifier()},
         )
 
     async def _score_piece_with_expectation_async(

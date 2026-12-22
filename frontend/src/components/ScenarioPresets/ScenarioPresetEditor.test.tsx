@@ -1152,6 +1152,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     await user.type(await screen.findByTestId('preset-description-input'), ' Updated.')
 
     // Back is a POP, which the router handles on another path than a link or a navigate call.
+    await user.tab()
     await act(async () => { void router.navigate(-1) })
     expect(await screen.findByRole('dialog', { name: /discard/i })).toBeInTheDocument()
 
@@ -1559,8 +1560,9 @@ describe('ScenarioPresetEditor compatible-only datasets', () => {
     listing.mockRejectedValueOnce(apiError(503, 'Compatible listing unavailable.')).mockResolvedValueOnce({ items: [] })
     renderEdit()
 
-    expect(await screen.findByText('Compatible listing unavailable.')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Retry loading compatible datasets' }))
+    expect(await screen.findByText("Couldn't load this scenario's datasets: Compatible listing unavailable."))
+      .toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: "Retry loading this scenario's datasets" }))
     expect(await screen.findByText('No compatible datasets available.')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
     expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()

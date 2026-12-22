@@ -313,7 +313,7 @@ class DatasetSource:
     ``scorer_requirements`` states what this dataset needs judged, such as the evaluation
     its objectives promise. Scenarios that set ``SUPPORTS_OBJECTIVE_SCORER_POOL``, and
     Psychosocial, select or check an objective scorer that meets it; other scenarios reject a
-    source that declares it.
+    source that declares it. Condition types are declared on the scenario, not here.
     Overrides of the same source keep it.
     """
 
@@ -328,7 +328,7 @@ class DatasetSource:
         Validate source options without reading memory or fetching data.
 
         Raises:
-            DatasetConstraintError: If the name, limit, policy, or provider is invalid.
+            DatasetConstraintError: If the name, limit, policy, provider, or scorer requirements are invalid.
         """
         if not isinstance(self.name, str) or not self.name.strip():
             raise DatasetConstraintError("Dataset source names must be non-empty strings.")
@@ -348,6 +348,10 @@ class DatasetSource:
 
             if not isinstance(self.scorer_requirements, ScorerRequirements):
                 raise DatasetConstraintError("'scorer_requirements' must be ScorerRequirements.")
+            if self.scorer_requirements.conditions:
+                raise DatasetConstraintError(
+                    "'scorer_requirements' can't declare conditions; declare them on the scenario."
+                )
         self._validate_provider()
 
     def _validate_provider(self) -> None:
@@ -1257,21 +1261,39 @@ class DatasetAttackConfiguration(DatasetConfiguration):
 
     Both run ``validators`` against the full resolved seed set before sampling.
 
+    Inline ``seeds`` and ``seed_groups`` all run, in the order given, unless ``max_total``
+    caps them.
+
     Override ``_build_attack_groups`` to change how raw seeds become attack groups
     (e.g. synthesizing a per-prompt objective). The default regroups by
     ``prompt_group_id`` via ``group_seeds_into_attack_groups``.
     """
 
+    #: The passed ``seed_groups`` as attack groups, filled by ``_passed_seed_groups``.
+    _passed_attack_groups: list[AttackSeedGroup] | None = None
+
     async def _validate_candidate_population_async(self) -> None:
         """Reuse unsampled grouping, child shaping, and population validators."""
         await self.get_attack_groups_by_dataset_async(apply_sampling=False)
 
-    def _default_max_total(self) -> ResolvedDatasetLimit:
-        return 5 if self._seeds is not None or self._seed_groups is not None else "all"
-
     def _default_max_per_dataset(self) -> ResolvedDatasetLimit:
         inline = self._seeds is not None or self._seed_groups is not None
         return 5 if not inline else "all"
+
+    def get_size_budget(self) -> ScenarioDatasetSizeEstimate:
+        """
+        Return the configured selection budget without reading or sampling seeds.
+
+        Inline seed groups are already known, so they count as given, up to ``max_total``.
+
+        Returns:
+            ScenarioDatasetSizeEstimate: The inline group count, or the configured limits for named datasets.
+        """
+        inline = self._inline_attack_groups()
+        if inline is None:
+            return super().get_size_budget()
+        count = len(inline)
+        return BoundedDatasetSize(value=count if self.max_total == "all" else min(count, self.max_total))
 
     def _build_attack_groups(self, seeds: list[Seed[Any]]) -> list[AttackSeedGroup]:
         """
@@ -1288,6 +1310,26 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         """
         return group_seeds_into_attack_groups(seeds)
 
+    def _passed_seed_groups(self) -> list[AttackSeedGroup] | None:
+        """
+        Return the passed ``seed_groups`` as attack groups, in the order given.
+
+        Each group is converted on the first call and the same objects are returned on every call,
+        and in the dataset-keyed population, so an estimate can tell a passed group's position by
+        its identity.
+
+        Returns:
+            list[AttackSeedGroup] | None: The passed groups, or None when ``seed_groups`` wasn't given.
+        """
+        if self._seed_groups is None:
+            return None
+        if self._passed_attack_groups is None:
+            self._passed_attack_groups = [
+                group if isinstance(group, AttackSeedGroup) else AttackSeedGroup(seeds=list(group.seeds))
+                for group in self._seed_groups
+            ]
+        return list(self._passed_attack_groups)
+
     def _inline_attack_groups(self) -> list[AttackSeedGroup] | None:
         """
         Return inline attack groups when built from explicit ``seeds``/``seed_groups``.
@@ -1296,11 +1338,9 @@ class DatasetAttackConfiguration(DatasetConfiguration):
             list[AttackSeedGroup] | None: The inline attack groups, or None when the
                 configuration draws from ``dataset_names``.
         """
-        if self._seed_groups is not None:
-            return [
-                group if isinstance(group, AttackSeedGroup) else AttackSeedGroup(seeds=list(group.seeds))
-                for group in self._seed_groups
-            ]
+        passed = self._passed_seed_groups()
+        if passed is not None:
+            return passed
         if self._seeds is not None:
             return self._build_attack_groups(list(self._seeds))
         return None
@@ -1373,8 +1413,8 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         """
         Resolve attack groups keyed by dataset name, globally sampled.
 
-        Inline configs resolve under the ``INLINE_DATASET_NAME`` label. Validate the
-        full seed set, apply source limits, then apply ``max_total`` to the union.
+        Inline configs resolve under the ``INLINE_DATASET_NAME`` label. Validate the full
+        seed set, apply source limits, then apply ``max_total`` to the union.
         Survivors retain their source association. A source with no selected groups
         keeps its key with an empty list.
 
@@ -1567,7 +1607,7 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         auto_fetch: bool = True,
         filters: dict[str, list[str]] | None = None,
         validators: Sequence[Callable[[ResolvedDataset], None]] | None = None,
-    ) -> CompoundDatasetAttackConfiguration:
+    ) -> Self:
         """
         Build a compound that draws up to ``max_dataset_size`` from *each* dataset name.
 

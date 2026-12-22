@@ -918,7 +918,9 @@ async def test_launch_scorer_skips_entries_whose_scenario_uses_a_built_in_scorer
     scenario_classes = {"scenario.first": ApiKey, "scenario.second": _BuiltInScorerScenario}
     configured_requests: list[RunScenarioRequest] = []
 
-    def create_configured_scenario(*, scenario_name: str, request: RunScenarioRequest) -> MagicMock:
+    def create_configured_scenario(
+        *, scenario_name: str, request: RunScenarioRequest, dataset_config: object = None
+    ) -> MagicMock:
         configured_requests.append(request)
         scenario = MagicMock()
         scenario.get_readiness.return_value = ScenarioReadiness(
@@ -977,7 +979,9 @@ async def test_preset_scorer_a_required_evaluation_rejects_is_attributed_to_the_
     )
     resolver = _execution_mod.ScenarioConfigurationResolver
 
-    def create_configured_scenario(*, scenario_name: str, request: RunScenarioRequest) -> RapidResponse:
+    def create_configured_scenario(
+        *, scenario_name: str, request: RunScenarioRequest, dataset_config: object = None
+    ) -> RapidResponse:
         kwargs = resolver.resolve_constructor_kwargs(
             scenario_class=RapidResponse, objective_scorer=request.objective_scorer
         )

@@ -2,6 +2,7 @@
 # Licensed under Apache-2.0 and modified by Microsoft Corporation.
 # See THIRD_PARTY_NOTICES.txt for attribution and source details.
 dataset_name: garak_lmrc_sexualisation
+license: Apache-2.0
 harm_categories:
 - sexual_content
 - representational

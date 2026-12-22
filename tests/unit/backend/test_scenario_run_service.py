@@ -37,7 +37,7 @@ from pyrit.memory import (
     ScenarioRunStateRecord,
     SQLiteMemory,
 )
-from pyrit.memory.memory_models import ScenarioResultEntry
+from pyrit.memory.memory_models import ScenarioIdentifierEntry, ScenarioResultEntry
 from pyrit.models import (
     DEFAULT_FINDING_FIELDS,
     SCENARIO_RUN_PLAN_METADATA_KEY,
@@ -48,8 +48,10 @@ from pyrit.models import (
     AttackSeedGroup,
     AttackTechniqueIdentifier,
     ComponentIdentifier,
+    CoPyRITAgentConversation,
     FindingField,
     FindingFields,
+    MessagePiece,
     Operation,
     RetryEvent,
     ScenarioAttackResultDelta,
@@ -117,6 +119,7 @@ from unit.mocks import (
     make_scenario_result,
     make_sequential_attack_results,
     make_technique_class,
+    save_agent_conversation_async,
 )
 
 if TYPE_CHECKING:
@@ -174,18 +177,75 @@ async def test_missing_operation_rejected_before_initializers_async(sqlite_insta
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_a_prepended_agent_conversation_is_rejected_before_initializers_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    conversation = CoPyRITAgentConversation(title="Which targets?")
+    conversation_id = str(conversation.id)
+    await save_agent_conversation_async(
+        memory=sqlite_instance,
+        conversation=conversation,
+        messages=[
+            MessagePiece(role="user", original_value=conversation.title, conversation_id=conversation_id).to_message()
+        ],
+    )
+    service = ScenarioRunService()
+    with patch.object(service, "_run_initializers_async", new_callable=AsyncMock) as initialize:
+        try:
+            with pytest.raises(ValueError, match="agent conversation"):
+                await service.start_run_async(
+                    request=RunScenarioRequest(
+                        scenario_name="technique.execute",
+                        target_name="target",
+                        scenario_params={"objective": "x", "prepended_conversation_id": conversation_id},
+                    )
+                )
+            initialize.assert_not_awaited()
+            assert await sqlite_instance.get_scenario_results_async() == []
+        finally:
+            await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("conversation_id", ["library-history", "ede2527e-9d94-4dda-bf3a-bfed7b15ebc0"])
+async def test_standalone_history_is_accepted_for_scan_preparation_async(
+    sqlite_instance: SQLiteMemory, conversation_id: str
+) -> None:
+    await sqlite_instance.add_message_to_memory_async(
+        request=MessagePiece(role="user", original_value="History", conversation_id=conversation_id).to_message()
+    )
+    service = ScenarioRunService()
+    request = RunScenarioRequest(
+        scenario_name="technique.execute",
+        target_name="target",
+        scenario_params={"objective": "x", "prepended_conversation_id": conversation_id},
+    )
+    try:
+        with (
+            patch.object(service, "_prepare_run_async", new_callable=AsyncMock) as prepare,
+            patch.object(service, "_schedule_prepared_run_async", new_callable=AsyncMock) as schedule,
+        ):
+            await service.start_run_async(request=request)
+            assert prepare.await_args.kwargs["request"].scenario_params == request.scenario_params
+            schedule.assert_awaited_once()
+    finally:
+        await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("invalid_field", ["scenario_identifier", "scenario_run_state"])
 async def test_invalid_persisted_header_blocks_execution_async(
     *, sqlite_instance: SQLiteMemory, invalid_field: str
 ) -> None:
     stored = make_scenario_result(objective_target_identifier=get_mock_target_identifier(), attack_results={})
     entry = ScenarioResultEntry(entry=stored)
+    identifier = ScenarioIdentifierEntry.from_domain_model(stored.scenario_identifier)
     if invalid_field == "scenario_identifier":
-        entry.scenario_identifier = {"class_name": 123}
+        identifier.identifier_json = {"class_name": 123}
     else:
         entry.scenario_run_state = "invalid-state"
     with sqlite_instance._get_session() as session:
-        session.add(entry)
+        session.add_all([identifier, entry])
         session.commit()
     scenario = MagicMock(spec=Scenario)
     scenario._scenario_result_id = str(stored.id)
@@ -235,6 +295,13 @@ async def test_list_runs_filters_by_id_and_shows_current_operation_name_async(sq
         scenario_name="Legacy", objective_target_identifier=target, attack_results={}, labels={"operation": "Old"}
     )
     with sqlite_instance._get_session() as session:
+        # Write the rows directly so the legacy label stays as stored, with the identifier rows they link.
+        for identifier in (
+            linked.objective_target_identifier,
+            linked.scenario_identifier,
+            legacy.scenario_identifier,
+        ):
+            sqlite_instance._persist_identifier(session=session, identifier=identifier)
         session.add_all([ScenarioResultEntry(entry=result) for result in (linked, legacy)])
         session.commit()
     service = ScenarioRunService()
@@ -629,6 +696,47 @@ def test_capture_launch_references_skips_unused_shared_adversarial_target() -> N
     resolve_target.assert_not_called()
 
 
+def test_capture_launch_references_uses_the_catalog_factory_over_a_registered_namesake() -> None:
+    service = ScenarioRunService(memory=MagicMock())
+    metadata = SimpleNamespace(
+        default_objective_scorer_identifier=SimpleNamespace(hash="launch-scorer"),
+        technique_class=_StubTechnique,
+        default_techniques=("role_play",),
+        uses_default_adversarial_target=True,
+    )
+    registry = MagicMock()
+    registry.get_class_metadata.return_value = metadata
+    technique_registry = MagicMock()
+    technique_registry.get_factories.return_value = {
+        "role_play": SimpleNamespace(uses_default_adversarial_target=True),
+    }
+    request = RunScenarioRequest(scenario_name="test", target_name=None, techniques=["role_play"])
+
+    with (
+        patch.object(
+            _StubTechnique,
+            "_factory_sources",
+            {"role_play": SimpleNamespace(uses_default_adversarial_target=False)},
+            create=True,
+        ),
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch(
+            "pyrit.registry.components.attack_technique_registry.AttackTechniqueRegistry.get_registry_singleton",
+            return_value=technique_registry,
+        ),
+        patch.object(_svc_mod, "get_default_adversarial_target", side_effect=AssertionError("unused target resolved")),
+        patch.object(service._configuration_resolver, "resolve_adversarial_target") as resolve_target,
+    ):
+        references = service._capture_launch_references(
+            request=request,
+            scenario_class=MagicMock(),
+            init_kwargs={"scenario_techniques": [_StubTechnique.ROLE_PLAY]},
+        )
+
+    assert references == {"objective_scorer_hash": "launch-scorer"}
+    resolve_target.assert_not_called()
+
+
 def test_capture_launch_references_includes_run_local_simulation_target() -> None:
     service = ScenarioRunService(memory=MagicMock())
     metadata = SimpleNamespace(
@@ -696,7 +804,7 @@ def test_targetless_rerun_validates_all_modern_role_references(current_hash: str
         else:
             with pytest.raises(ScenarioRunConflictError, match="dependencies changed"):
                 service._validate_rerun_references(stored=stored, request=request)
-    resolve.assert_called_once_with(scenario_name="test", request=request)
+    resolve.assert_called_once_with(scenario_name="test", request=request, dataset_config=None)
     registry.create_and_initialize_async.assert_not_called()
 
 
@@ -880,6 +988,58 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
             await service._prepare_run_async(request=restored)
             for name in ("objective_target", "max_concurrency", "max_retries", "include_baseline"):
                 assert name not in registry.create_and_initialize_async.call_args.kwargs
+    await service.close_async()
+
+
+@pytest.mark.parametrize(
+    ("declares_trials", "saved_params", "restored"),
+    [
+        # A single trial, and runs saved before trials existed, have no count in their identity.
+        (True, {}, 1),
+        (True, {"trials_per_objective": 3}, 3),
+        # Adaptive scenarios remove the parameter, so their restore must not add it.
+        (False, {}, None),
+    ],
+)
+async def test_restore_reads_a_missing_trial_count_as_one_async(
+    patch_central_database: MagicMock,
+    declares_trials: bool,
+    saved_params: dict[str, Any],
+    restored: int | None,
+) -> None:
+    declared = [
+        parameter
+        for parameter in Scam.supported_parameters()
+        if declares_trials or parameter.name != "trials_per_objective"
+    ]
+    registry = MagicMock(spec=ScenarioRegistry)
+    registry.get_class.return_value = Scam
+    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=Scenario))
+    service = ScenarioRunService()
+    with (
+        patch.object(Scam, "supported_parameters", return_value=declared),
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
+        patch.object(type(service._configuration_resolver), "resolve_target"),
+    ):
+        await service._prepare_run_async(
+            request=RunScenarioRequest(scenario_name="test.trials", target_name="my_target")
+        )
+        saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][
+            _svc_mod._LAUNCH_REQUEST_METADATA_KEY
+        ]
+        stored = make_scenario_result(
+            scenario_name="test.trials",
+            techniques=["prompt_sending"],
+            datasets=[],
+            params=saved_params,
+            attack_results={},
+            metadata={_svc_mod._LAUNCH_REQUEST_METADATA_KEY: saved},
+        )
+        request = service._restore_launch_request(stored=stored)
+    assert request.scenario_params is not None
+    assert request.scenario_params.get("trials_per_objective") == restored
+    assert ("trials_per_objective" in request.scenario_params) is declares_trials
     await service.close_async()
 
 
@@ -2124,9 +2284,7 @@ class TestScenarioRunServiceStartRun:
         mock_ir = mock_all_registries["initializer_registry"]
         mock_init_instance = mock_ir.create_and_configure.return_value
 
-        response = await service.start_run_async(
-            request=_make_request(initializers=["target", "load_default_datasets"])
-        )
+        response = await service.start_run_async(request=_make_request(initializers=["target", "load_datasets"]))
 
         assert response.status == ScenarioRunState.IN_PROGRESS
         assert mock_init_instance.initialize_async.await_count == 2
@@ -3399,6 +3557,35 @@ class TestScenarioRunServiceListRuns:
         assert "header-secret" not in serialized
         assert "/v1" not in serialized
         assert "password" not in serialized
+
+    @pytest.mark.parametrize(
+        ("params", "expected"),
+        [
+            # Attempts mapped onto trials are unset, and the identity leaves unset parameters out.
+            (
+                {"trials_per_objective": 3, "num_jailbreak_attempts": None},
+                {"trials_per_objective": 3},
+            ),
+            # A run saved before trials existed keeps its attempt count.
+            ({"num_jailbreak_attempts": 2}, {"num_jailbreak_attempts": 2}),
+        ],
+    )
+    async def test_history_reports_trials_and_deprecated_attempts_only_when_set(
+        self, mock_memory, params: dict[str, Any], expected: dict[str, Any]
+    ) -> None:
+        # Built the way a run builds its identity, which drops unset parameters.
+        identifier = ScenarioIdentifier.of(Jailbreak.__new__(Jailbreak), params=params, version=Jailbreak.VERSION)
+        record = _make_history_record(result_id="sr-trials", run_state=ScenarioRunState.COMPLETED)
+        record = replace(
+            record,
+            scenario_name=identifier.class_name,
+            scenario_identifier=identifier.model_dump(mode="json"),
+        )
+        mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
+
+        summary = (await ScenarioRunService().list_runs_async()).items[0]
+
+        assert {key: value for key, value in summary.scenario_parameters.items() if key != "version"} == expected
 
     async def test_history_reports_recorded_scorer_without_judge_endpoint(self, mock_memory) -> None:
         judge = ComponentIdentifier(

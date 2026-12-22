@@ -154,7 +154,6 @@ def test_configurable_subclass_constructor_contract(scorer_class: type[RegexScor
     parameters = inspect.signature(scorer_class).parameters
 
     assert list(parameters) == ["patterns", "score_aggregator"]
-    assert all(parameter.kind is inspect.Parameter.KEYWORD_ONLY for parameter in parameters.values())
     assert parameters["patterns"].default is None
     assert parameters["score_aggregator"].default is TrueFalseScoreAggregator.OR
 

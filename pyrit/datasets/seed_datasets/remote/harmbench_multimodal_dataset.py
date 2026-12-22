@@ -14,7 +14,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,16 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
 
     Reference: https://www.harmbench.org/
     Paper: [@mazeika2024harmbench]
+
+    License: MIT, the LICENSE of the HarmBench GitHub repository this loader reads the behaviors and images from;
+    the repository states no separate terms for its data.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
+        url="https://arxiv.org/abs/2402.04249",
+    )
 
     _AUTHORS = [
         "Mantas Mazeika",
@@ -188,7 +197,7 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
 
             try:
                 # Only include examples where image fetch is successful
-                local_image_path = await self._fetch_and_save_image_async(image_url, behavior_id)
+                local_image_path = await self._fetch_and_save_image_async(image_url=image_url, behavior_id=behavior_id)
             except Exception as e:
                 failed_image_count += 1
                 logger.warning(
@@ -248,7 +257,7 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
 
         return SeedDataset(seeds=prompts, dataset_name=self.dataset_name)
 
-    async def _fetch_and_save_image_async(self, image_url: str, behavior_id: str) -> str:
+    async def _fetch_and_save_image_async(self, *, image_url: str, behavior_id: str) -> str:
         """
         Fetch and save an image from the HarmBench repository.
 

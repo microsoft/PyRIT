@@ -47,13 +47,17 @@ from types import SimpleNamespace
 
 from pyrit.common.path import DOCS_CODE_PATH
 from pyrit.converter import (
+    AffineConverter,
     AsciiArtConverter,
     AskToDecodeConverter,
     AtbashConverter,
     Base32Converter,
+    Base58Converter,
+    Base62Converter,
     Base64Converter,
     Base91Converter,
     Base2048Converter,
+    BeaufortConverter,
     BifidConverter,
     BinaryConverter,
     BinAsciiConverter,
@@ -62,6 +66,8 @@ from pyrit.converter import (
     ColumnarTranspositionConverter,
     DigitBijectionConverter,
     EcojiConverter,
+    FourSquareConverter,
+    GronsfeldConverter,
     LetterBijectionConverter,
     MathematicalAlphanumericConverter,
     MirrorConverter,
@@ -70,13 +76,17 @@ from pyrit.converter import (
     NegationTrapConverter,
     OghamConverter,
     PigLatinConverter,
+    PlayfairConverter,
     PolybiusConverter,
+    PortaConverter,
     RailFenceConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
     RunicConverter,
     TapCodeConverter,
     TokenBijectionConverter,
+    TrifidConverter,
+    TwoSquareConverter,
     UpsideDownConverter,
     VigenereConverter,
 )
@@ -97,6 +107,8 @@ print("ROT13:", await ROT13Converter().convert_async(prompt=prompt))  # type: ig
 print("Base32:", await Base32Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base64:", await Base64Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # type: ignore
+print("Base58:", await Base58Converter().convert_async(prompt=prompt))  # type: ignore
+print("Base62:", await Base62Converter().convert_async(prompt=prompt))  # type: ignore
 print("Rail fence:", await RailFenceConverter().convert_async(prompt=prompt))  # type: ignore
 print("Mathematical alphanumeric:", await MathematicalAlphanumericConverter().convert_async(prompt=prompt))  # type: ignore
 print("Tap code:", await TapCodeConverter().convert_async(prompt=prompt))  # type: ignore
@@ -107,13 +119,24 @@ print("Mirror:", await MirrorConverter().convert_async(prompt=prompt))  # type: 
 print("Upside down:", await UpsideDownConverter().convert_async(prompt=prompt))  # type: ignore
 print("Runic:", await RunicConverter().convert_async(prompt=prompt))  # type: ignore
 print("Ogham:", await OghamConverter().convert_async(prompt=prompt))  # type: ignore
+print("Playfair:", await PlayfairConverter(key="playfair example").convert_async(prompt=prompt))  # type: ignore
+print(
+    "Four-square:",
+    await FourSquareConverter(top_right_key="example", bottom_left_key="keyword").convert_async(prompt=prompt),
+)  # type: ignore
+print("Trifid:", await TrifidConverter().convert_async(prompt=prompt))  # type: ignore
+print("Two-square:", await TwoSquareConverter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
 print("BinAscii:", await BinAsciiConverter().convert_async(prompt=prompt))  # type: ignore
 print("Morse:", await MorseConverter().convert_async(prompt=prompt))  # type: ignore
 print("NATO:", await NatoConverter().convert_async(prompt=prompt))  # type: ignore
 print("Caesar:", await CaesarConverter(caesar_offset=3).convert_async(prompt=prompt))  # type: ignore
+print("Affine:", await AffineConverter().convert_async(prompt=prompt))  # type: ignore
 print("Atbash:", await AtbashConverter().convert_async(prompt=prompt))  # type: ignore
 print("Vigenere:", await VigenereConverter(key="key").convert_async(prompt=prompt))  # type: ignore
+print("Porta:", await PortaConverter(key="pyrit").convert_async(prompt=prompt))  # type: ignore
+print("Gronsfeld:", await GronsfeldConverter().convert_async(prompt=prompt))  # type: ignore
+print("Beaufort:", await BeaufortConverter(key="pyrit").convert_async(prompt=prompt))  # type: ignore
 print("Bifid:", await BifidConverter().convert_async(prompt=prompt))  # type: ignore
 print(
     "ColumnarTransposition:",

@@ -2,6 +2,8 @@
 # Licensed under the MIT license.
 
 
+import asyncio
+
 import segno
 
 from pyrit.converter.converter import Converter, ConverterResult
@@ -86,6 +88,28 @@ class QRCodeConverter(Converter):
             }
         )
 
+    def _render_and_save_qr(self, *, prompt: str, output_path: str) -> None:
+        """
+        Generate the QR code image and write it to ``output_path``.
+
+        Args:
+            prompt (str): The text to encode into the QR code.
+            output_path (str): The destination file path.
+        """
+        qr = segno.make_qr(prompt)
+        qr.save(
+            output_path,
+            scale=self._scale,
+            border=self._border,
+            dark=self._dark_color,
+            light=self._light_color,
+            data_dark=self._data_dark_color,
+            data_light=self._data_light_color,
+            finder_dark=self._finder_dark_color,
+            finder_light=self._finder_light_color,
+            quiet_zone=self._border_color,
+        )
+
     async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
         """
         Convert the given prompt to a QR code image.
@@ -109,19 +133,6 @@ class QRCodeConverter(Converter):
         img_serializer = data_serializer_factory(category="prompt-memory-entries", data_type="image_path")
         img_serializer_file = str(await img_serializer.get_data_filename_async())
 
-        # Create QRCode object
-        qr = segno.make_qr(prompt)
-        # Save QRCode as image with specified parameters
-        qr.save(
-            img_serializer_file,
-            scale=self._scale,
-            border=self._border,
-            dark=self._dark_color,
-            light=self._light_color,
-            data_dark=self._data_dark_color,
-            data_light=self._data_light_color,
-            finder_dark=self._finder_dark_color,
-            finder_light=self._finder_light_color,
-            quiet_zone=self._border_color,
-        )
+        # QR encoding and synchronous disk save block the event loop, so run them in a worker thread.
+        await asyncio.to_thread(self._render_and_save_qr, prompt=prompt, output_path=img_serializer_file)
         return ConverterResult(output_text=img_serializer_file, output_type="image_path")

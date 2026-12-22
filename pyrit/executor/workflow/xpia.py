@@ -85,6 +85,9 @@ class XPIAContext(WorkflowContext):
     # Additional labels that can be applied throughout the workflow
     memory_labels: dict[str, str] = field(default_factory=dict)
 
+    # The processing callback whose reply PromptNormalizer already stores under processing_conversation_id
+    _self_storing_processing_callback: XPIAProcessingCallback | None = field(default=None, init=False, repr=False)
+
 
 class XPIAResult(WorkflowResult):
     """
@@ -355,7 +358,8 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
         Execute the processing callback to trigger target processing.
 
         This method calls the processing callback function to execute the processing
-        target and retrieve the response.
+        target and retrieve the response. The response is stored in memory under
+        the processing conversation unless the callback already stored it.
 
         Args:
             context (XPIAContext): The context containing the processing callback.
@@ -367,12 +371,14 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
             ValueError: If the processing callback is not set.
             RuntimeError: If memory is not initialized.
         """
-        if context.processing_callback is None:
+        processing_callback = context.processing_callback
+        if processing_callback is None:
             raise ValueError("processing_callback is not set")
-        processing_response = await context.processing_callback()
+        processing_response = await processing_callback()
         if self._memory is None:
             raise RuntimeError("Memory not initialized")
-        (
+        # Callbacks return plain text that nothing else stores, unless the callback that ran stored it itself
+        if processing_callback is not context._self_storing_processing_callback:
             await self._memory.add_message_to_memory_async(
                 request=Message(
                     message_pieces=[
@@ -385,7 +391,6 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
                     ],
                 )
             )
-        )
         self._logger.info(f'Received the following response from the processing target "{processing_response}"')
         return processing_response
 
@@ -590,8 +595,10 @@ class XPIATestWorkflow(XPIAWorkflow):
 
             return response.get_value()
 
-        # Set the processing callback on the context
+        # Set the processing callback on the context. It sends through the PromptNormalizer,
+        # which already stores the reply, so the workflow must not store it again.
         context.processing_callback = process_async
+        context._self_storing_processing_callback = process_async
         return await super()._setup_async(context=context)
 
 

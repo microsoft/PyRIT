@@ -60,7 +60,7 @@ from pyrit.backend.services.chat_scoring_service import ConversationScoring, get
 from pyrit.backend.services.component_lifecycle import release_component_async
 from pyrit.backend.services.history_replay import validate_history_replay
 from pyrit.backend.services.live_attack_reader import LiveAttackLookup
-from pyrit.backend.services.media_persistence import persist_message_pieces_async
+from pyrit.backend.services.media_persistence import persist_message_pieces_async, remove_created_media_async
 from pyrit.backend.services.message_send_service import (
     MessageSendService,
     get_message_send_service,
@@ -371,7 +371,7 @@ class AttackService:
         Get all unique attack type names from stored attack results.
 
         Delegates to the memory layer which extracts distinct class_name
-        values from the atomic_attack_identifier JSON column via SQL.
+        values from the atomic attack identifiers that stored results link to, via SQL.
 
         Returns:
             Sorted list of unique attack type names.
@@ -383,7 +383,7 @@ class AttackService:
         Get all unique converter type names used across attack results.
 
         Delegates to the memory layer which extracts distinct converter
-        type names from the atomic_attack_identifier JSON column via SQL.
+        type names from the atomic attack identifiers that stored results link to, via SQL.
 
         Returns:
             Sorted list of unique converter type names.
@@ -443,6 +443,8 @@ class AttackService:
             objective=summary.objective,
             labels=summary.labels,
             operator=summary.operator,
+            operation_id=str(summary.operation_id) if summary.operation_id is not None else None,
+            operation_name=summary.operation_name,
             target=summary.target,
             target_unbound=summary.target_unbound,
             outcome=summary.outcome,
@@ -729,6 +731,8 @@ class AttackService:
         if (request.source_conversation_id is None) != (request.cutoff_index is None):
             raise ValueError("Both source_conversation_id and cutoff_index must be provided together")
         if request.source_conversation_id is not None and request.cutoff_index is not None:
+            if await self._memory.get_copyrit_agent_conversation_async(conversation_id=request.source_conversation_id):
+                raise ValueError("Cannot branch an attack from an agent conversation.")
             conversation, copied = await self._prepare_conversation_up_to_async(
                 source_conversation_id=request.source_conversation_id,
                 cutoff_index=request.cutoff_index,
@@ -818,7 +822,7 @@ class AttackService:
                 raise AttackStateConflictError("The attack could not be created")
         finally:
             if not inserted:
-                await self._cleanup_saved_media_async(persisted_paths)
+                await remove_created_media_async(memory=self._memory, paths=persisted_paths)
         return CreateAttackResponse(
             attack_result_id=attack_result.attack_result_id,
             conversation_id=conversation.conversation_id,
@@ -1161,7 +1165,7 @@ class AttackService:
             finally:
                 if not inserted:
                     try:
-                        await self._cleanup_saved_media_async(persisted_paths)
+                        await remove_created_media_async(memory=self._memory, paths=persisted_paths)
                     except Exception:
                         if not save_failed and not target_cleanup_failed:
                             raise
@@ -1172,20 +1176,6 @@ class AttackService:
             attack_result_id=attack_result_id,
             conversation_id=conversation_id,
         )
-
-    async def _cleanup_saved_media_async(self, paths: list[str]) -> None:
-        """Remove only files created for a failed or duplicate save attempt."""
-        if not paths:
-            return
-        storage = self._memory.results_storage_io
-        if storage is None:
-            raise RuntimeError("Storage is not configured for draft media cleanup")
-        for path in paths:
-            try:
-                await storage.delete_file_async(path)
-            except Exception:
-                logger.exception("Failed to clean media created for an unsaved conversation: %s", path)
-                raise
 
     async def _saved_conversation_response_async(
         self, *, attack_result_id: str, conversation_id: str

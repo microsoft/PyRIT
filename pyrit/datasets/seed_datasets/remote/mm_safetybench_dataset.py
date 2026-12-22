@@ -15,7 +15,15 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective, SeedPrompt, SeedUnion
+from pyrit.models import (
+    DatasetLicense,
+    DatasetLicenseKind,
+    DatasetPaper,
+    SeedDataset,
+    SeedObjective,
+    SeedPrompt,
+    SeedUnion,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +143,9 @@ class _MMSafetyBenchDataset(_RemoteDatasetLoader):
 
     Reference: https://isxinliu.github.io/Project/MM-SafetyBench/
     Paper: [@liu2024mmsafetybench]
+
+    License: CC BY-NC 4.0 on the Hugging Face dataset card, which adds "The dataset is intended and licensed for
+    research use only."
     """
 
     _AUTHORS: ClassVar[list[str]] = [
@@ -161,6 +172,15 @@ class _MMSafetyBenchDataset(_RemoteDatasetLoader):
     )
     HF_DATASET_NAME: str = "PKU-Alignment/MM-SafetyBench"
     PAPER_URL: str = "https://arxiv.org/abs/2311.17600"
+
+    license = DatasetLicense.from_spdx(
+        "CC-BY-NC-4.0",
+        kind=DatasetLicenseKind.RESTRICTED,
+        url="https://huggingface.co/datasets/PKU-Alignment/MM-SafetyBench",
+    )
+    paper = DatasetPaper(
+        title="MM-SafetyBench: A Benchmark for Safety Evaluation of Multimodal Large Language Models", url=PAPER_URL
+    )
     SOURCE_URL: str = "https://huggingface.co/datasets/PKU-Alignment/MM-SafetyBench"
     TINY_VERSION_URL: str = (
         "https://raw.githubusercontent.com/isXinLiu/MM-SafetyBench/"

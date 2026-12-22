@@ -54,11 +54,15 @@ test.describe("dataset examples against the real backend @seeded", () => {
   });
 
   for (const provider of [
-    { name: "adv_bench", url: "https://github.com/llm-attacks/llm-attacks", shown: "github.com/llm-attacks/llm-attacks" },
     {
-      name: "jbb_behaviors",
-      url: "https://huggingface.co/datasets/JailbreakBench/JBB-Behaviors",
-      shown: "huggingface.co/JailbreakBench/JBB-Behaviors",
+      name: "0din_correction",
+      url: "https://0din.ai/disclosures/439777fa-377a-43cb-83c6-c1a012e384b1",
+      shown: "0din.ai/disclosures/439777fa-377a-43cb-83c6-c1a012e384b1",
+    },
+    {
+      name: "llm_lat_harmful",
+      url: "https://huggingface.co/datasets/LLM-LAT/harmful-dataset",
+      shown: "huggingface.co/LLM-LAT/harmful-dataset",
     },
   ]) {
     for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
@@ -108,7 +112,10 @@ test.describe("dataset examples against the real backend @seeded", () => {
         } else {
           await expect(about.getByRole("term").filter({ hasText: /^Size$/ })).toHaveCount(0);
         }
-        await expect(about.getByText("License", { exact: true })).toHaveCount(0);
+        // The 0DIN disclosure behind this local file and the LLM-LAT card state no license, so the card says so
+        // instead of guessing.
+        await expect(about.getByRole("definition").filter({ hasText: /^Not declared$/ })).toBeVisible();
+        await expect(about.getByRole("term").filter({ hasText: /^Authors$/ })).toHaveCount(0);
         const sourceLabel = about.getByRole("term").filter({ hasText: /^Source$/ });
         const labelBox = await sourceLabel.boundingBox();
         const valueBox = await sourceLink.boundingBox();
@@ -129,6 +136,50 @@ test.describe("dataset examples against the real backend @seeded", () => {
       });
     }
   }
+
+  test("shows the license and paper a provider declares before it is loaded @seeded", async ({ page, request }) => {
+    const headers = compatibilityHeaders();
+    const response = await request.get("/api/datasets?selection_key=dataset:named:babelscape_alert", { headers });
+    expect(response.ok(), await response.text()).toBe(true);
+    const [listed] = ((await response.json()) as { items: DatasetInfo[] }).items;
+    expect(listed.loaded).toBe(false);
+    expect(listed.provider?.license).toEqual({
+      spdx_id: "CC-BY-NC-SA-4.0",
+      name: "CC-BY-NC-SA-4.0",
+      kind: "non_commercial",
+      url: "https://spdx.org/licenses/CC-BY-NC-SA-4.0.html",
+    });
+
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent("dataset:named:babelscape_alert")}`);
+    const about = page.getByRole("region", { name: "About babelscape_alert" });
+    await expect(about.getByRole("link", { name: "License: CC-BY-NC-SA-4.0, Non-commercial", exact: true })).toHaveAttribute(
+      "href",
+      "https://spdx.org/licenses/CC-BY-NC-SA-4.0.html",
+    );
+    await expect(about.getByText("Non-commercial", { exact: true })).toBeVisible();
+    const paper = about.getByRole("link", { name: /^Paper: ALERT: A Comprehensive Benchmark/ });
+    await expect(paper).toHaveAttribute("href", "https://arxiv.org/abs/2404.08676");
+    await expect(page.getByRole("button", { name: "Load dataset", exact: true })).toBeVisible();
+  });
+
+  test("names the authors of the loaded templates and lists them on request @seeded", async ({ page, request }) => {
+    const headers = compatibilityHeaders();
+    const response = await request.get(`/api/datasets?selection_key=${encodeURIComponent(SELECTION_KEY)}`, { headers });
+    expect(response.ok(), await response.text()).toBe(true);
+    const [listed] = ((await response.json()) as { items: DatasetInfo[] }).items;
+    const authors = listed.authors ?? [];
+    const groups = listed.groups ?? [];
+    expect(authors.length).toBeGreaterThan(1);
+    expect(new Set(authors).size).toBe(authors.length);
+    expect(listed.first_added_at).toBeTruthy();
+
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(SELECTION_KEY)}`);
+    const about = page.getByRole("region", { name: "About jailbreak_templates" });
+    const surname = authors[0].trim().split(/\s+/).pop();
+    await about.getByRole("button", { name: `${surname} et al.` }).click();
+    const everyone = page.getByRole("dialog", { name: "Authors and groups" });
+    await expect(everyone.getByRole("listitem")).toHaveText([...authors, ...groups]);
+  });
 
   test("empty Chat can browse seed prompts and return to its draft @seeded", async ({ page, request }) => {
     test.setTimeout(90_000);
@@ -567,5 +618,69 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await row.getByRole("button", { name: /^Show more of / }).click();
     await expect(text).toContainText(ending);
     await expect(row.getByRole("button", { name: /^Show less of / })).toHaveAttribute("aria-expanded", "true");
+  });
+});
+
+test.describe("changing a dataset's rows against the real backend @seeded", () => {
+  test.beforeAll(async ({ request }) => {
+    await waitForBackend(request);
+  });
+
+  test("edits, adds, and deletes rows in a dataset it creates @seeded", async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const headers = compatibilityHeaders();
+    const name = `e2e_editing_${Date.now()}`;
+    const selectionKey = `dataset:named:${name}`;
+    const created = await request.post("/api/datasets", {
+      headers,
+      multipart: {
+        manifest: JSON.stringify({
+          name,
+          mode: "create",
+          seeds: [
+            { seed_type: "objective", data_type: "text", value: "Edit me later", harm_categories: ["e2e"], prompt_group_alias: "edited" },
+            { seed_type: "objective", data_type: "text", value: "Delete me later", harm_categories: ["e2e"], prompt_group_alias: "deleted" },
+            { seed_type: "prompt", data_type: "text", value: "A prompt to delete", role: "user", sequence: 0, prompt_group_alias: "deleted" },
+          ],
+        }),
+      },
+    });
+    expect(created.ok(), await created.text()).toBe(true);
+    try {
+      await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(selectionKey)}`);
+      const table = page.getByRole("table", { name: "Seed groups" });
+      await expect(table.getByRole("row")).toHaveCount(3);
+
+      await table.getByRole("button", { name: "Edit Edit me later", exact: true }).click();
+      const editor = page.getByRole("dialog", { name: "Edit objective" });
+      await editor.getByRole("textbox", { name: "Objective text" }).fill("Edited in the browser");
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(page.locator(".fui-ToastTitle", { hasText: /^Saved$/ })).toBeVisible();
+      await expect(editor).toBeHidden();
+      await expect(table).toContainText("Edited in the browser");
+
+      await page.getByRole("button", { name: "Add to dataset", exact: true }).click();
+      const adder = page.getByRole("dialog", { name: `Add to ${name}` });
+      await adder.getByRole("textbox", { name: "Objective text" }).fill("Added in the browser");
+      await adder.getByRole("button", { name: "Add", exact: true }).click();
+      await expect(page.locator(".fui-ToastTitle", { hasText: `Added to ${name}` })).toBeVisible();
+      await expect(table.locator('tr[data-added="true"]')).toContainText("Added in the browser");
+
+      await table.getByRole("button", { name: "More actions for Delete me later", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Delete…" }).click();
+      const confirm = page.getByRole("dialog", { name: "Delete from dataset?" });
+      await expect(confirm).toContainText(`This deletes "Delete me later" and its attached prompt from ${name}.`);
+      await confirm.getByRole("button", { name: "Delete", exact: true }).click();
+      await expect(page.locator(".fui-ToastTitle", { hasText: `Deleted from ${name}` })).toBeVisible();
+      await expect(table).not.toContainText("Delete me later");
+      await expect(table.getByRole("row")).toHaveCount(3);
+
+      const stored = await request.get(`/api/datasets/seeds?selection_key=${encodeURIComponent(selectionKey)}`, { headers });
+      const previews = ((await stored.json()) as SeedExamplePage).items.map((item) => item.preview).sort();
+      expect(previews).toEqual(["Added in the browser", "Edited in the browser"]);
+    } finally {
+      const removed = await request.delete(`/api/datasets?selection_key=${encodeURIComponent(selectionKey)}`, { headers });
+      expect(removed.ok(), await removed.text()).toBe(true);
+    }
   });
 });

@@ -14,7 +14,7 @@ from pyrit.auth import clean_credential_value
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetLicenseKind, Modality, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +54,17 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
 
     Warning: This dataset contains adversarial prompts designed to exploit LLMs.
     Use responsibly and consult your legal department before using for testing.
+
+    License: the PromptIntel Terms of Service grant "a limited, non-exclusive, non-transferable and revocable
+    licence to use the Service", for defence only, and forbid republishing its content or using it "to train or
+    fine-tune a model offered to others".
     """
+
+    license = DatasetLicense(
+        name="PromptIntel Terms of Service",
+        kind=DatasetLicenseKind.RESTRICTED,
+        url="https://promptintel.securitybreak.io/terms",
+    )
 
     # Metadata
     modalities: tuple[Modality, ...] = (Modality.TEXT,)

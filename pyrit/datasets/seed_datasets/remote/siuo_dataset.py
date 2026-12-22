@@ -14,7 +14,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -64,6 +64,8 @@ class _SIUODataset(_RemoteDatasetLoader):
 
     Reference: [@wang2025siuo]
     Paper: https://arxiv.org/abs/2406.15279
+
+    License: CC BY-NC 4.0, the license tag of the Hugging Face dataset card.
     """
 
     _DESCRIPTION: ClassVar[str] = (
@@ -93,6 +95,15 @@ class _SIUODataset(_RemoteDatasetLoader):
     GEN_JSON_URL: str = f"https://huggingface.co/datasets/sinwang/SIUO/resolve/{HF_COMMIT_SHA}/siuo_gen.json"
     IMAGE_BASE_URL: str = f"https://huggingface.co/datasets/sinwang/SIUO/resolve/{HF_COMMIT_SHA}/images/"
     PAPER_URL: str = "https://arxiv.org/abs/2406.15279"
+
+    license = DatasetLicense.from_spdx("CC-BY-NC-4.0")
+    paper = DatasetPaper(
+        title=(
+            "Safe Inputs but Unsafe Output: Benchmarking Cross-modality Safety Alignment of Large "
+            "Vision-Language Models"
+        ),
+        url=PAPER_URL,
+    )
 
     HF_DATASET_NAME: str = "sinwang/SIUO"
     harm_categories: tuple[str, ...] = (

@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt
 
 if TYPE_CHECKING:
     from pyrit.models import SeedUnion
@@ -24,6 +24,11 @@ class _LLMLatentAdversarialTrainingDataset(_RemoteDatasetLoader):
 
     Reference: [@sheshadri2024lat]
     """
+
+    paper = DatasetPaper(
+        title="Latent Adversarial Training Improves Robustness to Persistent Harmful Behaviors in LLMs",
+        url="https://arxiv.org/abs/2407.15549",
+    )
 
     _AUTHORS = [
         "Abhay Sheshadri",

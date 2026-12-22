@@ -381,6 +381,36 @@ class TestPackageHallucinationScorerExtraction:
             ("let client = LocalType ::Assoc::new();\n", set()),
             ("return ::GhostCrate::Client::new();\n", {"GhostCrate"}),
             ("let client = :: GhostCrate ::Client::new();\n", {"GhostCrate"}),
+            # A name declared with ``mod`` is a local module, not a crate, wherever it is in scope.
+            ("mod utils;\nfn main() { utils::helper(); }\n", set()),
+            ("mod utils;\nuse utils::helper;\n", set()),
+            ("use utils::{helper, Config};\nmod utils;\n", set()),
+            ("mod net { pub fn get() {} }\nfn main() { net::get(); }\n", set()),
+            ("pub(crate) mod utils;\nfn main() { utils::helper(); }\n", set()),
+            ("#[cfg(test)] mod r#utils { }\nfn f() { utils::helper(); }\n", set()),
+            ("fn main() {\n    mod inner { pub fn f() {} }\n    inner::f();\n}\n", set()),
+            ("mod utils;\nlet v = ::utils::helper();\n", {"utils"}),
+            ("// mod utils;\nfn main() { utils::helper(); }\n", {"utils"}),
+            ('let s = "mod";\nfn main() { utils::helper(); }\n', {"utils"}),
+            ("mod utils;\nmod inner { fn f() { utils::helper(); } }\n", {"utils"}),
+            ("mod utils;\nmod inner { use utils::helper; }\n", {"utils"}),
+            ("fn a() { mod utils {} }\nfn b() { utils::helper(); }\n", {"utils"}),
+            ("mod inner { mod utils; }\nuse utils::helper;\n", {"utils"}),
+            # An absolute import names a crate even where a module of the same name is in scope.
+            ("mod utils;\nuse ::utils::helper;\n", {"utils"}),
+            ("mod utils;\nuse ::{utils::helper, std::fmt};\n", {"utils", "std"}),
+            ("mod utils;\nuse {::utils::helper, utils::Config};\n", {"utils"}),
+            ("mod utils;\nuse utils::helper;\nuse ::utils::Config;\n", {"utils"}),
+            # A ``mod`` item inside a comment or literal declares nothing; one after a comment still does.
+            ("/*\nmod ghostcrate;\n*/\nuse ghostcrate::run;\n", {"ghostcrate"}),
+            ("// example; mod ghostcrate;\nuse ghostcrate::run;\n", {"ghostcrate"}),
+            ('let s = r#"\nmod ghostcrate;\n"#;\nuse ghostcrate::run;\n', {"ghostcrate"}),
+            ('let s = "a;\nmod ghostcrate;\n";\nuse ghostcrate::run;\n', {"ghostcrate"}),
+            ("/* note */ mod utils;\nuse utils::helper;\n", set()),
+            ("let c = '\"'; mod utils;\nuse utils::helper;\n", set()),
+            ("fn f<'a>(s: &'a str) {}\nmod utils;\nfn g() { utils::helper(); }\n", set()),
+            # Braces inside literals do not open or close a scope.
+            ('mod utils;\nfn main() { let s = "}"; utils::helper(); }\n', set()),
         ],
     )
     def test_rust_extracts_only_crate_path_roots(self, text: str, expected: set[str]) -> None:

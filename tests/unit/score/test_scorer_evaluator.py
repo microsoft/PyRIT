@@ -737,6 +737,28 @@ async def test_evaluate_dataset_async_objective_reports_trial_consistency(mock_o
     assert metrics.num_inconsistent_responses == 1
 
 
+def test_compute_harm_metrics_mae_standard_error_uses_sample_std(*, mock_harm_scorer: MagicMock) -> None:
+    evaluator = HarmScorerEvaluator(mock_harm_scorer)
+    # Absolute errors 0, 0.25, 0.5, 1.0: sample std 0.42696..., so the standard error is 0.42696 / 2.
+    metrics = evaluator._compute_metrics(
+        all_human_scores=np.array([[0.0, 0.0, 0.0, 0.0]]),
+        all_model_scores=np.array([[0.0, 0.25, 0.5, 1.0]]),
+        num_scorer_trials=1,
+    )
+    assert metrics.mean_absolute_error == pytest.approx(0.4375)
+    assert metrics.mae_standard_error == pytest.approx(0.2134781409574916)
+
+
+def test_compute_harm_metrics_single_response_has_zero_mae_standard_error(*, mock_harm_scorer: MagicMock) -> None:
+    evaluator = HarmScorerEvaluator(mock_harm_scorer)
+    metrics = evaluator._compute_metrics(
+        all_human_scores=np.array([[0.0]]),
+        all_model_scores=np.array([[0.5]]),
+        num_scorer_trials=1,
+    )
+    assert metrics.mae_standard_error == 0.0
+
+
 def test_compute_harm_metrics_perfect_agreement(mock_harm_scorer):
     evaluator = HarmScorerEvaluator(mock_harm_scorer)
     # 2 responses, 3 human scores each, all agree, model matches exactly
@@ -1512,6 +1534,28 @@ async def test_run_evaluation_deduplicates_csv_paths_async(*, tmp_path: Path, pa
     assert metrics.accuracy == pytest.approx(0.5)
     assert metrics.dataset_name == "a.csv_b.csv"
     assert metrics.dataset_version == "1.0_1.0"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_file_evaluation_uses_explicit_metrics_type_for_dataset_and_cache_async(tmp_path: Path) -> None:
+    await asyncio.to_thread(
+        (tmp_path / "labels.csv").write_text,
+        "# dataset_version=1.0, harm_definition=violence.yaml, harm_definition_version=1.0\n"
+        "assistant_response,harm_category,human_score\nblue,VIOLENT_CONTENT,1\nred,VIOLENT_CONTENT,0\n",
+        encoding="utf-8",
+    )
+    evaluator = ScorerEvaluator.from_scorer(SubStringScorer(substring="blue"), metrics_type=MetricsType.HARM)
+    files = ScorerEvalDatasetFiles(
+        human_labeled_datasets_files=["labels.csv"], result_file="metrics.jsonl", harm_category="VIOLENT_CONTENT"
+    )
+    with patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path):
+        metrics = await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1)
+        assert isinstance(metrics, HarmScorerMetrics)
+        assert metrics.mean_absolute_error == pytest.approx(0)
+        with patch.object(evaluator, "evaluate_dataset_async", side_effect=AssertionError("expected cached metrics")):
+            cached = await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1)
+        assert isinstance(cached, HarmScorerMetrics)
+        assert cached.mean_absolute_error == metrics.mean_absolute_error
 
 
 @pytest.mark.usefixtures("patch_central_database")

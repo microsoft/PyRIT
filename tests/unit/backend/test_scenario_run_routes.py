@@ -25,10 +25,8 @@ from pyrit.backend.services.scenario_run_service import ScenarioRunConflictError
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
-    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
-    ComponentIdentifier,
     MessagePiece,
     ScenarioProgressCounts,
     ScenarioProgressHeader,
@@ -155,7 +153,7 @@ class TestStartScenarioRunRoute:
                 json={
                     "scenario_name": "foundry.red_team_agent",
                     "target_name": "my_target",
-                    "initializers": ["target", "load_default_datasets"],
+                    "initializers": ["target", "load_datasets"],
                     "techniques": ["base64", "rot13"],
                     "dataset_names": ["harmful_content"],
                     "max_dataset_size": 50,
@@ -234,6 +232,24 @@ class TestResumeScenarioRunRoute:
         ]
         assert "ResumeScenarioRunRequest" not in schema["components"]["schemas"]
         assert "ScenarioResumeOptions" not in schema["components"]["schemas"]
+
+    @pytest.mark.parametrize(
+        ("path", "status_code"),
+        [
+            ("/api/scenarios/catalog/{scenario_name}/estimate", "400"),
+            ("/api/scenarios/catalog/{scenario_name}/datasets/load", "400"),
+            ("/api/scenarios/runs", "400"),
+            ("/api/scenarios/runs", "409"),
+            ("/api/scenarios/runs/{scenario_result_id}/resume", "400"),
+        ],
+    )
+    def test_selection_errors_are_declared_in_schema(self, *, path: str, status_code: str) -> None:
+        response = app.openapi()["paths"][path]["post"]["responses"][status_code]
+        refs = {option["$ref"] for option in response["content"]["application/json"]["schema"]["anyOf"]}
+        assert refs == {
+            "#/components/schemas/DatasetExampleSelectionProblemDetail",
+            "#/components/schemas/ProblemDetail",
+        }
 
     @pytest.mark.parametrize(
         ("error", "expected_status"),
@@ -645,7 +661,7 @@ class TestGetScenarioRunArtifactsRoute:
     @pytest.mark.parametrize(
         "run_state", [ScenarioRunState.COMPLETED, ScenarioRunState.FAILED, ScenarioRunState.CANCELLED]
     )
-    async def test_artifacts_round_trip_trial_evidence_for_selected_run_async(
+    async def test_artifacts_round_trip_compound_evidence_for_selected_run_async(
         self,
         *,
         sqlite_instance: MemoryInterface,
@@ -663,24 +679,12 @@ class TestGetScenarioRunArtifactsRoute:
         ]
         await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[selected, unrelated])
         parent, children = make_sequential_attack_results(
-            atomic_attack_name="trial group",
+            atomic_attack_name="sequential group",
             envelope_outcome=AttackOutcome.SUCCESS,
             child_outcomes=[AttackOutcome.SUCCESS, AttackOutcome.FAILURE],
         )
-        parent.metadata["independent_trials"] = {
-            "num_trials": 2,
-            "trials": [
-                {"trial_index": index, "attack_result_id": child.attack_result_id, "outcome": child.outcome.value}
-                for index, child in enumerate(children, start=1)
-            ],
-        }
-        parent.atomic_attack_identifier = AtomicAttackIdentifier.build(
-            attack_identifier=ComponentIdentifier(
-                class_name="RepeatedAttack", class_module="pyrit.executor.attack.compound.repeated_attack"
-            )
-        )
         response_piece = MessagePiece(
-            role="assistant", original_value="Synthetic trial response", conversation_id=children[0].conversation_id
+            role="assistant", original_value="Synthetic step response", conversation_id=children[0].conversation_id
         )
         await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[response_piece])
         automated, human = [
@@ -728,16 +732,16 @@ class TestGetScenarioRunArtifactsRoute:
             data = response.json()
             assert data["metadata"] == selected.metadata
             assert data["scenario_run_state"] == run_state.value
-            assert set(data["attack_results"]) == {"trial group"}
-            rows = {row["attack_result_id"]: row for row in data["attack_results"]["trial group"]}
+            assert set(data["attack_results"]) == {"sequential group"}
+            rows = {row["attack_result_id"]: row for row in data["attack_results"]["sequential group"]}
             assert set(rows) == {row.attack_result_id for row in [parent, *children]}
             assert rows[parent.attack_result_id]["metadata"] == parent.metadata
-            trial = rows[children[0].attack_result_id]
-            assert trial["last_response"]["original_value"] == response_piece.original_value
+            step = rows[children[0].attack_result_id]
+            assert step["last_response"]["original_value"] == response_piece.original_value
             for key, score in (("automated_score", automated), ("human_score", human)):
-                assert trial[key]["id"] == str(score.id)
-                assert trial[key]["score_value"] == score.score_value
-                assert trial[key]["score_rationale"] == score.score_rationale
+                assert step[key]["id"] == str(score.id)
+                assert step[key]["score_value"] == score.score_value
+                assert step[key]["score_rationale"] == score.score_rationale
             assert results_response.status_code == (200 if run_state == ScenarioRunState.COMPLETED else 409)
             if run_state == ScenarioRunState.COMPLETED:
                 assert results_response.json() == data
