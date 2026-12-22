@@ -82,3 +82,11 @@ def test_atbash_converter_output_supported():
     converter = AtbashConverter()
     assert converter.output_supported("text") is True
     assert converter.output_supported("image_path") is False
+
+
+async def test_atbash_converter_keeps_a_letter_with_a_combining_mark_whole():
+    # "e" + U+0301 is one character, kept whole like a precomposed "\u00e9".
+    converter = AtbashConverter()
+    precomposed = await converter.convert_async(prompt="caf\u00e9 secret")
+    decomposed = await converter.convert_async(prompt="cafe\u0301 secret")
+    assert decomposed.output_text == precomposed.output_text.replace("\u00e9", "e\u0301")

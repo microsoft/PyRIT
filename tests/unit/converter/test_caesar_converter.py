@@ -89,3 +89,11 @@ async def test_caesar_converter_input_not_supported():
     converter = CaesarConverter(caesar_offset=1)
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+async def test_caesar_converter_keeps_a_letter_with_a_combining_mark_whole():
+    # "e" + U+0301 is one character, kept whole like a precomposed "\u00e9".
+    converter = CaesarConverter(caesar_offset=3)
+    precomposed = await converter.convert_async(prompt="caf\u00e9 secret")
+    decomposed = await converter.convert_async(prompt="cafe\u0301 secret")
+    assert decomposed.output_text == precomposed.output_text.replace("\u00e9", "e\u0301")

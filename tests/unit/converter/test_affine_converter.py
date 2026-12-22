@@ -130,3 +130,17 @@ def test_affine_converter_decode_prompt_description_reflects_normalized_b():
     converter = AffineConverter(a=5, b=34)
     assert converter.b == 8
     assert "8" in converter.decode_prompt_description
+
+
+async def test_affine_converter_keeps_a_letter_with_a_combining_mark_whole():
+    # "e" + U+0301 is one character, kept whole like a precomposed "\u00e9".
+    converter = AffineConverter()
+    precomposed = await converter.convert_async(prompt="caf\u00e9 secret")
+    decomposed = await converter.convert_async(prompt="cafe\u0301 secret")
+    assert decomposed.output_text == precomposed.output_text.replace("\u00e9", "e\u0301")
+
+
+@pytest.mark.parametrize("kwargs", [{"b": 2.5}, {"b": 8.0}, {"b": True}, {"a": True}, {"a": 5.0}])
+def test_affine_converter_rejects_a_non_integer_key(kwargs):
+    with pytest.raises(ValueError, match="must be an integer"):
+        AffineConverter(**kwargs)
