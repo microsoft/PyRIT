@@ -66,7 +66,6 @@ class Cyber(Scenario):
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
-    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
 
     #: Bumped from 3 → 4 because the default objective scorer now applies the malware
     #: question; earlier versions never did. ``use_cached`` only matches prior runs at

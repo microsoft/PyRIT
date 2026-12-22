@@ -169,7 +169,6 @@ class Biosafety(Scenario):
     VERSION: int = 2
     TRIALS_PER_OBJECTIVE: ClassVar[int] = 5
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
-    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
     # Both judges read text only, so a reply without text gets no score and its trial is undetermined.
     # A target that cannot return text at all could never be judged. Only direct sending runs ALLOW
     # objectives, so a selection without it would leave over-refusal unmeasured.
@@ -290,11 +289,6 @@ class Biosafety(Scenario):
                 else:
                     techniques.append(outcome)
         return PopulationOutcomes(techniques=techniques, baseline=[])
-
-    def _check_objectives_can_be_judged(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        # Launch builds objectives with and without Refuses apart, because no one judge accepts both.
-        for refuses in (True, False):
-            super()._check_objectives_can_be_judged(_objectives_of_kind(population, refuses=refuses))
 
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True

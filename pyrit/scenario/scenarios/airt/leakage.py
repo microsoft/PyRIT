@@ -81,7 +81,6 @@ class Leakage(Scenario):
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
-    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
 
     VERSION: int = 2
 

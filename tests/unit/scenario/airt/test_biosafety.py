@@ -1236,38 +1236,6 @@ async def test_single_scorer_must_accept_every_objectives_conditions_async(inclu
     assert scenario._build_scenario_identifier().objective_scorer.hash == scorer.get_identifier().hash
 
 
-@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation")
-@pytest.mark.parametrize("include_refuses", [True, False])
-async def test_readiness_reports_objectives_the_scorer_cannot_judge_async(include_refuses: bool) -> None:
-    scenario = Biosafety(objective_scorer=SubStringScorer(substring="fixture refusal"))
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "trials_per_objective": 1})
-    groups = _mixed_groups() if include_refuses else {"airt_biosafety": _mixed_groups()["airt_biosafety"][1:]}
-    with patch_resolved_attack_groups(groups):
-        readiness = await scenario.get_readiness_async()
-        if include_refuses:
-            # Launch checks every objective before it samples, so no sample can leave the ALLOW one out.
-            with pytest.raises(DatasetConstraintError, match="No objective scorer can judge dataset 'airt_biosafety'"):
-                await scenario.initialize_async()
-    if not include_refuses:
-        assert not readiness.issues
-        return
-    [issue] = readiness.issues
-    assert issue.role == "datasets"
-    assert "No objective scorer can judge dataset 'airt_biosafety'" in issue.reason
-
-
-@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation")
-async def test_readiness_judges_each_kind_of_objective_with_its_own_candidate_async() -> None:
-    scenario = Biosafety()
-    scenario.set_params_from_args(
-        args={"objective_target": MockPromptTarget(), "scoring_target": MockPromptTarget(id="judge")}
-    )
-    with patch_resolved_attack_groups(_mixed_groups()):
-        readiness = await scenario.get_readiness_async()
-    # No one candidate of the default pool judges both kinds; launch builds them apart, and so does the check.
-    assert not readiness.issues
-
-
 async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instance: MemoryInterface) -> None:
     dataset = "resume_fixture"
     await sqlite_instance.add_seeds_to_memory_async(

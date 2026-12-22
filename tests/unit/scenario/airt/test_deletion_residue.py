@@ -428,10 +428,10 @@ class TestDeletionResidueAttackGeneration:
         ],
     )
     @pytest.mark.usefixtures("mock_dataset_preparation")
-    async def test_readiness_and_launch_judge_keeps_with_the_candidate_the_build_picks_async(
+    async def test_launch_judges_keeps_with_the_candidate_the_build_binds_async(
         self, groups_by_dataset, unbound: type[OutputMatchesScorer], bound: type[OutputMatchesScorer], keeps_fails: bool
     ) -> None:
-        # The build binds the keeps evaluation by dataset name, so the checks must judge keeps with that candidate.
+        # Readiness doesn't judge the objectives' conditions; the build does, with the candidate it binds to keeps.
         def configured() -> DeletionResidue:
             inverted = ScorerCandidate(
                 scorer=TrueFalseInverterScorer(scorer=bound()), evaluation=DELETION_RESIDUE_KEEPS_EVALUATION
@@ -440,22 +440,22 @@ class TestDeletionResidueAttackGeneration:
             scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
             return scenario
 
-        unjudged = f"No objective scorer can judge dataset '{DELETION_RESIDUE_KEEPS_DATASET}'"
         with patch_resolved_attack_groups(groups_by_dataset):
             readiness = await configured().get_readiness_async()
             scenario = configured()
             if keeps_fails:
-                with pytest.raises(DatasetConstraintError, match=unjudged):
+                with pytest.raises(
+                    ValueError, match=f"No objective scorer can judge dataset '{DELETION_RESIDUE_KEEPS_DATASET}'"
+                ) as raised:
                     await scenario.initialize_async()
             else:
                 await scenario.initialize_async()
 
+        assert readiness.issues == []
         if keeps_fails:
-            assert [(issue.role, issue.reason.splitlines()[0]) for issue in readiness.issues] == [
-                ("datasets", f"{unjudged}.")
-            ]
+            # The build's own check, as on main, not the selection check readiness shares.
+            assert not isinstance(raised.value, DatasetConstraintError)
         else:
-            assert readiness.issues == []
             scorers = {atomic.atomic_attack_name: atomic._objective_scorer for atomic in scenario._atomic_attacks}
             assert isinstance(scorers[f"prompt_sending_{DELETION_RESIDUE_KEEPS_DATASET}"], TrueFalseInverterScorer)
 

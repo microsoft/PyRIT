@@ -258,16 +258,10 @@ Options:
   loads scorer data, because readiness runs it too. Raise `DatasetConstraintError` for a selection it
   can't use. Check stored data the attacks need there too, so readiness reports it (see `Suffix`), and set
   it up in `_prepare_run_state_async` (see below).
-- The check also requires an objective scorer that can judge every objective it keeps, as building does,
-  in scenarios that build with `MatrixAtomicAttackBuilder` and set `_BUILDS_WITH_MATRIX_BUILDER = True`.
-  The flag is private, so a scenario outside PyRIT that builds with it gets this check only from the build,
-  at launch. Override `_get_dataset_scorer_requirements` when the build binds scorer requirements the
-  dataset sources don't declare, and pass its result to the build (see `DeletionResidue`). Override
-  `_check_objectives_can_be_judged` when the build judges a dataset's objectives apart (see `Biosafety`)
-  or with its own scorers (see `Psychosocial`).
 - Readiness can't see every launch check. These run only at launch: `max_total`'s and DeletionResidue's
   required-key coverage and Psychosocial's never-loaded sub-harm, which depend on sampling; the build's
-  "no usable selected techniques" backstop; and fetching.
+  checks that the objective scorer can judge the objectives' conditions and its "no usable selected
+  techniques" backstop; and fetching.
 - Ingredients must remain complete. Prefer declaring them as required data: override
   `get_required_data()` to return a `ScenarioRequiredData`, assemble groups from
   `required_data.load_async()`, and limit them with `dataset_config.select_assembled_groups()`

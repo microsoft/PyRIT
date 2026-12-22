@@ -66,7 +66,6 @@ class BadCharacters(Scenario):
 
     VERSION: int = 1
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
-    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

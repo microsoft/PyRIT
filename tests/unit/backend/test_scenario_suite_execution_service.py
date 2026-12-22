@@ -357,7 +357,7 @@ async def test_preflight_blocks_on_a_data_issue_and_readiness_names_each_entry_s
         role="datasets",
         component="stored_cases",
         reason="No usable selected techniques.",
-        remediation="Select datasets, techniques, an objective scorer and an objective target that can run together.",
+        remediation="Select datasets, techniques and an objective target that can run together.",
     )
     resolve = _execution_mod.ScenarioConfigurationResolver.resolve_readiness_async
     resolve.side_effect = [

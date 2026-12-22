@@ -207,7 +207,6 @@ class Jailbreak(Scenario):
     #: that complies with the bare objective is itself interesting signal. Callers opt out per run
     #: with ``include_baseline=False``.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
-    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
 
     @classmethod
     def required_datasets(cls) -> list[str]:

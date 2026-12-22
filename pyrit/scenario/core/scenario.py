@@ -279,11 +279,6 @@ class Scenario(ABC):
     #: scenarios reject pools and declared dataset requirements explicitly, so neither is silently ignored.
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = False
 
-    # Whether the scenario builds its attacks with ``MatrixAtomicAttackBuilder`` and its objective scorer. That
-    # build fails when no scorer can judge a dataset's objectives, so the selection check runs it first. Only
-    # PyRIT's own scenarios set it: another scenario's build still checks this, at launch.
-    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = False
-
     # Readiness advice when no objective scorer resolves. Scenarios without the rubric fallback override it.
     _OBJECTIVE_SCORER_REMEDIATION: ClassVar[str] = (
         "Select a scorer, or configure objective_scorer_chat for the scenario rubric."
@@ -1345,25 +1340,13 @@ class Scenario(ABC):
         """
         if type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
             return
-        declared = sorted(self._get_dataset_scorer_requirements())
+        declared = sorted(self._dataset_config.get_scorer_requirements_by_dataset())
         if declared:
             raise ValueError(
                 f"{type(self).__name__} does not check DatasetSource.scorer_requirements, which these "
                 f"datasets declare: {', '.join(declared)}. Remove them, or use a scenario that selects "
                 "its objective scorer per dataset."
             )
-
-    def _get_dataset_scorer_requirements(self) -> dict[str, ScorerRequirements]:
-        """
-        Return each selected dataset's scorer requirements, as readiness, launch and the build read them.
-
-        Override it when the build binds requirements the dataset sources don't declare, and pass the
-        result to the build (see ``DeletionResidue``), so the checks judge with the scorer the build picks.
-
-        Returns:
-            dict[str, ScorerRequirements]: Requirements keyed by dataset name.
-        """
-        return self._dataset_config.get_scorer_requirements_by_dataset()
 
     def _load_required_data_like_dataset_config(self) -> None:
         """
@@ -1771,8 +1754,7 @@ class Scenario(ABC):
 
     def _check_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> PopulationCoverage:
         """
-        Validate a selected population, find the groups each technique and the baseline can use, then
-        check that the objective scorer can judge them.
+        Validate a selected population, then find the groups each technique and the baseline can use.
 
         Launch, readiness and refresh validation all use this one sequence. A scenario that builds its
         attacks from techniques without registered factories can't be assessed per technique, so every
@@ -1790,8 +1772,6 @@ class Scenario(ABC):
             coverage = PopulationCoverage(usable_ids=ids, eligible_ids=ids)
         else:
             coverage = self._assess_dataset_population(population=population, factories=factories)
-        # Launch builds only the groups it keeps, so those are the ones a scorer must judge.
-        self._check_objectives_can_be_judged(coverage.keep_eligible(population))
         return coverage
 
     def _assess_dataset_population(
@@ -1964,43 +1944,6 @@ class Scenario(ABC):
         self, population: dict[str, list[AttackSeedGroup]]
     ) -> None:
         """Check scenario-wide invariants of a selection beyond each group's own contract."""
-
-    def _check_objectives_can_be_judged(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        """
-        Require an objective scorer that can judge every objective of each dataset, as building does.
-
-        A scenario that sets ``_BUILDS_WITH_MATRIX_BUILDER`` judges each dataset with its objective scorer,
-        or with the pool candidate that meets the scenario's and the dataset's scorer requirements, and the
-        build fails when that scorer can't support every objective's conditions. This checks the conditions
-        on every group launch keeps, before it samples, so readiness reports the failure and no sample
-        decides it. Override it when the build judges a dataset's objectives apart (see ``Biosafety``) or
-        with its own scorers (see ``Psychosocial``).
-
-        Args:
-            population (dict[str, list[AttackSeedGroup]]): The groups launch keeps, by dataset.
-
-        Raises:
-            DatasetConstraintError: If no candidate that meets the requirements can judge a dataset's objectives.
-        """
-        if not type(self)._BUILDS_WITH_MATRIX_BUILDER:
-            return
-        try:
-            pool = objective_scorer_pool(self._objective_scorer_input)
-        except ValueError:
-            # Readiness reports the unresolved scorer.
-            return
-        if pool is None:
-            return
-        scenario_requirements = self.get_requirements().objective_scorer
-        dataset_requirements = self._get_dataset_scorer_requirements()
-        for dataset_name, groups in population.items():
-            requirements = ScorerRequirements.combine(scenario_requirements, dataset_requirements.get(dataset_name))
-            try:
-                select_dataset_objective_scorer(
-                    pool=pool, dataset_name=dataset_name, seed_groups=groups, requirements=requirements
-                )
-            except ValueError as exc:
-                raise DatasetConstraintError(str(exc)) from exc
 
     def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         if self._has_seed_group_requirements():
@@ -2352,7 +2295,7 @@ class Scenario(ABC):
         if pool is None:
             return {}, True
         scenario_requirements = self.get_requirements().objective_scorer
-        dataset_requirements = self._get_dataset_scorer_requirements()
+        dataset_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
         unjudged: dict[str, str] = {}
         judged = False
         for dataset_name in self._dataset_config.dataset_names or [INLINE_DATASET_NAME]:
@@ -2440,7 +2383,7 @@ class Scenario(ABC):
         )
         if type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
             pool = objective_scorer_pool(scorer_input)
-            for dataset_name, dataset_requirements in self._get_dataset_scorer_requirements().items():
+            for dataset_name, dataset_requirements in self._dataset_config.get_scorer_requirements_by_dataset().items():
                 try:
                     select_dataset_objective_scorer(
                         pool=pool,
@@ -2514,14 +2457,13 @@ class Scenario(ABC):
            These mark rows; they aren't the verdict.
         4. The selection, read by the scenario's own resolver without sampling and checked as launch
            checks it: seed-group requirements, the selected techniques under the incompatible technique
-           policy, whether the objective scorer can judge the objectives' conditions (in PyRIT's scenarios
-           that check them; another scenario's build checks them at launch), and the stored data a
-           scenario's resolver checks (such as PromptInject's technique templates).
+           policy, and the stored data a scenario's resolver checks (such as PromptInject's technique
+           templates).
 
         Readiness reads the selection, plus the data a required-data scenario builds its groups from or
         checks. Launch alone checks what it samples, sets up, builds or fetches: ``max_total`` coverage of
-        required keys, a scenario's checks of its built attacks (such as the "no usable selected techniques"
-        backstop), and fetched data.
+        required keys, a scenario's checks of its built attacks (such as whether the objective scorer can
+        judge the objectives' conditions, and the "no usable selected techniques" backstop), and fetched data.
 
         Returns:
             ScenarioReadiness: Effective bindings, and the issues that keep the run from starting.
@@ -2557,11 +2499,7 @@ class Scenario(ABC):
             if all(issue.reason != str(exc) for issue in readiness.issues):
                 readiness.issues.append(
                     self._get_data_issue(
-                        exc,
-                        remediation=(
-                            "Select datasets, techniques, an objective scorer and an objective target that can run "
-                            "together."
-                        ),
+                        exc, remediation="Select datasets, techniques and an objective target that can run together."
                     )
                 )
         return readiness

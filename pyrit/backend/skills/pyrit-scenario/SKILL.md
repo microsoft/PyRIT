@@ -81,8 +81,8 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    needs: for `adversarial_target`, ask which registered target to use as the attacker model
    (`adversarial_target_name`); for `scoring_target` or `objective_scorer`, ask for a
    registered target to judge with (`scoring_target_name`) or for another scorer; for
-   `datasets` or `configuration`, change the datasets, techniques or scorer it names, then size
-   the plan and check it again.
+   `datasets` or `configuration`, change the datasets or techniques it names, then size the plan
+   and check it again.
    `datasets_loaded_at_launch` names datasets the run loads first; their contents are checked
    only when the run starts. Bindings name the scorer and, as `adversarial_target`, the attacker
    model the run uses: the one you pass, or else the server's default, `adversarial_chat`.
