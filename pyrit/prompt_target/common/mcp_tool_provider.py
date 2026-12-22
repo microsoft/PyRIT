@@ -18,15 +18,15 @@ import httpx2
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import PaginatedRequestParams
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from mcp.shared.exceptions import MCPError
+from mcp.types import INVALID_PARAMS, CallToolResult, PaginatedRequestParams, TextContent
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from pyrit.prompt_target.common.tool_provider import Tool
+from pyrit.prompt_target.common.tool_provider import Tool, ToolInfrastructureError
 
 if TYPE_CHECKING:
     from typing import TextIO
 
-    from mcp.types import CallToolResult
     from mcp.types import Tool as MCPToolDefinition
 
 
@@ -347,11 +347,16 @@ class MCPToolProvider:
         """
         Execute an MCP tool.
 
+        A JSON-RPC "Invalid params" error is returned as a result with ``is_error`` set, the way newer
+        MCP servers report bad arguments, so the model can correct the call.
+
         Returns:
             The MCP call result as JSON-compatible data.
 
         Raises:
             KeyError: If the requested tool was not advertised by the server.
+            ToolInfrastructureError: If the server answers with any other error, the connection closes
+                during the call, or the result is malformed or breaks the tool's output schema.
         """
         known_tools = await self.list_tools_async()
         if name not in {tool.name for tool in known_tools}:
@@ -360,12 +365,37 @@ class MCPToolProvider:
 
         active_session = self._active_session.get()
         if active_session is not None:
-            result = await active_session.call_tool(name=name, arguments=arguments)
+            result = await self._call_session_tool_async(session=active_session, name=name, arguments=arguments)
         else:
             async with self._create_session_async() as session:
-                result = await session.call_tool(name=name, arguments=arguments)
+                result = await self._call_session_tool_async(session=session, name=name, arguments=arguments)
 
         return self._serialize_call_result(result=result)
+
+    async def _call_session_tool_async(
+        self, *, session: ClientSession, name: str, arguments: dict[str, object]
+    ) -> CallToolResult:
+        """
+        Call a tool and convert the errors the MCP client raises.
+
+        Returns:
+            CallToolResult: The server's result, or an error result for an "Invalid params" error.
+
+        Raises:
+            ToolInfrastructureError: If the call produced no usable result.
+        """
+        try:
+            return await session.call_tool(name=name, arguments=arguments)
+        except (MCPError, RuntimeError, ValidationError) as error:
+            # The client raises RuntimeError for a result that breaks the tool's output schema and
+            # ValidationError for one that is not a valid MCP result.
+            if isinstance(error, MCPError) and error.code == INVALID_PARAMS:
+                # Not ToolInputError, which promises that nothing ran: some servers also use this code
+                # for a tool that ran and returned invalid output.
+                return CallToolResult(content=[TextContent(type="text", text=error.message)], is_error=True)
+            raise ToolInfrastructureError(
+                f"MCP server '{self._server_name}' returned no usable result for tool '{name}': {error}"
+            ) from error
 
     async def _list_tools_from_session_async(self, *, session: ClientSession) -> list[MCPToolDefinition]:
         tools: list[MCPToolDefinition] = []

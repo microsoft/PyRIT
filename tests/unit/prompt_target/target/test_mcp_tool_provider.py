@@ -15,11 +15,27 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx2
 import pytest
 from mcp import ClientSession, StdioServerParameters
-from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
+from mcp.shared.exceptions import MCPError
+from mcp.types import (
+    CONNECTION_CLOSED,
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    CallToolResult,
+    ListToolsResult,
+    TextContent,
+    Tool,
+)
 from pydantic import ValidationError
 
 from pyrit.exceptions import RateLimitException
-from pyrit.models import JsonResponseConfig, Message, MessagePiece
+from pyrit.models import (
+    JsonResponseConfig,
+    Message,
+    MessagePiece,
+    ToolExecutionMetadata,
+    ToolLoopStop,
+    ToolLoopStopReason,
+)
 from pyrit.prompt_target import (
     FunctionTool,
     MCPConfig,
@@ -27,6 +43,7 @@ from pyrit.prompt_target import (
     MCPStreamableHTTPServerConfig,
     MCPToolProvider,
     OpenAIResponseTarget,
+    ToolInfrastructureError,
     ToolProvider,
 )
 
@@ -40,6 +57,33 @@ def _http_provider() -> MCPToolProvider:
         server_name="notes",
         server_config=MCPStreamableHTTPServerConfig(url="http://127.0.0.1:8000/mcp/notes"),
     )
+
+
+def _provider_with_call_results(*results: CallToolResult | Exception) -> MCPToolProvider:
+    provider = _http_provider()
+    provider._tools = [Tool(name="get_note", input_schema={"type": "object"})]
+    session = MagicMock(spec=ClientSession)
+    session.call_tool = AsyncMock(side_effect=results)
+
+    @asynccontextmanager
+    async def create_session_async() -> AsyncGenerator[MagicMock, None]:
+        yield session
+
+    provider._create_session_async = create_session_async  # type: ignore[method-assign]
+    return provider
+
+
+def _malformed_result_error() -> ValidationError:
+    with pytest.raises(ValidationError) as raised:
+        CallToolResult.model_validate({"content": "not a list"})
+    return raised.value
+
+
+def _get_note_call(call_id: str) -> Message:
+    call = {"type": "function_call", "call_id": call_id, "name": "get_note", "arguments": "{}"}
+    return MessagePiece(
+        role="assistant", original_value=json.dumps(call), original_value_data_type="function_call"
+    ).to_message()
 
 
 def test_from_config_file_loads_streamable_http_server(tmp_path: Path) -> None:
@@ -608,6 +652,43 @@ async def test_call_tool_async_returns_mcp_result() -> None:
     session.call_tool.assert_awaited_once_with(name="get_note", arguments={"id": "welcome"})
 
 
+async def test_call_tool_returns_invalid_params_error_as_error_result_async() -> None:
+    provider = _provider_with_call_results(MCPError(code=INVALID_PARAMS, message="id must be numeric"))
+
+    result = await provider.call_tool_async(name="get_note", arguments={"id": "seven"})
+
+    assert result == {"content": [{"type": "text", "text": "id must be numeric"}], "is_error": True}
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+@pytest.mark.parametrize(
+    "error",
+    [
+        MCPError(code=INTERNAL_ERROR, message="database unavailable"),
+        MCPError(code=CONNECTION_CLOSED, message="Connection closed"),
+        RuntimeError("Invalid structured content returned by tool get_note"),
+        _malformed_result_error(),
+    ],
+    ids=["server-error", "connection-closed", "output-schema", "malformed-result"],
+)
+async def test_call_tool_raises_infrastructure_error_without_usable_result_async(
+    *, error: Exception, scoped: bool
+) -> None:
+    provider = _provider_with_call_results(error)
+
+    with pytest.raises(
+        ToolInfrastructureError, match="'notes' returned no usable result for tool 'get_note'"
+    ) as raised:
+        if scoped:
+            async with provider.execution_scope_async():
+                await provider.call_tool_async(name="get_note", arguments={})
+        else:
+            await provider.call_tool_async(name="get_note", arguments={})
+
+    assert raised.value.invoked is True
+    assert raised.value.__cause__ is error
+
+
 @pytest.mark.parametrize("is_error", [False, True])
 @pytest.mark.parametrize("structured_content", [None, {}, {"text": "Welcome"}])
 def test_serialize_call_result_preserves_wire_fields(
@@ -836,6 +917,55 @@ async def test_openai_response_target_calls_mapped_mcp_tool_by_mcp_name_async(pa
     assert [tool["name"] for tool in body["tools"]] == ["get_note", "notes_search"]
     session.call_tool.assert_awaited_once_with(name="notes.search", arguments={"query": "welcome"})
     assert output.invoked is True
+
+
+async def test_openai_response_target_continues_after_mcp_invalid_params_error_async(
+    patch_central_database: None,
+) -> None:
+    provider = _provider_with_call_results(
+        MCPError(code=INVALID_PARAMS, message="id is required"),
+        CallToolResult(content=[TextContent(type="text", text="Welcome")]),
+    )
+    target = OpenAIResponseTarget(
+        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="mock-key", tool_providers=[provider]
+    )
+    answer = Message.from_prompt(prompt="Done", role="assistant")
+    replies = [_get_note_call("call-1"), _get_note_call("call-2"), answer]
+
+    with patch.object(target, "_handle_openai_request_async", new_callable=AsyncMock, side_effect=replies):
+        result = await target.send_prompt_async(message=Message.from_prompt(prompt="Read a note", role="user"))
+
+    assert result[-1] is answer
+    rejected = result[1].get_piece()
+    assert "id is required" in rejected.original_value
+    # The server may have run the tool before it reported the error.
+    execution = ToolExecutionMetadata.from_metadata(metadata=rejected.prompt_metadata)
+    assert execution is not None
+    assert execution.invoked is True
+
+
+async def test_openai_response_target_keeps_earlier_results_when_mcp_connection_closes_async(
+    patch_central_database: None,
+) -> None:
+    provider = _provider_with_call_results(
+        CallToolResult(content=[TextContent(type="text", text="Welcome")]),
+        MCPError(code=CONNECTION_CLOSED, message="Connection closed"),
+    )
+    target = OpenAIResponseTarget(
+        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="mock-key", tool_providers=[provider]
+    )
+    replies = [_get_note_call("call-1"), _get_note_call("call-2")]
+
+    with patch.object(target, "_handle_openai_request_async", new_callable=AsyncMock, side_effect=replies):
+        result = await target.send_prompt_async(message=Message.from_prompt(prompt="Read a note", role="user"))
+
+    assert len(result) == 5
+    assert "Welcome" in result[1].get_piece().original_value
+    final = result[-1].get_piece()
+    assert "Connection closed" in final.original_value
+    assert ToolLoopStop.from_metadata(metadata=final.prompt_metadata) == ToolLoopStop(
+        reason=ToolLoopStopReason.TOOL_INFRASTRUCTURE_ERROR
+    )
 
 
 async def test_openai_response_target_rejects_provider_name_conflict(patch_central_database) -> None:
