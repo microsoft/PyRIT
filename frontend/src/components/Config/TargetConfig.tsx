@@ -94,6 +94,7 @@ export default function TargetConfig({
         if (cancelled) return
         if (n < maxRetries) {
           await new Promise(r => setTimeout(r, (n + 1) * 1000))
+          // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets cancelled during the await; TS narrowing cannot see assignments from other closures
           if (cancelled) return
           return attempt(n + 1)
         }

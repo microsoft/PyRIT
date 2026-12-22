@@ -945,6 +945,13 @@ function ScenarioLaunchForm({
     })
   }
 
+  const handleUnselectAll = (): void => {
+    dispatch({
+      type: 'clearTechniques',
+      includesBaseline: selectableTechniques.some((technique) => technique.isBaseline && !technique.disabled),
+    })
+  }
+
   const techniqueSelectionOverLimit = supportsTechniques && scenario.max_concrete_techniques != null
     && selectedTechniques.length > scenario.max_concrete_techniques
   const techniqueSelectionError = techniqueSelectionProblem(scenario, selectedTechniques)
@@ -1105,6 +1112,7 @@ function ScenarioLaunchForm({
                 onRemoveToken={(token) => {
                   dispatch({ type: 'replaceTechniques', names: selectedTechniques.filter((name) => name !== token) })
                 }}
+                onUnselectAll={handleUnselectAll}
               />
             )}
 
@@ -1197,7 +1205,7 @@ function ScenarioLaunchForm({
               <div className={styles.sectionHeader}>
                 <Text id="datasets-section-title" as="h2" aria-label="Datasets" size={400} weight="semibold">
                   <ContextualHelpLabel term="Datasets" labelProps={{ weight: 'semibold' }}>
-                    Seed examples used by this scan. Limits and filters control which examples are selected.
+                    Seed groups used by this scan. Limits and filters control which seed groups are selected.
                   </ContextualHelpLabel>
                 </Text>
                 <DatasetActions

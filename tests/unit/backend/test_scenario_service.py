@@ -45,15 +45,15 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
     ScenarioTechniqueSummary,
+    SeedGroupCheck,
     SeedGroupRequirements,
-    SeedMetadataRequirement,
     SeedObjective,
     SeedPrompt,
 )
 from pyrit.models.catalog import RegisteredScenario
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioMetadata, ScenarioRegistry, TargetRegistry, owner_metadata
-from pyrit.scenario import DatasetSource, Scenario, ScenarioRequiredData
+from pyrit.scenario import DatasetSource, Scenario, ScenarioRequiredData, ScenarioRequirements
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
@@ -231,7 +231,7 @@ def test_catalog_support_names_match_real_scenario_declarations(scenario_class: 
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
-@pytest.mark.parametrize("scenario_class", [Scam, FigStep, ApiKey])
+@pytest.mark.parametrize("scenario_class", [Scam, ApiKey])
 async def test_compatible_listing_respects_real_scenario_sources_without_loading_async(
     *, sqlite_instance: SQLiteMemory, scenario_class: type[Scenario]
 ) -> None:
@@ -241,7 +241,7 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[
             *(SeedObjective(value=f"Stored {name}.", dataset_name=name) for name in sorted(stored_names)),
-            SeedObjective(value="Unnamed example."),
+            SeedObjective(value="Unnamed objective."),
         ],
         added_by="test",
     )
@@ -253,7 +253,7 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
         registry = ScenarioRegistry()
         registry.register_class(scenario_class, name="test.source_options")
         scenario = registry.create_instance("test.source_options")
-        assert scenario.get_dataset_requirements() == SeedGroupRequirements()
+        assert scenario.get_requirements().seed_group == SeedGroupRequirements()
         options = scenario.get_dataset_options()
         expected_names = (
             all_names
@@ -277,9 +277,37 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
         assert result is not None
         assert {item.name for item in result.items} == expected_names
         assert {item.name for item in result.items if item.loaded} == expected_names & stored_names
-        assert all(item.selection_key != "dataset:unnamed" for item in result.items)
+        assert all(item.dataset_name is not None for item in result.items)
         if scenario_class is ApiKey:
             assert scenario._default_dataset_config.dataset_names == []
+
+
+@pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
+async def test_compatible_listing_checks_stored_figstep_datasets_with_its_seed_group_check_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    # The stored row has no image, so FigStep's text-plus-image check leaves its dataset out.
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value="Stored figstep.", dataset_name="figstep")], added_by="test"
+    )
+    with (
+        patch.object(ScenarioRegistry, "_discover"),
+        patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
+        override_default_adversarial_target(MockPromptTarget()),
+    ):
+        registry = ScenarioRegistry()
+        registry.register_class(FigStep, name="test.figstep_listing")
+        with (
+            patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+            patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", new_callable=AsyncMock) as discovery,
+            patch("pyrit.backend.services.scenario_service.get_dataset_service", return_value=DatasetService()),
+        ):
+            discovery.return_value = {"figstep_pro": SeedDatasetDescriptor(name="figstep_pro")}
+            result = await ScenarioService().list_compatible_datasets_async(scenario_name="test.figstep_listing")
+
+    assert FigStep.REQUIREMENTS.seed_group.checks[0].name == "text_and_image"
+    assert result is not None
+    assert result.items == []
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
@@ -292,18 +320,19 @@ async def test_compatible_listing_keeps_required_ingredients_but_validates_popul
                 sources=[DatasetSource(name="required_template"), DatasetSource(name="required_unloaded")]
             )
 
-        def get_dataset_requirements(self) -> SeedGroupRequirements:
-            return SeedGroupRequirements(
+        REQUIREMENTS = ScenarioRequirements(
+            seed_group=SeedGroupRequirements(
                 required_user_prompt=True,
-                metadata=(
-                    SeedMetadataRequirement(
+                checks=(
+                    SeedGroupCheck(
                         name="assert_generation",
-                        key=AssertGroupMetadata.METADATA_KEY,
                         description="ASSERT policy metadata",
-                        validator=AssertGroupMetadata.from_metadata,
+                        validator=lambda group: AssertGroupMetadata.from_metadata(group.objective.metadata),
+                        objective_metadata_key=AssertGroupMetadata.METADATA_KEY,
                     ),
                 ),
             )
+        )
 
     valid = make_assert_result(config=make_assert_config(group_count=1, include_adversarial_prompt=False)).seed_groups[
         0
@@ -356,7 +385,7 @@ async def test_compatible_listing_keeps_required_ingredients_but_validates_popul
         "required_unloaded": False,
         "valid_population": True,
     }
-    requirements = RequiredPolicyScenario().get_dataset_requirements()
+    requirements = RequiredPolicyScenario.REQUIREMENTS.seed_group
     assert not requirements.check(seed_group=valid)
     assert requirements.check(seed_group=malformed)
     assert template.prompt_group_id is None

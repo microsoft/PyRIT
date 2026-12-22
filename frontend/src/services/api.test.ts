@@ -21,6 +21,7 @@ jest.mock("./compatibility", () => {
 
 import {
   apiClient,
+  agentApi,
   authApi,
   healthApi,
   mediaApi,
@@ -59,6 +60,32 @@ describe("api service", () => {
     jest.mocked(apiClient.post).mockResolvedValueOnce({ data: response });
     expect(await mediaApi.upload(request)).toEqual(response);
     expect(apiClient.post).toHaveBeenCalledWith("/media/uploads", request);
+  });
+
+  it("sends the user's token only with media endpoint downloads", async () => {
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true });
+    const originalFetch = global.fetch;
+    global.fetch = fetchMock;
+    setMsalInstance({
+      getActiveAccount: () => ({ username: "user" }),
+      acquireTokenSilent: jest.fn().mockResolvedValue({ accessToken: "media-token" }),
+    } as unknown as Parameters<typeof setMsalInstance>[0]);
+    try {
+      const signed = "/api/media?path=%2Fdbdata%2Fpic.png&expires=1&signature=abc";
+      const blob = "https://account.blob.core.windows.net/results/pic.png?sig=abc";
+      await mediaApi.fetchFile(signed);
+      await mediaApi.fetchFile(blob);
+      await mediaApi.fetchFile("data:image/png;base64,AA==");
+
+      expect(fetchMock.mock.calls).toEqual([
+        [signed, { headers: { Authorization: "Bearer media-token" } }],
+        [blob],
+        ["data:image/png;base64,AA=="],
+      ]);
+    } finally {
+      setMsalInstance(null);
+      global.fetch = originalFetch;
+    }
   });
 
   describe("operationsApi", () => {
@@ -248,10 +275,50 @@ describe("api service", () => {
       expect(apiClient.put).toHaveBeenCalledWith("/prompt-generations/a%2Fb/review", { payload: { taxonomy: {} } });
       await promptGenerationsApi.getEstimate("a/b");
       expect(apiClient.get).toHaveBeenCalledWith("/prompt-generations/a%2Fb/estimate", { signal: undefined });
-      await promptGenerationsApi.getRequestFromDataset("dataset:named:x&y", controller.signal);
+      await promptGenerationsApi.getRequestFromDataset("x&y", controller.signal);
       expect(apiClient.get).toHaveBeenCalledWith("/prompt-generations/from-dataset", {
-        params: { selection_key: "dataset:named:x&y" },
+        params: { dataset_name: "x&y" },
         signal: controller.signal,
+      });
+    });
+  });
+
+  describe("agentApi", () => {
+    it("should start turns, read with a bounded wait after a sequence, and stop a turn", async () => {
+      const started = { conversation_id: "c/1", turn_id: "t/1" };
+      const request = { message: "Hello", agent_target_registry_name: "agent", operator: "alice" };
+      const controller = new AbortController();
+      (apiClient.post as jest.Mock).mockResolvedValue({ data: started });
+      (apiClient.get as jest.Mock).mockResolvedValue({ data: { messages: [] } });
+
+      expect(await agentApi.startConversation(request)).toEqual(started);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations", request);
+      expect(await agentApi.startTurn("c/1", request)).toEqual(started);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/turns", request);
+      await agentApi.getConversation("c/1", null, controller.signal);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations/c%2F1", {
+        params: { wait_ms: 1000 }, signal: controller.signal,
+      });
+      await agentApi.getConversation("c/1", 0);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations/c%2F1", {
+        params: { after: 0, wait_ms: 1000 }, signal: undefined,
+      });
+      await agentApi.getConversation("c/1", null, undefined, 0);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations/c%2F1", {
+        params: { wait_ms: 0 }, signal: undefined,
+      });
+      await agentApi.stopTurn("c/1", "t/1");
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/turns/t%2F1/stop");
+    });
+
+    it("should list conversations with one operator parameter per operator", async () => {
+      const response = { items: [], pagination: { limit: 50, has_more: false } };
+      (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: response });
+
+      expect(await agentApi.listConversations({ operators: ["alice", "bob"], limit: 50, cursor: "next" })).toEqual(response);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations", {
+        params: { operator: ["alice", "bob"], limit: 50, cursor: "next" },
+        paramsSerializer: { indexes: null },
       });
     });
   });
@@ -1642,7 +1709,7 @@ describe("api service", () => {
   });
 
   describe("datasetsApi", () => {
-    it("lists dataset summaries with loaded_only and does not send a selection key", async () => {
+    it("lists dataset summaries with loaded_only and does not send a dataset name", async () => {
       const mockResponse = {
         data: {
           items: [],
@@ -1659,13 +1726,13 @@ describe("api service", () => {
       });
     });
 
-    it("lists one dataset when given its selection key", async () => {
+    it("lists one dataset when given its dataset name", async () => {
       (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: { items: [] } });
 
-      await datasetsApi.listDatasets({ loaded_only: false, selection_key: "dataset:named:harmbench" });
+      await datasetsApi.listDatasets({ loaded_only: false, dataset_name: "harmbench" });
 
       expect(apiClient.get).toHaveBeenCalledWith("/datasets", {
-        params: { loaded_only: false, selection_key: "dataset:named:harmbench" },
+        params: { loaded_only: false, dataset_name: "harmbench" },
         signal: undefined,
       });
     });
@@ -1678,8 +1745,8 @@ describe("api service", () => {
       };
       (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: payload });
 
-      await expect(datasetsApi.listSeedExamples({
-        selection_key: "dataset:named:a&b",
+      await expect(datasetsApi.listSeedGroups({
+        dataset_name: "a&b",
         limit: 20,
         cursor: "cursor-2",
         search: `${"p".repeat(1000)}EXTRA`,
@@ -1711,34 +1778,40 @@ describe("api service", () => {
       expect(wire).not.toContain("q=");
     });
 
-    it("refuses to list or read seeds without a selection key", async () => {
-      await expect(datasetsApi.listSeedExamples({ selection_key: "" })).rejects.toThrow(/selection key/);
-      await expect(datasetsApi.getSeedExample("example-1", "")).rejects.toThrow(/selection key/);
-      expect(apiClient.get).not.toHaveBeenCalled();
+    it("sends an empty dataset_name for the seeds stored without a dataset name", async () => {
+      (apiClient.get as jest.Mock).mockResolvedValue({ data: { items: [], members: [] } });
+      await datasetsApi.listSeedGroups({ dataset_name: "" });
+      await datasetsApi.getSeedGroupDetail("seed-group-1", "");
+
+      const axios = jest.requireActual<typeof import("axios")>("axios").default;
+      const wire = (apiClient.get as jest.Mock).mock.calls.map(([url, config]) => axios.getUri({
+        url, params: config.params, paramsSerializer: config.paramsSerializer,
+      }));
+      expect(wire).toEqual(["/datasets/seeds?dataset_name=", "/datasets/seeds/seed-group-1?dataset_name="]);
     });
 
     it.each(["", "100%", "%/_%", "a//b"])("forwards a seed pattern unchanged: %s", async (pattern: string) => {
       (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: { items: [] } });
-      await datasetsApi.listSeedExamples({ selection_key: "dataset:unnamed", value_pattern: pattern });
+      await datasetsApi.listSeedGroups({ dataset_name: "", value_pattern: pattern });
       expect((apiClient.get as jest.Mock).mock.calls[0][1].params).toEqual({
-        selection_key: "dataset:unnamed", value_pattern: pattern,
+        dataset_name: "", value_pattern: pattern,
       });
     });
 
     it("rejects a literal/pattern conflict even when the literal search is empty", async () => {
-      await expect(datasetsApi.listSeedExamples({
-        selection_key: "dataset:unnamed", search: "", value_pattern: "%",
+      await expect(datasetsApi.listSeedGroups({
+        dataset_name: "", search: "", value_pattern: "%",
       })).rejects.toThrow(/either/);
       expect(apiClient.get).not.toHaveBeenCalled();
     });
 
-    it("reads one example with the dataset key and an encoded id", async () => {
-      const detail = { example_id: "example/1", members: [] };
+    it("reads one seed group with the dataset name and an encoded id", async () => {
+      const detail = { group_id: "seed-group/1", members: [] };
       (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: detail });
 
-      await expect(datasetsApi.getSeedExample("example/1", "dataset:unnamed")).resolves.toEqual(detail);
-      expect(apiClient.get).toHaveBeenCalledWith("/datasets/seeds/example%2F1", {
-        params: { selection_key: "dataset:unnamed" },
+      await expect(datasetsApi.getSeedGroupDetail("seed-group/1", "")).resolves.toEqual(detail);
+      expect(apiClient.get).toHaveBeenCalledWith("/datasets/seeds/seed-group%2F1", {
+        params: { dataset_name: "" },
         signal: undefined,
       });
     });
@@ -1746,14 +1819,14 @@ describe("api service", () => {
     it("reads the editable snapshot of a page or a row only when asked", async () => {
       (apiClient.get as jest.Mock).mockResolvedValue({ data: { items: [], members: [] } });
 
-      await datasetsApi.listSeedExamples({ selection_key: "dataset:named:a", limit: 1, editable: true });
-      await datasetsApi.getSeedExample("example-1", "dataset:named:a", undefined, { editable: true });
+      await datasetsApi.listSeedGroups({ dataset_name: "a", limit: 1, editable: true });
+      await datasetsApi.getSeedGroupDetail("seed-group-1", "a", undefined, { editable: true });
 
       expect((apiClient.get as jest.Mock).mock.calls[0][1].params).toEqual({
-        selection_key: "dataset:named:a", limit: 1, editable: "true",
+        dataset_name: "a", limit: 1, editable: "true",
       });
       expect((apiClient.get as jest.Mock).mock.calls[1][1].params).toEqual({
-        selection_key: "dataset:named:a", editable: "true",
+        dataset_name: "a", editable: "true",
       });
     });
 
@@ -1771,7 +1844,7 @@ describe("api service", () => {
       expect(config).toEqual({ headers: { "Content-Type": "multipart/form-data" } });
     });
 
-    it("forwards an abort signal and still does not send a selection key", async () => {
+    it("forwards an abort signal and still does not send a dataset name", async () => {
       const controller = new AbortController();
       (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: { items: [] } });
 
