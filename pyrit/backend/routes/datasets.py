@@ -216,7 +216,7 @@ async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:
     response_model=SeedGroupListResponse,
     responses={
         400: {"model": ProblemDetail, "description": "Invalid selection key or cursor"},
-        500: {"model": ProblemDetail, "description": "A stored seed is damaged"},
+        500: {"model": ProblemDetail, "description": "A stored seed can't be read"},
     },
 )
 async def list_seed_groups(  # pyrit-async-suffix-exempt
@@ -274,7 +274,7 @@ async def list_seed_groups(  # pyrit-async-suffix-exempt
     responses={
         400: {"model": ProblemDetail, "description": "Invalid selection key"},
         404: {"model": ProblemDetail, "description": "Seed example not found in the dataset"},
-        500: {"model": ProblemDetail, "description": "A stored seed is damaged"},
+        500: {"model": ProblemDetail, "description": "A stored seed can't be read"},
     },
 )
 async def get_seed_example(  # pyrit-async-suffix-exempt
