@@ -70,7 +70,10 @@ export const useChatWindowStyles = makeStyles({
     flex: 1,
     minWidth: 0,
     backgroundColor: WORKSPACE_CANVAS_BACKGROUND,
-    overflow: 'hidden',
+    overflowX: 'hidden',
+    // In a window too short for even the minimal composer (its toolbar and the rows around it
+    // are fixed-height), scroll the column rather than cut the rows below the composer off.
+    overflowY: 'auto',
   },
   breadcrumbBar: {
     display: 'flex',

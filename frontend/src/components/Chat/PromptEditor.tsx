@@ -39,13 +39,16 @@ interface PromptEditorProps {
 }
 
 // The prompt editor (system prompt, prompt box and toolbar) takes at most this share of the window,
-// so a long prompt scrolls inside the box instead of pushing the composer out of view.
+// so a long prompt scrolls inside the box instead of pushing the composer out of view. The editor
+// root is clamped to the same share in CSS (inputWrapper maxHeight), so past it the editor scrolls.
 const EDITOR_WINDOW_SHARE = 0.5
 const MIN_PROMPT_HEIGHT_PX = 60
 
 /** Height of everything in the editor except the prompt box (system prompt, attachments, toolbar). */
 function editorChromeHeight(textarea: HTMLTextAreaElement, root: HTMLElement | null): number {
-  return root ? root.getBoundingClientRect().height - textarea.getBoundingClientRect().height : 0
+  // scrollHeight, not the bounding rect: when the editor is clamped to its CSS max-height the rect
+  // reports the clamp, which would understate the chrome and leave the box too tall to fit.
+  return root ? root.scrollHeight - textarea.getBoundingClientRect().height : 0
 }
 
 /** Grow the prompt box with its text, up to the space the editor may take; past that it scrolls. */

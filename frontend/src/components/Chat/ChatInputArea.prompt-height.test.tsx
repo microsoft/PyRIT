@@ -34,9 +34,11 @@ describe("ChatInputArea prompt box height", () => {
     contentHeight = 0;
     editorHeight = EDITOR_HEIGHT;
     jest.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get").mockImplementation(() => contentHeight);
+    jest.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "prompt-editor" ? editorHeight : 0;
+    });
     jest.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      const height = this.dataset.testid === "prompt-editor" ? editorHeight
-        : this.tagName === "TEXTAREA" ? EMPTY_BOX_HEIGHT : 0;
+      const height = this.tagName === "TEXTAREA" ? EMPTY_BOX_HEIGHT : 0;
       return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height, width: 0, height, toJSON: () => ({}) } as DOMRect;
     });
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
