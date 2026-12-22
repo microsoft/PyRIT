@@ -134,10 +134,13 @@ export function hostOfEndpoint(endpoint: string): string | undefined {
   return parsed && parsed.host !== '' ? parsed.host : undefined
 }
 
+/** Schemes a target endpoint can use; realtime targets connect over WebSocket. */
+const ENDPOINT_PROTOCOLS = new Set(['http:', 'https:', 'ws:', 'wss:'])
+
 function parseUrl(value: string): URL | null {
   try {
     const url = new URL(value)
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null
+    return ENDPOINT_PROTOCOLS.has(url.protocol) ? url : null
   } catch {
     return null
   }

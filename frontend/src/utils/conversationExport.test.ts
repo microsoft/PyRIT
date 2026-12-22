@@ -1954,6 +1954,14 @@ describe("conversation export metadata", () => {
     expect(hostOfEndpoint("file:///home/operator/secret")).toBeUndefined();
   });
 
+  it.each([
+    ["wss://my-resource.openai.azure.com/openai/v1", "my-resource.openai.azure.com"],
+    ["ws://localhost:8765/chat", "localhost:8765"],
+    ["wss://user:pass@api.example.com:8443/v1?key=s", "api.example.com:8443"],
+  ])("keeps only the host of the WebSocket endpoint %s", (endpoint, host) => {
+    expect(hostOfEndpoint(endpoint)).toBe(host);
+  });
+
   it("writes the header, objective, scores, and converters to Markdown", () => {
     const md = conversationToMarkdown([converted], "conv-1", FIXED_NOW, metadata);
     expect(md).toContain("- Attack: attack-1");
