@@ -5,8 +5,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from pyrit.models import ComponentIdentifier
+from pyrit.output import FileSink
 from pyrit.output.scorer.markdown import MarkdownScorerMemoryPrinter, MarkdownScorerPrinter
-from pyrit.output.sink import FileSink
 from pyrit.score import HarmScorerMetrics, ObjectiveScorerMetrics
 
 
