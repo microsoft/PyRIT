@@ -12,6 +12,8 @@ interface TargetBadgeProps {
   picker?: ReactNode
   emptyLabel?: string
   fixedForAttack?: boolean
+  /** Shows only the registry name, without the model suffix, for a chip with little room. */
+  showRegistryName?: boolean
 }
 
 const CAPABILITY_LABELS: Array<{ key: keyof NonNullable<TargetInstance['capabilities']>; label: string }> = [
@@ -26,7 +28,7 @@ const CAPABILITY_LABELS: Array<{ key: keyof NonNullable<TargetInstance['capabili
 const formatParams = (params?: Record<string, unknown> | null): string => formatTargetParams(params, 2)
 
 export default function TargetBadge({
-  target, picker, emptyLabel = 'No target selected', fixedForAttack = false,
+  target, picker, emptyLabel = 'No target selected', fixedForAttack = false, showRegistryName = false,
 }: TargetBadgeProps) {
   const styles = useTargetBadgeStyles()
   const innerTargets = target?.inner_targets ?? []
@@ -168,7 +170,7 @@ export default function TargetBadge({
         tabIndex={picker ? undefined : 0}
       >
         <Text className={styles.badgeText} size={200} weight="semibold">
-          {target ? displayName : emptyLabel}
+          {target ? (showRegistryName ? targetName : displayName) : emptyLabel}
         </Text>
         {picker}
       </span>

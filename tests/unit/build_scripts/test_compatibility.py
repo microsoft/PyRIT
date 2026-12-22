@@ -374,6 +374,8 @@ def test_sdist_wheel_install_without_git(source, monkeypatch):
     (source / "pyrit/__init__.py").write_text("")
     shutil.copy2(ROOT / "pyrit/_compatibility.py", source / "pyrit/_compatibility.py")
     shutil.copytree(ROOT / "build_scripts", source / "build_scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    contract = Path("contracts/code_execution")
+    shutil.copytree(ROOT / contract, source / contract)
     (source / "pyproject.toml").write_text(
         '[project]\nname="pyrit"\nversion="1.2.0.dev0"\n'
         '[build-system]\nrequires=["setuptools", "wheel"]\nbuild-backend="build_scripts.build_backend"\n'
@@ -397,9 +399,13 @@ def test_sdist_wheel_install_without_git(source, monkeypatch):
     unpacked = source / "unpacked"
     shutil.unpack_archive(str(archive), str(unpacked), filter="data")
     extracted = next(unpacked.iterdir())
+    for path in (ROOT / contract).rglob("*"):
+        if path.suffix in {".proto", ".md", ".svg"}:
+            assert (extracted / path.relative_to(ROOT)).read_bytes() == path.read_bytes()
     assert {path.name for path in (extracted / "build_scripts").iterdir()} == {
         "__init__.py",
         "build_backend.py",
+        "code_execution_contract.py",
         "prepare_package.py",
         "stamp_compatibility.py",
     }
@@ -413,7 +419,7 @@ def test_sdist_wheel_install_without_git(source, monkeypatch):
     wheel = next((extracted / "dist").glob("*.whl"))
     installed = source / "installed"
     with zipfile.ZipFile(wheel) as bundle:
-        assert not any(name.startswith("build_scripts/") for name in bundle.namelist())
+        assert not any(name.startswith(("build_scripts/", "contracts/code_execution/")) for name in bundle.namelist())
         bundle.extractall(installed)
     result = subprocess.run(
         [sys.executable, "-c", "from pyrit._compatibility import get_compatibility_id; print(get_compatibility_id())"],

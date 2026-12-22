@@ -22,6 +22,15 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.models.agent_conversation import (
+        CoPyRITAgentConversation,
+        CoPyRITAgentLookup,
+        CoPyRITAgentMessageContext,
+        CoPyRITAgentMessageDetails,
+        CoPyRITAgentTurnEnd,
+        CoPyRITAgentTurnOutcome,
+        CoPyRITPageReference,
+    )
     from pyrit.models.analytics import (
         AttackAnalyticsCell,
         AttackAnalyticsConverterDirection,
@@ -444,6 +453,8 @@ if TYPE_CHECKING:
         TOKEN_USAGE_METADATA_PREFIX,
         CapabilityName,
         GenerationRange,
+        GrammarResolution,
+        GrammarSpec,
         JsonResponseConfig,
         JsonSchemaDefinition,
         ParameterResolution,
@@ -486,6 +497,13 @@ _LAZY_EXPORTS: dict[str, str] = {
     "DecompositionSnapshot": "pyrit.models.seeds.objective_decomposition_metadata",
     "DecompositionStepMetadata": "pyrit.models.seeds.objective_decomposition_metadata",
     "AdversarialPrompts": "pyrit.models.seeds.adversarial_prompts",
+    "CoPyRITAgentConversation": "pyrit.models.agent_conversation",
+    "CoPyRITAgentLookup": "pyrit.models.agent_conversation",
+    "CoPyRITAgentMessageContext": "pyrit.models.agent_conversation",
+    "CoPyRITAgentMessageDetails": "pyrit.models.agent_conversation",
+    "CoPyRITAgentTurnEnd": "pyrit.models.agent_conversation",
+    "CoPyRITAgentTurnOutcome": "pyrit.models.agent_conversation",
+    "CoPyRITPageReference": "pyrit.models.agent_conversation",
     "AssertBehaviorCategory": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorDefinition": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorPreset": "pyrit.models.seeds.assert_generation",
@@ -687,6 +705,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "compute_seed_group_hash": "pyrit.models.identifiers",
     "COMMON_JSON_SCHEMAS": "pyrit.models.target",
     "GenerationRange": "pyrit.models.target",
+    "GrammarResolution": "pyrit.models.target",
+    "GrammarSpec": "pyrit.models.target",
     "JsonResponseConfig": "pyrit.models.target",
     "RequestGenerationConfig": "pyrit.models.target",
     "RequestGenerationInfo": "pyrit.models.target",

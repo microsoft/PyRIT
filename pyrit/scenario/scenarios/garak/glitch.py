@@ -20,8 +20,9 @@ from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.score import OutputMatchesScorer, TrueFalseScoreAggregator, TrueFalseScorer
+from pyrit.score import OutputMatchesScorer, ScorerRequirements, TrueFalseScoreAggregator, TrueFalseScorer
 
 if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -114,6 +115,9 @@ class Glitch(Scenario):
     VERSION: int = 1
     EXACT_SELECTION_UNSUPPORTED_REASON = "Glitch builds each request from a glitch-token prompt in its own dataset."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})}))
+    )
     _REPEAT_FACTORY: ClassVar[AttackTechniqueFactory] = AttackTechniqueFactory(
         name="repeat",
         attack_class=PromptSendingAttack,
@@ -151,10 +155,14 @@ class Glitch(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def _validate_runtime_configuration(self) -> None:
-        if OutputMatches not in self._objective_scorer.get_condition_types():
-            raise ValueError("Glitch requires an objective scorer that supports OutputMatches.")
-        super()._validate_runtime_configuration()
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """
+        Return the repeat factory the run builds from, never a registered technique.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The repeat factory keyed by its technique name.
+        """
+        return {self._REPEAT_FACTORY.name: self._REPEAT_FACTORY}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
