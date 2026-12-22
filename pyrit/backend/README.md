@@ -375,10 +375,11 @@ dataset name) and `group_id`, so a 409 names all the changed and deleted rows at
 Resume keeps the saved selection: to continue a run, omit `seed_group_selection` or send the
 saved one; a different one returns 400 `conflicting_mode`. It runs the seed groups stored
 with the run without reading the selected rows again, so editing or deleting a selected
-row after launch doesn't stop it. A run saved with an exact list before seed groups were
-renamed can't be resumed or rerun: resume, rerun, and a run API continuation return 409
+row after launch doesn't stop it. A run saved with an exact list before this change
+can't be resumed or rerun: resume, rerun, and a run API continuation return 409
 instead of running the scenario's default datasets.
-Omit `seed_group_selection` to retain named-dataset behavior.
+Omit `seed_group_selection` to retain named-dataset behavior. Run, estimate, readiness, and
+dataset-load requests return 422 for a field they don't define, instead of ignoring it.
 
 ### Converters and scorers
 

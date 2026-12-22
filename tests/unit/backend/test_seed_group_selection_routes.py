@@ -313,3 +313,31 @@ async def test_oversized_selection_is_rejected_before_resolution(client: AsyncCl
             json={"seed_group_selection": {"seed_groups": seed_groups}},
         )
     assert response.status_code == 422
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("path", "launch_fields"),
+    [
+        (f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate", {}),
+        ("/api/scenarios/runs", {"scenario_name": SCENARIO_NAME, "target_name": TARGET_NAME}),
+    ],
+)
+async def test_the_earlier_selection_field_returns_422_instead_of_using_default_datasets(
+    client: AsyncClient, path: str, launch_fields: dict[str, str]
+) -> None:
+    earlier_selection = {
+        "examples": [
+            {"selection_key": f"dataset:named:{DATASET}", "example_id": str(uuid4()), "fingerprint": "ab" * 32}
+        ]
+    }
+    with (
+        patch("pyrit.backend.routes.scenarios.get_scenario_service", side_effect=AssertionError("estimate")),
+        patch("pyrit.backend.routes.scenarios.get_scenario_run_service", side_effect=AssertionError("launch")),
+    ):
+        response = await client.post(path, json={**launch_fields, "example_selection": earlier_selection})
+
+    assert response.status_code == 422
+    assert [(error["field"], error["code"]) for error in response.json()["errors"]] == [
+        ("body.example_selection", "extra_forbidden")
+    ]

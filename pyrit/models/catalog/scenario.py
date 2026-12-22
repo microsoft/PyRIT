@@ -606,7 +606,13 @@ class _ScenarioScanRequest(BaseModel):
 
 
 class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _DatasetRequestModel):
-    """Request-specific scenario run-size configuration."""
+    """
+    Request-specific scenario run-size configuration.
+
+    Unknown keys are refused, so a misspelled or renamed field doesn't estimate the default datasets.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
@@ -646,7 +652,13 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
 
 
 class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):
-    """Request body for starting a scenario run."""
+    """
+    Request body for starting a scenario run.
+
+    Unknown keys are refused, so a misspelled or renamed field doesn't run the default datasets.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     technique_override: TechniqueOverride | None = None
     objective_scorer: RegisteredComponentReference | None = None
