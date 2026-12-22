@@ -175,6 +175,37 @@ test("saves a technique from the New technique dialog and still lists it as save
   await expect(await openIdentity(page, name)).toContainText("saved_technique");
 });
 
+test("changes a saved technique from its row and keeps the change after a reload @seeded", async ({ page, request }) => {
+  const headers = compatibilityHeaders();
+  const name = `changed_send_${Date.now()}`;
+  const created = await request.post("/api/techniques", {
+    headers,
+    data: { name, type: "PromptSendingAttack", tags: ["first"], params: { max_attempts_on_failure: 1 }, persist: true },
+  });
+  expect(created.ok(), await created.text()).toBe(true);
+
+  await page.goto("/registry/techniques");
+  await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
+  const edit = page.getByRole("button", { name: `Edit technique ${name}` });
+  await edit.click();
+  const dialog = page.getByRole("dialog");
+  const attempts = dialog.getByRole("spinbutton", { name: "max_attempts_on_failure" });
+  await expect(attempts).toHaveValue("1");
+  await attempts.fill("2");
+  await dialog.getByRole("textbox", { name: "Description" }).fill("Changed from the browser");
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(edit).toBeFocused();
+
+  await page.reload();
+  await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
+  await expect(page.getByRole("row", { name: new RegExp(name) })).toContainText("Changed from the browser");
+  await edit.click();
+  await expect(attempts).toHaveValue("2");
+  const after = await request.get(`/api/techniques/${name}/recipe`, { headers });
+  expect((await after.json()).recipe).toMatchObject({ tags: ["first"], params: { max_attempts_on_failure: 2 } });
+});
+
 test("saves a converter from the New Converter dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
   const name = `saved_caesar_${Date.now()}`;
   await page.goto("/registry/converters");

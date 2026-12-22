@@ -909,6 +909,9 @@ export interface CreateTechniqueRequest {
   adversarial_prompt_template?: string
 }
 
+/** A saved technique's settings: its create request without the name. */
+export type TechniqueRecipe = Omit<CreateTechniqueRequest, 'name' | 'persist'>
+
 /** A technique to check before saving it, as a create request would give it. */
 export interface TechniqueSaveabilityRequest {
   type: string

@@ -118,6 +118,7 @@ describe('useSavedEntryEdit', () => {
 
   it.each([
     ['another type', { class_name: 'AsciiArtConverter' }],
+    ['another attack', { type: 'CrescendoAttack' }],
     ['a copy', { source: 'original' }],
   ])("doesn't put the changes on %s that was saved under the name since", async (_label, other) => {
     mockedApi.replace.mockRejectedValue(axiosError(409, { type: '/errors/entry-changed', detail: 'It changed.' }))

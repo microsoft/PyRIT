@@ -28,12 +28,12 @@ function isStructured(value: unknown): value is StructuredSetting {
 }
 
 /**
- * Whether two recipes can be of one entry. An edit can't change its class or source, but the class can have moved to
- * another module.
+ * Whether two recipes can be of one entry. An edit can't change its class, attack type or source, but the class can have
+ * moved to another module.
  */
 export function isSameEntry(left: RecipeSettings, right: RecipeSettings): boolean {
   const [before, after] = [new Map<string, unknown>(Object.entries(left)), new Map<string, unknown>(Object.entries(right))]
-  return ['class_name', 'source'].every((field) => before.get(field) === after.get(field))
+  return ['class_name', 'type', 'source'].every((field) => before.get(field) === after.get(field))
 }
 
 /**

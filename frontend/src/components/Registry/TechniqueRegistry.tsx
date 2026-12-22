@@ -8,8 +8,10 @@ import { AddRegular } from '@fluentui/react-icons'
 
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
+import TechniqueEditor from '@/components/Techniques/TechniqueEditor'
 import { useRuntime } from '@/hooks/useRuntime'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
+import { useFocusFallback } from '@/hooks/useFocusFallback'
 import { techniquesApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { TechniqueInstance } from '@/types'
@@ -19,6 +21,7 @@ import { originHeading } from '@/utils/registryOrigin'
 import CreateTechniqueDialog from './CreateTechniqueDialog'
 import DeleteEntryButton from './DeleteEntryButton'
 import { useRegistryActionStyles } from './DeleteEntryButton.styles'
+import EditEntryButton from './EditEntryButton'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import { useTechniqueRegistryStyles } from './TechniqueRegistry.styles'
 import { fluentRef } from '@/utils/fluentRef'
@@ -39,11 +42,14 @@ function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps
   const [typeFilter, setTypeFilter] = useState('')
   const [tagFilter, setTagFilter] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
+  const [edited, setEdited] = useState<{ name: string; button: HTMLButtonElement } | null>(null)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [focusRestore, setFocusRestore] = useState(0)
+  // Which button gets the keyboard next: New technique unless one is given that's still on the page.
+  const [focusRestore, setFocusRestore] = useState<{ button: HTMLButtonElement | null } | null>(null)
   const mounted = useRef(true)
   const listEpoch = useRef(0)
   const newButton = useRef<HTMLButtonElement>(null)
+  const watchFocus = useFocusFallback(items, newButton)
   const pageRoot = useRef<HTMLDivElement>(null)
   const previousRuntime = useRef(runtimeKey)
 
@@ -77,8 +83,9 @@ function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps
       setTypeFilter('')
       setTagFilter('')
       setCreateOpen(false)
+      setEdited(null)
       setExpanded(new Set())
-      setFocusRestore((current) => current + 1)
+      setFocusRestore({ button: null })
     }
     void Promise.resolve().then(() => { if (mounted.current) void load() })
     return () => {
@@ -88,15 +95,20 @@ function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps
   useAutoRefresh(load, ready && !loading)
 
   useEffect(() => {
-    if (focusRestore) {
-      if (newButton.current?.disabled) pageRoot.current?.focus()
-      else newButton.current?.focus()
-    }
+    if (!focusRestore) return
+    if (focusRestore.button?.isConnected) focusRestore.button.focus()
+    else if (newButton.current?.disabled) pageRoot.current?.focus()
+    else newButton.current?.focus()
   }, [focusRestore])
 
   const closeCreate = (): void => {
     setCreateOpen(false)
-    setFocusRestore((current) => current + 1)
+    setFocusRestore({ button: null })
+  }
+
+  const closeEdit = (): void => {
+    setEdited(null)
+    setFocusRestore({ button: edited?.button ?? null })
   }
 
   const toggleDetails = (name: string): void => {
@@ -166,8 +178,10 @@ function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps
                 <TableCell className={styles.nameCell}>{item.attack_type}</TableCell>
                 <TableCell><div className={styles.tags}>{item.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}</div></TableCell>
                 <TableCell className={actionStyles.actionCell}>
+                  <EditEntryButton singular="technique" name={item.name} origin={item.origin}
+                    onEdit={(button) => { setEdited({ name: item.name, button }) }} />
                   <DeleteEntryButton kind="techniques" name={item.name} iconOnly onDeleted={() => {
-                    setFocusRestore((current) => current + 1)
+                    setFocusRestore({ button: null })
                     void load()
                   }} />
                 </TableCell>
@@ -177,6 +191,8 @@ function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps
         </div>
       )}
       {createOpen && <CreateTechniqueDialog onClose={closeCreate} onCreated={() => { closeCreate(); void load() }} />}
+      {edited && <TechniqueEditor savedName={edited.name} onClose={closeEdit}
+        onSaved={() => { closeEdit(); watchFocus(); void load() }} />}
     </div>
   )
 }

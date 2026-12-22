@@ -8,11 +8,15 @@ interface SavedEntryEditNoticeProps {
   singular: string
   /** What the form calls a setting. Defaults to the setting's own name. */
   settingLabel?: (name: string) => string
+  /** What the change reaches. Defaults to what it does for an entry that chats, runs, and other entries use. */
+  reach?: string
 }
 
 /** Says whether a saved entry can be changed, what changing it reaches, and after Look again, what to check. */
 export default function SavedEntryEditNotice({
   edit, singular, settingLabel = (name) => name,
+  reach = `From now on, chats and runs that use this ${singular} get the new settings. Work already running, and other `
+    + 'entries that use it, keep the old ones until PyRIT is reinitialized or the backend restarts.',
 }: SavedEntryEditNoticeProps) {
   if (edit.unavailable !== null) {
     return (
@@ -26,10 +30,7 @@ export default function SavedEntryEditNotice({
   const { alsoChanged } = edit.reading
   return (
     <>
-      <Text>
-        From now on, chats and runs that use this {singular} get the new settings. Work already running, and other
-        entries that use it, keep the old ones until PyRIT is reinitialized or the backend restarts.
-      </Text>
+      <Text>{reach}</Text>
       {alsoChanged && (
         <MessageBar intent="warning">
           <MessageBarBody role="status">
