@@ -2,8 +2,10 @@ import { makeStyles, tokens } from '@fluentui/react-components'
 
 export const useScenarioModuleCardStyles = makeStyles({
   requirements: {
-    display: 'block',
-    color: tokens.colorNeutralForeground2,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalS,
+    minWidth: 0,
   },
   purposePreview: {
     color: tokens.colorNeutralForeground2,

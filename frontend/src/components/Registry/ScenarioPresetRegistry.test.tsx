@@ -737,8 +737,7 @@ describe('ScenarioPresetRegistry', () => {
     expect(row).toHaveTextContent('Configuration: old_standalone')
     expect(row).toHaveTextContent('Prompt leakage.')
     // Scenarios a preset uses, and scenarios defined in code, are not listed here.
-    // Each row lists its techniques as a nested list, so rows are counted by their test id.
-    expect(within(unused).getAllByTestId(/^unused-scenario-[a-z0-9_]+$/)).toHaveLength(1)
+    expect(within(unused).getAllByRole('listitem')).toHaveLength(1)
     expect(within(unused).queryByTestId('unused-scenario-unused_code_scenario')).not.toBeInTheDocument()
 
     await user.click(within(row).getByRole('button', { name: 'Add old_standalone to a preset' }))

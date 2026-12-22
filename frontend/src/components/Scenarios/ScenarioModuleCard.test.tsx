@@ -98,9 +98,9 @@ describe('ScenarioModuleCard', () => {
     const headers = within(screen.getByRole('table', { name: 'Scenarios in Garak' })).getAllByRole('columnheader')
     expect(headers.map((header) => header.textContent)).toEqual([
       'Scenario / purpose',
+      'Requirements',
       'Default datasets',
       'Default techniques',
-      'Default run size',
     ])
     const cells = within(row).getAllByRole('cell')
     expect([...headers, ...cells].every((cell) => cell.classList.contains('scenario-catalog-cell-padding'))).toBe(true)
@@ -151,9 +151,15 @@ describe('ScenarioModuleCard', () => {
     jest.restoreAllMocks()
   })
 
-  it('shows a spinner per row while default estimates are calculated', () => {
-    const row = renderRow(garakScenario('pending'), { estimatesLoading: true })
-    expect(within(row).getByText('Calculating...')).toBeInTheDocument()
+  it('lists only the dataset names while default estimates are calculated', () => {
+    const scenario = garakScenario('pending', {
+      default_datasets: ['population-a'],
+      ...withRunSize({ dataset_size: { kind: 'indeterminate', detail: 'Population configuration is not available.' } }),
+    })
+    const row = renderRow(scenario, { estimatesLoading: true })
+
+    expect(within(row).getByText('population-a')).toBeInTheDocument()
+    expect(within(row).queryByText('Population configuration is not available.')).not.toBeInTheDocument()
   })
 
   it('shows configured limits and declared datasets rather than population counts', () => {
@@ -179,24 +185,15 @@ describe('ScenarioModuleCard', () => {
     expect(within(row).getByText('population-a · population-b')).toBeInTheDocument()
   })
 
-  it('shows default techniques and an adaptive estimate as a plain attack range', () => {
-    const row = renderRow(garakScenario('adaptive', {
+  it('lists default techniques the way it lists datasets, without a run size', () => {
+    const row = renderRow(garakScenario('jailbreak', {
       default_techniques: ['prompt_sending', 'jailbreak_system_prompt'],
-      ...withRunSize({
-        status: undefined,
-        estimated_attack_count: null,
-        minimum_attack_count: 21,
-        maximum_attack_count: 42,
-        components: [],
-      }),
+      ...withRunSize({ estimated_attack_count: 42 }),
     }))
 
     expect(within(row).getByText('2 techniques')).toBeInTheDocument()
-    expect(within(row).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      'prompt_sending',
-      'jailbreak_system_prompt',
-    ])
-    expect(within(row).getByText('21-42 attacks')).toBeInTheDocument()
+    expect(within(row).getByText('prompt_sending · jailbreak_system_prompt')).toBeInTheDocument()
+    expect(within(row).queryByText(/42/)).not.toBeInTheDocument()
   })
 
   it('says when a scenario has no default techniques or datasets', () => {
@@ -206,7 +203,7 @@ describe('ScenarioModuleCard', () => {
     expect(within(row).getByText('No default datasets')).toBeInTheDocument()
   })
 
-  it("words each role's requirements into one Requires line and leaves out the baseline's", () => {
+  it("lists what each part of a run requires and leaves out the baseline's requirements", () => {
     const requirement = (description: string) => ({ name: description, description })
     const row = renderRow(garakScenario('needy', {
       requirements: {
@@ -219,14 +216,15 @@ describe('ScenarioModuleCard', () => {
       },
     }))
 
-    expect(within(row).getByText('Requires:').parentElement).toHaveTextContent(
-      'Requires: datasets with ASSERT generation metadata and policy taxonomy; '
-      + 'an objective target with multi-turn conversations; an objective scorer with true/false verdicts; '
-      + 'an adversarial chat with editable history, system prompts and json output '
-      + '(for the techniques that require these); '
-      + "the 'prompt_sending' technique.",
-    )
-    expect(within(row).queryByText(/a stored user prompt/)).not.toBeInTheDocument()
+    const requirements = within(row).getAllByRole('cell')[1]!
+    expect(requirements).toHaveTextContent(new RegExp([
+      '^Requirements',
+      'Objective target', 'multi-turn conversations',
+      'Datasets', 'ASSERT generation metadata; policy taxonomy',
+      'Objective scorer', 'true/false verdicts',
+      'Adversarial chat, for some techniques', 'editable history; system prompts; json output',
+      'Techniques', "the 'prompt_sending' technique$",
+    ].join('')))
   })
 
   it.each([
@@ -237,8 +235,8 @@ describe('ScenarioModuleCard', () => {
         baseline_seed_group: [{ name: 'required_user_prompt', description: 'a stored user prompt' }],
       },
     }],
-  ])('shows no Requires line for a scenario with %s', (_case, overrides) => {
+  ])('says a scenario with %s has none of its own', (_case, overrides) => {
     const row = renderRow(garakScenario('free', overrides))
-    expect(within(row).queryByText('Requires:')).not.toBeInTheDocument()
+    expect(within(row).getAllByRole('cell')[1]).toHaveTextContent(/^RequirementsNone of its own$/)
   })
 })
