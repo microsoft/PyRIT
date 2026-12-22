@@ -6,14 +6,11 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.executor.attack import (
     AttackScoringConfig,
-    ConversationManager,
-    PrependedConversationConfig,
     SequenceCompletionPolicy,
     SequentialAttack,
 )
@@ -25,14 +22,11 @@ from pyrit.models import (
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
-    SeedGroupOutcome,
     SeedObjective,
     SeedPrompt,
     config_hash,
 )
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import (
     AtomicAttack,
@@ -42,7 +36,6 @@ from pyrit.scenario.core import (
     DatasetAttackConfiguration,
     Scenario,
 )
-from pyrit.scenario.core.attack_technique_factory import get_request_output_types
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_baseline_atomic_attack,
     resolve_technique_factories,
@@ -50,17 +43,14 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     check_target_compatibility,
-    classify_seed_group,
     filter_seed_groups,
     prepare_seed_group,
 )
 
 if TYPE_CHECKING:
-    from pyrit.converter import Converter
-    from pyrit.models import ScenarioIdentifier, ScenarioResult, SeedGroupRequirements
+    from pyrit.models import ScenarioIdentifier, ScenarioResult
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import TrueFalseScorer
 
@@ -90,7 +80,7 @@ class Execute(Scenario):
     stops on success. Max Retries handles execution errors separately.
     """
 
-    VERSION: int = 2
+    VERSION: int = 1
     EXACT_SELECTION_UNSUPPORTED_REASON = "Execute runs one free-text objective, not a list of seed groups."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
     USES_DATASET_SIZE_LIMIT: ClassVar[bool] = False
@@ -202,112 +192,6 @@ class Execute(Scenario):
         ):
             raise ValueError("The local technique factory must match the one selected concrete technique")
 
-    def get_requirements(self) -> ScenarioRequirements:
-        """
-        Require native editable history when converting the stored conversation again can produce non-text.
-
-        With ``apply_converters_to_prepended_history`` and a stored conversation, the selected technique's
-        request converters convert the history's turns in its role scope again. A target without native
-        editable history gets that history flattened to text, so the target needs it when a text turn can
-        come out of the technique's converters as non-text. A technique that accepts only an objective, or
-        whose role scope is empty, never converts the history. Readiness reads no conversation, so this
-        holds even when the stored conversation has no turn to convert. Before the run is resolved, such as
-        when the catalog reads an unconfigured scenario, the class requirements apply.
-
-        Returns:
-            ScenarioRequirements: The requirements for this run.
-        """
-        requirements = super().get_requirements()
-        if not (
-            self.params.get("apply_converters_to_prepended_history")
-            and self.params.get("prepended_conversation_id") is not None
-        ):
-            return requirements
-        factories = self._get_readiness_factories()
-        if not any(
-            self._converts_history_to_non_text(
-                factory=factory, technique_converters=self._technique_converters.get(technique.value, [])
-            )
-            for technique in self._scenario_techniques
-            if (factory := factories.get(technique.value)) is not None
-        ):
-            return requirements
-        return replace(
-            requirements,
-            objective_target=TargetRequirements.combine(
-                requirements.objective_target, ConversationManager.CONVERTED_HISTORY_TARGET_REQUIREMENTS
-            ),
-        )
-
-    def get_readiness(self) -> ScenarioReadiness:
-        """
-        Also check the selected technique against the seed group this run's parameters build.
-
-        The group holds the objective, then the stored conversation when ``prepended_conversation_id`` is
-        set and the separate prompt when ``prompt`` is set. Readiness classifies it with the checks the
-        estimate and the build apply, so a technique that can't take it can't run under either
-        incompatible-technique policy. Nor can a technique that would adapt it to its objective, since that
-        drops the stored conversation. Readiness reads no conversation: a user turn stands in for it, so
-        the validators of the technique's seed checks, which read the group's content, are left to the
-        build, which checks the real conversation. A technique that can't send a separate prompt is
-        reported on its own, and classified without the prompt.
-
-        Returns:
-            ScenarioReadiness: The shared roles, plus an issue for each input the technique can't take.
-        """
-        readiness = super().get_readiness()
-        factories = self._get_readiness_factories()
-        prompt = self.params.get("prompt")
-        has_history = self.params.get("prepended_conversation_id") is not None
-        for technique in self._scenario_techniques:
-            factory = factories.get(technique.value)
-            if factory is None:
-                continue
-            name = technique.value
-            sends_prompt = prompt is not None and factory.supports_prompt
-            if prompt is not None and not sends_prompt:
-                readiness.issues.append(
-                    ScenarioConfigurationIssue(
-                        role="configuration",
-                        component=name,
-                        reason=f"Technique '{name}' cannot send a separate prompt.",
-                        remediation="Remove the prompt, or select a technique that sends one.",
-                    )
-                )
-            requirements = factory.requirements.seed_group
-            history: list[SeedPrompt] = []
-            if has_history:
-                history = [SeedPrompt(value="Stored conversation.", data_type="text", role="user")]
-                requirements = self._without_check_validators(requirements)
-            classification = classify_seed_group(
-                seed_group=self._build_seed_group(history=history, prompt=prompt if sends_prompt else None),
-                requirements=requirements,
-                seed_technique=factory.seed_technique,
-                validate_group=factory.validate_group_adversarial_prompts,
-            )
-            if classification is None:
-                continue
-            if classification.outcome is SeedGroupOutcome.ADAPTED:
-                # A technique that adapts can't send a prompt, so the stored conversation is what it would drop.
-                readiness.issues.append(
-                    ScenarioConfigurationIssue(
-                        role="configuration",
-                        component=name,
-                        reason=f"Technique '{name}' accepts only an objective and would drop the stored conversation.",
-                        remediation="Remove the stored conversation, or select a technique that keeps it.",
-                    )
-                )
-            else:
-                readiness.issues.append(
-                    ScenarioConfigurationIssue(
-                        role="configuration",
-                        component=name,
-                        reason=f"Technique '{name}' can't take this run's inputs: {classification.reason}",
-                        remediation="Change the stored conversation or prompt, or select a technique that takes them.",
-                    )
-                )
-        return readiness
-
     def _get_run_size_budget(self) -> BoundedDatasetSize:
         return BoundedDatasetSize(value=1)
 
@@ -330,31 +214,20 @@ class Execute(Scenario):
         if not objective or not objective.strip():
             raise ValueError("technique.execute requires a non-blank objective")
         history = await self._read_history_seeds_async()
-        return {"objective": [self._build_seed_group(history=history, prompt=self.params.get("prompt"))]}
-
-    def _build_seed_group(self, *, history: list[SeedPrompt], prompt: str | None) -> AttackSeedGroup:
-        """
-        Build the run's group: the objective, then the stored conversation, then the separate prompt.
-
-        Args:
-            history (list[SeedPrompt]): The stored conversation's turns.
-            prompt (str | None): The separate prompt, sent after the conversation.
-
-        Returns:
-            AttackSeedGroup: The group the selected technique runs.
-        """
-        seeds = list(history)
+        prompt = self.params.get("prompt")
         if prompt is not None:
-            seeds.append(
+            history.append(
                 SeedPrompt(
                     value=prompt,
                     data_type="text",
                     role="user",
-                    sequence=max((seed.sequence for seed in seeds), default=-1) + 1,
+                    sequence=max((seed.sequence for seed in history), default=-1) + 1,
                 )
             )
-        objective = SeedObjective(value=self.params["objective"], harm_categories=self.params["harm_categories"])
-        return AttackSeedGroup(seeds=[objective, *seeds])
+        group = AttackSeedGroup(
+            seeds=[SeedObjective(value=objective, harm_categories=self.params["harm_categories"]), *history]
+        )
+        return {"objective": [group]}
 
     async def _read_history_seeds_async(self) -> list[SeedPrompt]:
         conversation_id = self.params.get("prepended_conversation_id")
@@ -403,6 +276,8 @@ class Execute(Scenario):
                 f"Technique '{name}' is incompatible with the objective scorer:\n" + "\n".join(missing)
             )
         scoring_config = AttackScoringConfig(objective_scorer=self._objective_scorer)
+        if self.params.get("prompt") is not None and not factory.supports_prompt:
+            raise IncompatibleTechniqueError(f"Technique '{name}' cannot send a separate prompt")
         groups = await asyncio.to_thread(
             filter_seed_groups,
             seed_groups=context.seed_groups,
@@ -499,50 +374,3 @@ class Execute(Scenario):
             ),
             requirements=technique.requirements,
         )
-
-    @staticmethod
-    def _without_check_validators(requirements: SeedGroupRequirements) -> SeedGroupRequirements:
-        """
-        Keep each seed check's objective hints, and drop its validator, which reads the group's content.
-
-        Args:
-            requirements (SeedGroupRequirements): The technique's seed group requirements.
-
-        Returns:
-            SeedGroupRequirements: The same requirements, with only the checks the objective decides.
-        """
-        checks = tuple(
-            replace(check, validator=None)
-            for check in requirements.checks
-            if check.objective_metadata_key is not None or check.objective_condition_type is not None
-        )
-        return replace(requirements, checks=checks)
-
-    @staticmethod
-    def _converts_history_to_non_text(
-        *, factory: AttackTechniqueFactory, technique_converters: list[Converter]
-    ) -> bool:
-        """
-        Say whether a technique can turn a stored text turn into non-text when it converts the history.
-
-        Args:
-            factory (AttackTechniqueFactory): The selected technique.
-            technique_converters (list[Converter]): The run's converters, which follow the technique's own.
-
-        Returns:
-            bool: True when the technique keeps the history, its role scope isn't empty, and its request
-                converters, in order and within their data-type and index limits, can turn text into non-text
-                or can't take a data type that reaches them.
-        """
-        if factory.requirements.seed_group.objective_only:
-            return False
-        history_config = factory.get_effective_attack_kwargs().get("prepended_conversation_config")
-        if not (history_config or PrependedConversationConfig()).apply_converters_to_roles:
-            return False
-        output_types = get_request_output_types(
-            configurations=[
-                *factory.get_converter_config().request_converters,
-                *ConverterConfiguration.from_converters(converters=technique_converters),
-            ]
-        )
-        return output_types is None or not output_types <= {"text"}

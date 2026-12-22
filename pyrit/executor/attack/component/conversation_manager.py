@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 
 from pyrit.common import combine_dict, print_deprecation_message
 from pyrit.common.async_compatibility import legacy_sync_override
@@ -30,7 +30,7 @@ from pyrit.models import (
     UndeterminedScoreError,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import CapabilityName, PromptTarget, TargetRequirements
+from pyrit.prompt_target import CapabilityName, PromptTarget
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
 
 if TYPE_CHECKING:
@@ -201,12 +201,6 @@ class ConversationManager:
     - Retrieve conversation history
     - Set system prompts for chat targets
     """
-
-    #: What a target needs to receive prepended history that request converters turned into non-text.
-    #: History a target can't edit natively is flattened to text, which can't carry that output.
-    CONVERTED_HISTORY_TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
-        native_required=frozenset({CapabilityName.EDITABLE_HISTORY})
-    )
 
     def __init__(
         self,
@@ -480,7 +474,9 @@ class ConversationManager:
         # path must use the same safe role default as an explicit default config.
         config = prepended_conversation_config or PrependedConversationConfig()
         apply_to_roles = config.apply_converters_to_roles
-        requires_prepended_adaptation = bool(target and self.CONVERTED_HISTORY_TARGET_REQUIREMENTS.check(target=target))
+        requires_prepended_adaptation = bool(
+            target and not target.configuration.includes(capability=CapabilityName.EDITABLE_HISTORY)
+        )
 
         turn_count = 0
         prepared_messages: list[Message] = []

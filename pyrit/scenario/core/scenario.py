@@ -2488,8 +2488,7 @@ class Scenario(ABC):
             # Issues that only rule out selected techniques keep the technique error building raised.
             techniques = {technique.value for technique in self._scenario_techniques}
             if self._objective_target is not None and all(
-                issue.role == "objective_target"
-                or (issue.role in ("objective_scorer", "configuration") and issue.component in techniques)
+                issue.role == "objective_target" or (issue.role == "objective_scorer" and issue.component in techniques)
                 for issue in readiness.issues
             ):
                 raise IncompatibleTechniqueError(str(error))

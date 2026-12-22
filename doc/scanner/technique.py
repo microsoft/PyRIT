@@ -150,11 +150,11 @@ await output_scenario_async(demo_result)  # type: ignore
 # ```
 #
 # The selected technique must accept the target and source history. An objective-only
-# technique can't continue a stored conversation, including one that declares
-# `try_adapt=True`: it would keep only the objective and drop the history. Readiness
-# reports such a technique under either policy, before anything runs, as it does for a
-# `prompt` the technique can't send. `Execute` raises an error if its one selected technique
-# cannot run, even when a baseline is enabled.
+# technique rejects history unless it declares `try_adapt=True`. With that permission,
+# each attempt uses an objective-only copy, then adds the technique's own seeds.
+# The original history is not changed. Without permission, `raise` reports the reason
+# directly; `skip` logs the reason. `Execute` still raises an error if its one selected
+# technique cannot run, even when a baseline is enabled.
 #
 # When history is accepted, the scenario copies it. It keeps roles, message order, data types,
 # converted values, and message metadata. Each attempt gets a new conversation ID.
@@ -166,9 +166,6 @@ await output_scenario_async(demo_result)  # type: ignore
 # the values the target already received, without applying baked-in or additional
 # request converters again. Set it to `True` to opt into the technique's configured
 # history-conversion role scope. New outgoing turns still use the selected converters.
-# A target without native editable history receives history flattened to text, so when the
-# selected converters can turn a text turn into non-text, such as an image, readiness requires a
-# target with it.
 #
 # If the source ends with a user message, that message becomes the next message to send.
 # It is resent and converted as a new request, regardless of the history-conversion flag.

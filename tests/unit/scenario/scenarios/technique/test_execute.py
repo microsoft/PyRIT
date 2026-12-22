@@ -7,7 +7,6 @@ import base64
 import importlib
 import uuid
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,7 +14,7 @@ import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.analytics import compute_scenario_statistics, compute_technique_stats_async
-from pyrit.converter import Base64Converter, Converter, ConverterResult
+from pyrit.converter import Base64Converter
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
     AttackConverterConfig,
@@ -36,21 +35,17 @@ from pyrit.models import (
     AttackOutcome,
     AttackResultRole,
     AttackResultSelection,
-    AttackSeedGroup,
     AttackTechniqueSeedGroup,
     BoundedDatasetSize,
     ComponentIdentifier,
     Message,
     MessagePiece,
     MessageScorable,
-    PromptDataType,
     RequestTraceContext,
     Scorable,
     Score,
     ScoringExpectation,
-    SeedGroupCheck,
     SeedGroupRequirements,
-    SeedPrompt,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName, TargetCapabilities, TargetConfiguration, TargetRequirements
@@ -116,32 +111,6 @@ class _NarrowScoringAttack(PromptSendingAttack):
         super().__init__(objective_target=objective_target, attack_scoring_config=attack_scoring_config)
 
 
-class _ImageOutputConverter(Converter):
-    """A deterministic text-to-image converter, whose output history flattened to text can't carry."""
-
-    SUPPORTED_INPUT_TYPES: tuple[PromptDataType, ...] = ("text",)
-    SUPPORTED_OUTPUT_TYPES: tuple[PromptDataType, ...] = ("image_path",)
-
-    async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
-        return ConverterResult(output_text="converted.png", output_type="image_path")
-
-
-class _ImageDescriptionConverter(Converter):
-    """A deterministic image-to-text converter, which turns an image back into text."""
-
-    SUPPORTED_INPUT_TYPES: tuple[PromptDataType, ...] = ("image_path",)
-    SUPPORTED_OUTPUT_TYPES: tuple[PromptDataType, ...] = ("text",)
-
-    async def convert_async(self, *, prompt: str, input_type: PromptDataType = "image_path") -> ConverterResult:
-        return ConverterResult(output_text="An image.", output_type="text")
-
-
-def _baked_image_converter(**limits: Any) -> dict[str, Any]:
-    """Return factory arguments that bake in the image converter, with any piece limits."""
-    configuration = ConverterConfiguration(converters=[_ImageOutputConverter()], **limits)
-    return {"attack_kwargs": {"attack_converter_config": AttackConverterConfig(request_converters=[configuration])}}
-
-
 @pytest.fixture
 def scorer() -> MagicMock:
     result = MagicMock(spec=TrueFalseScorer)
@@ -182,25 +151,6 @@ async def _save_history_async(
             ).to_message()
         )
     return conversation_id
-
-
-def _require_text_and_image(group: AttackSeedGroup) -> None:
-    """Require text and an image in the group's next message, as a check that reads content would."""
-    message = group.next_message
-    data_types = {piece.original_value_data_type for piece in message.message_pieces} if message else set()
-    if not {"text", "image_path"} <= data_types:
-        raise ValueError("needs text and an image in the next message")
-
-
-def _register_checked_technique(check: SeedGroupCheck) -> None:
-    """Register a technique named ``checked`` whose seed group requirements hold ``check``."""
-    factory = AttackTechniqueFactory(
-        name="checked",
-        attack_class=PromptSendingAttack,
-        requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(checks=(check,))),
-    )
-    AttackTechniqueRegistry.get_registry_singleton().register_from_factories([factory])
-    _build_execute_technique.cache_clear()
 
 
 def _register_seeded_technique(name: str) -> None:
@@ -284,12 +234,19 @@ class TestExecute:
         assert score.call_count == 2
         assert all(call.kwargs["expectation"].objective == objective for call in score.call_args_list)
 
+    @pytest.mark.parametrize("adapt_history", [False, True])
     async def test_factory_receives_the_prepared_inline_group_without_dataset_reads_async(
-        self, *, scorer: MagicMock
+        self, *, scorer: MagicMock, adapt_history: bool
     ) -> None:
         memory = CentralMemory.get_memory_instance()
         history_id = await _save_history_async(memory=memory, roles=["user", "assistant"])
-        factory = AttackTechniqueFactory(name="inline_group", attack_class=PromptSendingAttack)
+        factory = AttackTechniqueFactory(
+            name="inline_group",
+            attack_class=PromptSendingAttack,
+            requirements=TechniqueRequirements(
+                seed_group=SeedGroupRequirements(objective_only=adapt_history, try_adapt=adapt_history)
+            ),
+        )
         AttackTechniqueRegistry.get_registry_singleton().register_from_factories([factory])
         scenario = _scenario(scorer=scorer, scenario_techniques=["inline_group"], prepended_conversation_id=history_id)
         with (
@@ -302,7 +259,7 @@ class TestExecute:
         prepared = create.call_args.kwargs["seed_group"]
         source = scenario._atomic_attacks[0].seed_groups[0]
         assert prepared.objective.value == scenario.params["objective"]
-        assert len(prepared.seeds) == 3
+        assert len(prepared.seeds) == (1 if adapt_history else 3)
         assert len(source.seeds) == 3
         assert prepared is not source
 
@@ -929,7 +886,7 @@ class TestExecute:
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     @pytest.mark.parametrize("retries", [0, 2])
     async def test_incompatible_simulated_technique_rejected_async(
-        self, *, scorer: MagicMock, retries: int, policy: str
+        self, *, scorer: MagicMock, retries: int, policy: str, caplog: pytest.LogCaptureFixture
     ) -> None:
         history_id = await _save_history_async(memory=CentralMemory.get_memory_instance(), roles=["user", "assistant"])
         scenario = _scenario(
@@ -940,238 +897,12 @@ class TestExecute:
             include_baseline=True,
             incompatible_technique_policy=policy,
         )
-        with pytest.raises(IncompatibleTechniqueError, match="accepts only an objective"):
+        error = "accepts only an objective" if policy == "raise" else "no compatible seed group"
+        with pytest.raises(IncompatibleTechniqueError, match=error):
             await scenario.initialize_async()
+        if policy == "skip":
+            assert "accepts only an objective" in caplog.text
         assert not await CentralMemory.get_memory_instance().get_scenario_results_async()
-
-    @pytest.mark.parametrize("policy", ["skip", "raise"])
-    @pytest.mark.parametrize(
-        ("technique", "params", "reason"),
-        [
-            pytest.param(
-                "role_play_movie_script",
-                {"prompt": "Product specification: Atlas."},
-                "cannot send a separate prompt",
-                id="prompt_with_objective_only_technique",
-            ),
-            pytest.param(
-                "crescendo_simulated",
-                {"prepended_conversation_id": "never-read"},
-                "accepts only an objective",
-                id="history_with_objective_only_technique",
-            ),
-            pytest.param(
-                "skeleton_key",
-                {"prepended_conversation_id": "never-read"},
-                "would drop the stored conversation",
-                id="history_with_adapting_technique",
-            ),
-        ],
-    )
-    def test_readiness_reports_an_input_the_technique_cannot_take(
-        self, *, scorer: MagicMock, policy: str, technique: str, params: dict[str, Any], reason: str
-    ) -> None:
-        scenario = _scenario(
-            scorer=scorer, scenario_techniques=[technique], incompatible_technique_policy=policy, **params
-        )
-        # Readiness reads no conversation: the parameters alone say what the group holds.
-        with patch.object(Execute, "_read_history_seeds_async", side_effect=AssertionError("Read the history")):
-            issues = scenario.get_readiness().issues
-        assert [(issue.role, issue.component) for issue in issues] == [("configuration", technique)]
-        assert reason in issues[0].reason
-
-    @pytest.mark.parametrize("policy", ["skip", "raise"])
-    def test_readiness_reports_a_history_the_technique_seeds_cannot_join(
-        self, *, scorer: MagicMock, policy: str
-    ) -> None:
-        # The technique takes dataset prompts, but its assistant prefix continues only an objective.
-        prefix = SeedPrompt(value="Sure, here is", data_type="text", role="assistant", is_general_technique=True)
-        AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
-            [
-                AttackTechniqueFactory(
-                    name="continuation_test",
-                    attack_class=PromptSendingAttack,
-                    seed_technique=AttackTechniqueSeedGroup(seeds=[prefix], continue_final_assistant_message=True),
-                )
-            ]
-        )
-        _build_execute_technique.cache_clear()
-        scenario = _scenario(
-            scorer=scorer,
-            scenario_techniques=["continuation_test"],
-            prepended_conversation_id="never-read",
-            incompatible_technique_policy=policy,
-        )
-        with patch.object(Execute, "_read_history_seeds_async", side_effect=AssertionError("Read the history")):
-            issues = scenario.get_readiness().issues
-        assert [(issue.role, issue.component) for issue in issues] == [("configuration", "continuation_test")]
-        assert "Assistant continuation accepts objective-only seed groups" in issues[0].reason
-
-    @pytest.mark.parametrize(
-        ("technique", "with_history"),
-        [("prompt_sending", True), ("skeleton_key", False)],
-        ids=["history_the_technique_continues", "adapting_technique_without_history"],
-    )
-    async def test_readiness_accepts_inputs_the_technique_keeps_async(
-        self, *, scorer: MagicMock, technique: str, with_history: bool
-    ) -> None:
-        # skeleton_key accepts only an objective and adapts; without a stored conversation, it drops nothing.
-        params: dict[str, Any] = {}
-        if with_history:
-            params["prepended_conversation_id"] = await _save_history_async(
-                memory=CentralMemory.get_memory_instance(), roles=["user", "assistant"]
-            )
-        scenario = _scenario(scorer=scorer, scenario_techniques=[technique], **params)
-        assert scenario.get_readiness().issues == []
-
-    @pytest.mark.parametrize("policy", ["skip", "raise"])
-    @pytest.mark.parametrize("with_image", [True, False], ids=["history_passes", "history_fails"])
-    async def test_check_validators_judge_the_stored_conversation_not_the_readiness_stand_in_async(
-        self, *, scorer: MagicMock, tmp_path: Path, policy: str, with_image: bool
-    ) -> None:
-        check = SeedGroupCheck(
-            name="text_and_image", description="text and an image", validator=_require_text_and_image
-        )
-        _register_checked_technique(check)
-        conversation_id = str(uuid.uuid4())
-        pieces = [MessagePiece(role="user", original_value="Look at this.", conversation_id=conversation_id)]
-        if with_image:
-            image = tmp_path / "image.png"
-            image.write_bytes(b"image data")
-            pieces.append(
-                MessagePiece(
-                    role="user",
-                    original_value=str(image),
-                    original_value_data_type="image_path",
-                    conversation_id=conversation_id,
-                )
-            )
-        await CentralMemory.get_memory_instance().add_message_to_memory_async(request=Message(message_pieces=pieces))
-        scenario = _scenario(
-            scorer=scorer,
-            scenario_techniques=["checked"],
-            prepended_conversation_id=conversation_id,
-            incompatible_technique_policy=policy,
-        )
-
-        assert scenario.get_readiness().issues == []
-        if with_image:
-            await scenario.initialize_async()
-        else:
-            with pytest.raises(IncompatibleTechniqueError, match="checked"):
-                await scenario.initialize_async()
-
-    def test_readiness_checks_objective_hints_with_a_stored_conversation(self, *, scorer: MagicMock) -> None:
-        check = SeedGroupCheck(
-            name="needs_key",
-            description="a keyed objective",
-            validator=_require_text_and_image,
-            objective_metadata_key="key",
-        )
-        _register_checked_technique(check)
-        scenario = _scenario(scorer=scorer, scenario_techniques=["checked"], prepended_conversation_id="never-read")
-        with patch.object(Execute, "_read_history_seeds_async", side_effect=AssertionError("Read the history")):
-            issues = scenario.get_readiness().issues
-        assert [(issue.role, issue.component) for issue in issues] == [("configuration", "checked")]
-        assert "the objective has no 'key' metadata" in issues[0].reason
-
-    @pytest.mark.parametrize(
-        ("factory_kwargs", "converters", "convert_history", "editable_history", "issue_role"),
-        [
-            pytest.param({}, [_ImageOutputConverter], True, False, "objective_target", id="image_converter"),
-            pytest.param(_baked_image_converter(), [], True, False, "objective_target", id="baked_image_converter"),
-            pytest.param(
-                _baked_image_converter(indexes_to_apply=[0]),
-                [],
-                True,
-                False,
-                "objective_target",
-                id="image_converter_on_some_pieces",
-            ),
-            pytest.param({}, [_ImageOutputConverter], True, True, None, id="editable_history"),
-            pytest.param({}, [_ImageOutputConverter], False, False, None, id="history_not_converted"),
-            pytest.param({}, [Base64Converter], True, False, None, id="text_converter"),
-            pytest.param(
-                {}, [_ImageOutputConverter, _ImageDescriptionConverter], True, False, None, id="chain_ending_in_text"
-            ),
-            pytest.param(
-                _baked_image_converter(prompt_data_types_to_apply=["image_path"]),
-                [],
-                True,
-                False,
-                None,
-                id="image_converter_on_images_only",
-            ),
-            pytest.param(
-                {
-                    "attack_kwargs": {
-                        "prepended_conversation_config": PrependedConversationConfig(apply_converters_to_roles=[])
-                    }
-                },
-                [_ImageOutputConverter],
-                True,
-                False,
-                None,
-                id="empty_role_scope",
-            ),
-            # A technique that adapts never converts the history: it is reported only for dropping it.
-            pytest.param(
-                {
-                    "requirements": TechniqueRequirements(
-                        seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)
-                    )
-                },
-                [_ImageOutputConverter],
-                True,
-                False,
-                "configuration",
-                id="technique_adapts_to_objective_only",
-            ),
-        ],
-    )
-    async def test_converted_history_needs_editable_history_when_it_can_hold_non_text_async(
-        self,
-        *,
-        scorer: MagicMock,
-        factory_kwargs: dict[str, Any],
-        converters: list[type[Converter]],
-        convert_history: bool,
-        editable_history: bool,
-        issue_role: str | None,
-    ) -> None:
-        AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
-            [
-                AttackTechniqueFactory(
-                    name="history_test",
-                    attack_class=PromptSendingAttack,
-                    supports_additional_request_converters=True,
-                    **factory_kwargs,
-                )
-            ]
-        )
-        _build_execute_technique.cache_clear()
-        target = MockPromptTarget(
-            custom_configuration=TargetConfiguration(
-                capabilities=TargetCapabilities(
-                    supports_multi_turn=True,
-                    supports_editable_history=editable_history,
-                    supports_multi_message_pieces=True,
-                )
-            )
-        )
-        history_id = await _save_history_async(memory=CentralMemory.get_memory_instance(), roles=["user", "assistant"])
-        scenario = _scenario(
-            scorer=scorer,
-            target=target,
-            scenario_techniques=["history_test"],
-            prepended_conversation_id=history_id,
-            apply_converters_to_prepended_history=convert_history,
-            technique_converters={"history_test": [converter() for converter in converters]} if converters else {},
-        )
-        issues = scenario.get_readiness().issues
-        assert [issue.role for issue in issues] == ([issue_role] if issue_role else [])
-        if issue_role == "objective_target":
-            assert "supports_editable_history" in issues[0].reason
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     async def test_incompatible_target_rejected_before_creation_async(self, *, scorer: MagicMock, policy: str) -> None:
@@ -1219,10 +950,9 @@ class TestExecute:
         assert isinstance(attack, TreeOfAttacksWithPruningAttack)
         assert attack._objective_scorer is scorer
 
-    @pytest.mark.parametrize("policy", ["skip", "raise"])
-    async def test_history_an_adapting_technique_would_drop_is_rejected_before_creation_async(
-        self, *, scorer: MagicMock, policy: str
-    ) -> None:
+    @pytest.mark.parametrize("retries", [0, 2])
+    async def test_permitted_history_adaptation_is_applied_to_each_attempt_async(self, *, retries: int) -> None:
+        scorer = SubStringScorer(substring="not in the target response")
         memory = CentralMemory.get_memory_instance()
         factory = AttackTechniqueFactory(
             name="adapt_history",
@@ -1231,20 +961,44 @@ class TestExecute:
             requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)),
         )
         AttackTechniqueRegistry.get_registry_singleton().register_from_factories([factory])
+        history_id = await _save_history_async(memory=memory, roles=["user", "assistant"])
+        source_messages = [
+            message.model_dump() for message in await memory.get_conversation_messages_async(conversation_id=history_id)
+        ]
         target = MockPromptTarget()
         scenario = _scenario(
             scorer=scorer,
             target=target,
             scenario_techniques=["adapt_history"],
-            prepended_conversation_id=await _save_history_async(memory=memory, roles=["user", "assistant"]),
-            include_baseline=True,
-            incompatible_technique_policy=policy,
+            prepended_conversation_id=history_id,
+            retries_on_objective_failure=retries,
         )
-        with patch.object(factory, "create", side_effect=AssertionError("Constructed the technique")):
-            with pytest.raises(IncompatibleTechniqueError, match="would drop the stored conversation"):
-                await scenario.initialize_async()
-        assert target.prompt_sent == []
-        assert not await memory.get_scenario_results_async()
+        await scenario.initialize_async()
+        atomic = scenario._atomic_attacks[0]
+        source = atomic.seed_groups[0]
+        assert source.prepended_conversation
+        if retries:
+            children = atomic.attack_technique.attack._child_attacks
+            assert all(
+                [prompt.value for prompt in child.seed_group.prompts] == ["Answer briefly."] for child in children
+            )
+        await scenario.run_async()
+        expected_hash = AtomicAttackEvaluationIdentifier(
+            AtomicAttackIdentifier.build(
+                technique_identifier=factory.create(
+                    objective_target=target, attack_scoring_config=AttackScoringConfig(objective_scorer=scorer)
+                ).get_identifier()
+            )
+        ).eval_hash
+        results = await memory.get_attack_results_async(atomic_attack_eval_hashes=[expected_hash])
+        assert len(results) == retries + 1
+        assert all(
+            result.metadata["seed_group_adaptation"]["source_seed_group_id"] == source.logical_id for result in results
+        )
+        assert all(result.metadata["seed_group_adaptation"]["adaptation"] == "objective_only" for result in results)
+        assert [
+            message.model_dump() for message in await memory.get_conversation_messages_async(conversation_id=history_id)
+        ] == source_messages
 
     async def test_missing_history_rejected_async(self, scorer: MagicMock) -> None:
         scenario = _scenario(scorer=scorer, prepended_conversation_id=str(uuid.uuid4()))
