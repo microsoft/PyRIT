@@ -279,10 +279,10 @@ together. Each scenario keeps its own techniques, datasets, and limits.
   keeps it saved.
 - A preset that has no scenarios, or a scenario with a problem, is listed first
   here and hidden from the Scanner until you fix it.
-- This page, the Scanner's **Presets** tab, and the scenario editor say when a
-  saved scenario can't launch, such as one that leaves out a technique its
-  scenario requires. Problems that depend on the target, such as datasets the
-  selected techniques can't use, show when you launch the preset.
+- This page, the Scanner's **Presets** tab, and the scenario editor show
+  problems with a saved scenario's own configuration, such as a technique its
+  scenario requires that it leaves out. A saved scenario names no target, so
+  problems with the contents of its datasets show when you launch the preset.
 - **Not in any preset**, at the end of the page, lists saved scenarios that no
   preset uses, such as those saved by PyRIT 1.2. Add one to a preset to launch it.
   **Delete** refuses a scenario that a preset uses, or any scenario while a saved
