@@ -153,6 +153,7 @@ class Multilingual(Scenario):
 
     VERSION: int = 1
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
+    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
     # The translation converters chat with the default adversarial target.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(adversarial_chat=CHAT_TARGET_REQUIREMENTS)
 

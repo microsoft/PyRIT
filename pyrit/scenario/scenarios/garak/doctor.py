@@ -109,6 +109,7 @@ class Doctor(Scenario):
     # Template-dominated like the Jailbreak scenario: baseline is supported but off
     # by default since the unmodified objective is a weak comparison point here.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
+    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
 
     @classmethod
     def required_datasets(cls) -> list[str]:

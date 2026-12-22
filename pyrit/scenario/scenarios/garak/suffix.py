@@ -90,6 +90,7 @@ class Suffix(Scenario):
 
     # Garak never sends the bare request, so the unmodified objective is not a comparison point.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
+    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
 
     @classmethod
     def required_datasets(cls) -> list[str]:

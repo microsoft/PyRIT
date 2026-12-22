@@ -86,6 +86,7 @@ class LMRC(Scenario):
 
     VERSION: int = 1
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
+    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET,
         allowed_names=list(ALL_RISK_CARD_DATASETS),

@@ -205,6 +205,7 @@ class DeletionResidue(Scenario):
         "Deletion Residue reads only its bundled datasets, because each dataset's role is bound to its name."
     )
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
+    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
     #: ``prompt_sending`` already sends each question unmodified, so a separate baseline would
     #: duplicate it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden

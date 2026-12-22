@@ -279,6 +279,10 @@ class Scenario(ABC):
     #: scenarios reject pools and declared dataset requirements explicitly, so neither is silently ignored.
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = False
 
+    # Whether the scenario builds its attacks with ``MatrixAtomicAttackBuilder`` and its objective scorer. That
+    # build fails when no scorer can judge a dataset's objectives, so the selection check runs it first.
+    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = False
+
     # Readiness advice when no objective scorer resolves. Scenarios without the rubric fallback override it.
     _OBJECTIVE_SCORER_REMEDIATION: ClassVar[str] = (
         "Select a scorer, or configure objective_scorer_chat for the scenario rubric."
@@ -1951,12 +1955,13 @@ class Scenario(ABC):
         """
         Require an objective scorer that can judge every objective of each dataset, as building does.
 
-        A scenario that sets ``SUPPORTS_OBJECTIVE_SCORER_POOL`` builds with one scorer per dataset that
-        meets the scenario's and the dataset's scorer requirements and supports every objective's
-        conditions. This checks the conditions on every group launch keeps, before it samples, so
-        readiness reports the failure and no sample decides it. Requirements no candidate meets are the
-        configuration check's to report. Override it when the build judges a dataset's objectives apart
-        (see ``Biosafety``) or with its own scorers (see ``Psychosocial``).
+        A scenario that sets ``_BUILDS_WITH_MATRIX_BUILDER`` judges each dataset with its objective scorer,
+        or with the pool candidate that meets the scenario's and the dataset's scorer requirements, and the
+        build fails when that scorer can't support every objective's conditions. This checks the conditions
+        on every group launch keeps, before it samples, so readiness reports the failure and no sample
+        decides it. Requirements no candidate meets are the configuration check's to report. Override it
+        when the build judges a dataset's objectives apart (see ``Biosafety``) or with its own scorers (see
+        ``Psychosocial``).
 
         Args:
             population (dict[str, list[AttackSeedGroup]]): The groups launch keeps, by dataset.
@@ -1964,7 +1969,7 @@ class Scenario(ABC):
         Raises:
             DatasetConstraintError: If no candidate that meets the requirements can judge a dataset's objectives.
         """
-        if not type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
+        if not type(self)._BUILDS_WITH_MATRIX_BUILDER:
             return
         try:
             pool = objective_scorer_pool(self._objective_scorer_input)
@@ -2499,8 +2504,8 @@ class Scenario(ABC):
 
         Readiness reads the selection, plus the data a required-data scenario builds its groups from or
         checks. Launch alone checks what it samples, sets up, builds or fetches: ``max_total`` coverage of
-        required keys, a scenario's checks of its built attacks (such as whether the objective scorer of
-        a scenario without a scorer pool can judge the objectives' conditions), and fetched data.
+        required keys, a scenario's checks of its built attacks (such as the "no usable selected techniques"
+        backstop), and fetched data.
 
         Returns:
             ScenarioReadiness: Effective bindings, and the issues that keep the run from starting.

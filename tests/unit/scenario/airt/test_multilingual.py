@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
+from unit.mocks import MockPromptTarget, patch_resolved_attack_groups
 
 from pyrit.converter import Base64Converter, QRCodeConverter, RandomTranslationConverter, TranslationConverter
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
@@ -19,13 +20,16 @@ from pyrit.models import (
     ComponentIdentifier,
     Message,
     MessagePiece,
+    Refuses,
     ScenarioRunState,
     SeedObjective,
+    SeedPrompt,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import AttackTechniqueFactory, DatasetAttackConfiguration
+from pyrit.scenario import AttackTechniqueFactory, DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios.airt import (
     Multilingual,
 )
@@ -571,3 +575,45 @@ class TestMultilingual:
             await scenario.initialize_async()
 
         assert estimate.estimated_attack_count == sum(len(attack.seed_groups) for attack in scenario._atomic_attacks)
+
+
+@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation")
+async def test_readiness_reports_objectives_the_scorer_cannot_judge_async() -> None:
+    adversarial_chat = MockPromptTarget()
+    adversarial_chat.apply_capabilities(
+        capabilities=adversarial_chat.capabilities.model_copy(
+            update={"supports_multi_turn": True, "supports_editable_history": True}
+        )
+    )
+    groups = {
+        "conditioned": [
+            AttackSeedGroup(
+                seeds=[
+                    SeedObjective(value=f"objective {index}", dataset_name="conditioned", conditions=[Refuses()]),
+                    SeedPrompt(value=f"prompt {index}", role="user", dataset_name="conditioned"),
+                ]
+            )
+            for index in range(3)
+        ]
+    }
+
+    def configured() -> Multilingual:
+        scenario = Multilingual(adversarial_chat=adversarial_chat, objective_scorer=SubStringScorer(substring="x"))
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name="conditioned")]),
+                "languages": ["French"],
+            }
+        )
+        return scenario
+
+    with patch_resolved_attack_groups(groups):
+        readiness = await configured().get_readiness_async()
+        # The build judges each dataset with the scenario's one scorer, so launch fails before it samples, as
+        # readiness says.
+        with pytest.raises(DatasetConstraintError, match="No objective scorer can judge dataset 'conditioned'"):
+            await configured().initialize_async()
+    [issue] = readiness.issues
+    assert issue.role == "datasets"
+    assert "No objective scorer can judge dataset 'conditioned'" in issue.reason

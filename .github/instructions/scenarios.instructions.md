@@ -258,12 +258,12 @@ Options:
   can't use. Check stored data the attacks need there too, so readiness reports it (see `Suffix`), and set
   it up in `_prepare_run_state_async` (see below).
 - The check also requires an objective scorer that can judge every objective it keeps, as building does,
-  in scenarios that set `SUPPORTS_OBJECTIVE_SCORER_POOL`. Override `_check_objectives_can_be_judged` when
-  the build judges a dataset's objectives apart (see `Biosafety`) or with its own scorers (see `Psychosocial`).
+  in scenarios that build with `MatrixAtomicAttackBuilder` and set `_BUILDS_WITH_MATRIX_BUILDER = True`.
+  Override `_check_objectives_can_be_judged` when the build judges a dataset's objectives apart (see
+  `Biosafety`) or with its own scorers (see `Psychosocial`).
 - Readiness can't see every launch check. These run only at launch: `max_total`'s and DeletionResidue's
   required-key coverage and Psychosocial's never-loaded sub-harm, which depend on sampling; the build's
-  check that the objective scorer of a scenario without a scorer pool can judge the objectives'
-  conditions, and its "no usable selected techniques" backstop; and fetching.
+  "no usable selected techniques" backstop; and fetching.
 - Ingredients must remain complete. Prefer declaring them as required data: override
   `get_required_data()` to return a `ScenarioRequiredData`, assemble groups from
   `required_data.load_async()`, and limit them with `dataset_config.select_assembled_groups()`

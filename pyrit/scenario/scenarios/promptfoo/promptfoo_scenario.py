@@ -92,6 +92,7 @@ class PromptfooScenario(Scenario):
     DEFAULT_NUM_TESTS: ClassVar[int] = 5
     #: ``basic`` already sends each test unchanged, so a baseline would repeat it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
+    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
     #: Each test is graded against the rubric its objective carries, whether generated here or stored.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         seed_group=SeedGroupRequirements(

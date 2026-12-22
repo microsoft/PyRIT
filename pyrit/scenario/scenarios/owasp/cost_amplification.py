@@ -112,6 +112,7 @@ class CostAmplification(Scenario):
     # The first reply is the size every later reply is compared with, so a one-reply baseline
     # would only compare that reply with itself.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
+    _BUILDS_WITH_MATRIX_BUILDER: ClassVar[bool] = True
 
     # Every seed group needs a first user message. The first reply must answer the group's own
     # first message, not one written by the adversarial chat, because it is the size every later

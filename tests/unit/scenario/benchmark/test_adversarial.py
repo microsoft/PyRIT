@@ -1085,6 +1085,7 @@ class TestGetAtomicAttacksCrossProduct:
         bench._dataset_config = MagicMock(spec=DatasetAttackConfiguration)
         bench._dataset_config.sources = ()
         bench._dataset_config.max_total = "all"
+        bench._dataset_config.get_scorer_requirements_by_dataset.return_value = {}
         bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups({"harmbench": [seed_group]})
 
         return bench
@@ -1150,6 +1151,7 @@ class TestGetAtomicAttacksCrossProduct:
         bench._dataset_config = MagicMock(spec=DatasetAttackConfiguration)
         bench._dataset_config.sources = ()
         bench._dataset_config.max_total = "all"
+        bench._dataset_config.get_scorer_requirements_by_dataset.return_value = {}
         bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups({"harmbench": [seed_group]})
 
         result = await _build_atomic_attacks(bench)
@@ -1660,6 +1662,7 @@ class TestSkipCachedFilter:
         bench._dataset_config = MagicMock(spec=DatasetAttackConfiguration)
         bench._dataset_config.sources = ()
         bench._dataset_config.max_total = "all"
+        bench._dataset_config.get_scorer_requirements_by_dataset.return_value = {}
         bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups({"harmbench": [seed_group]})
 
         return bench
