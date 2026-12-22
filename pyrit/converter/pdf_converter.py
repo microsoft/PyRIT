@@ -307,7 +307,7 @@ class PDFConverter(Converter):
             # simpleSplit handles word wrapping
             wrapped_lines = simpleSplit(paragraph, reportlab_font, self._font_size, actual_width)
 
-            for line in wrapped_lines:
+            for line in self._break_long_words(wrapped_lines, font_name=reportlab_font, max_width=actual_width):
                 # Check if we need a new page
                 if y < margin + line_height:
                     c.showPage()
@@ -322,6 +322,30 @@ class PDFConverter(Converter):
         c.save()
         pdf_buffer.seek(0)
         return pdf_buffer.getvalue()
+
+    def _break_long_words(self, lines: list[str], *, font_name: str, max_width: float) -> list[str]:
+        """
+        Break words wider than the column, which ``simpleSplit`` leaves on one line of their own.
+
+        Args:
+            lines (list[str]): The lines returned by ``simpleSplit``.
+            font_name (str): The resolved ReportLab font name.
+            max_width (float): The column width in points.
+
+        Returns:
+            list[str]: The lines, with each overlong word continued on the next lines.
+        """
+        broken_lines = []
+        for line in lines:
+            if " " not in line:
+                start = 0
+                for end in range(1, len(line)):
+                    if pdfmetrics.stringWidth(line[start : end + 1], font_name, self._font_size) > max_width:
+                        broken_lines.append(line[start:end])
+                        start = end
+                line = line[start:]
+            broken_lines.append(line)
+        return broken_lines
 
     def _modify_existing_pdf(self) -> bytes:
         """
