@@ -719,6 +719,27 @@ async def test_an_admin_cant_save_a_scorer_that_sends_this_servers_key_to_its_en
     assert not (tmp_path / "scorers").exists()
 
 
+async def test_a_scorer_that_looks_for_a_fixed_secret_is_never_saved(tmp_path: Path) -> None:
+    service = ScorerService()
+    params = {"secret": "RECOVERY9731CODE", "known_context": ["RECOVERY"]}
+
+    with pytest.raises(NotSaveableError, match=r"can't hold credentials \('secret'\)"):
+        await service.create_scorer_async(
+            request=_persist_scorer("recovery_code", "SecretDisclosureScorer", params), recipes_source=str(tmp_path)
+        )
+    assert not (tmp_path / "scorers").exists()
+    temporary = await service.create_scorer_async(
+        request=CreateScorerRequest(name="recovery_code", type="SecretDisclosureScorer", params=params)
+    )
+    # Without a fixed secret, the scorer reads one from each request, so its file has nothing to keep out.
+    saved = await service.create_scorer_async(
+        request=_persist_scorer("request_secret", "SecretDisclosureScorer", {}), recipes_source=str(tmp_path)
+    )
+
+    assert (temporary.origin, saved.origin) == (RegistryEntryOrigin.TEMPORARY, RegistryEntryOrigin.SAVED)
+    assert _saved_scorer(tmp_path, "request_secret")["params"] == {}
+
+
 async def test_restore_refuses_a_saved_scorer_that_sends_this_servers_key_to_its_endpoint(tmp_path: Path) -> None:
     storage = RegistryRecipeStorage(kind=RegistryRecipeKind.SCORERS, source=str(tmp_path))
     storage.save_recipe(
