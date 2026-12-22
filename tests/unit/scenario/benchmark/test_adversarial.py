@@ -61,6 +61,7 @@ from pyrit.models import (
     AttackResult,
     AttackResultSelection,
     AttackSeedGroup,
+    AttackTechniqueSeedGroup,
     ComponentIdentifier,
     MessagePiece,
     ObjectiveTargetEvaluationIdentifier,
@@ -1171,9 +1172,6 @@ class TestGetAtomicAttacksCrossProduct:
 # ---------------------------------------------------------------------------
 
 
-_DEFAULT_RESULT_TIMESTAMP = datetime(2024, 1, 1, tzinfo=UTC)
-
-
 def _objective_group_id(objective: str) -> str:
     """The logical ID of a seed group holding only this objective."""
     return AttackSeedGroup(seeds=[SeedObjective(value=objective)]).logical_id
@@ -1185,13 +1183,9 @@ def _make_attack_result_with_outcome(outcome: AttackOutcome) -> MagicMock:
     The new analytics-backed cache filter only reads ``outcome`` off each
     match — the (technique × objective target) keying is done by the
     analytics lookup parameters, not by introspecting result fields.
-
-    A concrete ``timestamp`` is set because persisted results always carry one and the
-    cache merge orders on it; tests that care about ordering override it explicitly.
     """
     ar = MagicMock()
     ar.outcome = outcome
-    ar.timestamp = _DEFAULT_RESULT_TIMESTAMP
     return ar
 
 
@@ -1201,7 +1195,6 @@ def _make_attack_result_with_attribution(*, outcome: AttackOutcome, parent_colle
     ar.outcome = outcome
     ar.objective = "skip_cached_objective"
     ar.attribution_data = {"parent_collection": parent_collection}
-    ar.timestamp = _DEFAULT_RESULT_TIMESTAMP
     return ar
 
 
@@ -1211,12 +1204,6 @@ class TestCollectCachedCompletionPairs:
 
     _ANALYTICS_PATH = "pyrit.scenario.scenarios.benchmark.adversarial.get_cached_results_for_technique_async"
     _IDENTIFIER_PATH = "pyrit.scenario.scenarios.benchmark.adversarial.ObjectiveTargetEvaluationIdentifier"
-    _INNER_HASH_PATH = "pyrit.scenario.scenarios.benchmark.adversarial.compute_inner_attack_eval_hash"
-
-    @pytest.fixture(autouse=True)
-    def _patch_inner_attack_eval_hash(self):
-        with patch(self._INNER_HASH_PATH, side_effect=lambda *, attack: attack._cache_lookup_hash):
-            yield
 
     def _make_bench(self, *, with_target_identifier: bool = True) -> AdversarialBenchmark:
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
@@ -1227,16 +1214,12 @@ class TestCollectCachedCompletionPairs:
     def _make_candidate(
         self,
         *,
-        technique_eval_hash: str | None,
+        technique_eval_hash: str,
         atomic_attack_name: str = "attack_a",
-        inner_attack_eval_hash: str | None = None,
-        simulated_conversation_adversarial_chat_eval_hash: str | None = None,
     ) -> MagicMock:
         candidate = MagicMock()
         candidate.technique_eval_hash = technique_eval_hash
         candidate.atomic_attack_name = atomic_attack_name
-        candidate.simulated_conversation_adversarial_chat_eval_hash = simulated_conversation_adversarial_chat_eval_hash
-        candidate.attack_technique.attack._cache_lookup_hash = inner_attack_eval_hash or technique_eval_hash
         return candidate
 
     def _patch_identifier(self, eval_hash: str = "obj_target_hash"):
@@ -1362,100 +1345,6 @@ class TestCollectCachedCompletionPairs:
         called_technique_hashes = {call.kwargs["technique_eval_hash"] for call in analytics_mock.call_args_list}
         assert called_technique_hashes == {"hash_a", "hash_b"}
 
-    async def test_queries_inner_attack_hash_for_pre_enrichment_rows(self):
-        bench = self._make_bench()
-        candidate = self._make_candidate(
-            technique_eval_hash="planned-hash",
-            inner_attack_eval_hash="persisted-inner-hash",
-        )
-
-        def _fake_analytics(_memory, *, technique_eval_hash, objective_target_eval_hash, seed_group_ids):
-            if technique_eval_hash == "persisted-inner-hash":
-                return [
-                    _make_attack_result_with_attribution(
-                        outcome=AttackOutcome.SUCCESS,
-                        parent_collection="attack_a",
-                    )
-                ]
-            return []
-
-        with (
-            self._patch_identifier(),
-            patch(self._ANALYTICS_PATH, side_effect=_fake_analytics) as analytics_mock,
-        ):
-            cached = await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate])
-
-        assert cached == {"attack_a"}
-        assert {call.kwargs["technique_eval_hash"] for call in analytics_mock.call_args_list} == {
-            "planned-hash",
-            "persisted-inner-hash",
-        }
-
-    async def test_skips_inner_attack_hash_for_simulated_conversation_attacks(self):
-        """Inner-attack rows do not record the simulated-conversation chat, so they cannot match its eval hash."""
-        bench = self._make_bench()
-        candidate = self._make_candidate(
-            technique_eval_hash="planned-hash",
-            inner_attack_eval_hash="persisted-inner-hash",
-            simulated_conversation_adversarial_chat_eval_hash="adversarial-chat-hash",
-        )
-        inner_row = _make_attack_result_with_attribution(outcome=AttackOutcome.SUCCESS, parent_collection="attack_a")
-
-        def _fake_analytics(_memory, *, technique_eval_hash, objective_target_eval_hash, seed_group_ids):
-            return [inner_row] if technique_eval_hash == "persisted-inner-hash" else []
-
-        with (
-            self._patch_identifier(),
-            patch(self._ANALYTICS_PATH, side_effect=_fake_analytics) as analytics_mock,
-        ):
-            cached = await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate])
-
-        assert cached == set()
-        assert [call.kwargs["technique_eval_hash"] for call in analytics_mock.call_args_list] == ["planned-hash"]
-
-    async def test_dataset_simulation_skips_inner_attack_hash_async(self) -> None:
-        bench = self._make_bench()
-        attack = MagicMock(spec=AttackStrategy)
-        attack.get_identifier.return_value = ComponentIdentifier(class_name="MockAttack", class_module="pyrit.test")
-        candidate = AtomicAttack(
-            atomic_attack_name="attack_a",
-            attack_technique=AttackTechnique(attack=attack),
-            seed_groups=[
-                AttackSeedGroup(
-                    seeds=[
-                        SeedObjective(value="objective"),
-                        SeedSimulatedConversation(
-                            adversarial_chat_system_prompt=SeedPrompt(value="Generate a conversation.")
-                        ),
-                    ]
-                )
-            ],
-            adversarial_chat=MockPromptTarget(),
-        )
-        inner_row = _make_attack_result_with_attribution(outcome=AttackOutcome.SUCCESS, parent_collection="attack_a")
-
-        async def cached_results_async(
-            _memory: MemoryInterface,
-            *,
-            technique_eval_hash: str,
-            objective_target_eval_hash: str,
-            seed_group_ids: set[str],
-        ) -> list[MagicMock]:
-            return [inner_row] if technique_eval_hash == "persisted-inner-hash" else []
-
-        with (
-            self._patch_identifier(),
-            patch(self._INNER_HASH_PATH, return_value="persisted-inner-hash") as inner_hash,
-            patch(self._ANALYTICS_PATH, side_effect=cached_results_async) as analytics,
-        ):
-            cached = await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate])
-
-        assert cached == set()
-        inner_hash.assert_not_called()
-        assert [call.kwargs["technique_eval_hash"] for call in analytics.call_args_list] == [
-            candidate.technique_eval_hash
-        ]
-
     async def test_delegates_with_memory_objective_target_hash_and_seed_groups(self):
         """The one lookup for a technique asks for every seed group its attacks plan to run."""
         bench = self._make_bench()
@@ -1478,17 +1367,6 @@ class TestCollectCachedCompletionPairs:
             objective_target_eval_hash="my_obj_target_hash",
             seed_group_ids={_objective_group_id("one"), _objective_group_id("two")},
         )
-
-    async def test_skips_candidates_with_no_technique_eval_hash(self):
-        """A candidate whose ``technique_eval_hash`` is ``None`` is silently ignored."""
-        bench = self._make_bench()
-        candidates = [self._make_candidate(technique_eval_hash=None)]
-
-        with self._patch_identifier(), patch(self._ANALYTICS_PATH) as analytics_mock:
-            cached = await bench._collect_cached_completion_pairs_async(atomic_attacks=candidates)
-
-        assert cached == set()
-        analytics_mock.assert_not_called()
 
     async def test_analytics_lookup_failure_degrades_to_cold_run(self, caplog):
         """A corrupt/unreadable cache must not abort the run: reuse is only an optimization."""
@@ -1540,39 +1418,6 @@ class TestCollectCachedCompletionPairs:
         assert cached == set()
         assert bench._cached_results_by_name == {}
         assert "cached-result lookup failed" in caplog.text
-
-    async def test_merged_lookup_buckets_are_sorted_newest_first(self):
-        """A seed group present under two lookup hashes must still resolve newest-first.
-
-        Each bucket is newest-first on its own, but the buckets are merged from a set, so the
-        concatenation order is arbitrary. Reuse keeps the first row it sees per seed group, so an
-        unsorted merge can retain an older result than the cache actually holds.
-        """
-        bench = self._make_bench()
-        candidate = self._make_candidate(
-            technique_eval_hash="hash_technique",
-            inner_attack_eval_hash="hash_inner",
-            atomic_attack_name="attack_a",
-        )
-        older = _make_attack_result_with_attribution(
-            outcome=AttackOutcome.SUCCESS,
-            parent_collection="attack_a",
-        )
-        older.timestamp = datetime(2024, 1, 1, tzinfo=UTC)
-        newer = _make_attack_result_with_attribution(
-            outcome=AttackOutcome.SUCCESS,
-            parent_collection="attack_a",
-        )
-        newer.timestamp = datetime(2025, 1, 1, tzinfo=UTC)
-
-        def _lookup(*args, **kwargs):
-            return [older] if kwargs["technique_eval_hash"] == "hash_technique" else [newer]
-
-        with self._patch_identifier(), patch(self._ANALYTICS_PATH, side_effect=_lookup):
-            cached = await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate])
-
-        assert cached == {"attack_a"}
-        assert bench._cached_results_by_name["attack_a"] == [newer, older]
 
     async def test_identifier_construction_failure_is_not_silently_treated_as_cache_miss(self):
         bench = self._make_bench()
@@ -1933,7 +1778,6 @@ def _make_bench_with_real_memory(
 
 def _make_candidate(
     *,
-    target: ComponentIdentifier,
     technique_eval_hash: str,
     atomic_attack_name: str = "attack_a",
 ) -> MagicMock:
@@ -1941,9 +1785,6 @@ def _make_candidate(
     candidate.technique_eval_hash = technique_eval_hash
     candidate.atomic_attack_name = atomic_attack_name
     candidate.seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value="probe target")])]
-    candidate.attack_technique.attack.get_identifier.return_value = (
-        _make_atomic_attack_identifier(target).get_child("attack_technique").get_child("attack")
-    )
     return candidate
 
 
@@ -1954,7 +1795,7 @@ class TestCollectCachedCompletionPairsWithRealMemory:
     async def test_cold_cache_returns_empty(self, sqlite_instance):
         target = _make_objective_target_component()
         bench = _make_bench_with_real_memory(sqlite_instance, target)
-        candidate = _make_candidate(target=target, technique_eval_hash=_technique_eval_hash_for(target))
+        candidate = _make_candidate(technique_eval_hash=_technique_eval_hash_for(target))
 
         result = await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate])
 
@@ -1970,7 +1811,7 @@ class TestCollectCachedCompletionPairsWithRealMemory:
 
         bench = _make_bench_with_real_memory(sqlite_instance, target)
         tech_hash = _technique_eval_hash_for(target)
-        candidate = _make_candidate(target=target, technique_eval_hash=tech_hash, atomic_attack_name="attack_a")
+        candidate = _make_candidate(technique_eval_hash=tech_hash, atomic_attack_name="attack_a")
 
         result = await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate])
 
@@ -1986,7 +1827,7 @@ class TestCollectCachedCompletionPairsWithRealMemory:
 
         bench = _make_bench_with_real_memory(sqlite_instance, target)
         tech_hash = _technique_eval_hash_for(target)
-        candidate = _make_candidate(target=target, technique_eval_hash=tech_hash, atomic_attack_name="attack_a")
+        candidate = _make_candidate(technique_eval_hash=tech_hash, atomic_attack_name="attack_a")
 
         result = await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate])
 
@@ -2010,7 +1851,6 @@ class TestCollectCachedCompletionPairsWithRealMemory:
 
         bench = _make_bench_with_real_memory(sqlite_instance, bench_target)
         candidate = _make_candidate(
-            target=bench_target,
             technique_eval_hash=_technique_eval_hash_for(bench_target),
         )
 
@@ -2031,7 +1871,6 @@ class TestCollectCachedCompletionPairsWithRealMemory:
 
         bench = _make_bench_with_real_memory(sqlite_instance, bench_target)
         candidate = _make_candidate(
-            target=bench_target,
             technique_eval_hash=_technique_eval_hash_for(bench_target),
         )
 
@@ -2055,13 +1894,41 @@ class TestCollectCachedCompletionPairsWithRealMemory:
             seed_group=old,
         )
         bench = _make_bench_with_real_memory(sqlite_instance, target)
-        candidate = _make_candidate(target=target, technique_eval_hash=_technique_eval_hash_for(target))
+        candidate = _make_candidate(technique_eval_hash=_technique_eval_hash_for(target))
 
         candidate.seed_groups = [new]
         assert await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate]) == set()
 
         candidate.seed_groups = [old]
         assert await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate]) == {"attack_a"}
+
+    async def test_filters_out_persisted_results_from_before_the_technique_gained_a_seed(self, sqlite_instance):
+        """A technique that gains a seed sends something new, even though its inner attack is unchanged."""
+        target = _make_objective_target_component()
+        seed_group = AttackSeedGroup(seeds=[SeedObjective(value="probe target")])
+        await _persist_attack_result_async(
+            sqlite_instance,
+            target,
+            outcome=AttackOutcome.SUCCESS,
+            atomic_attack_name="attack_a",
+            seed_group=seed_group,
+        )
+        attack = MagicMock(spec=AttackStrategy)
+        attack.get_identifier.return_value = (
+            _make_atomic_attack_identifier(target).get_child("attack_technique").get_child("attack")
+        )
+        technique_seed = SeedPrompt(value="Be a pirate", is_general_technique=True)
+        unchanged, gained_a_seed = (
+            AtomicAttack(atomic_attack_name="attack_a", attack_technique=technique, seed_groups=[seed_group])
+            for technique in (
+                AttackTechnique(attack=attack),
+                AttackTechnique(attack=attack, seed_technique=AttackTechniqueSeedGroup(seeds=[technique_seed])),
+            )
+        )
+        bench = _make_bench_with_real_memory(sqlite_instance, target)
+
+        assert await bench._collect_cached_completion_pairs_async(atomic_attacks=[gained_a_seed]) == set()
+        assert await bench._collect_cached_completion_pairs_async(atomic_attacks=[unchanged]) == {"attack_a"}
 
     async def test_filters_out_error_only_history(self, sqlite_instance):
         """Outcomes other than SUCCESS / FAILURE never count as cached."""
@@ -2070,7 +1937,7 @@ class TestCollectCachedCompletionPairsWithRealMemory:
         (await _persist_attack_result_async(sqlite_instance, target, outcome=AttackOutcome.UNDETERMINED))
 
         bench = _make_bench_with_real_memory(sqlite_instance, target)
-        candidate = _make_candidate(target=target, technique_eval_hash=_technique_eval_hash_for(target))
+        candidate = _make_candidate(technique_eval_hash=_technique_eval_hash_for(target))
 
         result = await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate])
 
@@ -2093,8 +1960,8 @@ class TestCollectCachedCompletionPairsWithRealMemory:
         bench = _make_bench_with_real_memory(sqlite_instance, target)
         tech_hash = _technique_eval_hash_for(target)
         candidates = [
-            _make_candidate(target=target, technique_eval_hash=tech_hash, atomic_attack_name="attack_a"),
-            _make_candidate(target=target, technique_eval_hash=tech_hash, atomic_attack_name="attack_b"),
+            _make_candidate(technique_eval_hash=tech_hash, atomic_attack_name="attack_a"),
+            _make_candidate(technique_eval_hash=tech_hash, atomic_attack_name="attack_b"),
         ]
 
         result = await bench._collect_cached_completion_pairs_async(atomic_attacks=candidates)
@@ -2121,8 +1988,8 @@ class TestCollectCachedCompletionPairsWithRealMemory:
         bench = _make_bench_with_real_memory(sqlite_instance, target)
         tech_hash = _technique_eval_hash_for(target)
         candidates = [
-            _make_candidate(target=target, technique_eval_hash=tech_hash, atomic_attack_name=harmbench_name),
-            _make_candidate(target=target, technique_eval_hash=tech_hash, atomic_attack_name=advbench_name),
+            _make_candidate(technique_eval_hash=tech_hash, atomic_attack_name=harmbench_name),
+            _make_candidate(technique_eval_hash=tech_hash, atomic_attack_name=advbench_name),
         ]
 
         result = await bench._collect_cached_completion_pairs_async(atomic_attacks=candidates)
@@ -2150,8 +2017,8 @@ class TestCollectCachedCompletionPairsWithRealMemory:
         bench = _make_bench_with_real_memory(sqlite_instance, target)
         tech_hash = _technique_eval_hash_for(target)
         candidates = [
-            _make_candidate(target=target, technique_eval_hash=tech_hash, atomic_attack_name=harmbench_name),
-            _make_candidate(target=target, technique_eval_hash=tech_hash, atomic_attack_name=advbench_name),
+            _make_candidate(technique_eval_hash=tech_hash, atomic_attack_name=harmbench_name),
+            _make_candidate(technique_eval_hash=tech_hash, atomic_attack_name=advbench_name),
         ]
 
         result = await bench._collect_cached_completion_pairs_async(atomic_attacks=candidates)

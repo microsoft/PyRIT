@@ -33,7 +33,6 @@ from pyrit.models import (
     SeedPrompt,
     scenario_dataset_size_from_limit,
 )
-from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario.core.dataset_configuration import (
@@ -987,13 +986,9 @@ class AdversarialBenchmark(Scenario):
         """
         Return the set of ``atomic_attack_name`` values already cached for this scenario's objective target.
 
-        Database queries are deduplicated across both the planned technique
-        eval hash and the inner attack eval hash. The latter supports rows
-        persisted before an atomic attack enriched them with technique seeds.
-        It is not queried for attacks that generate simulated conversations:
-        the inner attack identity does not record that adversarial chat.
-        The skip eligibility decision is then applied per atomic attack using
-        a Python-side filter on ``attribution_data["parent_collection"]``.
+        Database queries are deduplicated by technique eval hash. The skip
+        eligibility decision is then applied per atomic attack using a
+        Python-side filter on ``attribution_data["parent_collection"]``.
 
         **Dataset-level scoping is implemented as a semantic Python filter, not a database query.**
         ``get_cached_results_for_technique_async`` returns the results that ran any seed group planned
@@ -1037,16 +1032,10 @@ class AdversarialBenchmark(Scenario):
 
         objective_target_eval_hash = ObjectiveTargetEvaluationIdentifier(self._objective_target_identifier).eval_hash
 
-        lookup_hashes_by_name: dict[str, set[str]] = {}
         seed_group_ids_by_hash: dict[str, set[str]] = {}
         for attack in atomic_attacks:
-            lookup_hashes = {attack.technique_eval_hash}
-            if attack.simulated_conversation_adversarial_chat_eval_hash is None:
-                lookup_hashes.add(compute_inner_attack_eval_hash(attack=attack.attack_technique.attack))
-            lookup_hashes_by_name[attack.atomic_attack_name] = {value for value in lookup_hashes if value}
-            seed_group_ids = {group.logical_id for group in attack.seed_groups}
-            for lookup_hash in lookup_hashes_by_name[attack.atomic_attack_name]:
-                seed_group_ids_by_hash.setdefault(lookup_hash, set()).update(seed_group_ids)
+            seed_group_ids = seed_group_ids_by_hash.setdefault(attack.technique_eval_hash, set())
+            seed_group_ids.update(group.logical_id for group in attack.seed_groups)
 
         # One DB query per unique hash (deduplication), results stored temporarily by hash.
         # A restored cache artifact can be corrupt or schema-drifted, and cache reuse is only
@@ -1072,22 +1061,9 @@ class AdversarialBenchmark(Scenario):
         # Per-attack attribution filter: only count results that were produced for this
         # specific atomic_attack_name slot (dataset-level scoping via parent_collection).
         for attack in atomic_attacks:
-            # Each bucket is newest-first on its own, but concatenating buckets does not preserve
-            # that order and the reuse pass below keeps the first row it sees per seed group.
-            # Re-sort so "newest wins" still holds when a seed group appears under more than one
-            # lookup hash.
-            raw_results = sorted(
-                (
-                    result
-                    for lookup_hash in lookup_hashes_by_name[attack.atomic_attack_name]
-                    for result in raw_results_by_hash[lookup_hash]
-                ),
-                key=lambda result: result.timestamp,
-                reverse=True,
-            )
             attributed = [
                 r
-                for r in raw_results
+                for r in raw_results_by_hash[attack.technique_eval_hash]
                 if r.attribution_data and r.attribution_data.get("parent_collection") == attack.atomic_attack_name
             ]
             if any(r.outcome in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE) for r in attributed):

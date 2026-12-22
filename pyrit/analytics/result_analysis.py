@@ -229,9 +229,10 @@ async def get_cached_results_for_technique_async(
         objective_target_eval_hash (str): Behavioral eval hash of the objective
             target, as produced by ``ObjectiveTargetEvaluationIdentifier.eval_hash``.
         seed_group_ids (Collection[str] | None): Return only results that ran one of
-            these seed groups, given as ``AttackSeedGroup.logical_id`` values. Results
-            that recorded no seeds never match. Defaults to None, which returns results
-            for every seed group.
+            these seed groups, given as ``AttackSeedGroup.logical_id`` values. That ID
+            omits each prompt's role and sequence, so groups that differ only in those
+            match each other. Results that recorded no seeds never match. Defaults to
+            None, which returns results for every seed group.
         additional_filters (Sequence[IdentifierFilter] | None): Extra
             ``IdentifierFilter`` predicates appended to the SQL pre-filter.
             Defaults to None.
