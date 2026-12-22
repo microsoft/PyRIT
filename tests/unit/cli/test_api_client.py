@@ -6,11 +6,13 @@ Unit tests for pyrit.cli.api_client.PyRITApiClient.
 """
 
 import asyncio
+import json
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -906,6 +908,27 @@ async def test_start_run_preserves_explicit_all_async(
     expected = limit_args.get("max_dataset_size") or "default"
     assert "max_dataset_size" in payload
     assert payload.get("max_dataset_size") == expected
+
+
+async def test_start_run_sends_the_null_dataset_name_of_an_unnamed_seed_group_async(transport_client) -> None:
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"compatibility_id": COMPATIBILITY_ID})
+        sent.append(json.loads(request.content))
+        return httpx.Response(202, json=_run_summary_payload())
+
+    reference = {"dataset_name": None, "group_id": str(uuid4()), "fingerprint": "ab" * 32}
+    request = RunScenarioRequest.model_validate(
+        {"scenario_name": "test", "target_name": "target", "seed_group_selection": {"seed_groups": [reference]}}
+    )
+    transport_client(handler)
+    async with PyRITApiClient(base_url="http://localhost:8000") as client:
+        await client.start_scenario_run_async(request=request)
+
+    assert sent[0]["seed_group_selection"] == {"seed_groups": [reference]}
+    assert RunScenarioRequest.model_validate(sent[0]) == request
 
 
 async def test_get_scenario_run_async(client, mock_httpx_client):

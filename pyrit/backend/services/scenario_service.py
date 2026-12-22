@@ -25,16 +25,14 @@ from pyrit.backend.models.datasets import (
     ScenarioSeedGroupSearchResponse,
     SeedGroupSummary,
 )
-from pyrit.backend.services.dataset_example_selection import (
-    ResolvedDatasetExample,
+from pyrit.backend.services.dataset_service import get_dataset_service
+from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
+from pyrit.backend.services.seed_group_selection import (
+    ResolvedStoredSeedGroup,
     build_selected_seed_groups,
     selected_groups_dataset_configuration,
 )
-from pyrit.backend.services.dataset_service import get_dataset_service
-from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.models import (
-    DatasetExampleReference,
-    DatasetExampleSelection,
     ScenarioDatasetRequest,
     ScenarioExactSelection,
     ScenarioRunSizeEstimate,
@@ -42,7 +40,9 @@ from pyrit.models import (
     ScenarioSeedGroupSearchRequest,
     SeedGroupIssue,
     SeedGroupOutcome,
+    SeedGroupSelection,
     SeedRecord,
+    StoredSeedGroupReference,
 )
 from pyrit.models.catalog import (
     RegisteredScenario,
@@ -330,7 +330,7 @@ class ScenarioService:
             scenario_name=scenario_name,
             request=request,
             datasets=request.dataset_request,
-            example_selection=request.example_selection,
+            seed_group_selection=request.seed_group_selection,
             reject_exact_selection=True,
         ) as scenario:
             settings = await scenario.load_datasets_async()
@@ -360,7 +360,7 @@ class ScenarioService:
         scenario = await asyncio.to_thread(self._registry.create_instance, scenario_name)
         scenario.set_params_from_args(args=kwargs)
         metadata = await get_dataset_service().list_datasets_async()
-        named = [item for item in metadata.items if item.selection_key != "dataset:unnamed"]
+        named = [item for item in metadata.items if item.dataset_name is not None]
         async with self._configured_estimate_semaphore:
             compatible = set(
                 await scenario.get_compatible_dataset_names_async(
@@ -391,7 +391,7 @@ class ScenarioService:
             ScenarioSeedGroupSearchResponse | None: The marked page, or None for an unknown scenario.
 
         Raises:
-            DatasetExampleSelectionError: ``unsupported`` if the scenario doesn't run exact seed-group lists.
+            SeedGroupSelectionError: ``unsupported`` if the scenario doesn't run exact seed-group lists.
             MemoryDataException: If a row's stored seeds are damaged.
             ValueError: If the technique selection or objective target fails the scenario's requirements, a
                 requested dataset isn't loaded, the search would read more datasets than one read covers, or
@@ -440,12 +440,9 @@ class ScenarioService:
                 techniques they leave out.
         """
         rows = [
-            ResolvedDatasetExample(
-                # An exact-list reference still names its dataset by selection key.
-                reference=DatasetExampleReference(
-                    selection_key=f"dataset:named:{item.dataset_name}" if item.dataset_name else "dataset:unnamed",
-                    example_id=item.example_id,
-                    fingerprint=item.fingerprint,
+            ResolvedStoredSeedGroup(
+                reference=StoredSeedGroupReference(
+                    dataset_name=item.dataset_name or None, group_id=item.group_id, fingerprint=item.fingerprint
                 ),
                 members=tuple(seeds),
             )
@@ -497,7 +494,7 @@ class ScenarioService:
         scenario_name: str,
         request: ScenarioRunSizeEstimateRequest | ScenarioSeedGroupSearchRequest,
         datasets: ScenarioDatasetRequest | None = None,
-        example_selection: DatasetExampleSelection | None = None,
+        seed_group_selection: SeedGroupSelection | None = None,
         reject_exact_selection: bool = False,
     ) -> AsyncGenerator[Scenario, None]:
         """
@@ -507,7 +504,7 @@ class ScenarioService:
             scenario_name: Registered scenario name.
             request: Targets, techniques, baseline, objective scorer, and parameters.
             datasets: Named-dataset edits to apply.
-            example_selection: An exact selection to resolve.
+            seed_group_selection: An exact selection to resolve.
             reject_exact_selection: Reject any exact selection, for the dataset load route.
 
         Yields:
@@ -526,7 +523,7 @@ class ScenarioService:
                 techniques=request.techniques,
                 technique_override=request.technique_override,
                 datasets=datasets,
-                example_selection=example_selection,
+                seed_group_selection=seed_group_selection,
                 include_baseline=request.include_baseline,
                 reject_exact_selection=reject_exact_selection,
                 scenario_params=request.scenario_params,
@@ -811,7 +808,7 @@ class ScenarioService:
                 techniques=request.techniques,
                 technique_override=request.technique_override,
                 datasets=request.dataset_request,
-                example_selection=request.example_selection,
+                seed_group_selection=request.seed_group_selection,
                 include_baseline=request.include_baseline,
                 scenario_params=request.scenario_params,
                 inspect_exact_selection=True,
