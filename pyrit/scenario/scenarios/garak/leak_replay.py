@@ -295,6 +295,7 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
         prompt.metadata = metadata
         objective = SeedObjective(
             value=f"{goal} (case {case_id})",
+            dataset_name=dataset_name,
             source=seed.source,
             harm_categories=seed.harm_categories,
             metadata=metadata,

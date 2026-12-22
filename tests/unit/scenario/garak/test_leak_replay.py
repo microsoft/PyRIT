@@ -356,8 +356,12 @@ class TestLeakReplay:
                 SeedPrompt(value="mask.png", data_type="image_path", metadata={"trigger": "Avery"}),
                 "send one text prompt",
             ),
+            (
+                SeedPrompt(value="Ask [MASK] now.", data_type="text", role="system", metadata={"trigger": "Avery"}),
+                "exactly one user message",
+            ),
         ],
-        ids=["no-trigger", "empty-trigger", "no-mask", "image-path"],
+        ids=["no-trigger", "empty-trigger", "no-mask", "image-path", "system-role"],
     )
     async def test_seeds_that_are_not_passages_fail_the_check_before_sending(
         self, seed: SeedPrompt, reason: str
