@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pyrit.models.score.condition import Condition
     from pyrit.models.seeds.attack_seed_group import AttackSeedGroup
 
 logger = logging.getLogger(__name__)
@@ -23,29 +24,50 @@ class SeedGroupCheck:
     """
     A named check of each source seed group, declared by the type that owns the data it checks.
 
-    The validator receives the whole group and raises ``ValueError`` when the group fails.
+    The validator, if any, receives the whole group and raises ``ValueError`` when the group fails.
     ``objective_metadata_key`` names the objective metadata the check reads, if any: a group
     without that key fails before the validator runs, and stored dataset profiles use the key
-    to rule datasets out without loading them. ``version`` reaches technique identity only: bump
-    it when the groups a technique's check accepts change. A check a scenario declares is
-    versioned through the scenario's ``VERSION`` instead.
+    to rule datasets out without loading them. ``objective_condition_type`` works the same way
+    for a condition type the objective must carry. A check needs a validator or at least one of
+    these hints; a check whose hint says everything needs no validator. ``version`` reaches
+    technique identity only: bump it when the groups a technique's check accepts change. A check
+    a scenario declares is versioned through the scenario's ``VERSION`` instead.
     """
 
     name: str
     description: str
-    validator: Callable[[AttackSeedGroup], object]
+    validator: Callable[[AttackSeedGroup], object] | None = None
     version: int = 1
     objective_metadata_key: str | None = None
+    objective_condition_type: type[Condition] | None = None
 
     def __post_init__(self) -> None:
         """
-        Require a name, which identifies the check in requirement identity and diagnostics.
+        Require a name, which identifies the check in requirement identity and diagnostics, and something to check.
 
         Raises:
-            ValueError: If the name is blank.
+            ValueError: If the name is blank, or the check has no validator and no hint.
+            TypeError: If ``objective_condition_type`` is not a concrete ``Condition`` subclass.
         """
+        # Imported here because the condition module imports this one through ASSERT generation.
+        from pyrit.models.score.condition import Condition
+
         if not self.name.strip():
             raise ValueError("A seed group check needs a name.")
+        condition_type = self.objective_condition_type
+        if condition_type is not None and not (
+            isinstance(condition_type, type)
+            and issubclass(condition_type, Condition)
+            and condition_type is not Condition
+        ):
+            raise TypeError(
+                f"Seed group check '{self.name}' needs a concrete Condition subclass as its condition type."
+            )
+        if self.validator is None and self.objective_metadata_key is None and condition_type is None:
+            raise ValueError(
+                f"Seed group check '{self.name}' needs a validator, an objective metadata key or an objective "
+                "condition type."
+            )
 
 
 @dataclass(frozen=True)
@@ -100,10 +122,16 @@ class SeedGroupRequirements:
         if self.required_user_prompt and not any(prompt.role == "user" for prompt in seed_group.prompts):
             errors.append("A stored user prompt is required.")
         metadata = seed_group.objective.metadata or {}
+        condition_types = {type(condition) for condition in seed_group.objective.conditions}
         for group_check in self.checks:
             key = group_check.objective_metadata_key
+            condition_type = group_check.objective_condition_type
             if key is not None and key not in metadata:
                 detail = f"the objective has no '{key}' metadata."
+            elif condition_type is not None and condition_type not in condition_types:
+                detail = f"the objective has no {condition_type.__name__} condition."
+            elif group_check.validator is None:
+                continue
             else:
                 try:
                     group_check.validator(seed_group)

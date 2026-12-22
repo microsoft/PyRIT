@@ -1812,6 +1812,7 @@ class TestGetDefaultObjectiveScorer:
 
         mock_self = MagicMock()
         mock_self.RAISE_IF_DEFAULT_SCORER_BLOCKS = raise_if_blocks
+        mock_self._get_fallback_objective_scorer = functools.partial(Scenario._get_fallback_objective_scorer, mock_self)
         type(mock_self)._get_additional_scoring_questions = classmethod(lambda cls: [])
 
         result = Scenario._get_default_objective_scorer(mock_self)
@@ -1829,6 +1830,7 @@ class TestGetDefaultObjectiveScorer:
 
         # Mock self with _get_additional_scoring_questions returning empty sequence
         mock_self = MagicMock()
+        mock_self._get_fallback_objective_scorer = functools.partial(Scenario._get_fallback_objective_scorer, mock_self)
         type(mock_self)._get_additional_scoring_questions = classmethod(lambda cls: [])
 
         result = Scenario._get_default_objective_scorer(mock_self)

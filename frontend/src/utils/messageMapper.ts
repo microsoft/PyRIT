@@ -7,6 +7,7 @@ import type {
   Message,
   MessageAttachment,
   MessageDisplayPiece,
+  MessagePieceConverters,
   MessageError,
   MessagePieceRequest,
 } from '@/types'
@@ -365,10 +366,21 @@ export function backendMessageToFrontend(msg: BackendMessage): Message {
   const attachments: MessageAttachment[] = []
   const originalAttachments: MessageAttachment[] = []
   const displayPieces: MessageDisplayPiece[] = []
+  const pieceConverters: MessagePieceConverters[] = []
   const reasoningSummaries: string[] = []
   let error: MessageError | undefined
 
   for (const [pieceIndex, piece] of msg.message_pieces.entries()) {
+    // Converter identity is provenance for the piece whatever else happens to
+    // it below (error, reasoning, media), so it is read before any branch can
+    // skip the piece. Class names only: an identifier's params and child
+    // targets can hold endpoints and configuration a transcript must not carry.
+    const converters = (piece.converter_identifiers ?? [])
+      .map((identifier) => identifier.class_name)
+      .filter((name): name is string => typeof name === 'string' && name !== '')
+    if (converters.length > 0) {
+      pieceConverters.push({ pieceIndex, converters })
+    }
     // Check for errors
     const pieceError = pieceToError(piece)
     if (pieceError && !error) {
@@ -474,6 +486,7 @@ export function backendMessageToFrontend(msg: BackendMessage): Message {
     reasoningSummaries: reasoningSummaries.length > 0 ? reasoningSummaries : undefined,
     originalContent: hasTextDiff ? originalContent : undefined,
     originalAttachments: hasMediaDiff ? originalAttachments : undefined,
+    pieceConverters: pieceConverters.length > 0 ? pieceConverters : undefined,
   }
 }
 

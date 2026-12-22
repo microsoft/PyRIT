@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode, type UIEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import {
   Text,
   Avatar,
@@ -31,7 +31,9 @@ import {
 } from '@fluentui/react-icons'
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import MediaPreview from '@/components/Media/MediaPreview'
+import { useFollowLatest } from '@/hooks/useFollowLatest'
 import { useOverflow } from '@/hooks/useOverflow'
+import { mediaApi } from '@/services/api'
 
 import type { DisplayScore, Message, MessageAttachment } from '@/types'
 import { scoreSummaryFromBackendScore, scoreSummaryValue } from '@/utils/scoreSummary'
@@ -67,6 +69,8 @@ interface MessageListProps {
   showGenerationInfo?: boolean
   /** Conversation-wide default: render message text as Markdown. */
   globalMarkdown?: boolean
+  /** Reloads the conversation so a failed media preview gets a freshly signed URL. */
+  onReloadMedia?: (() => Promise<void>) | undefined
 }
 
 function scoreDisplayValue(score: DisplayScore): string {
@@ -137,8 +141,6 @@ interface ScoreOverflowMenuProps {
 const SCORE_TAB_WIDTH_PX = 152
 const SCORE_TAB_GAP_PX = 4
 const SCORE_OVERFLOW_BUTTON_WIDTH_PX = 112
-// Readers this close to the end keep following new messages; scrolling further up keeps their place.
-const FOLLOW_LATEST_THRESHOLD_PX = 48
 
 function scoreTabLabel({
   score,
@@ -489,18 +491,14 @@ export default function MessageList({
   copyConversationDisabledReason,
   newConversationDisabledReason, getBranchConversationDisabledReason, getBranchConversationDescription, copyToInputDisabledReason,
   isLoading, savedEvidence = false, announceUpdates = !savedEvidence, showGenerationInfo = false, globalMarkdown = false, onEditConversation,
+  onReloadMedia,
 }: MessageListProps) {
   const styles = useMessageListStyles()
-  const listRef = useRef<HTMLDivElement>(null)
-  const followedListRef = useRef<HTMLDivElement | null>(null)
-  const followLatestRef = useRef(true)
-  // Where the transcript last scrolled itself; a scroll event at that spot is ours, not the reader's.
-  const autoScrollTopRef = useRef<number | null>(null)
-  // The reader opened or closed a long message: keep their place instead of jumping to the end.
-  const stopFollowing = useMemo(() => () => {
-    followLatestRef.current = false
-    autoScrollTopRef.current = null
-  }, [])
+  // Historical pages keep their reading position; live/manual transcripts follow near the end.
+  // The list only mounts once loading ends, so that change must count as new content too.
+  const { ref: listRef, onScroll: handleListScroll, stopFollowing } = useFollowLatest<HTMLDivElement>({
+    content: isLoading ? null : messages, enabled: !savedEvidence,
+  })
   const copyMenuId = useId()
   const isCopyConversationDisabled = copyConversationDisabled || Boolean(copyConversationDisabledReason)
   const [downloadErrors, setDownloadErrors] = useState<Record<string, string>>({})
@@ -518,7 +516,7 @@ export default function MessageList({
     try {
       // Convert the URL (data URI or same-origin) to a Blob, then create
       // an object URL so the browser reliably triggers a file download.
-      const resp = await fetch(att.url)
+      const resp = await mediaApi.fetchFile(att.url)
       if (!resp.ok) {
         throw new Error(`Media download failed with HTTP ${resp.status}`)
       }
@@ -539,33 +537,6 @@ export default function MessageList({
       setPendingDownloads(new Set(activeDownloads.current))
     }
   }
-
-  const scrollToLatest = (list: HTMLDivElement): void => {
-    list.scrollTop = list.scrollHeight
-    autoScrollTopRef.current = list.scrollTop
-  }
-
-  // Historical pages keep their reading position; live/manual transcripts follow near the end.
-  useLayoutEffect(() => {
-    const list = listRef.current
-    if (!list || savedEvidence) return
-    if (list !== followedListRef.current) {
-      followedListRef.current = list
-      followLatestRef.current = true
-    }
-    if (followLatestRef.current) scrollToLatest(list)
-  }, [messages, savedEvidence, isLoading])
-
-  // Images and rendered Markdown can reach their final height after the first layout; keep following them.
-  useEffect(() => {
-    const list = listRef.current
-    if (!list || savedEvidence || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
-      if (followLatestRef.current) scrollToLatest(list)
-    })
-    for (const child of Array.from(list.children)) observer.observe(child)
-    return () => observer.disconnect()
-  }, [messages, savedEvidence, isLoading])
 
   if (isLoading) {
     return (
@@ -589,13 +560,7 @@ export default function MessageList({
     <div ref={listRef} className={mergeClasses(styles.root, savedEvidence && styles.savedEvidenceBody)} data-testid="message-list"
       role={announceUpdates ? 'log' : undefined} aria-live={announceUpdates ? 'polite' : undefined}
       aria-relevant={announceUpdates ? 'additions text' : undefined} aria-atomic={announceUpdates ? false : undefined}
-      onScroll={(event: UIEvent<HTMLDivElement>) => {
-        const list = event.currentTarget
-        // Content can grow between our own scroll and its event; that event must not stop following.
-        if (autoScrollTopRef.current !== null && Math.abs(list.scrollTop - autoScrollTopRef.current) < 1) return
-        autoScrollTopRef.current = null
-        followLatestRef.current = list.scrollHeight - list.clientHeight - list.scrollTop <= FOLLOW_LATEST_THRESHOLD_PX
-      }} onDoubleClick={(event) => {
+      onScroll={handleListScroll} onDoubleClick={(event) => {
       if (event.target instanceof Element && event.target.closest('button, a, input, textarea, select, audio, video, [role="button"]')) return
       onEditConversation?.()
     }}>
@@ -675,9 +640,9 @@ export default function MessageList({
                     <div className={styles.attachmentsContainer}>
                       {message.originalAttachments.map((att, i) => (
                         <div key={i} className={styles.attachmentItem}>
-                          {att.type === 'image' && <MediaPreview type="image" src={att.url} alt={att.name} className={styles.attachmentPreview} hiddenClassName={styles.attachmentPreviewHidden} containerClassName={styles.imageContainer} spinnerClassName={styles.imageSpinner} />}
-                          {att.type === 'video' && <MediaPreview type="video" src={att.url} className={styles.videoPreview} />}
-                          {att.type === 'audio' && <MediaPreview type="audio" src={att.url} className={styles.audioPreview} />}
+                          {att.type === 'image' && <MediaPreview type="image" src={att.url} alt={att.name} className={styles.attachmentPreview} hiddenClassName={styles.attachmentPreviewHidden} containerClassName={styles.imageContainer} spinnerClassName={styles.imageSpinner} onReload={onReloadMedia} />}
+                          {att.type === 'video' && <MediaPreview type="video" src={att.url} className={styles.videoPreview} onReload={onReloadMedia} />}
+                          {att.type === 'audio' && <MediaPreview type="audio" src={att.url} className={styles.audioPreview} onReload={onReloadMedia} />}
                           {att.type === 'file' && <div className={styles.attachmentFile}><Text size={200}>📄 {att.name}</Text></div>}
                         </div>
                       ))}
@@ -758,13 +723,14 @@ export default function MessageList({
                             hiddenClassName={styles.attachmentPreviewHidden}
                             containerClassName={styles.imageContainer}
                             spinnerClassName={styles.imageSpinner}
+                            onReload={onReloadMedia}
                           />
                         )}
                         {att?.type === 'video' && att.url && (
-                          <MediaPreview type="video" src={att.url} className={styles.videoPreview} />
+                          <MediaPreview type="video" src={att.url} className={styles.videoPreview} onReload={onReloadMedia} />
                         )}
                         {att?.type === 'audio' && att.url && (
-                          <MediaPreview type="audio" src={att.url} className={styles.audioPreview} />
+                          <MediaPreview type="audio" src={att.url} className={styles.audioPreview} onReload={onReloadMedia} />
                         )}
                         {att?.type === 'file' && (
                           <div className={styles.attachmentFile}>
