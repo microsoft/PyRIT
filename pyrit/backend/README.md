@@ -305,8 +305,9 @@ filters returns 400. More than 100 `dataset_names`, or a field the request doesn
 returns 422. A found row with a stored seed that can't be read or fails its own checks
 returns 500 naming the dataset and the seed.
 `GET /api/datasets/seeds?selection_key=...` lists one dataset's rows the same way. It and its
-detail route return the same 500 only for a stored seed that can't be read. A row of the seeds
-without a dataset name (`dataset:unnamed`) has a null `dataset_name`.
+detail route return the same 500 only for a stored seed that can't be read, and only without
+`editable=true`; with `editable=true`, such a seed returns 422. A row of the seeds without a
+dataset name (`dataset:unnamed`) has a null `dataset_name`.
 
 Send the list as `example_selection` to `POST /api/scenarios/catalog/{scenario_name}/estimate`
 or `POST /api/scenarios/runs`. Each entry is a stored row or a seed group typed in place,
