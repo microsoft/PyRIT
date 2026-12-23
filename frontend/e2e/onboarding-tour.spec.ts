@@ -2,6 +2,7 @@ import { expect, test, type Page } from "./_fixtures";
 
 import type { RegisteredScenario } from "../src/types";
 
+import { openAccordion } from "./_accordion";
 import { makeTarget } from "./_targets";
 
 const TOUR_SCENARIO: RegisteredScenario = {
@@ -298,7 +299,10 @@ test.describe("Onboarding tour", () => {
     await page.goto("/");
     await page.getByRole("button", { name: "Scanner", exact: true }).click();
     await expect(page).toHaveURL(/\/scanner\/launch$/);
-    await page.getByRole("button", { name: /^Other scenarios/ }).click();
+    await openAccordion(
+      page.getByRole("button", { name: /^Other scenarios/ }),
+      page.getByTestId("scenario-module-other-scenarios").locator(".fui-AccordionPanel")
+    );
     await page
       .getByRole("link", { name: TOUR_SCENARIO.scenario_name, exact: true })
       .click();
