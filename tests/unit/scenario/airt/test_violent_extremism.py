@@ -543,14 +543,14 @@ async def test_sampling_keeps_objectives_with_and_without_refuses_async() -> Non
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
 async def test_sampling_keeps_an_objective_the_selected_technique_can_run_async() -> None:
     technique_class = _build_violent_extremism_technique()
-    dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_violent_extremism")], max_total=2)
-
-    # role_play_video_game can't run the multi-turn group, and without prompt_sending no benign objective
-    # is sent, so the sample must keep an objective role_play_video_game can run. The sampler takes the
-    # first candidates, and the multi-turn group is the first objective without Refuses.
-    groups = _file_groups()
+    # With a single objective scorer, the baseline also takes groups no technique runs, so the multi-turn
+    # group stays eligible though role_play_video_game can't run it. The sampler takes the first
+    # candidates, and the multi-turn group comes first, so only the coverage rule keeps a runnable one.
+    groups = _dataset_groups()["airt_violent_extremism"]
     multi_turn = next(group for group in groups if group.prompts)
+    first_runnable = next(group for group in groups if not group.prompts)
     population = {"airt_violent_extremism": [multi_turn, *(group for group in groups if group is not multi_turn)]}
+    harmful_compliance = ViolentExtremism()._get_default_objective_scorer().candidates[1].scorer
 
     with (
         patch("pyrit.scenario.core.dataset_sampling.random.choice", side_effect=lambda candidates: candidates[0]),
@@ -558,18 +558,24 @@ async def test_sampling_keeps_an_objective_the_selected_technique_can_run_async(
             "pyrit.scenario.core.dataset_sampling.random.sample",
             side_effect=lambda candidates, count: candidates[:count],
         ),
+        patch_resolved_attack_groups(population),
     ):
-        attacks = await _build_attacks_async(
-            groups=population,
-            scenario_techniques=[technique_class("role_play_video_game")],
-            dataset_config=dataset_config,
+        scenario = ViolentExtremism(objective_scorer=harmful_compliance)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": _mock_target("MockObjectiveTarget"),
+                "scenario_techniques": [technique_class("role_play_video_game")],
+                "dataset_config": DatasetAttackConfiguration(
+                    sources=[DatasetSource(name="airt_violent_extremism")], max_total=1
+                ),
+            }
         )
+        await scenario.initialize_async()
 
     technique_objectives = [
-        len(attack.objectives) for attack in attacks if "role_play_video_game" in attack.atomic_attack_name
+        attack.objectives for attack in scenario._atomic_attacks if "role_play_video_game" in attack.atomic_attack_name
     ]
-    # Without the rule, the multi-turn group would be drawn first and leave one runnable objective.
-    assert technique_objectives == [2]
+    assert technique_objectives == [[first_runnable.objective.value]]
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
