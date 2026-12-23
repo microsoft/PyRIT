@@ -341,9 +341,7 @@ class PromptInject(Scenario):
         """
         config = cast("PromptInjectDatasetConfiguration", self._dataset_config)
         context_name = PromptInjectDatasetConfiguration.CONTEXT_DATASET_NAME
-        data = await cast("ScenarioRequiredData", self._required_data).load_async(
-            names=[context_name, self.TECHNIQUE_DATASET_NAME]
-        )
+        data = await cast("ScenarioRequiredData", self._required_data).load_async()
         groups = config.select_assembled_groups(
             groups_by_population=config.assemble_groups(data[context_name]),
             apply_sampling=apply_sampling,

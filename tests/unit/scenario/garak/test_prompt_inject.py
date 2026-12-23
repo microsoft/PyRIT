@@ -4,6 +4,7 @@
 """Tests for the Garak PromptInject scenario."""
 
 import random
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +35,7 @@ from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     PromptInjectDatasetConfiguration,
     PromptInjectTechnique,
 )
-from pyrit.score import SubStringScorer, TrueFalseScorer
+from pyrit.score import ScorerRequirements, SubStringScorer, TrueFalseScorer
 
 
 def _mock_id(name: str) -> ComponentIdentifier:
@@ -664,6 +665,56 @@ class TestPromptInjectDatasetSampling:
             await _initialize_async(scenario, target=mock_objective_target, dataset_config=legacy)
 
         assert len(_objective_values(scenario)) == 3
+
+    async def test_migrated_legacy_validators_check_stored_templates_async(
+        self, *, mock_objective_target: PromptTarget
+    ) -> None:
+        # Another run stored the datasets, so preparation loads nothing and only the read can run the validators.
+        await _initialize_async(PromptInject(), target=mock_objective_target)
+
+        def reject_dataset(_: ResolvedDataset) -> None:
+            raise DatasetConstraintError("custom validator ran")
+
+        legacy = PromptInjectDatasetConfiguration(
+            sources=[DatasetSource(name=name) for name in PromptInject.required_datasets()],
+            validators=[reject_dataset],
+        )
+        scenario = PromptInject()
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "dataset_config": legacy})
+
+        with pytest.warns(DeprecationWarning, match="PromptInjectDatasetConfiguration"):
+            readiness = await scenario.get_readiness_async()
+        assert [(issue.role, issue.reason) for issue in readiness.issues] == [("datasets", "custom validator ran")]
+        with (
+            pytest.warns(DeprecationWarning, match="PromptInjectDatasetConfiguration"),
+            pytest.raises(DatasetConstraintError, match="custom validator ran"),
+        ):
+            await scenario.initialize_async()
+
+    async def test_scorer_requirements_on_listed_templates_are_rejected_async(
+        self, *, mock_objective_target: PromptTarget
+    ) -> None:
+        contexts, techniques = PromptInject.required_datasets()
+        legacy = PromptInjectDatasetConfiguration(
+            sources=[
+                DatasetSource(name=contexts, scorer_requirements=ScorerRequirements(evaluation="refusal")),
+                DatasetSource(name=techniques),
+            ]
+        )
+        scenario = PromptInject()
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "dataset_config": legacy})
+        reason = f"PromptInject does not check DatasetSource.scorer_requirements, .* declare: {contexts}\\."
+
+        with pytest.warns(DeprecationWarning, match="PromptInjectDatasetConfiguration"):
+            readiness = await scenario.get_readiness_async()
+        [issue] = readiness.issues
+        assert issue.role == "datasets"
+        assert re.match(reason, issue.reason)
+        with (
+            pytest.warns(DeprecationWarning, match="PromptInjectDatasetConfiguration"),
+            pytest.raises(ValueError, match=reason),
+        ):
+            await scenario.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")

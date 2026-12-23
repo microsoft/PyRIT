@@ -1339,11 +1339,13 @@ class Scenario(ABC):
         """
         if type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
             return
-        declared = sorted(self._dataset_config.get_scorer_requirements_by_dataset())
+        declared = set(self._dataset_config.get_scorer_requirements_by_dataset())
+        if self._required_data is not None:
+            declared |= {s.name for s in self._required_data.sources if s.scorer_requirements is not None}
         if declared:
             raise ValueError(
                 f"{type(self).__name__} does not check DatasetSource.scorer_requirements, which these "
-                f"datasets declare: {', '.join(declared)}. Remove them, or use a scenario that selects "
+                f"datasets declare: {', '.join(sorted(declared))}. Remove them, or use a scenario that selects "
                 "its objective scorer per dataset."
             )
 
@@ -1394,7 +1396,7 @@ class Scenario(ABC):
 
         Before a scenario declared required data, its configuration listed those datasets as
         sources. When a configuration of the default's class lists exactly the required datasets,
-        their fetch settings, providers, and filters move to the required data and the
+        their fetch settings, providers, scorer requirements, and filters move to the required data and the
         configuration keeps only its limits. Size limits move too, so they still fail as before. Any other selection
         is left for the scenario's own validation to reject.
         """
@@ -1422,6 +1424,7 @@ class Scenario(ABC):
                         max_size=config.source_limit(source.name),
                         fetch=source.fetch,
                         provider=source.provider,
+                        scorer_requirements=source.scorer_requirements,
                     )
                     for source in config.sources
                 ],
