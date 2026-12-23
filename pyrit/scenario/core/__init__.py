@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     )
     from pyrit.scenario.core.required_data import ScenarioRequiredData
     from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+    from pyrit.scenario.core.scenario_error_policy import ScenarioErrorPolicy
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_target_defaults import (
         get_default_adversarial_target,
@@ -74,6 +75,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ResolvedDataset": "pyrit.scenario.core.dataset_configuration",
     "require_nonempty": "pyrit.scenario.core.dataset_configuration",
     "Scenario": "pyrit.scenario.core.scenario",
+    "ScenarioErrorPolicy": "pyrit.scenario.core.scenario_error_policy",
     "ScenarioRequiredData": "pyrit.scenario.core.required_data",
     "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",
     "ScenarioTechnique": "pyrit.scenario.core.scenario_technique",

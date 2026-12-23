@@ -15,7 +15,13 @@ from unit.assert_mocks import make_assert_config, make_assert_result
 from unit.mocks import patch_resolved_attack_groups
 
 from pyrit.analytics import compute_technique_stats_async
-from pyrit.executor.attack import AttackScoringConfig, AttackStrategy, PromptSendingAttack, RedTeamingAttack
+from pyrit.executor.attack import (
+    AttackScoringConfig,
+    AttackStrategy,
+    PromptSendingAttack,
+    RedTeamingAttack,
+    SequentialAttack,
+)
 from pyrit.models import (
     AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
@@ -968,6 +974,45 @@ class TestTextAdaptiveBaselinePolicy:
             ScenarioRunPlanGroupKind.ADAPTIVE,
             ScenarioRunPlanGroupKind.ADAPTIVE,
         ]
+
+    async def test_error_policy_counts_each_attempt_toward_its_selected_technique_async(
+        self, mock_objective_target: MagicMock, mock_objective_scorer: MagicMock
+    ) -> None:
+        async def select_async(*, technique_identifiers: list[str], objective: str, **kwargs: object) -> list[str]:
+            # The same two techniques in opposite orders, so one selection isn't in sorted order.
+            first_two = list(technique_identifiers)[:2]
+            return first_two if objective == "obj-0" else first_two[::-1]
+
+        selector = MagicMock(spec=TechniqueSelector)
+        selector.select_async = AsyncMock(side_effect=select_async)
+        groups = {"violence": [_make_seed_group(value=f"obj-{i}", harm_categories=["violence"]) for i in range(2)]}
+        with patch_resolved_attack_groups(groups):
+            scenario = TextAdaptive(objective_scorer=mock_objective_scorer, selector=selector)
+            scenario.set_params_from_args(args={"objective_target": mock_objective_target})
+            await scenario.initialize_async()
+
+        catalog = {technique.value for technique in TextAdaptive.get_technique_class()}
+        choices = {
+            group.atomic_attack_name: group.selected_technique_eval_hashes
+            for group in scenario._build_run_plan().atomic_groups
+        }
+        baseline, *adaptive = scenario._atomic_attacks
+        assert scenario._get_error_policy_techniques(atomic_attack=baseline) == ("baseline",)
+        assert len(adaptive) == 2
+        orders: list[tuple[str, ...]] = []
+        for attack in adaptive:
+            sequence = attack.attack_technique.attack
+            assert isinstance(sequence, SequentialAttack)
+            attempts = tuple(
+                child.result_metadata[AttackResult.TECHNIQUE_NAME_METADATA_KEY] for child in sequence._child_attacks
+            )
+            # One label per attempt, in attempt order, so each errored attempt counts toward its own technique.
+            assert len(attempts) == len(choices[attack.atomic_attack_name])
+            assert set(attempts) <= catalog
+            assert scenario._get_error_policy_techniques(atomic_attack=attack) == attempts
+            orders.append(attempts)
+        # One selection isn't in sorted order, so the labels' order can't match by accident.
+        assert any(list(attempts) != sorted(attempts) for attempts in orders)
 
 
 @pytest.mark.usefixtures(*FIXTURES)

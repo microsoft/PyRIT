@@ -1083,6 +1083,7 @@ async def test_resume_preserves_completed_objectives_and_original_id_async(
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
+        "error_policy": "continue",
         # The identity leaves out a single trial, which the restore reads as one.
         "trials_per_objective": 1,
     }
@@ -1579,6 +1580,62 @@ async def test_invalid_saved_compatibility_policy_is_rejected_async(
         service._restore_launch_request(stored=stored)
 
 
+@pytest.mark.parametrize(("sent", "saved"), [("fail_fast", "fail_fast"), (None, "continue")])
+async def test_launch_configuration_round_trips_the_error_policy_async(
+    *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], sent: str | None, saved: str
+) -> None:
+    service, _ = resume_environment
+    scenario_params = {"marker": "saved"} | ({"error_policy": sent} if sent else {})
+    with patch.object(service, "_run_initializers_async", new_callable=AsyncMock):
+        response = await service.start_run_async(
+            request=RunScenarioRequest(
+                scenario_name=_SCENARIO_NAME,
+                target_name=_TARGET_NAME,
+                include_baseline=False,
+                scenario_params=scenario_params,
+                max_concurrency=1,
+            )
+        )
+        await _wait_for_run_completion_async(service=service, scenario_result_id=response.scenario_result_id)
+    stored = await CentralMemory.get_memory_instance().get_scenario_result_header_async(
+        scenario_result_id=response.scenario_result_id
+    )
+    assert stored is not None
+    assert stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["error_policy"] == saved
+    assert stored.metadata["error_policy"] == saved
+
+    configuration = await service.get_launch_configuration_async(response.scenario_result_id)
+
+    assert configuration is not None
+    assert configuration.scenario_params is not None
+    assert configuration.scenario_params["error_policy"] == saved
+
+
+async def test_saved_null_error_policy_falls_back_to_the_run_metadata_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget],
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["error_policy"] = None
+    stored.metadata["error_policy"] = "fail_fast"
+
+    request = service._restore_launch_request(stored=stored)
+
+    assert request.scenario_params is not None
+    assert request.scenario_params["error_policy"] == "fail_fast"
+
+
+async def test_invalid_saved_error_policy_is_rejected_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget],
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["error_policy"] = "unknown"
+
+    with pytest.raises(ScenarioRunConflictError, match="saved error policy is invalid"):
+        service._restore_launch_request(stored=stored)
+
+
 async def test_resumed_run_uses_existing_fifo_scheduler_async(
     resume_environment: tuple[ScenarioRunService, MockPromptTarget],
 ) -> None:
@@ -1950,6 +2007,7 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
+        "error_policy": "continue",
         # The identity leaves out a single trial, which the restore reads as one.
         "trials_per_objective": 1,
     }

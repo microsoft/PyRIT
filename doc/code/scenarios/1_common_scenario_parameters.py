@@ -284,6 +284,25 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # baseline skips groups it can't use under either policy.
 
 # %% [markdown]
+# ## Error policy
+#
+# `error_policy` decides what one atomic attack's errors do to the rest of the run. `continue` (default)
+# keeps starting the scenario's other, independent attacks, so an error in one technique, dataset, or
+# objective doesn't cost you the rest of the scan. A run with failures left still ends `FAILED`, and their
+# errors stay in its results; it stops starting attacks when failures span techniques and datasets with
+# nothing completing in between, as with a target that fails every request. `fail_fast` stops starting
+# new attacks once the unplanned failures exceed `max_retries`, which suits debugging and end-to-end tests.
+#
+# ```python
+# scenario = RedTeamAgent()
+# scenario.set_params_from_args(args={"objective_target": objective_target, "error_policy": "fail_fast"})
+# await scenario.initialize_async()
+# ```
+#
+# Pass `--error-policy fail_fast` on the CLI, or set `error_policy` in the `scenario_params` of a REST
+# request or a preset. See [resiliency](../setup/2_resiliency.ipynb) for how it works with `max_retries`.
+
+# %% [markdown]
 # ## Trials Per Objective
 #
 # `trials_per_objective` sends each objective that many independent times with each technique, in

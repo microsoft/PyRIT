@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
+import contextvars
 import json
 import uuid
 from collections.abc import Callable
@@ -12,7 +14,14 @@ from pydantic import BaseModel
 from unit.mocks import MockPromptTarget, get_mock_prompt_normalizer
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
-from pyrit.exceptions import AdversarialChatResponseBlockedException, InvalidJsonException
+from pyrit.exceptions import (
+    AdversarialChatResponseBlockedException,
+    ComponentRole,
+    InvalidJsonException,
+    execution_context,
+    get_exception_execution_context,
+    get_execution_context,
+)
 from pyrit.executor.attack import (
     AttackConverterConfig,
     RTASystemPromptPaths,
@@ -1868,6 +1877,14 @@ class TestOneShotToolHistory:
         first, second = send.call_args_list
         assert first.kwargs["message"].get_value() == second.kwargs["message"].get_value()
 
+    async def test_adversarial_chat_failure_names_the_adversarial_chat_async(self) -> None:
+        with pytest.raises(RuntimeError) as raised:
+            await _generate_one_shot_async(responses=[RuntimeError("The adversarial chat is down.")], num_turns=1)
+
+        context = get_exception_execution_context(raised.value)
+        assert context is not None
+        assert context.component_role is ComponentRole.ADVERSARIAL_CHAT
+
     async def test_blocked_response_ends_generation_without_retrying_async(self) -> None:
         blocked = MessagePiece(role="assistant", original_value="filtered", response_error="blocked").to_message()
 
@@ -1876,6 +1893,24 @@ class TestOneShotToolHistory:
         assert send.await_count == 1
         assert result.preparation_failure is not None
         assert result.preparation_failure.kind is AttackPreparationFailureKind.ADVERSARIAL_CHAT_BLOCKED
+
+    @pytest.mark.parametrize("caller_role", [None, ComponentRole.OBJECTIVE_TARGET])
+    async def test_reported_preparation_failure_restores_the_callers_context_async(
+        self, caller_role: ComponentRole | None
+    ) -> None:
+        blocked = MessagePiece(role="assistant", original_value="filtered", response_error="blocked").to_message()
+
+        async def generate_async() -> None:
+            if caller_role is None:
+                await _generate_one_shot_async(responses=[blocked], num_turns=1)
+                assert get_execution_context() is None
+                return
+            with execution_context(component_role=caller_role) as caller:
+                await _generate_one_shot_async(responses=[blocked], num_turns=1)
+                assert get_execution_context() is caller.context
+
+        # A fresh context, so a context another test left set can't stand in for the caller's.
+        await asyncio.create_task(generate_async(), context=contextvars.Context())
 
     async def test_unresolvable_schema_reference_fails_without_retrieving_it_async(self) -> None:
         tool = ToolDefinition(

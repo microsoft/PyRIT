@@ -410,6 +410,19 @@ class TargetUnhealthyError(PyritException, RuntimeError):
         )
 
 
+class ScenarioNoProgressException(PyritException, RuntimeError):  # noqa: N818
+    """Raised when a scenario stops early because no atomic attack is completing anything."""
+
+    def __init__(self, *, message: str) -> None:
+        """
+        Initialize a scenario no-progress exception.
+
+        Args:
+            message (str): Why the run stopped, what was skipped, and a summary of each failed atomic attack.
+        """
+        super().__init__(message=message)
+
+
 class InvalidJsonException(PyritException):
     """Exception class for blocked content errors."""
 

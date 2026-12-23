@@ -236,7 +236,10 @@ await output_scenario_async(demo_result)  # type: ignore
 # built or its result cannot be stored. When the run retries or resumes it, only the attempts that errored,
 # reported a preparation failure, or never ran are sent again; the others' stored results are reused.
 # Set it with `--stop-on-success true` in `pyrit_scan` or `pyrit_shell`, in a preset's scenario
-# parameters, or with `"stop_on_success": True` in `set_params_from_args`.
+# parameters, or with `"stop_on_success": True` in `set_params_from_args`. With the default
+# `error_policy`, a technique that keeps failing doesn't stop the run's other objectives: each
+# attempt's error counts toward its own technique, and an attempt that reaches a verdict counts as
+# progress.
 #
 # The default selection is every registered technique tagged `light`:
 

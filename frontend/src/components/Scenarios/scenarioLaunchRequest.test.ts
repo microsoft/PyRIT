@@ -93,6 +93,34 @@ describe('scenario launch requests', () => {
     expect(run).toEqual({ ok: true, request: { scenario_name: 'garak.api_key', target_name: 'target', operation_id: 'operation' } })
   })
 
+  it('keeps the error policy a launch field and sends the chosen value', () => {
+    const errorPolicy: Parameter = {
+      name: 'error_policy', description: 'What an error does.', type_name: 'str', choices: ['continue', 'fail_fast'],
+      default: 'continue', required: false,
+    }
+    const scenario = makeScenario({
+      supported_parameter_names: ['objective_target', 'error_policy'],
+      supported_parameters: [errorPolicy],
+      uses_default_adversarial_target: false,
+    })
+
+    const dynamicParameters = scenarioDynamicParameters(scenario)
+    const run = buildRunRequest(makeInput({
+      scenario, dynamicParameters, scenarioParamValues: { error_policy: 'fail_fast' },
+    }))
+
+    expect(dynamicParameters).toEqual([errorPolicy])
+    expect(run).toEqual({
+      ok: true,
+      request: {
+        scenario_name: 'garak.api_key',
+        target_name: 'target',
+        operation_id: 'operation',
+        scenario_params: { error_policy: 'fail_fast' },
+      },
+    })
+  })
+
   it('carries explicitly selected generation and scoring targets through estimates and launches', () => {
     const scenario = makeScenario()
     const input = makeInput({ scenario, adversarialTargetName: 'generation', scoringTargetName: 'rubric' })

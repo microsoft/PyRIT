@@ -1262,23 +1262,32 @@ class TestResolveConfiguredServerUrl:
 class TestScenarioParamCoercion:
     """Regression tests for client-side coercion of typed scenario-declared params."""
 
-    @pytest.mark.parametrize("policy", ["skip", "raise"])
-    def test_compatibility_policy_flag_uses_api_enum_choices(self, policy: str) -> None:
+    @pytest.mark.parametrize(
+        ("name", "choices", "default", "invalid"),
+        [
+            ("incompatible_technique_policy", ["skip", "raise"], None, "adapt"),
+            ("error_policy", ["continue", "fail_fast"], "continue", "bogus"),
+        ],
+    )
+    def test_policy_flags_use_api_enum_choices(
+        self, *, name: str, choices: list[str], default: str | None, invalid: str
+    ) -> None:
         from argparse import ArgumentParser
 
         from pyrit.scenario import Scenario
 
-        parameter = next(p for p in Scenario.supported_parameters() if p.name == "incompatible_technique_policy")
+        parameter = next(p for p in Scenario.supported_parameters() if p.name == name)
         api_parameter = Parameter.model_validate(parameter.model_dump(mode="json"))
-        assert api_parameter.choices == ["skip", "raise"]
+        assert api_parameter.choices == choices
+        assert api_parameter.default == default
         parser = ArgumentParser()
         pyrit_scan._add_scenario_params_from_api(parser=parser, params=[api_parameter])
+        flag = "--" + name.replace("_", "-")
 
-        parsed = parser.parse_args(["--incompatible-technique-policy", policy])
-
-        assert parsed.scenario__incompatible_technique_policy == policy
+        for choice in choices:
+            assert getattr(parser.parse_args([flag, choice]), f"scenario__{name}") == choice
         with pytest.raises(SystemExit):
-            parser.parse_args(["--incompatible-technique-policy", "adapt"])
+            parser.parse_args([flag, invalid])
 
     def test_list_param_uses_nargs_plus(self):
         from argparse import ArgumentParser

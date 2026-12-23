@@ -25,7 +25,13 @@ from pyrit.executor.attack import (
     SequentialAttackResult,
     SequentialChildAttack,
 )
-from pyrit.executor.attack.compound.sequential_attack import _SequenceIncompleteError, _SequenceStoppedError
+from pyrit.executor.attack.compound.sequential_attack import (
+    SequenceFailureReport,
+    _SequenceIncompleteError,
+    _SequenceStoppedError,
+    get_sequence_failure_report,
+    get_sequence_measured_attempts,
+)
 from pyrit.executor.attack.core.attack_preparation import AttackPreparationFailure, AttackPreparationFailureKind
 from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
 from pyrit.executor.core.strategy import _StrategyRuntimeError
@@ -1111,6 +1117,68 @@ class TestChildExceptions:
         assert not getattr(raised.value.__cause__, "__notes__", [])
 
     @pytest.mark.parametrize(
+        ("completion_policy", "first_outcome"),
+        [
+            (SequenceCompletionPolicy.FIRST_DECISIVE, AttackOutcome.UNDETERMINED),
+            (SequenceCompletionPolicy.STRICT_ALL, AttackOutcome.SUCCESS),
+            (SequenceCompletionPolicy.LAST_RESULT, AttackOutcome.FAILURE),
+        ],
+    )
+    async def test_other_policies_report_what_they_measured_before_a_child_raised(
+        self,
+        seed_group: AttackSeedGroup,
+        sqlite_instance: MemoryInterface,
+        completion_policy: SequenceCompletionPolicy,
+        first_outcome: AttackOutcome,
+    ) -> None:
+        target = MockPromptTarget()
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(
+                    strategy=_ScriptedChildStrategy(objective_target=target, script=[first_outcome]),
+                    seed_group=seed_group,
+                ),
+                SequentialChildAttack(strategy=_BoomChildStrategy(objective_target=target), seed_group=seed_group),
+            ],
+            completion_policy=completion_policy,
+        )
+
+        with pytest.raises(RuntimeError, match="child boom") as raised:
+            await compound.execute_async(objective="obj")
+
+        report = get_sequence_failure_report(error=raised.value)
+        assert report is not None
+        assert (report.attempt_count, report.errored_positions) == (2, frozenset({2}))
+        assert get_sequence_measured_attempts(error=raised.value) == 1
+
+    async def test_other_policies_count_what_a_raising_nested_sequence_measured(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        target = MockPromptTarget()
+        nested = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=_FailChildStrategy(objective_target=target), seed_group=seed_group),
+                SequentialChildAttack(strategy=_BoomChildStrategy(objective_target=target), seed_group=seed_group),
+            ],
+        )
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=_OkChildStrategy(objective_target=target), seed_group=seed_group),
+                SequentialChildAttack(strategy=nested, seed_group=seed_group),
+            ],
+            completion_policy=SequenceCompletionPolicy.STRICT_ALL,
+        )
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete") as raised:
+            await compound.execute_async(objective="obj")
+
+        # The first attempt measured the objective, and so did the nested sequence's first attempt before it raised.
+        assert get_sequence_measured_attempts(error=raised.value) == 2
+
+    @pytest.mark.parametrize(
         "completion_policy", [SequenceCompletionPolicy.FIRST_SUCCESS, SequenceCompletionPolicy.EXHAUSTIVE]
     )
     async def test_cancellation_is_not_swallowed(
@@ -2049,3 +2117,128 @@ class TestChildFailurePreservesLinks:
         [parent] = [row for row in rows if row.attribution_data["result_role"] == "orchestration"]
         assert len(rows) == 2
         assert parent.metadata[SequentialAttack.CHILD_ATTACK_RESULT_IDS_KEY] == []
+
+
+def _raised_from(error: BaseException, cause: BaseException) -> BaseException:
+    error.__cause__ = cause
+    return error
+
+
+def _incomplete_sequence() -> _SequenceIncompleteError:
+    return _SequenceIncompleteError(
+        policy=SequenceCompletionPolicy.FIRST_SUCCESS,
+        attempt_count=2,
+        errored_attempts=[(2, "row-2", "raised RuntimeError: rejected")],
+        measured_attempts=1,
+    )
+
+
+_STOPPING_ERROR = RuntimeError("The adversarial chat is down.")
+_NESTED_STOPPING_ERROR = RuntimeError("The nested attempt's target is down.")
+
+
+def _stopped_sequence() -> _SequenceStoppedError:
+    return _SequenceStoppedError(
+        policy=SequenceCompletionPolicy.FIRST_SUCCESS,
+        attempt_index=2,
+        attempt_count=3,
+        child_error=_STOPPING_ERROR,
+        errored_attempts=[(1, "row-1", "raised RuntimeError: rejected")],
+    )
+
+
+def _stopped_by_a_nested_sequence(*, nested_errors: list[tuple[int, str, str]]) -> _SequenceStoppedError:
+    nested = _SequenceStoppedError(
+        policy=SequenceCompletionPolicy.FIRST_SUCCESS,
+        attempt_index=2,
+        attempt_count=2,
+        child_error=_NESTED_STOPPING_ERROR,
+        errored_attempts=nested_errors,
+    )
+    return _SequenceStoppedError(
+        policy=SequenceCompletionPolicy.FIRST_SUCCESS,
+        attempt_index=1,
+        attempt_count=2,
+        child_error=_raised_from(_StrategyRuntimeError("nested sequence failed"), nested),
+    )
+
+
+class _UnrelatedError(RuntimeError):
+    measured_attempts = 7
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_report", "expected_measured"),
+    [
+        pytest.param(
+            _raised_from(_StrategyRuntimeError("attack failed"), _incomplete_sequence()),
+            SequenceFailureReport(attempt_count=2, errored_positions=frozenset({2}), measured_attempts=1),
+            1,
+            id="the_attacks_own_sequence",
+        ),
+        pytest.param(
+            _raised_from(
+                _StrategyRuntimeError("attack failed"),
+                _raised_from(_StrategyRuntimeError("nested attempt failed"), _incomplete_sequence()),
+            ),
+            None,
+            1,
+            id="a_nested_sequence_counts_but_its_positions_are_not_the_attacks",
+        ),
+        pytest.param(
+            _raised_from(
+                _StrategyRuntimeError("attack failed"),
+                _raised_from(RuntimeError("target rejected the request"), _incomplete_sequence()),
+            ),
+            None,
+            0,
+            id="another_attacks_sequence_behind_a_target_error",
+        ),
+        pytest.param(
+            _raised_from(_StrategyRuntimeError("attack failed"), _stopped_sequence()),
+            SequenceFailureReport(
+                attempt_count=3,
+                errored_positions=frozenset({1}),
+                measured_attempts=0,
+                stopped_position=2,
+                stop_error=_STOPPING_ERROR,
+            ),
+            0,
+            id="a_stopped_sequence_reports_its_recorded_errors_and_where_it_stopped",
+        ),
+        pytest.param(
+            _raised_from(_StrategyRuntimeError("attack failed"), _stopped_by_a_nested_sequence(nested_errors=[])),
+            SequenceFailureReport(
+                attempt_count=2,
+                errored_positions=frozenset(),
+                measured_attempts=0,
+                stopped_position=1,
+                stop_error=_NESTED_STOPPING_ERROR,
+            ),
+            0,
+            id="a_nested_stop_reports_what_stopped_the_nested_sequence",
+        ),
+        pytest.param(
+            _raised_from(
+                _StrategyRuntimeError("attack failed"),
+                _stopped_by_a_nested_sequence(nested_errors=[(1, "row-1", "raised RuntimeError: rejected")]),
+            ),
+            SequenceFailureReport(
+                attempt_count=2,
+                errored_positions=frozenset(),
+                measured_attempts=0,
+                stopped_position=1,
+                stop_error=_NESTED_STOPPING_ERROR,
+                stopped_attempt_recorded_errors=True,
+            ),
+            0,
+            id="and_whether_the_nested_sequence_recorded_errors_first",
+        ),
+        pytest.param(_UnrelatedError("rejected"), None, 0, id="an_unrelated_error_with_the_same_attribute"),
+    ],
+)
+def test_sequence_evidence_is_read_only_from_the_attacks_own_sequence_error(
+    error: BaseException, expected_report: SequenceFailureReport | None, expected_measured: int
+) -> None:
+    assert get_sequence_failure_report(error=error) == expected_report
+    assert get_sequence_measured_attempts(error=error) == expected_measured

@@ -121,6 +121,7 @@ class AdaptiveScenario(Scenario):
         self._selector: TechniqueSelector = selector if selector is not None else EpsilonGreedyTechniqueSelector()
         self._selected_seed_group_adaptations: list[dict[str, str]] = []
         self._selected_technique_hashes: dict[str, list[str]] = {}
+        self._selected_technique_names: dict[str, list[str]] = {}
 
         super().__init__(
             version=self.VERSION,
@@ -228,6 +229,7 @@ class AdaptiveScenario(Scenario):
         techniques = await asyncio.to_thread(self._build_techniques_dict, context=context)
         self._selected_seed_group_adaptations = []
         self._selected_technique_hashes = {}
+        self._selected_technique_names = {}
 
         # Resume receives the stored planned population, so it builds and names atomics exactly
         # as the original run did; only the technique choices come from the stored plan.
@@ -471,6 +473,7 @@ class AdaptiveScenario(Scenario):
             )
             atomics.append(atomic)
             self._selected_technique_hashes[atomic_attack_name] = dispatcher.selected_technique_eval_hashes
+            self._selected_technique_names[atomic_attack_name] = dispatcher.selected_technique_names
             self._selected_seed_group_adaptations.extend(
                 {
                     "atomic_attack_group_id": atomic.logical_group_id,
@@ -482,6 +485,24 @@ class AdaptiveScenario(Scenario):
             )
 
         return atomics
+
+    def _get_error_policy_techniques(self, *, atomic_attack: AtomicAttack) -> tuple[str | None, ...]:
+        """
+        Name the technique of each attempt an adaptive attack selected, in order.
+
+        The sequence moves on past a child that finishes without succeeding, so any selected child can be
+        the one whose error fails the attack.
+
+        Args:
+            atomic_attack (AtomicAttack): The atomic attack.
+
+        Returns:
+            tuple[str | None, ...]: The selected techniques' names in attempt order, or the default label.
+        """
+        if atomic_attack.group_kind is not ScenarioRunPlanGroupKind.ADAPTIVE:
+            return super()._get_error_policy_techniques(atomic_attack=atomic_attack)
+        selected = tuple(self._selected_technique_names.get(atomic_attack.atomic_attack_name, []))
+        return selected or super()._get_error_policy_techniques(atomic_attack=atomic_attack)
 
     def _build_run_plan(self) -> ScenarioRunPlan:
         """

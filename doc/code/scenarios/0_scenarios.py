@@ -89,6 +89,9 @@
 #    - `max_concurrency`: Number of concurrent operations (default: 4)
 #    - `max_retries`: Budget of unplanned failures: how many objectives may end incomplete
 #      (each trial counts separately) before the run fails (default: 0)
+#    - `error_policy`: What an atomic attack's error does to the rest of the run: `continue`
+#      (default) keeps starting independent attacks; `fail_fast` stops starting new attacks once
+#      the failures exceed `max_retries`
 #    - `memory_labels`: Optional labels for tracking (optional)
 #    - `include_baseline`: Whether to prepend a baseline attack (defaults to the scenario type's
 #      `BASELINE_ATTACK_POLICY`; most scenarios, including `Jailbreak`, default it on)
@@ -272,8 +275,12 @@ print_scenario_list(items=response.items)
 #         EXECUTOR_RESULT --> HAS_INCOMPLETE{"Any incomplete objectives?"}
 #
 #         HAS_INCOMPLETE -->|Yes| SCENARIO_RETRY{"Scenario retry budget remains?"}
-#         SCENARIO_RETRY -->|Yes; keep going, then<br/>rerun only unfinished work| RESUME["Continue with the next atomic attack;<br/>a later pass repeats the objective flow<br/>for incomplete objectives"]
-#         SCENARIO_RETRY -->|No / exhausted| PARTIAL["Raise ScenarioPartialFailureException<br/>structured counts, incomplete objectives, preserved cause<br/>completed_count may be zero"]
+#         SCENARIO_RETRY -->|Yes| FRUITLESS{"error_policy=continue and a retry of<br/>several atomic attacks completed nothing?"}
+#         FRUITLESS -->|No; rerun only<br/>unfinished work| RESUME["Keep starting atomic attacks as error_policy allows;<br/>a later pass repeats the objective flow<br/>for incomplete objectives"]
+#         FRUITLESS -->|Yes| NO_PROGRESS["Raise ScenarioNoProgressException<br/>chaining the pass's error"]
+#         NO_PROGRESS --> SCENARIO_FAILED
+#         SCENARIO_RETRY -->|No, and error_policy=continue stopped the pass<br/>for where its failures landed| NO_PROGRESS
+#         SCENARIO_RETRY -->|No, otherwise| PARTIAL["Raise ScenarioPartialFailureException<br/>structured counts, incomplete objectives, preserved cause<br/>completed_count may be zero"]
 #         PARTIAL --> SCENARIO_FAILED["Persist ScenarioRunState.FAILED"]
 #
 #         HAS_INCOMPLETE -->|No| KEEP["Keep every completed AttackResult<br/>SUCCESS, FAILURE, and UNDETERMINED"]
@@ -289,7 +296,7 @@ print_scenario_list(items=response.items)
 #     class RESPONSE,REFUSAL model;
 #     class RETRY_TARGET,RETRY_SCORE,RETRY_ATTACK,RESUME,NEXT_ATTACK retry;
 #     class SUCCESS,FAILURE,UNDETERMINED,COMPLETE,SCENARIO_COMPLETE complete;
-#     class RUNTIME_ERROR,EXEC_ERROR,ERROR_ROW,INCOMPLETE,PARTIAL,SCENARIO_FAILED incomplete;
+#     class RUNTIME_ERROR,EXEC_ERROR,ERROR_ROW,INCOMPLETE,PARTIAL,NO_PROGRESS,SCENARIO_FAILED incomplete;
 # ```
 
 # %% [markdown]
@@ -306,8 +313,13 @@ print_scenario_list(items=response.items)
 # exception as its cause. This typed exception is also used when **none** of the objectives in the
 # returned `AttackExecutorResult` completed (`completed_count == 0`). If an `AtomicAttack` raises before
 # it can return an `AttackExecutorResult`, the Scenario instead retries and ultimately re-raises that
-# exception; multiple concurrent atomic-attack failures are surfaced as an `ExceptionGroup`. In every
-# terminal execution-failure case, the persisted Scenario state is `ScenarioRunState.FAILED`.
+# exception; multiple concurrent atomic-attack failures are surfaced as an `ExceptionGroup`. Under
+# `error_policy="continue"`, the run raises `ScenarioNoProgressException`, which chains that pass's
+# error, when a retry of several atomic attacks finishes no objective and gets no new verdict while the budget
+# allows another pass,
+# or when the failures exceed `max_retries` on a pass that stopped starting atomic attacks because of
+# where its failures landed. In every terminal execution-failure case, the persisted Scenario state is
+# `ScenarioRunState.FAILED`.
 #
 # ### Automatic Resume
 #
@@ -315,7 +327,9 @@ print_scenario_list(items=response.items)
 #
 # ### Retry Mechanism
 #
-# You can utilize the `max_retries` parameter to handle transient failures. It is the run's budget of unplanned failures: each objective that ends incomplete because of an unknown exception or a returned `ERROR` result uses one retry, and each trial of an objective counts separately. While the budget lasts, the scenario keeps starting new work and then reruns only the work that didn't finish. Once the failures exceed `max_retries`, no new work starts and the run fails; the stored work stays resumable.
+# You can utilize the `max_retries` parameter to handle transient failures. It is the run's budget of unplanned failures: each objective that ends incomplete because of an unknown exception or a returned `ERROR` result uses one retry, and each trial of an objective counts separately. While the budget lasts, the scenario reruns only the work that didn't finish. Once the failures exceed `max_retries`, the run fails; the stored work stays resumable.
+#
+# `error_policy` decides whether a pass keeps starting new atomic attacks after one fails: `continue` (the default) keeps starting independent attacks and stops starting them when failures span techniques and datasets with nothing completing in between, while `fail_fast` stops once the failures exceed `max_retries`. The resiliency guide describes both in detail.
 #
 # ### Dynamic Configuration
 #

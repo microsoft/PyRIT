@@ -1035,7 +1035,7 @@ class TestScenarioPartialAttackCompletion:
         assert call_counts["attack_1"] == 1
         # Attack 2 should run twice (fails partially, then succeeds)
         assert call_counts["attack_2"] == 2
-        # Attack 3 runs once: the pass keeps going past attack 2 while the budget lasts
+        # Attack 3 runs once: attack 2's failure doesn't stop the pass, and the retry reruns only attack 2
         assert call_counts["attack_3"] == 1
 
         # All results should be present

@@ -207,11 +207,22 @@ class AdaptiveTechniqueDispatcher:
         self._incompatible_technique_policy = incompatible_technique_policy
         self._selected_adaptations: dict[str, str] = {}
         self._selected_technique_eval_hashes: list[str] = []
+        self._selected_technique_names: list[str] = []
 
     @property
     def selected_technique_eval_hashes(self) -> list[str]:
         """The ordered technique choices for the last built sequence."""
         return list(self._selected_technique_eval_hashes)
+
+    @property
+    def selected_technique_names(self) -> list[str]:
+        """
+        Catalog names of the techniques chosen for the last built attack, in attempt order.
+
+        Returns:
+            list[str]: The chosen technique names; a technique without a name gives its catalog key.
+        """
+        return list(self._selected_technique_names)
 
     @property
     def selected_adaptations(self) -> dict[str, str]:
@@ -300,6 +311,7 @@ class AdaptiveTechniqueDispatcher:
             )
 
         bound: dict[str, TechniqueBundle] = {}
+        names: dict[str, str] = {}
         for candidate in compatible:
             bundle = self._techniques[candidate]
             concrete = await bundle.bind_async(seed_group=seed_group, objective_target=self._objective_target)
@@ -309,6 +321,7 @@ class AdaptiveTechniqueDispatcher:
                     AtomicAttackIdentifier.build(technique_identifier=concrete.technique_identifier)
                 ).eval_hash
             bound[key] = concrete
+            names[key] = concrete.name or candidate
 
         chosen_hashes = list(
             selected_technique_eval_hashes
@@ -331,6 +344,7 @@ class AdaptiveTechniqueDispatcher:
 
         child_attacks: list[SequentialChildAttack] = []
         self._selected_technique_eval_hashes = chosen_hashes
+        self._selected_technique_names = [names[chosen] for chosen in chosen_hashes]
         self._selected_adaptations = {}
         for attempt_idx, chosen in enumerate(chosen_hashes):
             bundle = bound[chosen]

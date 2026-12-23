@@ -125,7 +125,7 @@ from pyrit.registry.instance_registry import (
     registration_origin,
 )
 from pyrit.registry.resolution import reject_non_external_params, resolve_declared_params
-from pyrit.scenario import IncompatibleTechniquePolicy, Scenario
+from pyrit.scenario import IncompatibleTechniquePolicy, Scenario, ScenarioErrorPolicy
 from pyrit.scenario.core import get_default_adversarial_target, override_default_adversarial_target
 from pyrit.setup.initializers import FindingsInitializer
 
@@ -826,6 +826,14 @@ class ScenarioRunService:
                 raise ScenarioRunConflictError(
                     "The saved incompatible-technique policy is invalid; resume was not started."
                 ) from exc
+        saved_error_policy = raw_request.get("error_policy")
+        if saved_error_policy is None:
+            saved_error_policy = stored.metadata.get("error_policy")
+        if saved_error_policy is not None and "error_policy" in declared_names:
+            try:
+                custom_params["error_policy"] = ScenarioErrorPolicy(saved_error_policy).value
+            except ValueError as exc:
+                raise ScenarioRunConflictError("The saved error policy is invalid; resume was not started.") from exc
         # Dataset names are not copied from the identity: the saved request reproduces them, and the
         # stored-identity check on initialization rejects any difference.
         return request.model_copy(
@@ -2014,6 +2022,14 @@ class ScenarioRunService:
             launch_request["incompatible_technique_policy"] = (
                 policy or scenario_class.INCOMPATIBLE_TECHNIQUE_POLICY
             ).value
+        error_policy_parameter = next((parameter for parameter in declared if parameter.name == "error_policy"), None)
+        if error_policy_parameter is not None:
+            error_policy = resolve_declared_params(
+                declared=[error_policy_parameter],
+                raw_args={"error_policy": (request.scenario_params or {}).get("error_policy")},
+                owner=f"Scenario '{request.scenario_name}'",
+            )["error_policy"]
+            launch_request["error_policy"] = ScenarioErrorPolicy(error_policy or scenario_class.ERROR_POLICY).value
         numeric_parameters = [
             parameter for parameter in declared if parameter.name in {"max_concurrency", "max_retries"}
         ]

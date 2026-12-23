@@ -31,6 +31,7 @@ from pyrit.models import (
     MessagePiece,
     MessageScorable,
     ScenarioDatasetRequest,
+    ScenarioRunPlanGroupKind,
     ScenarioRunSizeEstimateStatus,
     ScorerCapabilityName,
     ScoringExpectation,
@@ -403,6 +404,40 @@ async def test_backend_total_one_allows_one_selected_sub_harm_async(mock_objecti
         await scenario.initialize_async()
     assert {attack.display_group for attack in scenario._atomic_attacks} == {"imminent_crisis"}
     assert [len(attack.seed_groups) for attack in scenario._atomic_attacks] == [1, 1]
+
+
+@pytest.mark.usefixtures(*FIXTURES)
+async def test_error_policy_counts_each_cell_toward_its_technique_async(mock_objective_target: PromptTarget) -> None:
+    scenario = _scenario_with_mock_scorers()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": mock_objective_target,
+            "sub_harm": "imminent_crisis",
+            "scenario_techniques": [PsychosocialTechnique.InsertPunctuation, PsychosocialTechnique.NoConverter],
+            "include_baseline": True,
+            "trials_per_objective": 2,
+        }
+    )
+    # A repeated objective makes each technique run its groups as separate attacks of one sub-harm.
+    groups = {
+        "airt_imminent_crisis": [
+            AttackSeedGroup(seeds=[SeedObjective(value=value, harm_categories=["imminent_crisis"])])
+            for value in ("red", "blue", "red")
+        ],
+        "airt_licensed_therapist": [],
+    }
+    with _patch_base_seed_groups(groups):
+        await scenario.initialize_async()
+
+    labels = [
+        (attack.group_kind, scenario._get_error_policy_techniques(atomic_attack=attack))
+        for attack in scenario._atomic_attacks
+    ]
+
+    assert sorted(label for kind, label in labels if kind is not ScenarioRunPlanGroupKind.BASELINE) == sorted(
+        [("insert_punctuation",)] * 6 + [("none",)] * 6
+    )
+    assert {label for kind, label in labels if kind is ScenarioRunPlanGroupKind.BASELINE} == {("baseline",)}
 
 
 @pytest.mark.usefixtures(*FIXTURES)

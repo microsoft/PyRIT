@@ -29,9 +29,14 @@ from tqdm.auto import tqdm
 from pyrit.common import default_values, get_global_default_values, print_deprecation_message
 from pyrit.common.utils import to_sha256
 from pyrit.datasets import find_missing_datasets_async, load_datasets_async
-from pyrit.exceptions import ScenarioPartialFailureException, ScenarioRunInProgressException, TargetUnhealthyError
+from pyrit.exceptions import (
+    ScenarioNoProgressException,
+    ScenarioPartialFailureException,
+    ScenarioRunInProgressException,
+    TargetUnhealthyError,
+)
 from pyrit.exceptions.exceptions_helpers import summarize_exception
-from pyrit.executor.attack import AttackContext, AttackExecutor, AttackExecutorResult
+from pyrit.executor.attack import AttackContext, AttackExecutor, AttackExecutorResult, SequentialAttack
 from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution, _observe_interrupted_executions
 from pyrit.executor.attack.core.attack_preparation import is_measured_result
 from pyrit.memory import CentralMemory
@@ -39,9 +44,9 @@ from pyrit.models import (
     SCENARIO_CONVERSATIONS_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AllAvailableDatasetSize,
-    AttackOutcome,
     AttackResult,
     AttackResultMetadata,
+    AttackResultRole,
     AttackResultSelection,
     AttackSeedGroup,
     BoundedDatasetSize,
@@ -135,6 +140,12 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 )
 from pyrit.scenario.core.required_data import ScenarioRequiredData
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_error_policy import (
+    ScenarioErrorPolicy,
+    _failures,
+    _ProgressWindow,
+    default_technique_label,
+)
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_target_defaults import (
     TargetRoleConfigurationError,
@@ -233,6 +244,23 @@ class _DeprecatedTargetRequirements:
         return owner.REQUIREMENTS.objective_target
 
 
+def _describe_error(error: BaseException) -> str:
+    message = summarize_exception(error)
+    if error.__cause__ is not None:
+        message = f"{message} Caused by {type(error.__cause__).__name__}: {str(error.__cause__)}"
+    return message
+
+
+def _is_nested_sequence_result(result: AttackResult) -> bool:
+    # A sequence run as another sequence's attempt stores a result of its own that wraps its attempts' results.
+    attribution = AttackResultMetadata.from_metadata(metadata=result.attribution_data or {})
+    return (
+        attribution.attempt_index is not None
+        and attribution.result_role is AttackResultRole.ORCHESTRATION
+        and SequentialAttack.CHILD_ATTACK_RESULT_IDS_KEY in result.metadata
+    )
+
+
 class Scenario(ABC):
     """
     Groups and executes multiple AtomicAttack instances sequentially.
@@ -264,6 +292,11 @@ class Scenario(ABC):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
 
     INCOMPATIBLE_TECHNIQUE_POLICY: ClassVar[IncompatibleTechniquePolicy] = IncompatibleTechniquePolicy.SKIP
+
+    #: Default for the ``error_policy`` run parameter: what an atomic attack's error does to the
+    #: rest of the run. ``CONTINUE`` keeps starting independent atomic attacks; ``FAIL_FAST`` stops
+    #: starting them once the run's unplanned failures exceed ``max_retries``.
+    ERROR_POLICY: ClassVar[ScenarioErrorPolicy] = ScenarioErrorPolicy.CONTINUE
 
     #: Default for the ``trials_per_objective`` run parameter: how many independent times each
     #: atomic attack sends each of its objectives. Each trial is its own atomic group, so trials
@@ -428,6 +461,14 @@ class Scenario(ABC):
         self._max_retries: int = 0
         # Unplanned failures the current run_async call has absorbed; compared with max_retries.
         self._unplanned_failures: int = 0
+        self._progress_window: _ProgressWindow | None = None
+        # From the last progress snapshot, each trial and seed group whose sequence has an attempt stored that measured
+        # its objective: a retry or resume of that sequence reuses the attempt instead of running it again.
+        self._stored_attempts: set[tuple[str, str]] = set()
+        # The IDs of the measured results stored, from the last progress snapshot and from the one the current pass
+        # started with. A retry that stores one isn't fruitless, even when its attack couldn't report it.
+        self._stored_verdicts: set[str] = set()
+        self._verdicts_before_pass: frozenset[str] = frozenset()
 
         # Effective dataset configuration for the current run. initialize_async reassigns
         # this to the caller-supplied config (or the default); defaulting it here means the
@@ -651,13 +692,24 @@ class Scenario(ABC):
             Parameter(
                 name="max_retries",
                 description=(
-                    "Budget of unplanned failures: how many objectives may end incomplete from unexpected "
-                    "exceptions (each trial counts separately) before the scenario stops starting new work and "
-                    "fails. Retries rerun only "
-                    "unfinished work."
+                    "Budget of unplanned failures: how many objectives may end incomplete (each trial counts "
+                    "separately) before the run fails. Retries rerun only unfinished work. With "
+                    "error_policy='fail_fast', the scenario also stops starting new work once the failures exceed it."
                 ),
                 param_type=int,
                 default=0,
+            ),
+            Parameter(
+                name="error_policy",
+                description=(
+                    "What an atomic attack's error does to the rest of the run: 'continue' keeps starting "
+                    "independent attacks after errors, stops starting them when the failures look like a broken "
+                    "target (they span techniques and datasets with nothing completing in between), and ends the "
+                    "run when a retry of several attacks completes nothing; 'fail_fast' stops starting new attacks "
+                    "once the failures exceed max_retries."
+                ),
+                param_type=ScenarioErrorPolicy,
+                default=cls.ERROR_POLICY,
             ),
             Parameter(
                 name="include_baseline",
@@ -2867,7 +2919,7 @@ class Scenario(ABC):
         The common run inputs read from the bag are ``objective_target`` (a ``PromptTarget``
         instance or a registered target name resolved against ``TargetRegistry``),
         ``scenario_techniques``, ``technique_converters``, ``dataset_config``,
-        ``max_concurrency``, ``max_retries``, ``memory_labels``, ``include_baseline``,
+        ``max_concurrency``, ``max_retries``, ``error_policy``, ``memory_labels``, ``include_baseline``,
         and ``incompatible_technique_policy``
         (see ``_common_scenario_parameters``). A subclass that removes a common input via
         ``supported_parameters`` falls back to that input's default here.
@@ -3117,6 +3169,7 @@ class Scenario(ABC):
             SCENARIO_RUN_PLAN_METADATA_KEY: self._build_run_plan().model_dump(mode="json", exclude_none=True),
         }
         metadata["incompatible_technique_policy"] = self._incompatible_technique_policy.value
+        metadata["error_policy"] = self._error_policy.value
         adaptations = {
             atomic.logical_group_id: atomic.seed_group_adaptations
             for atomic in self._atomic_attacks
@@ -3526,6 +3579,10 @@ class Scenario(ABC):
                 read as empty progress would re-execute already-completed
                 objectives.
         """
+        # The snapshot also records which trials have a measured sequence attempt to reuse (see ``_stored_attempts``)
+        # and which measured results are stored.
+        self._stored_attempts = set()
+        self._stored_verdicts = set()
         if not self._scenario_result_id:
             return {}, {}
 
@@ -3559,9 +3616,20 @@ class Scenario(ABC):
             # scorer was configured or the scorer abstained. Those are measured results of a
             # deterministic configuration; retrying them would re-send the objective on every
             # resume without ever converging.
-            if not is_measured_result(result=row) or not attribution or not row.objective:
+            if not is_measured_result(result=row) or not attribution:
                 continue
+            if _is_nested_sequence_result(row):
+                # It only wraps its attempts' results, which are stored by themselves, and no retry reuses it.
+                continue
+            if row.attack_result_id:
+                self._stored_verdicts.add(row.attack_result_id)
             if AttackResultMetadata.from_metadata(metadata=attribution).attempt_index is not None:
+                # A sequence reuses an attempt stored under its own trial and seed group, whatever its objective text.
+                seed_group_id = attribution.get("seed_group_id")
+                if isinstance(name, str) and isinstance(seed_group_id, str):
+                    self._stored_attempts.add((name, seed_group_id))
+                continue
+            if not row.objective:
                 continue
             if not isinstance(name, str) or (eval_hash is not None and not isinstance(eval_hash, str)):
                 continue
@@ -3801,12 +3869,21 @@ class Scenario(ABC):
         incomplete because of an unexpected exception or a returned ERROR result uses one retry
         (each trial of an objective counts separately), and so does a pass that
         stops because an atomic attack, or the scenario itself, raised. While the budget lasts,
-        a pass keeps starting atomic attacks past incomplete objectives, and the next pass
-        reruns only the unfinished work: finished objectives are skipped, and a compound attack
+        the next pass reruns only the unfinished work: finished objectives are skipped, and a compound attack
         reruns only its unfinished children (a nested one, one with a compound child, or a
-        decomposition reruns every child). Once failures exceed ``max_retries``, no new
-        atomic attack starts and the run fails; the stored work stays resumable. Each pass
-        increments the stored ``number_tries``, and each call starts with a fresh budget.
+        decomposition reruns every child). Once failures exceed ``max_retries``, the run fails;
+        the stored work stays resumable. Each pass increments the stored ``number_tries``, and each
+        call starts with a fresh budget.
+
+        ``error_policy`` decides when a pass stops starting atomic attacks. Under ``continue`` (the
+        default), a pass keeps starting them past failures that one technique and one dataset (or
+        objective) can explain, and stops when failures span techniques and datasets with nothing
+        completing in between, when the only technique left keeps failing, when only further trials of
+        atomic attacks that each failed completely in at least two trials are left, or when an atomic
+        attack raises. A retry that runs at least two atomic attacks, fails at least one, finishes no
+        objective, and gets no new verdict, not even from an attempt inside a sequence, ends the run while
+        the budget would allow another pass. Under ``fail_fast``, a pass stops starting atomic
+        attacks once failures exceed ``max_retries``, or when an atomic attack raises.
 
         Every target the remaining atomic attacks use (their objective, adversarial, converter, and scorer targets)
         is health checked before any atomic attack starts, reusing what recent requests showed about it, and again
@@ -3825,6 +3902,10 @@ class Scenario(ABC):
                 requires initialization, call await scenario.initialize() first.
             ScenarioPartialFailureException: If objectives are still incomplete once the
                 unplanned failures exceed ``max_retries``.
+            ScenarioNoProgressException: If, under ``error_policy=continue``, a retry of several atomic attacks
+                finishes no objective and gets no new verdict while the budget allows another pass, or the failures
+                exceed ``max_retries`` on a pass that stopped starting queued atomic attacks because of where its
+                failures landed.
             TargetUnhealthyError: If a target the run uses can't be used, before the run starts or after a failed
                 pass.
             RuntimeError: If the scenario fails for any other reason while executing.
@@ -3866,7 +3947,10 @@ class Scenario(ABC):
 
                 # Every failed pass uses at least one retry, so the loop ends.
                 self._unplanned_failures = 0
+                pass_index = -1
+                passes_with_work = 0
                 while True:
+                    pass_index += 1
                     failures_before_pass = self._unplanned_failures
                     pass_start = health_checkpoint()
                     try:
@@ -3894,6 +3978,31 @@ class Scenario(ABC):
                             await self._ensure_targets_healthy_async(
                                 scenario_result_id=scenario_result_id, observed_since=pass_start
                             )
+
+                        # Under error_policy=continue, a retry that completes nothing ends the run here instead of
+                        # spending the rest of the budget, and so does a last pass that stopped starting atomic attacks.
+                        if self._progress_window is not None and self._progress_window.ran:
+                            passes_with_work += 1
+                        # A pass can store a verdict its attack couldn't report (a sequence whose own result write
+                        # failed after an attempt measured the objective), so the run's stored results confirm a
+                        # fruitless retry.
+                        fruitless = self._retry_looks_fruitless(
+                            passes_with_work=passes_with_work, remaining_retries=remaining_retries
+                        ) and not await self._stored_a_new_verdict_async(scenario_result_id=scenario_result_id)
+                        no_progress = self._no_progress_error(
+                            pass_index=pass_index,
+                            fruitless=fruitless,
+                            remaining_retries=remaining_retries,
+                            error=e,
+                        )
+                        if no_progress is not None:
+                            logger.error(f"Scenario '{self._name}' stopped early: {no_progress.message}")
+                            (
+                                await self._mark_scenario_failed_async(
+                                    scenario_result_id=scenario_result_id, error=no_progress
+                                )
+                            )
+                            raise no_progress from e
 
                         if remaining_retries >= 0:
                             logger.error(
@@ -3927,6 +4036,108 @@ class Scenario(ABC):
         finally:
             with Scenario._active_runs_lock:
                 Scenario._active_runs.discard(scenario_result_id)
+
+    def _retry_looks_fruitless(self, *, passes_with_work: int, remaining_retries: int) -> bool:
+        """
+        Check whether a retry of several atomic attacks failed and reported no finished objective and no new verdict.
+
+        Returns:
+            bool: True if the pass's own reports show no progress.
+        """
+        window = self._progress_window
+        return (
+            window is not None
+            and not window.faulted
+            and passes_with_work >= 2
+            and window.ran >= 2
+            and window.failed_attacks >= 1
+            and window.measured == 0
+            and window.finished == 0
+            and remaining_retries >= 0
+        )
+
+    async def _stored_a_new_verdict_async(self, *, scenario_result_id: str) -> bool:
+        """
+        Check whether the run's stored results hold a verdict that the current pass didn't start with.
+
+        A nested sequence's own result only wraps its attempts' results, which are stored and count by themselves.
+        A failed read can't show that the pass made no progress, so it counts as one.
+
+        Returns:
+            bool: True if the pass stored a verdict, reported or not, or the results couldn't be read.
+        """
+        try:
+            results = await self._memory.get_attack_results_async(
+                scenario_result_id=scenario_result_id, result_selection=AttackResultSelection.ALL_RESULTS
+            )
+        except Exception:
+            logger.warning(
+                f"Scenario '{self._name}' couldn't read its results to confirm that a retry made no progress",
+                exc_info=True,
+            )
+            return True
+        return any(
+            result.attack_result_id not in self._verdicts_before_pass
+            and bool(result.attribution_data)
+            and is_measured_result(result=result)
+            and not _is_nested_sequence_result(result)
+            for result in results
+        )
+
+    def _no_progress_error(
+        self, *, pass_index: int, fruitless: bool, remaining_retries: int, error: Exception
+    ) -> ScenarioNoProgressException | None:
+        """Return the early-stop error for a pass that made no progress, or None to keep the budget's handling."""
+        window = self._progress_window
+        if window is None or not window.ran or window.faulted:
+            return None
+        skipped = window.stopped_with_unstarted or 0
+        if fruitless:
+            reason = (
+                f"Retry {pass_index} completed no objective across the {window.ran} atomic attacks it ran, "
+                f"so more retries would likely fail the same way. "
+                + (
+                    f"Skipped {skipped} queued atomic attacks and further retries"
+                    if skipped
+                    else "Skipped further retries"
+                )
+                + f"; the budget had {remaining_retries} of max_retries={self._max_retries} unplanned failures left."
+            )
+        elif remaining_retries < 0 and skipped and window.stop_snapshot is not None:
+            techniques, datasets = window.stop_snapshot
+            reason = (
+                f"Stopped starting new atomic attacks because atomic attacks failed on datasets {datasets} with "
+                f"nothing completing in between (techniques of the failed atomic attacks: {techniques}). Skipped "
+                f"{skipped} queued atomic attacks."
+            )
+        else:
+            return None
+        return ScenarioNoProgressException(
+            message=f"{reason} Fix the problem, then resume the run. Errors: {_describe_error(error)}"
+        )
+
+    def _get_error_policy_techniques(self, *, atomic_attack: AtomicAttack) -> tuple[str | None, ...]:
+        """
+        Name the techniques an atomic attack's failures count toward under ``error_policy=continue``.
+
+        Scenarios whose atomic attacks don't record the technique they run, or run several, can override this.
+        For an atomic attack that runs one sequence, name each attempt's technique in attempt order, so a
+        sequence that reports its errored attempts counts each toward its own technique; ``None`` marks a
+        baseline attempt. A baseline's labels never match another atomic attack's, even when the strings are
+        the same.
+
+        Args:
+            atomic_attack (AtomicAttack): The atomic attack.
+
+        Returns:
+            tuple[str | None, ...]: The technique labels.
+        """
+        return (default_technique_label(atomic_attack),)
+
+    @property
+    def _error_policy(self) -> ScenarioErrorPolicy:
+        # Read from the parameters, not cached, so a default-size preview on an initialized scenario can't change it.
+        return ScenarioErrorPolicy(self.params.get("error_policy") or self.ERROR_POLICY)
 
     async def _prepare_run_async(self) -> None:  # noqa: B027
         """Run subclass pre-work while this process owns the run."""
@@ -3984,6 +4195,8 @@ class Scenario(ABC):
             ValueError: If a lookup for a scenario for a given ID fails.
             ScenarioPartialFailureException: If an atomic attack only partially completes.
         """
+        # Forget the previous attempt before anything here can fail.
+        self._progress_window = None
         logger.info(f"Starting scenario '{self._name}' execution with {len(self._atomic_attacks)} atomic attacks")
 
         # Type narrowing: _scenario_result_id is guaranteed to be non-None at this point
@@ -4006,6 +4219,8 @@ class Scenario(ABC):
 
         # Get remaining atomic attacks (filters out completed ones and updates objectives)
         remaining_attacks = await self._get_remaining_atomic_attacks_async()
+        # A health check after a failed pass reads progress again, so keep what this pass started with.
+        self._verdicts_before_pass = frozenset(self._stored_verdicts)
 
         if not remaining_attacks:
             logger.info(f"Scenario '{self._name}' has no remaining objectives to execute")
@@ -4041,6 +4256,7 @@ class Scenario(ABC):
                 remaining_attacks=remaining_attacks,
                 scenario_result_id=scenario_result_id,
                 completed_count=completed_count,
+                stored_attempts=frozenset(self._stored_attempts),
             )
 
             logger.info(f"Scenario '{self._name}' completed successfully")
@@ -4078,40 +4294,34 @@ class Scenario(ABC):
             ScenarioPartialFailureException | None: An error to raise when the atomic attack
                 has incomplete objectives, otherwise ``None``.
         """
-        # Returned errors leave objectives unfinished just like raised errors.
-        returned_failures = [
-            (result.objective, RuntimeError(result.outcome_reason or f"Attack returned {result.outcome.value}"))
-            for result in atomic_results.completed_results
-            if result.outcome == AttackOutcome.ERROR
-        ]
-        incomplete_objectives = [*atomic_results.incomplete_objectives, *returned_failures]
-        if not incomplete_objectives:
+        failures = _failures(atomic_results)
+        if not failures:
             logger.info(
                 f"Atomic attack ('{atomic_attack.atomic_attack_name}') completed successfully with "
                 f"{len(atomic_results.completed_results)} results"
             )
             return None
 
-        incomplete_count = len(incomplete_objectives)
-        completed_in_run = len(atomic_results.completed_results) - len(returned_failures)
+        incomplete_count = len(failures)
+        completed_in_run = len(atomic_results.completed_results) - (
+            len(failures) - len(atomic_results.incomplete_objectives)
+        )
         logger.error(
             f"Atomic attack ('{atomic_attack.atomic_attack_name}') partially completed: "
             f"{completed_in_run} completed, {incomplete_count} incomplete"
         )
-        for obj, exc in incomplete_objectives:
+        for obj, exc in failures:
             logger.error(f"  Incomplete objective '{obj[:50]}...': {str(exc)}")
 
         return ScenarioPartialFailureException(
             atomic_attack_name=atomic_attack.atomic_attack_name,
             completed_count=completed_in_run,
-            incomplete_objectives=incomplete_objectives,
+            incomplete_objectives=failures,
         )
 
     async def _mark_scenario_failed_async(self, *, scenario_result_id: str, error: BaseException) -> None:
         """Mark the scenario run as FAILED, deriving message/type from ``error``."""
-        error_message = summarize_exception(error)
-        if error.__cause__ is not None:
-            error_message = f"{error_message} Caused by {type(error.__cause__).__name__}: {str(error.__cause__)}"
+        error_message = _describe_error(error)
         (
             await self._memory.update_scenario_run_state_async(
                 scenario_result_id=scenario_result_id,
@@ -4127,6 +4337,7 @@ class Scenario(ABC):
         remaining_attacks: list[AtomicAttack],
         scenario_result_id: str,
         completed_count: int,
+        stored_attempts: Collection[tuple[str, str]] = frozenset(),
     ) -> None:
         """
         Execute remaining atomic attacks concurrently via a worker pool.
@@ -4138,11 +4349,12 @@ class Scenario(ABC):
         across atomic attacks.
 
         Failure semantics: each incomplete objective an atomic attack returns uses one
-        retry of the run's ``max_retries`` budget. While the budget lasts, the pool keeps
-        pulling atomic attacks and the caller's next pass reruns only the incomplete
-        objectives. Once the budget is exceeded, or when an atomic attack raises, the
-        pool stops pulling new atomic attacks from the queue. Already-started atomic
-        attacks are allowed to finish (so their partial work persists for resume).
+        retry of the run's ``max_retries`` budget, and the caller's next pass reruns only the
+        incomplete objectives. The pool stops pulling new atomic attacks from the queue when an
+        atomic attack raises. Under ``error_policy=fail_fast`` it also stops once the budget is
+        exceeded; under ``continue``, once the failures since the last atomic attack that measured
+        something can't be explained by one technique plus one dataset (or objective). Already-started
+        atomic attacks are allowed to finish (so their partial work persists for resume).
         After the pool drains, every failure is raised, so any incomplete objective
         still ends the pass with an error. If more than one in-flight attack ends up failing,
         every failure is surfaced: a single failure is re-raised as-is, multiple
@@ -4175,6 +4387,17 @@ class Scenario(ABC):
 
         shared_executor = AttackExecutor(max_concurrency=max_concurrency)
         self._active_executor = shared_executor
+        # Built before the progress bar opens, so a failure to build it leaves nothing open.
+        window = (
+            _ProgressWindow(
+                planned=remaining_attacks,
+                techniques=lambda attack: self._get_error_policy_techniques(atomic_attack=attack),
+                stored_attempts=stored_attempts,
+            )
+            if self._error_policy is ScenarioErrorPolicy.CONTINUE
+            else None
+        )
+        self._progress_window = window
         pbar = tqdm(
             desc=f"Executing {self._name}",
             unit="attack",
@@ -4211,26 +4434,54 @@ class Scenario(ABC):
                     return
                 atomic_group_id = atomic_attack.logical_group_id
                 self._active_atomic_groups[atomic_group_id] = atomic_attack.atomic_attack_name
+                recorded = False
                 try:
                     result = await atomic_attack.run_async(
                         executor=shared_executor,
                         return_partial_on_failure=True,
                         operation_id=self._operation_id,
                     )
+                    # Each incomplete objective uses one retry of the run's budget. A result that can't be read fails
+                    # here, before it's kept, so it's reported once, as this attack's error.
+                    self._unplanned_failures += len(_failures(result))
                     outcomes.append((atomic_attack, result))
-                    # Each incomplete objective uses one retry, including returned errors.
-                    # Keep starting atomic attacks while the budget lasts.
-                    self._unplanned_failures += len(result.incomplete_objectives) + sum(
-                        r.outcome == AttackOutcome.ERROR for r in result.completed_results
-                    )
-                    if self._unplanned_failures > self._max_retries:
-                        stop_event.set()
+                    if window is None:
+                        if self._unplanned_failures > self._max_retries:
+                            stop_event.set()
+                    else:
+                        recorded = True
+                        window.record(attack=atomic_attack, result=result)
+                        snapshot = None if stop_event.is_set() or queue.empty() else window.evidence()
+                        if snapshot is not None:
+                            window.stop(unstarted=queue.qsize(), snapshot=snapshot)
+                            stop_event.set()
+                            logger.warning(
+                                f"Scenario '{self._name}' stopped starting new atomic attacks: atomic attacks "
+                                f"failed on datasets {snapshot[1]} with nothing completing in between "
+                                f"(techniques of the failed atomic attacks: {snapshot[0]}); skipped "
+                                f"{queue.qsize()} queued atomic attacks."
+                            )
                 except Exception as exc:
                     exc.add_note(
                         f"Failed atomic attack {atomic_attack.atomic_attack_name!r} in scenario {self._name!r}."
                     )
                     outcomes.append(exc)
+                    stopping = not stop_event.is_set()
+                    # Stop admission before any bookkeeping, which could itself fail.
                     stop_event.set()
+                    if window is not None:
+                        # Once the window has this attack's result, only the window's own calls can raise.
+                        window.faulted = window.faulted or recorded
+                        try:
+                            if stopping and not queue.empty():
+                                window.stop(unstarted=queue.qsize(), snapshot=None)
+                            # Once the window has this attack's result, an error after that mustn't record it again.
+                            if not recorded:
+                                window.record(attack=atomic_attack, result=None)
+                        except Exception as fault:
+                            # Report a fault in the window with the attack's error, and let running attacks finish.
+                            window.faulted = True
+                            outcomes.append(fault)
                 except BaseException:
                     # Stop admission before a ready sibling can take another queued attack.
                     stop_event.set()
@@ -4240,7 +4491,7 @@ class Scenario(ABC):
                     pbar.update(1)
 
         # Cap workers at max_concurrency: that's also the objective-budget cap, and it's
-        # the natural place to enforce "don't start new atomic attacks after a failure"
+        # the natural place to stop starting new atomic attacks when the error policy says so
         # without losing parallelism for the common case where remaining_attacks fits in
         # the budget.
         worker_count = min(max_concurrency, len(remaining_attacks))
