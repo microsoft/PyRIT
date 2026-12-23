@@ -120,8 +120,9 @@ class SeedPrompt(Seed[PromptDataType | None]):
         # through Jinja. Untrusted text (e.g. from remote datasets) must NOT be rendered — a
         # crafted payload containing "{% endraw %}" can escape the raw wrapper and execute
         # arbitrary Jinja expressions. See seed_objective.py for the same pattern.
-        if self.is_jinja_template:
+        if self.is_jinja_template and not self._trusted_template_rendered:
             self.value = self._render_trusted_template_value(**PATHS_DICT)
+            self._trusted_template_rendered = True
 
         if not self.data_type:
             # If data_type is not provided, infer it from the value
