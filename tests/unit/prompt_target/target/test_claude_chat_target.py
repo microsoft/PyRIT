@@ -124,6 +124,7 @@ class TestClaudeChatTarget:
             "X-Goog-Api-Key",
             "clientSecret",
             "x-accesstoken",
+            "accessTokenValue",
         ],
     )
     async def test_gateway_key_is_not_persisted_async(

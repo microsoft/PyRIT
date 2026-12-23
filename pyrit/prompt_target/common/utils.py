@@ -208,6 +208,9 @@ def is_credential_header(
     normalized = name.lower()
     if normalized in credential_headers:
         return True
+    camel_tokens = {token.lower() for token in _SENSITIVE_QUERY_TOKEN_SPLIT.split(name) if token}
+    if any(token in credential_tokens for token in camel_tokens):
+        return True
     words = (word for word in _CREDENTIAL_HEADER_WORD_SPLIT.split(normalized) if word)
     return any(word.endswith(term) for word in words for term in credential_tokens)
 
@@ -261,7 +264,11 @@ def without_credentials(value: Any) -> Any:
         if isinstance(key, str) and key.lower().replace("-", "_") in PASSTHROUGH_CREDENTIAL_KEYS:
             continue
         if key in ("extra_headers", "headers") and isinstance(item, Mapping):
-            item = {name: v for name, v in item.items() if not is_credential_header(name=str(name))}
+            item = {
+                name: v
+                for name, v in item.items()
+                if not is_credential_header(name=str(name)) and not is_sensitive_query_param(key=str(name))
+            }
         elif key == "extra_query" and isinstance(item, Mapping):
             item = {name: v for name, v in item.items() if not is_sensitive_query_param(key=str(name))}
         if key == "properties" and isinstance(item, Mapping):

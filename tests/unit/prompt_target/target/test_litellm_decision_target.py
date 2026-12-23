@@ -127,6 +127,7 @@ class TestLiteLLMDecisionTarget:
             "X-Amz-Security-Token",
             "clientsecret",
             "x-accesstoken",
+            "accessTokenValue",
         ],
     )
     def test_identifier_keeps_routing_headers_but_not_credential_headers(self, header: str) -> None:
