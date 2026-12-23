@@ -63,7 +63,7 @@ import {
   stableMetadataString,
 } from '@/utils/chatDraft'
 import { isMessageSendConversationConfirmed } from '@/services/messageSendObservation'
-import { resolveTargetReference, sameTarget, targetReference } from '@/utils/targetIdentity'
+import { resolveTargetReference, sameTarget, targetEndpoint, targetReference } from '@/utils/targetIdentity'
 import { mergeImportedHistory } from '@/utils/seedImport'
 import { resolveChatScorerReference } from '@/utils/scorerPresentation'
 import { useChatConverters } from '@/hooks/useChatConverters'
@@ -121,6 +121,7 @@ const CHAT_NOTICE_VISIBLE_DURATION_MS = 5_000
 const SAVED_MESSAGE_PAGE_SIZE = 100
 const SAVED_REFERENCE_PAGE_SIZE = 50
 const INCOMPLETE_TRANSCRIPT_REASON = 'Load the complete saved transcript before continuing, copying, exporting, or assessing this result.'
+const TARGET_ERROR_LOCK_REASON = 'This conversation contains a target error. Use Copy or Branch on the failed prompt to branch into a new conversation or attack.'
 const NARROW_ATTACKS_AREA_MAX_WIDTH_PX = 600
 
 interface ChatInfoNotice {
@@ -1885,7 +1886,7 @@ export default function ChatWindow({
     ...(isTargetResolutionLocked ? ['The target used by this attack could not be resolved.'] : []),
     ...(isEvidenceUnavailable ? ['This finding evidence is unavailable. Sending is disabled.'] : []),
     ...(hasProcessingError
-      ? ['This conversation contains a target error. Use Copy or Branch on the failed prompt to branch into a new conversation or attack.']
+      ? [TARGET_ERROR_LOCK_REASON]
       : []),
   ]
   const generationError = generationConfigError(generationDraft, activeTarget)
@@ -1950,6 +1951,7 @@ export default function ChatWindow({
               loading={targetsLoading}
               error={targetsError}
               disabled={isSending || isSavingEditor}
+              hasError={editDraft === null && hasProcessingError}
               onSelect={(target) => {
                 setGenerationDraft({})
                 if (editDraft !== null) editor.changeTarget(target)
@@ -1963,6 +1965,7 @@ export default function ChatWindow({
           ) : activeTarget ? (
             <TargetBadge
               target={activeTarget}
+              hasError={hasProcessingError}
               fixedForAttack={!isLoadingAttack && !isCrossTargetLocked && !isTargetResolutionLocked}
             />
           ) : (
@@ -2235,6 +2238,11 @@ export default function ChatWindow({
           conversationId={viewedConversationId}
           messages={isEvidenceUnavailable ? [] : messages}
           showGenerationInfo={activeTarget?.capabilities?.supports_temperature !== false}
+          targetEndpoint={
+            attackTarget?.identifier?.endpoint
+            ?? attackTarget?.endpoint
+            ?? (!isCrossTargetLocked && activeTarget ? targetEndpoint(activeTarget) : null)
+          }
           onCopyToInput={handleCopyToInput}
           copyToInputDisabledReason={incompleteTranscriptReason ?? singleTurnDisabledReason}
           onCopyToNewConversation={(index: number) => { void copyConversation(index, 'same_attack') }}
@@ -2340,6 +2348,7 @@ export default function ChatWindow({
           repeatDisabledReason={repeatDisabledReason}
           conversionRevisionKey={conversionRevisionKey}
           disabledReasons={inputDisabledReasons}
+          targetErrorReason={hasProcessingError ? TARGET_ERROR_LOCK_REASON : undefined}
           showSystemPrompt={!attackResultId}
           supportsSystemPrompt={supportsSystemPrompt}
           systemPrompt={systemPrompt}
