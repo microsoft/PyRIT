@@ -22,7 +22,13 @@ from pyrit.models import (
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig, request_trace_headers
-from pyrit.prompt_target.common.utils import limit_requests_per_minute
+from pyrit.prompt_target.common.utils import (
+    CREDENTIAL_HEADERS,
+    CREDENTIAL_NAME_TOKENS,
+    is_credential_header,
+    is_sensitive_query_param,
+    limit_requests_per_minute,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,73 +75,20 @@ class HTTPTarget(PromptTarget):
 
     not_saveable_reason: ClassVar[str | None] = "Its raw HTTP request can carry credentials."
 
-    _CREDENTIAL_HEADERS: ClassVar[frozenset[str]] = frozenset(
-        {
-            "authorization",
-            "proxy-authorization",
-            "x-api-key",
-            "api-key",
-            "ocp-apim-subscription-key",
-            "cookie",
-            "set-cookie",
-        }
-    )
-
-    _CREDENTIAL_QUERY_NAME_TOKENS: ClassVar[frozenset[str]] = frozenset(
-        {
-            "key",
-            "keys",
-            "token",
-            "tokens",
-            "secret",
-            "secrets",
-            "password",
-            "passwords",
-            "passwd",
-            "pwd",
-            "auth",
-            "authorization",
-            "credential",
-            "credentials",
-            "sig",
-            "signature",
-            "signatures",
-            "jwt",
-            "assertion",
-            "assertions",
-            "bearer",
-            "apikey",
-            "oauth",
-        }
-    )
+    _CREDENTIAL_HEADERS: ClassVar[frozenset[str]] = CREDENTIAL_HEADERS
+    _CREDENTIAL_QUERY_NAME_TOKENS: ClassVar[frozenset[str]] = CREDENTIAL_NAME_TOKENS
 
     @classmethod
     def _is_sensitive_query_param(cls, key: str) -> bool:
-        # Match credential parameter names by word, not by substring: `design`
-        # contains "sig" and `author` contains "auth", but neither is a
-        # credential, and stripping them collapses distinct URLs into one
-        # identifier. Splitting on non-alphanumeric separators and on camelCase
-        # word boundaries keeps compound credential names (`api_key`,
-        # `client_secret`, `access_token`, `accessToken`, `clientSecret`)
-        # sensitive while leaving unrelated names intact.
-        tokens = {
-            token.lower()
-            for token in re.split(r"[^a-zA-Z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", key)
-            if token
-        }
-        if tokens & cls._CREDENTIAL_QUERY_NAME_TOKENS:
-            return True
-        return key.lower() in {"code", "pass"}
+        return is_sensitive_query_param(key=key, credential_tokens=cls._CREDENTIAL_QUERY_NAME_TOKENS)
 
     @classmethod
     def _is_credential_header(cls, name: str) -> bool:
-        # Header names arrive lower-cased, so compound names such as `accesstoken` or `clientsecret`
-        # have no camelCase boundary; match words that end in a credential term instead.
-        name = name.lower()
-        if name in cls._CREDENTIAL_HEADERS:
-            return True
-        words = (word for word in re.split(r"[^a-z0-9]+", name) if word)
-        return any(word.endswith(term) for word in words for term in cls._CREDENTIAL_QUERY_NAME_TOKENS)
+        return is_credential_header(
+            name=name,
+            credential_headers=cls._CREDENTIAL_HEADERS,
+            credential_tokens=cls._CREDENTIAL_QUERY_NAME_TOKENS,
+        )
 
     def __init__(
         self,
@@ -250,7 +203,7 @@ class HTTPTarget(PromptTarget):
         kept_headers = {
             name: value
             for name, value in headers.items()
-            if name != "host" and name not in self._CREDENTIAL_HEADERS and default_headers.get(name) != value
+            if name != "host" and not self._is_credential_header(name) and default_headers.get(name) != value
         }
         sent_url = _url_as_sent(url=url, method=method, client_params=client_params)
         kept_query = [

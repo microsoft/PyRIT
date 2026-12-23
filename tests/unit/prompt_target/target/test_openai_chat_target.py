@@ -1384,8 +1384,16 @@ def test_get_identifier_excludes_passthrough_credentials() -> None:
             "X-Goog-Api-Key": "FAKE-GOOG",
             "X-Auth-Token": "FAKE-AUTH",
             "X-Functions-Key": "FAKE-FUNC",
+            "accesstoken": "FAKE-LOWER-ACCESS",
+            "clientsecret": "FAKE-LOWER-SECRET",
+            "authtoken": "FAKE-LOWER-AUTH",
+            "x-accesstoken": "FAKE-HYPHEN-ACCESS",
+            "x-clientsecret": "FAKE-HYPHEN-SECRET",
+            "Cookie": "sid=FAKE-COOKIE",
             "X-Route": "eu",
+            "X-Author": "alice",
         },
+        "headers": {"sessiontoken": "FAKE-SESSION", "X-Design": "v1"},
         "extra_query": {"token": "FAKE-QUERY", "subscription-key": "FAKE-SUB", "api-version": "2025-01-01"},
         "extra_body": {
             "api_key": "FAKE-BODY",
@@ -1405,7 +1413,8 @@ def test_get_identifier_excludes_passthrough_credentials() -> None:
     assert "FAKE-" not in json.dumps(identifier.model_dump())
     assert identifier.params["extra_body_parameters"] == {
         "reasoning_effort": "low",
-        "extra_headers": {"X-Route": "eu"},
+        "extra_headers": {"X-Route": "eu", "X-Author": "alice"},
+        "headers": {"X-Design": "v1"},
         "extra_query": {"api-version": "2025-01-01"},
         "extra_body": {"metadata": [{"tag": "t"}]},
     }

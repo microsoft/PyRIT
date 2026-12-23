@@ -118,13 +118,20 @@ class TestLiteLLMDecisionTarget:
         )
         assert target.get_identifier() != LiteLLMDecisionTarget(model_name="typesafe/jev-latest").get_identifier()
 
-    def test_identifier_keeps_routing_headers_but_not_credential_headers(self) -> None:
-        first = LiteLLMDecisionTarget(
-            model_name=MODEL, headers={"X-Route": "primary", "Authorization": "header-secret"}
-        )
-        other_key = LiteLLMDecisionTarget(
-            model_name=MODEL, headers={"X-Route": "primary", "Authorization": "other-secret"}
-        )
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "Authorization",
+            "X-Auth-Token",
+            "X-Session-Token",
+            "X-Amz-Security-Token",
+            "clientsecret",
+            "x-accesstoken",
+        ],
+    )
+    def test_identifier_keeps_routing_headers_but_not_credential_headers(self, header: str) -> None:
+        first = LiteLLMDecisionTarget(model_name=MODEL, headers={"X-Route": "primary", header: "header-secret"})
+        other_key = LiteLLMDecisionTarget(model_name=MODEL, headers={"X-Route": "primary", header: "other-secret"})
         other_route = LiteLLMDecisionTarget(model_name=MODEL, headers={"X-Route": "secondary"})
         assert first.get_identifier() == other_key.get_identifier()
         assert first.get_identifier() != other_route.get_identifier()

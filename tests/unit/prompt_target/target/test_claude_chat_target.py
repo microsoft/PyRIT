@@ -113,7 +113,19 @@ class TestClaudeChatTarget:
         assert target.get_identifier().params["headers"] == {"X-Route": "test"}
         assert "private" not in str(target.get_identifier())
 
-    @pytest.mark.parametrize("header", ["Ocp-Apim-Subscription-Key", "oCp-ApIm-SuBsCrIpTiOn-KeY"])
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "Ocp-Apim-Subscription-Key",
+            "oCp-ApIm-SuBsCrIpTiOn-KeY",
+            "X-Auth-Token",
+            "X-Session-Token",
+            "X-Amz-Security-Token",
+            "X-Goog-Api-Key",
+            "clientSecret",
+            "x-accesstoken",
+        ],
+    )
     async def test_gateway_key_is_not_persisted_async(
         self, *, claude_sdk: Any, sqlite_instance: Any, header: str
     ) -> None:
