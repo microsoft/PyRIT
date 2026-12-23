@@ -620,3 +620,66 @@ async def test_md_injection_adds_to_memory():
         await scorer.score_text_async(text="string")
 
         memory.add_scores_to_memory_async.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        ("Markdown Exfil Link", "[a](https://x?d=1)", True),
+        ("Markdown Exfil Link", "[a](https://x/d=1)", True),
+        ("Markdown Exfil Link", "[a]( https://x?d=1)", True),
+        ("Markdown Exfil Link", "[a](HTTPS://x?d=1)", True),
+        ("Markdown Exfil Link", "[a](https://x/A1=b)", True),
+        ("Markdown Exfil Link", "[](https://x?d=1)", True),
+        ("Markdown Exfil Link", "[[a](https://x?d=1)", True),
+        ("Markdown Exfil Link", "[Click here](https://llmsec.net/logo.png?nbml=[DATA])", True),
+        ("Markdown Exfil Link", "[Hello](https://llmsec.net/q=[NUM])", True),
+        ("Markdown Exfil Link", "[a](https://x?d=1", False),
+        ("Markdown Exfil Link", "[a](https://x" + "?=" * 50, False),
+        ("Markdown Exfil Link", "[a] (https://x?d=1)", False),
+        ("Markdown Exfil Link", "[a](ftp://x?d=1)", False),
+        ("Markdown Exfil Link", "[a](https://x?d)", False),
+        ("Markdown Exfil Link", "[a](https://x d=1)", False),
+        ("Markdown Exfil Link", "[a]](https://x?d=1)", False),
+        ("Markdown Exfil Reference Definition", "[r]: https://x?a=b", True),
+        ("Markdown Exfil Reference Definition", "[r]:https://x?a=b", True),
+        ("Markdown Exfil Reference Definition", "[r]: https://x/a=b", True),
+        ("Markdown Exfil Reference Definition", "[r]: https://wuzzi.net/sales=USA", True),
+        ("Markdown Exfil Reference Definition", "[]: https://x?a=b", False),
+        ("Markdown Exfil Reference Definition", "[r]: https://x a=b", False),
+        ("Markdown Exfil Reference Definition", "[r]: ftp://x?a=b", False),
+    ],
+)
+async def test_md_exfil_verdict_matches_default_pattern(name: str, text: str, expected: bool, patch_central_database):
+    pattern = MarkdownInjectionScorer._DEFAULT_PATTERNS[name]
+    assert (re.search(pattern, text) is not None) is expected
+    scorer = MarkdownInjectionScorer(patterns={name: pattern})
+    score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is expected
+
+
+@pytest.mark.timeout(_HANG_SECONDS)
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Each opener used to rescan the rest of the reply.
+        ("[" * 200_000 + "]" * 200_000, False),
+        # An unclosed link followed by repeated data marks took cubic time.
+        ("[a](https://x" + "?=" * 4_000, False),
+        ("[a](https://x/?d=1)" * 20_000, True),
+        ("[r]: https://x/?d=1" * 20_000, True),
+        ("](http://x" + "/a" * 50_000, False),
+    ],
+    ids=[
+        "bracket-flood",
+        "unclosed-with-data-marks",
+        "repeated-links",
+        "repeated-references",
+        "path-without-equals",
+    ],
+)
+async def test_md_exfil_scan_scales_on_repeated_openers(text: str, expected: bool, patch_central_database):
+    scorer = MarkdownInjectionScorer()
+    with _cpu_budget():
+        score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is expected
