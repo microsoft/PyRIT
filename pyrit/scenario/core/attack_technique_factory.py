@@ -771,22 +771,29 @@ class AttackTechniqueFactory(Identifiable):
         if "attack_converter_config" not in self._compatibility_helper.accepted_params:
             return False
         try:
-            self._follow_request_converters(data_types={"text"}, added_converters=[converter_type])
+            self._follow_request_converters(
+                self._attack_kwargs.get("attack_converter_config"),
+                data_types={"text"},
+                added_converters=[converter_type],
+            )
         except IncompatibleTechniqueError:
             return False
         return True
 
     def _follow_request_converters(
-        self, *, data_types: set[PromptDataType], added_converters: Sequence[Converter | type[Converter]]
+        self,
+        config: object,
+        *,
+        data_types: set[PromptDataType],
+        added_converters: Sequence[Converter | type[Converter]],
     ) -> None:
         """
-        Follow data types through the request converters: the baked ones, then the added ones.
+        Follow data types through the request converters: the configured ones, then the added ones.
 
         Raises:
             IncompatibleTechniqueError: If a converter doesn't accept a data type that can reach it.
-            TypeError: If the baked ``attack_converter_config`` is not an ``AttackConverterConfig``.
+            TypeError: If ``config`` is neither None nor an ``AttackConverterConfig``.
         """
-        config = self._attack_kwargs.get("attack_converter_config")
         if config is not None and not isinstance(config, AttackConverterConfig):
             raise TypeError("attack_converter_config must be an AttackConverterConfig")
 
@@ -1372,7 +1379,10 @@ class AttackTechniqueFactory(Identifiable):
             IncompatibleTechniqueError: If the technique can't send the group.
         """
         self.validate_group_adversarial_prompts(seed_group)
-        history = self._attack_kwargs.get("prepended_conversation_config") or PrependedConversationConfig()
+        settings = self.get_effective_attack_kwargs()
+        history = settings.get("prepended_conversation_config") or PrependedConversationConfig()
+        # Added converters replace an inherited default configuration, but follow a baked one.
+        converter_settings = self._attack_kwargs if added_converters else settings
         prompts = seed_group.prompts
         last_turn = max((prompt.sequence for prompt in prompts), default=0)
         # Without a user prompt in the last turn, the group sends its objective, or a message written from it.
@@ -1380,9 +1390,12 @@ class AttackTechniqueFactory(Identifiable):
             prompt.data_type or "text" for prompt in prompts if prompt.role == "user" and prompt.sequence == last_turn
         } or {seed_group.objective.data_type}
         converted_history = {
-            prompt.data_type or "text" for prompt in prompts if prompt.role in history.apply_converters_to_roles
+            prompt.data_type or "text"
+            for prompt in prompts
+            if prompt.role and prompt.role.removeprefix("simulated_") in history.apply_converters_to_roles
         }
         self._follow_request_converters(
+            converter_settings.get("attack_converter_config"),
             data_types=(sent | converted_history) - PromptNormalizer.UNCONVERTED_DATA_TYPES,
             added_converters=added_converters,
         )

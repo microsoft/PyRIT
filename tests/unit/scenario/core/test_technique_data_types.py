@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.common import reset_default_values, set_default_value
 from pyrit.converter import Converter, ConverterResult
 from pyrit.executor.attack import (
     AttackConverterConfig,
@@ -164,6 +165,46 @@ def test_history_counts_only_in_the_roles_the_technique_converts(media: PromptDa
         _factory(text_only).validate_group(user_history)
     with pytest.raises(IncompatibleTechniqueError, match=_refusal(media)):
         _factory(text_only, prepended_conversation_config=skips_history).validate_group(_group(_prompt(media)))
+
+
+@pytest.mark.parametrize("role", ["assistant", "simulated_assistant", "tool", "simulated_tool"])
+def test_simulated_history_counts_as_the_role_it_is_sent_as(role: str) -> None:
+    text_only = ConverterConfiguration(converters=[_converter("text", "text")])
+    history = _group(_prompt("text"), _prompt("audio_path", role=role, sequence=1), _prompt("text", sequence=2))
+    converts = PrependedConversationConfig(apply_converters_to_roles=["assistant", "tool"])
+
+    _factory(text_only).validate_group(history)
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal("audio_path")):
+        _factory(text_only, prepended_conversation_config=converts).validate_group(history)
+
+
+def test_settings_an_attack_inherits_by_default_count_as_when_it_is_created(patch_central_database: object) -> None:
+    def default_to(parameter_name: str, value: object) -> None:
+        set_default_value(class_type=PromptSendingAttack, parameter_name=parameter_name, value=value)
+
+    text_only = ConverterConfiguration(converters=[_converter("text", "text")])
+    audio = _group(_prompt("audio_path"))
+    audio_history = _group(
+        _prompt("audio_path"), _prompt("text", role="assistant", sequence=1), _prompt("text", sequence=2)
+    )
+    takes_audio = _converter("audio_path", "audio_path")
+    try:
+        default_to("prepended_conversation_config", PrependedConversationConfig(apply_converters_to_roles=[]))
+        _factory(text_only).validate_group(audio_history)
+
+        default_to("attack_converter_config", AttackConverterConfig(request_converters=[text_only]))
+        with pytest.raises(IncompatibleTechniqueError, match=_refusal("audio_path")):
+            _factory().validate_group(audio)
+        # Converters added at launch replace the default ones.
+        _factory().validate_group(audio, added_converters=[takes_audio])
+        technique = _factory().create(
+            objective_target=_target(),
+            attack_scoring_config=AttackScoringConfig(),
+            extra_request_converters=ConverterConfiguration.from_converters(converters=[takes_audio]),
+        )
+        assert [item.converters for item in technique.attack._request_converters] == [[takes_audio]]
+    finally:
+        reset_default_values()
 
 
 @pytest.mark.parametrize("skipped", sorted(PromptNormalizer.UNCONVERTED_DATA_TYPES))
