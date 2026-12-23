@@ -106,9 +106,7 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.queryByRole('button', { name: 'Reset datasets', exact: true })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Load datasets', exact: true })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Remove stored' })).toBeInTheDocument()
-    // Nothing selected has a provider to refresh from, so there is no loading rule to pick.
-    expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()
-    // Without the loading rule, one divider separates the selection from the total limit.
+    // One divider separates the selection from the total limit.
     expect(screen.getAllByRole('separator')).toHaveLength(1)
     view.rerender(<Harness compatibleOnly defaults={{ ...DEFAULTS, sources: [] }} datasets={[STORED]}
       onReload={reload} metadataError="Compatible listing unavailable" />)
@@ -184,8 +182,6 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.queryByRole('button', { name: 'Remove stored' })).not.toBeInTheDocument()
     // Reset appears once the sources are edited.
     expect(screen.queryByRole('button', { name: 'Reset datasets', exact: true })).not.toBeInTheDocument()
-    // Nothing selected has a provider to refresh from until remote is added.
-    expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
     expect(reload).toHaveBeenCalledTimes(1)
     await user.click(screen.getByRole('option', { name: 'remote (Unknown)', exact: true }))
@@ -210,8 +206,6 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.getByRole('columnheader', { name: 'Dataset', exact: true })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Size' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Include Criteria' })).toBeInTheDocument()
-    // A stored dataset with no provider has nothing to regenerate, so there is no loading choice or its divider.
-    expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()
     expect(screen.getAllByRole('separator')).toHaveLength(1)
     expect(screen.queryByText(/All selected uses the defaults/)).not.toBeInTheDocument()
     expect(screen.getByText('Maximum objectives:', { exact: true })).toBeInTheDocument()

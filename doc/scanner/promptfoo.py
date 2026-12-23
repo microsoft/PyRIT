@@ -32,7 +32,14 @@
 #
 # Generated tests are stored and reused: a later run with the same purpose, `num_tests`, and plugin
 # version runs the same tests, and changing any of them generates new ones. To generate a fresh batch
-# with unchanged inputs, delete the stored dataset first.
+# with unchanged inputs, delete the stored dataset first. The Datasets page lists it as
+# `promptfoo_<plugin>_<fingerprint>`:
+#
+# ```python
+# await CentralMemory.get_memory_instance().delete_dataset_async(dataset_name="promptfoo_hallucination_<fingerprint>")
+# ```
+#
+# or send `DELETE /api/datasets?dataset_name=promptfoo_hallucination_<fingerprint>` to the backend.
 #
 # The default technique, `basic`, sends each test unchanged, like promptfoo's `basic` strategy. Any
 # registered attack technique can be selected with `--techniques`, for example `role_play_movie_script`.

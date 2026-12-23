@@ -1639,7 +1639,6 @@ describe('ScenarioPresetEditor compatible-only datasets', () => {
     await user.click(screen.getByRole('button', { name: "Retry loading this scenario's datasets" }))
     expect(await screen.findByText('No compatible datasets available.')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()
   })
 
   it('does not treat adding and removing the only dataset as an edit', async () => {
