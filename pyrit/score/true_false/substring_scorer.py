@@ -44,8 +44,8 @@ class SubStringScorer(MessageTrueFalseScorer):
             aggregator (TrueFalseAggregatorFunc): The aggregator function to use.
                 Defaults to TrueFalseScoreAggregator.OR.
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
-            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
-                ``"original"``, or ``"both"``.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
         """
         self._substring = substring
         self._text_matcher = text_matcher if text_matcher else ExactTextMatching(case_sensitive=False)

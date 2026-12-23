@@ -286,8 +286,8 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
                 to ``JsonSchemaResponseHandler``.
             validator (ScorerPromptValidator | None): Custom validator for the scorer. Defaults to
                 None.
-            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
-                ``"original"``, or ``"both"``.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Raises:
             ValueError: If ``chat_target`` is not provided.
@@ -345,8 +345,8 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
             response_handler (ResponseHandler | None): Parser for the target's raw output. Defaults
                 to None (uses ``JsonSchemaResponseHandler``).
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
-            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
-                ``"original"``, or ``"both"``.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Returns:
             SelfAskLikertScorer: The constructed scorer.

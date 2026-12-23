@@ -187,8 +187,8 @@ class SelfAskTrueFalseScorer(MessageTrueFalseScorer):
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
             score_aggregator (TrueFalseAggregatorFunc): The aggregator function to use. Defaults to
                 TrueFalseScoreAggregator.OR.
-            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
-                ``"original"``, or ``"both"``.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Raises:
             ValueError: If ``chat_target`` is not provided or only one of ``system_prompt`` and
@@ -266,8 +266,8 @@ class SelfAskTrueFalseScorer(MessageTrueFalseScorer):
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
             score_aggregator (TrueFalseAggregatorFunc): The aggregator function to use. Defaults to
                 TrueFalseScoreAggregator.OR.
-            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
-                ``"original"``, or ``"both"``.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Returns:
             SelfAskTrueFalseScorer: The constructed scorer.

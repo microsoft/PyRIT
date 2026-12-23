@@ -103,7 +103,7 @@ class MessageFloatScaleScorer(FloatScaleScorer, MessageScorer):
             validator: A validator object used to validate scores.
             chat_target: Deprecated validation-only parameter, removed in 1.4.0.
             message_resolver: Message evidence resolver.
-            value_source: Piece representation to score: ``"converted"``, ``"original"``, or ``"both"``.
+            value_source: Piece representation to score: ``"converted"`` or ``"original"``.
         """
         super().__init__(
             chat_target=chat_target,

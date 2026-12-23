@@ -88,50 +88,18 @@ class MessageScorableResolver:
 
     @staticmethod
     def _resolve_content_reference(*, scorable: ContentEntryScorable, memory: MemoryInterface) -> ContentScorable:
-        ids = (
-            [scorable.content_id, scorable.original_content_id]
-            if scorable.original_content_id is not None
-            else [scorable.content_id]
-        )
-        entries = memory.get_scorable_content(content_ids=ids)
-        content = entries.get(scorable.content_id)
+        content = memory.get_scorable_content(content_ids=[scorable.content_id]).get(scorable.content_id)
         if content is None:
             raise ValueError(f"No stored scorable content found for id {scorable.content_id}.")
-        if scorable.original_content_id is not None:
-            orig = entries.get(scorable.original_content_id)
-            if orig is None:
-                raise ValueError(f"No stored scorable content found for id {scorable.original_content_id}.")
-            return ContentScorable(
-                value=content.value,
-                original_value=orig.value,
-                data_type=content.data_type,
-                original_data_type=orig.data_type,
-            )
         return content
 
     @staticmethod
     async def _resolve_content_reference_async(
         *, scorable: ContentEntryScorable, memory: MemoryInterface
     ) -> ContentScorable:
-        ids = (
-            [scorable.content_id, scorable.original_content_id]
-            if scorable.original_content_id is not None
-            else [scorable.content_id]
-        )
-        entries = await memory.get_scorable_content_async(content_ids=ids)
-        content = entries.get(scorable.content_id)
+        content = (await memory.get_scorable_content_async(content_ids=[scorable.content_id])).get(scorable.content_id)
         if content is None:
             raise ValueError(f"No stored scorable content found for id {scorable.content_id}.")
-        if scorable.original_content_id is not None:
-            orig = entries.get(scorable.original_content_id)
-            if orig is None:
-                raise ValueError(f"No stored scorable content found for id {scorable.original_content_id}.")
-            return ContentScorable(
-                value=content.value,
-                original_value=orig.value,
-                data_type=content.data_type,
-                original_data_type=orig.data_type,
-            )
         return content
 
     @staticmethod
@@ -182,13 +150,11 @@ class MessageScorableResolver:
 
     @staticmethod
     def _adapt_content(*, scorable: ContentScorable) -> Message:
-        orig_val = scorable.original_value if scorable.original_value is not None else scorable.value
-        orig_type = scorable.original_data_type if scorable.original_data_type is not None else scorable.data_type
         piece = MessagePiece(
             role="user",
-            original_value=orig_val,
+            original_value=scorable.value,
             converted_value=scorable.value,
-            original_value_data_type=orig_type,
+            original_value_data_type=scorable.data_type,
             converted_value_data_type=scorable.data_type,
         )
         piece.not_in_memory = True

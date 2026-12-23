@@ -413,8 +413,7 @@ class _PreparedScorableContent:
 
     source: ContentScorable
     stored: ContentScorable
-    value_sha256: str | None = None
-    original_value_sha256: str | None = None
+    value_sha256: str
 
 
 class AttackResultKeysetCursor(NamedTuple):
@@ -3880,14 +3879,7 @@ class MemoryInterface(abc.ABC):
             dict.fromkeys(
                 score.scorable
                 for score in all_scores
-                if isinstance(score.scorable, ContentScorable)
-                and (
-                    score.scorable.data_type in MEDIA_PATH_DATA_TYPES
-                    or (
-                        score.scorable.original_value is not None
-                        and (score.scorable.original_data_type or score.scorable.data_type) in MEDIA_PATH_DATA_TYPES
-                    )
-                )
+                if isinstance(score.scorable, ContentScorable) and score.scorable.data_type in MEDIA_PATH_DATA_TYPES
             )
         )
         if not media_scorables:
@@ -3899,17 +3891,12 @@ class MemoryInterface(abc.ABC):
             )
             return
 
-        observations = [Observation.model_validate(observation.model_dump()) for observation in observations]
-        self._validate_score_inputs(scores=all_scores, observations=observations)
-
         # A failed copy cancels the others, so no media files are written for scores that are not stored.
         prepared_content = await gather_with_cleanup_async(
             self._prepare_scorable_content_async(scorable=scorable) for scorable in media_scorables
         )
         prepared_by_source = {content.source: content for content in prepared_content}
-        prepared_hashes = {
-            content.stored: (content.value_sha256, content.original_value_sha256) for content in prepared_content
-        }
+        prepared_hashes = {content.stored: content.value_sha256 for content in prepared_content}
 
         copied_scores: list[tuple[Score, Score]] = []
         scores_to_persist: list[Score] = []
@@ -3923,42 +3910,15 @@ class MemoryInterface(abc.ABC):
             copied_scores.append((score, copied_score))
             scores_to_persist.append(copied_score)
 
-        observations_to_persist = [
-            obs.model_copy(update={"scorable": prepared_by_source[obs.scorable].stored})
-            if isinstance(obs.scorable, ContentScorable) and obs.scorable in prepared_by_source
-            else obs
-            for obs in observations
-        ]
-
         await self._run_database_operation_async(
             self._add_scores_to_memory,
             scores=scores_to_persist,
-            observations=observations_to_persist,
+            observations=observations,
             prepared_content_hashes=prepared_hashes,
             intermediate_score_ids=frozenset(str(score.id) for score in intermediate_scores),
         )
         for original_score, copied_score in copied_scores:
             original_score.scorable = copied_score.scorable
-
-    @staticmethod
-    async def _copy_media_value_async(*, value: str, data_type: PromptDataType) -> tuple[str, str]:
-        source_serializer = data_serializer_factory(
-            category="scorable-content-entries",
-            data_type=data_type,
-            value=value,
-        )
-        content = await source_serializer.read_data_async()
-        value_sha256 = hashlib.sha256(content).hexdigest()
-        parsed_source = urlparse(value)
-        extension_source = parsed_source.path if parsed_source.scheme in {"http", "https"} else value
-        extension = DataTypeSerializer.get_extension(extension_source)
-        destination_serializer = data_serializer_factory(
-            category="scorable-content-entries",
-            data_type=data_type,
-            extension=extension.removeprefix(".") if extension else None,
-        )
-        await destination_serializer.save_data_async(content, output_filename=value_sha256)
-        return destination_serializer.value, value_sha256
 
     async def _prepare_scorable_content_async(
         self,
@@ -3966,39 +3926,35 @@ class MemoryInterface(abc.ABC):
         scorable: ContentScorable,
     ) -> _PreparedScorableContent:
         """
-        Copy file-backed loose content views into managed results storage and calculate digests.
+        Copy one media value into managed results storage and calculate its digest.
 
         Returns:
-            _PreparedScorableContent: The managed content reference and any media digests.
+            _PreparedScorableContent: The managed content reference and its digest.
         """
-        stored_value = scorable.value
-        value_sha256: str | None = None
-        if scorable.data_type in MEDIA_PATH_DATA_TYPES:
-            stored_value, value_sha256 = await self._copy_media_value_async(
-                value=scorable.value,
-                data_type=scorable.data_type,
-            )
-
-        stored_original = scorable.original_value
-        original_sha256: str | None = None
-        orig_type = scorable.original_data_type or scorable.data_type
-        if scorable.original_value is not None and orig_type in MEDIA_PATH_DATA_TYPES:
-            stored_original, original_sha256 = await self._copy_media_value_async(
-                value=scorable.original_value,
-                data_type=orig_type,
-            )
-
-        stored = ContentScorable(
-            value=stored_value,
+        source_serializer = data_serializer_factory(
+            category="scorable-content-entries",
             data_type=scorable.data_type,
-            original_value=stored_original,
-            original_data_type=scorable.original_data_type,
+            value=scorable.value,
+        )
+        content = await source_serializer.read_data_async()
+        value_sha256 = hashlib.sha256(content).hexdigest()
+        parsed_source = urlparse(scorable.value)
+        extension_source = parsed_source.path if parsed_source.scheme in {"http", "https"} else scorable.value
+        extension = DataTypeSerializer.get_extension(extension_source)
+        destination_serializer = data_serializer_factory(
+            category="scorable-content-entries",
+            data_type=scorable.data_type,
+            extension=extension.removeprefix(".") if extension else None,
+        )
+        await destination_serializer.save_data_async(content, output_filename=value_sha256)
+        stored = ContentScorable(
+            value=destination_serializer.value,
+            data_type=scorable.data_type,
         )
         return _PreparedScorableContent(
             source=scorable,
             stored=stored,
             value_sha256=value_sha256,
-            original_value_sha256=original_sha256,
         )
 
     def _add_scores_to_memory(
@@ -4006,7 +3962,7 @@ class MemoryInterface(abc.ABC):
         *,
         scores: Sequence[Score],
         observations: Sequence[Observation],
-        prepared_content_hashes: Mapping[ContentScorable, tuple[str | None, str | None]],
+        prepared_content_hashes: Mapping[ContentScorable, str],
         intermediate_score_ids: frozenset[str] = frozenset(),
     ) -> None:
         """
@@ -4129,7 +4085,7 @@ class MemoryInterface(abc.ABC):
         *,
         scores: Sequence[Score],
         observations: Sequence[Observation],
-        prepared_content_hashes: Mapping[ContentScorable, tuple[str | None, str | None]],
+        prepared_content_hashes: Mapping[ContentScorable, str],
     ) -> tuple[list[ScorableContentEntry], list[Score], list[Observation]]:
         """
         Build content rows and replace loose anchors on persistence-only copies.
@@ -4209,7 +4165,7 @@ class MemoryInterface(abc.ABC):
     def _store_scorable_content(
         *,
         scorables: Sequence[ContentScorable],
-        prepared_content_hashes: Mapping[ContentScorable, tuple[str | None, str | None]],
+        prepared_content_hashes: Mapping[ContentScorable, str],
     ) -> tuple[list[ScorableContentEntry], dict[ContentScorable, ContentEntryScorable]]:
         """
         Turn loose-content anchors into stored references.
@@ -4227,40 +4183,21 @@ class MemoryInterface(abc.ABC):
         rows: list[ScorableContentEntry] = []
         anchors: dict[ContentScorable, ContentEntryScorable] = {}
         for scorable in scorables:
-            value_sha256, orig_sha256 = prepared_content_hashes.get(scorable, (None, None))
-            orig_type = scorable.original_data_type or scorable.data_type
-            if (scorable.data_type in MEDIA_PATH_DATA_TYPES and value_sha256 is None) or (
-                scorable.original_value is not None and orig_type in MEDIA_PATH_DATA_TYPES and orig_sha256 is None
-            ):
+            value_sha256 = prepared_content_hashes.get(scorable)
+            if scorable.data_type in MEDIA_PATH_DATA_TYPES and value_sha256 is None:
                 raise ValueError(
                     "File-backed ContentScorable values require add_scores_to_memory_async "
                     "so PyRIT can copy the source bytes into managed storage."
                 )
-            timestamp = datetime.now(tz=UTC)
             row = ScorableContentEntry(
                 id=uuid.uuid4(),
                 value=scorable.value,
                 value_sha256=value_sha256 or hashlib.sha256(scorable.value.encode("utf-8")).hexdigest(),
                 data_type=scorable.data_type,
-                timestamp=timestamp,
+                timestamp=datetime.now(tz=UTC),
             )
             rows.append(row)
-            orig_id: uuid.UUID | None = None
-            if scorable.original_value is not None:
-                orig_id = uuid.uuid4()
-                orig_row = ScorableContentEntry(
-                    id=orig_id,
-                    value=scorable.original_value,
-                    value_sha256=orig_sha256 or hashlib.sha256(scorable.original_value.encode("utf-8")).hexdigest(),
-                    data_type=orig_type,
-                    timestamp=timestamp,
-                )
-                rows.append(orig_row)
-            anchors[scorable] = ContentEntryScorable(
-                content_id=row.id,
-                original_content_id=orig_id,
-                data_type=scorable.data_type,
-            )
+            anchors[scorable] = ContentEntryScorable(content_id=row.id, data_type=scorable.data_type)
         return rows, anchors
 
     @classmethod

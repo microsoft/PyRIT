@@ -7,15 +7,7 @@ import uuid  # noqa: TC003  (runtime-required by Pydantic field annotations)
 from abc import ABC
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self, cast, get_args
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    SerializerFunctionWrapHandler,
-    TypeAdapter,
-    model_serializer,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from pyrit.models.code_execution import (  # noqa: TC001 (runtime-required by Pydantic)
     _ProgramInvocation,
@@ -130,18 +122,7 @@ class ContentScorable(Scorable):
 
     scorable_type: Literal["content"] = "content"
     value: str
-    original_value: str | None = None
     data_type: PromptDataType = "text"
-    original_data_type: PromptDataType | None = None
-
-    @model_serializer(mode="wrap")
-    def _serialize_content_scorable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        dumped: dict[str, Any] = handler(self)
-        if self.original_value is None:
-            dumped.pop("original_value", None)
-        if self.original_data_type is None:
-            dumped.pop("original_data_type", None)
-        return dumped
 
     @classmethod
     def from_message(cls, message: Message) -> Self:
@@ -174,15 +155,7 @@ class ContentEntryScorable(Scorable):
 
     scorable_type: Literal["content_entry"] = "content_entry"
     content_id: uuid.UUID
-    original_content_id: uuid.UUID | None = None
     data_type: PromptDataType = "text"
-
-    @model_serializer(mode="wrap")
-    def _serialize_content_entry_scorable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        dumped: dict[str, Any] = handler(self)
-        if self.original_content_id is None:
-            dumped.pop("original_content_id", None)
-        return dumped
 
 
 class ConversationScorable(Scorable):

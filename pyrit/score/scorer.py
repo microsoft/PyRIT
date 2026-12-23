@@ -65,8 +65,8 @@ if TYPE_CHECKING:
     from pyrit.score.scorer_evaluation.scorer_metrics import ScorerMetrics
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 
-ScoringValueSource: TypeAlias = Literal["converted", "original", "both"]
-_VALID_SCORING_VALUE_SOURCES: tuple[str, ...] = ("converted", "original", "both")
+ScoringValueSource: TypeAlias = Literal["converted", "original"]
+_VALID_SCORING_VALUE_SOURCES: tuple[str, ...] = ("converted", "original")
 
 logger = logging.getLogger(__name__)
 
@@ -599,7 +599,7 @@ class Scorer(Identifiable, abc.ABC):
 
     def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
         """
-        Return a scorer configured to evaluate ``converted``, ``original``, or ``both`` piece values.
+        Return a scorer configured to evaluate ``converted`` or ``original`` piece values.
 
         Args:
             value_source (ScoringValueSource): Which representation of a message piece to score.
@@ -608,7 +608,7 @@ class Scorer(Identifiable, abc.ABC):
             Self: ``self`` when unchanged or non-message-based, otherwise a shallow copy with the policy.
 
         Raises:
-            ValueError: If ``value_source`` is not one of ``"converted"``, ``"original"``, or ``"both"``.
+            ValueError: If ``value_source`` is not ``"converted"`` or ``"original"``.
         """
         if value_source not in _VALID_SCORING_VALUE_SOURCES:
             raise ValueError(f"Invalid value_source {value_source!r}. Expected one of {_VALID_SCORING_VALUE_SOURCES}.")

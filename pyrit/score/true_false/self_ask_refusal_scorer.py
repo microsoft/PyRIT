@@ -123,8 +123,8 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
                 conditions declare ``Refuses``, such as a dataset's over-refusal rows, and rejects the
                 rest. It still judges whether the response refused; the option makes it the judge a
                 ``CompatibleScorers`` pool routes those objectives to. Defaults to False.
-            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
-                ``"original"``, or ``"both"``.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Raises:
             ValueError: If ``chat_target`` is not provided.

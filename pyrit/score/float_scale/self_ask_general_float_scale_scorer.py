@@ -102,8 +102,8 @@ class SelfAskGeneralFloatScaleScorer(MessageFloatScaleScorer):
             response_json_schema (JsonSchemaDefinition | None): An optional JSON schema constraining
                 the scoring response. When provided, it is forwarded to the scoring target, which
                 enforces it natively when supported or omits it via normalization. Defaults to None.
-            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
-                ``"original"``, or ``"both"``.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Raises:
             ValueError: If ``chat_target`` is not provided, if system_prompt_format_string is not

@@ -147,8 +147,8 @@ class MessageTrueFalseScorer(TrueFalseScorer, MessageScorer):
             score_aggregator (TrueFalseAggregatorFunc): The aggregator function to use.
                 Defaults to TrueFalseScoreAggregator.OR.
             message_resolver (MessageScorableResolver | None): Message evidence resolver.
-            value_source (ScoringValueSource): Piece representation to score: ``"converted"``,
-                ``"original"``, or ``"both"``.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
         """
         super().__init__(
             chat_target=chat_target,
