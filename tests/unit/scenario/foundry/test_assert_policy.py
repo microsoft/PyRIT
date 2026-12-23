@@ -18,10 +18,10 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.analytics import compute_assert_policy_metrics_async, compute_scenario_statistics
 from pyrit.backend.services import ScenarioService
-from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
-from pyrit.backend.services.dataset_example_selection import (
-    resolve_dataset_example_selection_async,
-    selected_examples_dataset_configuration,
+from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
+from pyrit.backend.services.seed_group_selection import (
+    resolve_seed_group_selection_async,
+    selection_dataset_configuration,
 )
 from pyrit.converter import Base64Converter, TranslationConverter
 from pyrit.datasets import AssertProvider
@@ -36,14 +36,14 @@ from pyrit.models import (
     AssertSkipReason,
     AssertTaxonomy,
     AttackOutcome,
-    DatasetExampleReference,
-    DatasetExampleSelection,
-    DatasetExampleSelectionError,
     Message,
     PromptResponseError,
     ScenarioEvaluationIdentifier,
     ScenarioRunSizeEstimateRequest,
+    SeedGroupSelection,
+    SeedGroupSelectionError,
     SeedObjective,
+    StoredSeedGroupReference,
     ViolatesAssertPolicy,
     construct_response_from_request,
 )
@@ -310,14 +310,13 @@ async def test_exact_stored_group_uses_the_shared_resolution_seam_async(harness:
     seeds = await memory.get_seeds_async(dataset_name="assert_exact")
     group_id = seeds[0].prompt_group_id
     assert group_id is not None
-    members = await memory.get_seed_example_async(dataset_name="assert_exact", example_id=group_id)
-    key = "dataset:named:assert_exact"
-    selection = DatasetExampleSelection(
-        examples=[
-            DatasetExampleReference(
-                selection_key=key,
-                example_id=group_id,
-                fingerprint=dataset_example_fingerprint(selection_key=key, example_id=group_id, members=members),
+    members = await memory.get_seed_group_members_async(dataset_name="assert_exact", group_id=group_id)
+    selection = SeedGroupSelection(
+        seed_groups=[
+            StoredSeedGroupReference(
+                dataset_name="assert_exact",
+                group_id=group_id,
+                fingerprint=seed_group_fingerprint(dataset_name="assert_exact", group_id=group_id, members=members),
             )
         ]
     )
@@ -327,18 +326,18 @@ async def test_exact_stored_group_uses_the_shared_resolution_seam_async(harness:
     request = ScenarioRunSizeEstimateRequest(
         techniques=["prompt_sending"],
         include_baseline=False,
-        example_selection=selection,
+        seed_group_selection=selection,
         objective_scorer=RegisteredComponentReference(
             registry_name="exact_assert", identifier_hash=scorer.get_identifier().hash
         ),
     )
     with (
         patch.object(ScorerRegistry, "get_registry_singleton", return_value=scorers),
-        pytest.raises(DatasetExampleSelectionError, match="unsupported"),
+        pytest.raises(SeedGroupSelectionError, match="unsupported"),
     ):
         await ScenarioService().estimate_scenario_run_size_async(scenario_name="foundry.assert_policy", request=request)
-    config = selected_examples_dataset_configuration(
-        await resolve_dataset_example_selection_async(selection=selection, memory=memory)
+    config = selection_dataset_configuration(
+        await resolve_seed_group_selection_async(selection=selection, memory=memory)
     )
     scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
     scenario.set_params_from_args(args={"dataset_config": config, **_prompt_case()})
@@ -1222,7 +1221,7 @@ async def test_spanish_prompt_case_requires_an_explicitly_configured_translation
     await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
     with (
         patch(
-            "pyrit.scenario.scenarios.foundry.assert_policy.get_default_adversarial_target",
+            "pyrit.scenario.core.scenario.get_default_adversarial_target",
             side_effect=TargetRoleConfigurationError(role="adversarial_chat"),
         ),
         pytest.raises(ScenarioConfigurationError, match="adversarial_chat"),
@@ -1354,12 +1353,14 @@ def test_readiness_uses_the_execution_history_requirements(harness: _Harness, po
     }
     scenario = harness.scenario()
     scenario.set_params_from_args(args=args)
-    assert any(issue.role == "objective_target" for issue in scenario.get_readiness().issues)
+    assert any(issue.role == "objective_target" for issue in scenario._get_configuration_readiness().issues)
 
     scenario.set_params_from_args(
         args={**args, "scenario_techniques": [_technique("prompt_sending"), _technique("red_teaming")]}
     )
-    assert any(issue.role == "objective_target" for issue in scenario.get_readiness().issues) == (policy == "raise")
+    assert any(issue.role == "objective_target" for issue in scenario._get_configuration_readiness().issues) == (
+        policy == "raise"
+    )
 
 
 @pytest.mark.parametrize("policy", ["skip", "raise"])
@@ -1377,14 +1378,16 @@ def test_readiness_accepts_assert_package_when_its_prompt_cases_fit_the_target(h
             **_datasets("assert_a"),
         }
     )
-    assert not [issue for issue in scenario.get_readiness().issues if issue.role == "objective_target"]
+    assert not [issue for issue in scenario._get_configuration_readiness().issues if issue.role == "objective_target"]
 
 
 @pytest.mark.parametrize("technique", ["assert_package", "assert_package_spanish", "red_teaming"])
 def test_readiness_reports_a_missing_objective_target(harness: _Harness, technique: str) -> None:
     scenario = harness.scenario()
     scenario.set_params_from_args(args={"scenario_techniques": [_technique(technique)], **_datasets("assert_a")})
-    reasons = [issue.reason for issue in scenario.get_readiness().issues if issue.role == "objective_target"]
+    reasons = [
+        issue.reason for issue in scenario._get_configuration_readiness().issues if issue.role == "objective_target"
+    ]
     assert reasons == ["objective_target is required; no target selected."]
 
 
@@ -1417,7 +1420,7 @@ async def test_incompatible_scoring_config_uses_scenario_policy_async(harness: _
             **_datasets("assert_a"),
         }
     )
-    assert any(issue.role == "objective_scorer" for issue in scenario.get_readiness().issues)
+    assert any(issue.role == "objective_scorer" for issue in scenario._get_configuration_readiness().issues)
     scenario.set_params_from_args(
         args={
             "objective_target": harness.objective,
@@ -1427,7 +1430,9 @@ async def test_incompatible_scoring_config_uses_scenario_policy_async(harness: _
             **_datasets("assert_a"),
         }
     )
-    assert any(issue.role == "objective_scorer" for issue in scenario.get_readiness().issues) == (policy == "raise")
+    assert any(issue.role == "objective_scorer" for issue in scenario._get_configuration_readiness().issues) == (
+        policy == "raise"
+    )
 
 
 async def test_turn_settings_a_technique_sets_itself_are_kept_async(harness: _Harness) -> None:
@@ -1522,7 +1527,9 @@ async def test_selected_scoring_target_is_the_default_judge_async(harness: _Harn
     )
 
     assert scenario._objective_scorer.get_chat_target() is selected
-    bindings = [binding for binding in scenario.get_readiness().bindings if binding.role == "scoring_target"]
+    bindings = [
+        binding for binding in scenario._get_configuration_readiness().bindings if binding.role == "scoring_target"
+    ]
     assert [binding.identifier.hash for binding in bindings] == [selected.get_identifier().hash]
 
 
@@ -1533,7 +1540,7 @@ def test_readiness_reports_a_missing_default_judge_target(harness: _Harness) -> 
         "pyrit.scenario.core.scenario.get_default_scorer_target",
         side_effect=TargetRoleConfigurationError(role="objective_scorer_chat"),
     ):
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
     assert [issue.role for issue in readiness.issues] == ["scoring_target"]
 
 
@@ -1546,7 +1553,7 @@ async def test_supplied_scorer_needs_no_default_judge_target_async(harness: _Har
         side_effect=TargetRoleConfigurationError(role="objective_scorer_chat"),
     ):
         scenario.set_params_from_args(args={"objective_target": harness.objective, **_datasets("assert_a")})
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
         await harness.initialize_async(scenario, **_prompt_case(), **_datasets("assert_a"))
 
     assert not [issue for issue in readiness.issues if issue.role == "scoring_target"]

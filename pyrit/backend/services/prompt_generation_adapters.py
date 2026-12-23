@@ -408,8 +408,11 @@ class TargetObjectiveGenerationAdapter(PromptGenerationAdapter):
     def validate_targets(
         self, *, request: Mapping[str, Any], checkpoint: Mapping[str, Any] | None, targets: Mapping[str, PromptTarget]
     ) -> None:
-        """Construct the generator, which checks the target and bundled prompt."""
-        TargetObjectiveGenerator(target=targets[TargetObjectiveGenerator.GENERATION_ROLE])
+        """Construct the generator, which checks the bundled prompt, and check the target when objectives remain."""
+        target = targets[TargetObjectiveGenerator.GENERATION_ROLE]
+        TargetObjectiveGenerator(target=target)
+        if checkpoint is None:
+            TargetObjectiveGenerator.TARGET_REQUIREMENTS.validate(target=target)
 
     def estimate(self, *, request: Mapping[str, Any], checkpoint: Mapping[str, Any] | None) -> PromptGenerationEstimate:
         """

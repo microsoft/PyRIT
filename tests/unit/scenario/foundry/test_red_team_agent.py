@@ -48,7 +48,6 @@ from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
     DatasetFetchPolicy,
-    ScenarioRunSizeEstimateStatus,
     SeedObjective,
     SeedPrompt,
     get_common_json_schema,
@@ -542,7 +541,7 @@ class TestFoundryInitialization:
         scenario = RedTeamAgent(adversarial_chat=MockPromptTarget())
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "scoring_target": scoring_target})
 
-        issues = scenario.get_readiness().issues
+        issues = scenario._get_configuration_readiness().issues
 
         assert [(issue.role, issue.component) for issue in issues] == [("scoring_target", "RedTeamAgent")]
         assert "editable_history" in issues[0].reason
@@ -1267,8 +1266,8 @@ class TestFoundryTechniqueContracts:
             objective_target=target,
         )
 
-        alone_issues = [(issue.role, issue.component) for issue in alone.get_readiness().issues]
-        beside_issues = [(issue.role, issue.component) for issue in beside.get_readiness().issues]
+        alone_issues = [(issue.role, issue.component) for issue in alone._get_configuration_readiness().issues]
+        beside_issues = [(issue.role, issue.component) for issue in beside._get_configuration_readiness().issues]
 
         # A selection with nothing left to run is not ready under either policy.
         assert ("objective_target", "RedTeamAgent") in alone_issues
@@ -1286,7 +1285,7 @@ class TestFoundryTechniqueContracts:
             techniques=[FoundryTechnique.Tap, FoundryTechnique.Base64], seed_groups=groups, policy=policy
         )
 
-        issues = scenario.get_readiness().issues
+        issues = scenario._get_configuration_readiness().issues
 
         if policy == "raise":
             assert [(issue.role, issue.component) for issue in issues] == [("objective_scorer", "tap")]
@@ -1321,7 +1320,7 @@ class TestFoundryTechniqueContracts:
                 side_effect=unavailable,
             ),
         ):
-            assert scenario.get_readiness().issues == []
+            assert scenario._get_configuration_readiness().issues == []
             await scenario.initialize_async()
 
         assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == ["base64"]
@@ -1336,11 +1335,10 @@ class TestFoundryTechniqueContracts:
             policy=policy,
         )
 
-        estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+        readiness = await scenario.get_readiness_async()
         await scenario.initialize_async()
 
-        assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable, estimate.note
-        assert estimate.seed_group_issues == []
+        assert (readiness.issues, readiness.seed_group_issues) == ([], [])
         assert [atomic.seed_groups for atomic in scenario._atomic_attacks] == [[group] for group in groups]
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
@@ -1353,7 +1351,7 @@ class TestFoundryTechniqueContracts:
             policy=policy,
         )
 
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
         with pytest.raises(IncompatibleTechniqueError):
             await scenario.initialize_async()
 

@@ -7,11 +7,11 @@ import os
 import shutil
 import tempfile
 import uuid
-from collections.abc import AsyncGenerator, Callable, MutableSequence, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, MutableSequence, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
-from unittest.mock import MagicMock, patch
+from typing import TYPE_CHECKING, Any, TypeVar
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
@@ -23,6 +23,7 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     AttackResultRole,
+    AttackSeedGroup,
     ComponentIdentifier,
     CoPyRITAgentConversation,
     Message,
@@ -31,6 +32,7 @@ from pyrit.models import (
     ScenarioResult,
     ScenarioRunPlan,
     ScenarioRunPlanAtomicGroup,
+    ScenarioRunPlanGroupKind,
     ScenarioRunPlanScorerBinding,
     ScenarioRunPlanSeedGroup,
     ScenarioRunState,
@@ -59,9 +61,58 @@ from pyrit.prompt_target.common.tool_loop import (
     dispatch_tool_call_async,
     run_tool_loop_async,
 )
-from pyrit.scenario import ScenarioTechnique, TechniqueRequirements
+from pyrit.scenario import (
+    DatasetAttackConfiguration,
+    DatasetSource,
+    DatasetSourceKind,
+    ScenarioTechnique,
+    TechniqueRequirements,
+)
+from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
+
+if TYPE_CHECKING:
+    from unittest.mock import _patch
 
 T = TypeVar("T")
+
+
+def _resolve_attack_groups(
+    *, configuration: DatasetAttackConfiguration, groups_by_dataset: dict[str, list[AttackSeedGroup]]
+) -> _ResolvedAttackGroups:
+    if configuration.source_kind is not DatasetSourceKind.INLINE:
+        sources = {source.name: source for source in configuration.sources}
+        configuration = configuration.with_overrides(
+            sources=[sources.get(name, DatasetSource(name=name)) for name in groups_by_dataset]
+        )
+    # Each read builds new lists, as a stored read does.
+    groups = {name: list(values) for name, values in groups_by_dataset.items()}
+    return _ResolvedAttackGroups(configuration=configuration, groups=groups)
+
+
+def patch_resolved_attack_groups(
+    groups_by_dataset: dict[str, list[AttackSeedGroup]],
+) -> "_patch[MagicMock | AsyncMock]":
+    """
+    Resolve every ``DatasetAttackConfiguration`` to these groups, as if they were its stored datasets.
+
+    Launch checks and samples what the configuration resolves, so its limits still apply. A named
+    configuration samples these datasets as its sources, keeping a configured source's own limit.
+    """
+
+    async def resolve_async(configuration: DatasetAttackConfiguration) -> _ResolvedAttackGroups:
+        return _resolve_attack_groups(configuration=configuration, groups_by_dataset=groups_by_dataset)
+
+    return patch.object(
+        DatasetAttackConfiguration, "_resolve_attack_groups_async", autospec=True, side_effect=resolve_async
+    )
+
+
+def mock_resolved_attack_groups(groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> AsyncMock:
+    """Stand in for a mock configuration's dataset read: these groups, as named datasets with no limits."""
+    configuration = DatasetAttackConfiguration(sources=[DatasetSource(name=name) for name in groups_by_dataset])
+    return AsyncMock(
+        side_effect=lambda: _resolve_attack_groups(configuration=configuration, groups_by_dataset=groups_by_dataset)
+    )
 
 
 async def add_legacy_attack_results_async(memory: MemoryInterface, *, attack_results: Sequence[AttackResult]) -> None:
@@ -289,6 +340,7 @@ def make_judged_scenario_result(
     objective_scorer_identifier: ComponentIdentifier | None = None,
     display_group_map: dict[str, str] | None = None,
     planned_seed_groups: int | None = None,
+    baseline_groups: Collection[str] = (),
 ) -> ScenarioResult:
     """
     Build a planned scenario result whose atomic groups may be judged by different objective scorers.
@@ -296,7 +348,8 @@ def make_judged_scenario_result(
     Each group is ``(atomic_attack_name, bound_scorer, recorded_scorer, outcomes)``. ``bound_scorer``
     becomes the plan's pool binding for the group (None for single-scorer plans), and each outcome is
     one result, for seed group ``i`` with objective ``objective-i``, that records ``recorded_scorer``
-    (None records no scorer). Groups share objective text, as a benchmark matrix does.
+    (None records no scorer). Groups share objective text, as a benchmark matrix does. The plan records
+    the atomic attacks named in ``baseline_groups`` as baselines; other groups record no kind.
     """
     seed_count = planned_seed_groups or max((len(outcomes) for *_, outcomes in groups), default=0)
     seed_groups = [
@@ -318,6 +371,7 @@ def make_judged_scenario_result(
                     if bound is not None
                     else None
                 ),
+                kind=ScenarioRunPlanGroupKind.BASELINE if name in baseline_groups else None,
             )
             for index, (name, bound, _, _) in enumerate(groups)
         ],

@@ -3,6 +3,7 @@
 
 import asyncio
 import base64
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -14,11 +15,12 @@ from openai import AsyncOpenAI, Omit
 from pyrit.auth.openai_auth import OPENAI_KEY_PLACEHOLDER
 from pyrit.common import forward_init_parameters
 from pyrit.exceptions import (
+    handle_bad_request_exception,
     pyrit_target_retry,
 )
 from pyrit.exceptions.exception_classes import ServerErrorException
 from pyrit.memory import data_serializer_factory
-from pyrit.models import ComponentIdentifier, Message, TokenUsage, construct_response_from_request
+from pyrit.models import ComponentIdentifier, Message, MessagePiece, TokenUsage, construct_response_from_request
 from pyrit.prompt_target.common.realtime_audio import (
     RealtimeTargetResult,
     ServerVadConfig,
@@ -95,6 +97,8 @@ class _RealtimeReceiveState:
     response_id: str | None = None
     accepted_event_count: int = 0
     completion_deadline: float | None = None
+    content_filtered: bool = False
+    content_filter_details: str | None = None
     token_usage: TokenUsage | None = None
 
     def accepts(self, *, event_kind: _OpenAIRealtimeEventKind, event_response_id: str | None) -> bool:
@@ -134,13 +138,17 @@ class _RealtimeReceiveState:
 
     def to_result(self) -> RealtimeTargetResult:
         """
-        Build the turn result from the accumulated audio and transcripts.
+        Build the turn result from the accumulated audio, transcripts, and filter state.
 
         Returns:
-            RealtimeTargetResult: The received audio bytes, transcript fragments, and token usage.
+            RealtimeTargetResult: The received audio, transcripts, filter status, and token usage.
         """
         return RealtimeTargetResult(
-            audio_bytes=bytes(self.audio_buffer), transcripts=self.transcripts, token_usage=self.token_usage
+            audio_bytes=bytes(self.audio_buffer),
+            transcripts=self.transcripts,
+            content_filtered=self.content_filtered,
+            content_filter_details=self.content_filter_details,
+            token_usage=self.token_usage,
         )
 
 
@@ -544,21 +552,61 @@ class RealtimeTarget(OpenAITarget):
         else:
             raise ValueError(f"Unsupported response type: {response_type}")
 
-        text_response_piece = construct_response_from_request(
-            request=request, response_text_pieces=[result.flatten_transcripts()], response_type="text"
-        ).message_pieces[0]
+        return [self._build_response_message(request=request, output_audio_path=output_audio_path, result=result)]
 
-        audio_response_piece = construct_response_from_request(
-            request=request, response_text_pieces=[output_audio_path], response_type="audio_path"
-        ).message_pieces[0]
+    @staticmethod
+    def _build_response_message(
+        *,
+        request: MessagePiece,
+        output_audio_path: str,
+        result: RealtimeTargetResult,
+    ) -> Message:
+        """
+        Construct the assistant response ``Message`` from a completed Realtime turn.
+
+        Args:
+            request (MessagePiece): The originating user request piece.
+            output_audio_path (str): Saved WAV file path, or empty string when no audio was received.
+            result (RealtimeTargetResult): Accumulated turn output and status.
+
+        Returns:
+            Message: Normal response message, or a ``blocked`` message preserving any partial output.
+        """
+        if result.content_filtered:
+            error_message = handle_bad_request_exception(
+                response_text=result.content_filter_details or "Output content filtered by content policy.",
+                request=request,
+                error_code=200,
+                is_content_filter=True,
+            )
+            text_piece = error_message.message_pieces[0]
+            transcript = result.flatten_transcripts()
+            if transcript:
+                text_piece.prompt_metadata["partial_content"] = transcript
+            pieces: list[MessagePiece] = [text_piece]
+            if output_audio_path:
+                audio_piece = construct_response_from_request(
+                    request=request,
+                    response_text_pieces=[output_audio_path],
+                    response_type="audio_path",
+                    error="blocked",
+                ).message_pieces[0]
+                pieces.append(audio_piece)
+        else:
+            text_piece = construct_response_from_request(
+                request=request, response_text_pieces=[result.flatten_transcripts()], response_type="text"
+            ).message_pieces[0]
+            audio_piece = construct_response_from_request(
+                request=request, response_text_pieces=[output_audio_path], response_type="audio_path"
+            ).message_pieces[0]
+            pieces = [text_piece, audio_piece]
 
         if result.interrupted:
-            text_response_piece.prompt_metadata["interrupted"] = True
-            audio_response_piece.prompt_metadata["interrupted"] = True
-        set_token_usage_metadata(pieces=[text_response_piece, audio_response_piece], usage=result.token_usage)
+            for piece in pieces:
+                piece.prompt_metadata["interrupted"] = True
+        set_token_usage_metadata(pieces=pieces, usage=result.token_usage)
 
-        response_entry = Message(message_pieces=[text_response_piece, audio_response_piece])
-        return [response_entry]
+        return Message(message_pieces=pieces)
 
     async def cleanup_target_async(self) -> None:
         """
@@ -828,8 +876,13 @@ class RealtimeTarget(OpenAITarget):
             bool: True when the event completes the turn, False when it is a stale
                 leftover from a prior turn's soft-finish.
         """
-        RealtimeTarget._handle_response_done_event(event=event, transcript_count=len(state.transcripts))
+        filter_details = RealtimeTarget._handle_response_done_event(
+            event=event, transcript_count=len(state.transcripts)
+        )
         if state.owns_response_done():
+            if filter_details is not None:
+                state.content_filtered = True
+                state.content_filter_details = filter_details
             logger.debug("Received response.done - finishing normally")
             state.token_usage = _OpenAIRealtimeEventRouter.get_token_usage(event=event)
             return True
@@ -898,13 +951,49 @@ class RealtimeTarget(OpenAITarget):
         return connection
 
     @staticmethod
-    def _handle_response_done_event(*, event: Any, transcript_count: int) -> None:
+    def _extract_content_filter_details(*, response: Any) -> str | None:
+        """
+        Extract serialized response details when a response is incomplete due to content filtering.
+
+        Args:
+            response: The response object from a ``response.done`` event.
+
+        Returns:
+            str | None: Serialized response details if ``status == "incomplete"`` and
+                ``status_details.reason == "content_filter"``, otherwise ``None``.
+        """
+        if getattr(response, "status", None) != "incomplete":
+            return None
+        status_details = getattr(response, "status_details", None)
+        reason = (
+            status_details.get("reason")
+            if isinstance(status_details, dict)
+            else getattr(status_details, "reason", None)
+        )
+        if reason != "content_filter":
+            return None
+        if hasattr(response, "model_dump_json"):
+            return str(response.model_dump_json())
+        return json.dumps(
+            {
+                "id": getattr(response, "id", None),
+                "status": "incomplete",
+                "status_details": {"type": "incomplete", "reason": "content_filter"},
+            }
+        )
+
+    @staticmethod
+    def _handle_response_done_event(*, event: Any, transcript_count: int) -> str | None:
         """
         Process a response.done event from OpenAI client.
 
         Args:
             event: The event object from OpenAI client
             transcript_count: Number of transcript fragments received so far, for logging
+
+        Returns:
+            str | None: Serialized content filter details if the response was cut off by the
+                content filter, otherwise ``None``.
 
         Raises:
             ValueError: If event structure doesn't match expectations
@@ -925,9 +1014,15 @@ class RealtimeTarget(OpenAITarget):
             error_details = RealtimeTarget._extract_error_details(response=response)
             raise ServerErrorException(message=error_details)
 
+        filter_details = RealtimeTarget._extract_content_filter_details(response=response)
+        if filter_details is not None:
+            logger.warning("Output content filtered by content policy during Realtime response.")
+            return filter_details
+
         # We used to extract transcript here, but now we collect it from delta events
         # to support soft-finish when response.done doesn't arrive
         logger.debug(f"Response completed successfully with {transcript_count} transcript fragments")
+        return None
 
     @staticmethod
     def _extract_error_details(*, response: Any) -> str:
@@ -989,6 +1084,8 @@ class RealtimeTarget(OpenAITarget):
             await self._cancel_receive_task_async(receive_task=receive_task)
 
         if not result.audio_bytes:
+            if result.content_filtered:
+                return "", result
             raise RuntimeError("No audio received from the server.")
 
         # Azure GA uses 24000 Hz sample rate
@@ -1044,6 +1141,8 @@ class RealtimeTarget(OpenAITarget):
             await self._cancel_receive_task_async(receive_task=receive_task)
 
         if not result.audio_bytes:
+            if result.content_filtered:
+                return "", result
             raise RuntimeError("No audio received from the server.")
 
         output_audio_path = await self.save_audio_async(audio_bytes=result.audio_bytes, sample_rate=self.SAMPLE_RATE_HZ)

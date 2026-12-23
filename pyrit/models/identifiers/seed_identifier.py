@@ -84,7 +84,7 @@ class SeedIdentifier(ComponentIdentifier):
         return params
 
 
-def compute_seed_group_hash(seed_identifiers: Sequence[SeedIdentifier]) -> str:
+def compute_seed_group_hash(seed_identifiers: Sequence[ComponentIdentifier]) -> str:
     """
     Return the deterministic hash of ordered seed content hashes.
 
@@ -93,7 +93,8 @@ def compute_seed_group_hash(seed_identifiers: Sequence[SeedIdentifier]) -> str:
     its custom serializer does not honor ``model_dump(exclude=...)``.
 
     Args:
-        seed_identifiers (Sequence[SeedIdentifier]): The ordered seed identifiers.
+        seed_identifiers (Sequence[ComponentIdentifier]): The ordered seed identifiers, typed or as
+            loaded from memory.
 
     Returns:
         str: The SHA256 logical seed-group ID.

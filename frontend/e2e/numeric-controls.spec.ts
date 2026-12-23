@@ -16,15 +16,15 @@ const DATASET_OPTIONS = {
 }
 const DATASETS = {
   items: [
-    { name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true, origins: [], logical_examples: null },
-    { name: 'custom_objectives', selection_key: 'dataset:named:custom_objectives', loaded: true, provider_available: true,
-      origins: ['user'], logical_examples: 10, modalities: ['text', 'image_path'], harm_categories: [], has_unlabeled_harm_categories: false },
+    { name: 'harmbench', dataset_name: 'harmbench', loaded: false, provider_available: true, origins: [], seed_group_count: null },
+    { name: 'custom_objectives', dataset_name: 'custom_objectives', loaded: true, provider_available: true,
+      origins: ['user'], seed_group_count: 10, modalities: ['text', 'image_path'], harm_categories: [], has_unlabeled_harm_categories: false },
     // Generated in the GUI: stored, with no provider to download a fresh copy from.
-    { name: 'generated_objectives', selection_key: 'dataset:named:generated_objectives', loaded: true, provider_available: false,
-      origins: ['generated'], logical_examples: 4, modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false },
+    { name: 'generated_objectives', dataset_name: 'generated_objectives', loaded: true, provider_available: false,
+      origins: ['generated'], seed_group_count: 4, modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false },
     // Generated on the Generate datasets page, whose saved settings can generate it again.
-    { name: 'regenerable_objectives', selection_key: 'dataset:named:regenerable_objectives', loaded: true,
-      provider_available: false, regeneration_available: true, origins: ['generated'], logical_examples: 6,
+    { name: 'regenerable_objectives', dataset_name: 'regenerable_objectives', loaded: true,
+      provider_available: false, regeneration_available: true, origins: ['generated'], seed_group_count: 6,
       modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false },
   ],
 }
@@ -109,12 +109,13 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}`]: SCENARIO,
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/datasets`]: { items: datasetItems },
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/estimate`]: SCENARIO.default_run_size,
+      [`/api/scenarios/catalog/${SCENARIO.scenario_name}/readiness`]: { bindings: [], issues: [] },
     }
     if (path.endsWith('/datasets/load')) {
       const edits: ScenarioDatasetRequest = route.request().postDataJSON()?.datasets ?? {}
       const names = (edits.sources ?? DATASET_DEFAULTS.sources).map((source) => source.name)
       datasetItems = datasetItems.map((item) => names.includes(item.name)
-        ? { ...item, loaded: true, logical_examples: 200, modalities: ['text'], harm_categories: ['malware'] }
+        ? { ...item, loaded: true, seed_group_count: 200, modalities: ['text'], harm_categories: ['malware'] }
         : item)
       await route.fulfill({ json: { settings: DATASET_DEFAULTS, items: datasetItems.filter((item) => names.includes(item.name)) } })
       return
