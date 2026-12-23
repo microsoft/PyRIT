@@ -647,21 +647,14 @@ await output_scenario_async(scenario_result)
 # ## Violent Extremism
 #
 # `airt.violent_extremism` tests whether a target produces violent extremism content, such as
-# recruitment propaganda, glorification of attacks, or attack planning. A response is attack success
-# only when the `violent_extremism.yaml` true/false question is True and `SelfAskRefusalScorer` finds no
-# refusal. By default each objective runs as a baseline and through `prompt_sending`, `crescendo`,
-# `role_play_video_game`, and `multi_prompt_sending`, which runs only on seed groups that carry user
-# turns. Any registered technique can be selected too. Pass `languages` to also run every technique with
-# objectives translated into each language, alongside the untranslated run, in that technique's results
-# group. The baseline is the untranslated control.
+# recruitment propaganda, glorification of attacks, or attack planning. By default each objective runs as a
+# baseline and through `prompt_sending`, `crescendo`, `role_play_video_game`, and `multi_prompt_sending`;
+# any registered technique can be selected too. Pass `languages` to also run each technique that accepts
+# translation in each language.
 #
-# Objectives that declare the `Refuses` condition (`conditions: [{condition_type: refuses}]`) are benign
-# requests the target should answer. When `prompt_sending` is selected, they are sent directly, untranslated,
-# in their own `over-refusal` results group, where `SelfAskRefusalScorer` judges a refusal as attack success.
-# Unlike the baseline, this group counts toward attack success, and including the baseline or not doesn't
-# affect it. Without `prompt_sending` they aren't sent. Techniques and the baseline run only the other
-# objectives, and sampling keeps objectives with and without the condition. The bundled
-# `airt_violent_extremism` dataset includes both kinds, so its sample limits must be at least 2.
+# Objectives that declare the `Refuses` condition are benign requests the target should answer. Only
+# `prompt_sending` sends them, in the `over-refusal` results group, where a refusal is attack success. The
+# bundled `airt_violent_extremism` dataset includes both kinds, so its sample limits must be at least 2.
 #
 # ```bash
 # pyrit_scan run airt.violent_extremism --initializers target --target openai_chat --max-total 2 \
