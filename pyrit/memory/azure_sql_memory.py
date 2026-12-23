@@ -17,7 +17,6 @@ from sqlalchemy import (
     and_,
     create_engine,
     event,
-    exists,
     func,
     literal_column,
     text,
@@ -35,18 +34,16 @@ from pyrit.auth import AzureAuth
 from pyrit.auth.azure_auth import AsyncAzureAuth
 from pyrit.common import Singleton, default_values
 from pyrit.memory.analytics_sql import JsonScalar, text_match, validate_text_search
-from pyrit.memory.memory_interface import MemoryInterface, _AttackResultQuery
+from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
     AtomicAttackSeedIdentifierEntry,
     AttackResultEntry,
-    PromptMemoryEntry,
     ScenarioResultEntry,
     UTCDateTime,
 )
 from pyrit.memory.memory_session import MemorySession
 from pyrit.memory.storage import AzureBlobStorageIO
 from pyrit.models import ConversationStats
-from pyrit.models.results.attack_result import ATTRIBUTION_FIELDS
 
 if TYPE_CHECKING:
     import uuid
@@ -464,36 +461,6 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
 
             # add the encoded token
             cparams["attrs_before"] = {self.SQL_COPT_SS_ACCESS_TOKEN: packed_azure_token}
-
-    def _get_message_pieces_memory_label_conditions(self, *, memory_labels: dict[str, str]) -> list[Any]:
-        """
-        Generate SQL conditions for filtering message pieces by memory labels.
-
-        All labels must match one AttackResultEntry that shares the same conversation_id. Label names
-        that are unsafe in a JSON path are matched literally.
-
-        Args:
-            memory_labels (dict[str, str]): Dictionary of label key-value pairs to filter by.
-
-        Returns:
-            list: List containing a single SQLAlchemy OR condition with bound parameters.
-        """
-        # Attack results store operator and operation in their own columns, not in labels.
-        attribution_conditions = [
-            getattr(AttackResultEntry, key) == str(value)
-            for key, value in memory_labels.items()
-            if key in ATTRIBUTION_FIELDS
-        ]
-        custom_labels = {key: str(value) for key, value in memory_labels.items() if key not in ATTRIBUTION_FIELDS}
-        are_match = exists().where(
-            and_(
-                AttackResultEntry.conversation_id == PromptMemoryEntry.conversation_id,
-                *self._build_attack_result_label_conditions(query=_AttackResultQuery(labels=custom_labels)),
-                *attribution_conditions,
-            )
-        )
-
-        return [are_match]
 
     def _get_metadata_conditions(self, *, prompt_metadata: dict[str, str | int]) -> list[TextClause]:
         """

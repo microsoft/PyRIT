@@ -417,7 +417,7 @@ def test_get_message_pieces_memory_label_conditions_match_attribution_columns(
     assert "JSON_VALUE" not in str(compiled)
     assert '"AttackResultEntries".operation' in str(compiled)
     assert '"AttackResultEntries".operator' in str(compiled)
-    assert sorted(compiled.params.values()) == ["roakey", "test_op"]
+    assert sorted(compiled.params.values()) == [["roakey"], ["test_op"]]
 
 
 def test_get_message_pieces_memory_label_conditions_bind_params(uninitialized_memory_interface: AzureSQLMemory):
@@ -441,7 +441,7 @@ def test_get_message_pieces_memory_label_conditions_match_literal_keys_with_attr
     compiled = conditions[0].compile()
     assert str(compiled).count('FROM "AttackResultEntries"') == 1
     assert compiled.params == {
-        "operator_1": "roakey",
+        "operator_1": ["roakey"],
         "are_label_path_0": '$."team"',
         "are_label_0_0": "blue",
         "are_literal_key_0": key,

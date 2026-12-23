@@ -1722,23 +1722,27 @@ async def test_get_message_pieces_and_scores_by_operator_and_operation_labels_as
 async def test_get_message_pieces_operator_and_operation_labels_match_one_attack_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
-    """Operator and operation must match the same attack result, not two that share a conversation."""
-    for conversation_id in ("conv_1", "conv_2"):
+    """Every label must match the same attack result, not two that share a conversation."""
+    for conversation_id in ("conv_1", "conv_2", "conv_3"):
         await sqlite_instance.add_message_pieces_to_memory_async(
             message_pieces=[MessagePiece(role="user", original_value="hello", conversation_id=conversation_id)]
         )
     await sqlite_instance.add_attack_results_to_memory_async(
         attack_results=[
-            create_attack_result("conv_1", 1, operator="roakey", operation="op_1"),
-            create_attack_result("conv_1", 2, operator="roakey", operation="op_1"),
+            create_attack_result("conv_1", 1, operator="roakey", operation="op_1", labels={"team": "red"}),
+            create_attack_result("conv_1", 2, operator="roakey", operation="op_1", labels={"team": "red"}),
             create_attack_result("conv_2", 3, operator="roakey", operation="other"),
             create_attack_result("conv_2", 4, operator="other", operation="op_1"),
+            create_attack_result("conv_3", 5, operator="roakey", labels={"team": "blue"}),
+            create_attack_result("conv_3", 6, operator="other", labels={"team": "red"}),
         ]
     )
 
     with pytest.warns(DeprecationWarning, match=r"get_message_pieces_async\(labels=\.\.\.\)"):
         pieces = await sqlite_instance.get_message_pieces_async(labels={"operator": "roakey", "operation": "op_1"})
+        by_custom = await sqlite_instance.get_message_pieces_async(labels={"operator": "roakey", "team": "red"})
     assert [p.conversation_id for p in pieces] == ["conv_1"]
+    assert [p.conversation_id for p in by_custom] == ["conv_1"]
 
 
 @pytest.mark.parametrize(

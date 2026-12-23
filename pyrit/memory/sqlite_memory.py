@@ -43,7 +43,6 @@ from pyrit.memory.memory_models import (
 from pyrit.memory.memory_session import MemorySession
 from pyrit.memory.storage import DiskStorageIO, StorageIO
 from pyrit.models import ConversationStats
-from pyrit.models.results.attack_result import ATTRIBUTION_FIELDS
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -438,37 +437,6 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         except SQLAlchemyError as e:
             logger.exception(f"Error creating the engine for the database: {e}")
             raise
-
-    def _get_message_pieces_memory_label_conditions(self, *, memory_labels: dict[str, str]) -> list[Any]:
-        """
-        Generate SQLAlchemy filter conditions for filtering conversation pieces by memory labels.
-        Match literal object keys through json_each(), without interpreting keys as JSON paths.
-
-        All labels must match one AttackResultEntry that shares the same conversation_id.
-
-        Returns:
-            list: A list of SQLAlchemy conditions.
-        """
-        per_key_are_conditions = []
-        label_entries = func.json_each(AttackResultEntry.labels).table_valued("key", "value")
-        for key, value in memory_labels.items():
-            if key in ATTRIBUTION_FIELDS:
-                # Attack results store operator and operation in their own columns, not in labels.
-                per_key_are_conditions.append(getattr(AttackResultEntry, key) == str(value))
-                continue
-            per_key_are_conditions.append(
-                select(1)
-                .select_from(label_entries)
-                .where(label_entries.c.key == key, label_entries.c.value == str(value))
-                .correlate(AttackResultEntry)
-                .exists()
-            )
-        # With a correlated EXISTS here, SQLite can search every attack in an operation once per message piece.
-        return [
-            PromptMemoryEntry.conversation_id.in_(
-                select(AttackResultEntry.conversation_id).where(*per_key_are_conditions)
-            )
-        ]
 
     def _get_message_pieces_prompt_metadata_conditions(self, *, prompt_metadata: dict[str, str | int]) -> list[Any]:
         """
