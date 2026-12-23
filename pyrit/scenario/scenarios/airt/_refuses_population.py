@@ -380,7 +380,7 @@ class RefusesPopulationScenario(Scenario):
         Report a maximum, since which objectives declare ``Refuses`` is unknown without reading the datasets.
 
         Each component assumes its population holds every objective. Components not in ``direct_labels``
-        are noted as running objectives without ``Refuses`` only.
+        are noted as running objectives without ``Refuses`` only, after any note they already have.
 
         Returns:
             ScenarioRunSizeEstimate: The components and their total as a maximum.
@@ -391,7 +391,9 @@ class RefusesPopulationScenario(Scenario):
             components=[
                 component
                 if component.label in direct_labels
-                else component.model_copy(update={"note": _TECHNIQUE_ESTIMATE_NOTE})
+                else component.model_copy(
+                    update={"note": " ".join(part for part in (component.note, _TECHNIQUE_ESTIMATE_NOTE) if part)}
+                )
                 for component in components
             ],
             datasets=datasets,

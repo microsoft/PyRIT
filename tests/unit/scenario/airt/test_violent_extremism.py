@@ -255,16 +255,44 @@ async def test_run_size_estimate_counts_translated_runs_async() -> None:
         )
         estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
 
-    over_refusal, sweep, baseline, translation = estimate.components
-    assert over_refusal.label == "Over-refusal"
-    assert over_refusal.count == baseline.count
-    assert sweep.count == baseline.count * 2
-    assert translation.label == "Translation"
+    prompt_sending, sweep, baseline, translation = estimate.components
+    # prompt_sending sends each objective once, in the over-refusal group or as harmful, so it has its own row.
+    assert (prompt_sending.label, prompt_sending.count) == ("Prompt sending", baseline.count)
+    assert prompt_sending.note is not None
+    assert prompt_sending.note.startswith("Objectives that declare Refuses run in the over-refusal group")
+    assert (sweep.label, sweep.count) == ("Technique sweep", baseline.count)
+    assert sweep.note == "Objectives without Refuses only; at most"
+    assert baseline.note is not None
+    assert baseline.note.endswith(". Objectives without Refuses only; at most")
     # prompt_sending and crescendo, in each of two languages; the baseline isn't translated.
-    assert translation.count == baseline.count * 2 * 2
+    assert (translation.label, translation.count) == ("Translation", baseline.count * 2 * 2)
+    assert translation.note == (
+        "Techniques that accept translation run again in each selected language. "
+        "Objectives without Refuses only; at most"
+    )
     # Which objectives declare Refuses is unknown without reading the datasets, so the total is a maximum.
     assert estimate.estimated_attack_count is None
-    assert estimate.maximum_attack_count == baseline.count * 8
+    assert estimate.maximum_attack_count == baseline.count * 7
+
+
+@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
+async def test_run_size_estimate_counts_each_objective_once_for_prompt_sending_async() -> None:
+    technique_class = _build_violent_extremism_technique()
+    with patch_resolved_attack_groups(_mixed_dataset_groups()):
+        scenario = ViolentExtremism()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": _mock_target("MockObjectiveTarget"),
+                "scenario_techniques": [technique_class("prompt_sending")],
+                "include_baseline": False,
+            }
+        )
+        estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+
+    # Each objective runs in the over-refusal group or as harmful, never both.
+    [prompt_sending] = estimate.components
+    assert prompt_sending.label == "Prompt sending"
+    assert estimate.maximum_attack_count == prompt_sending.count
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
@@ -344,7 +372,7 @@ async def test_refuses_objectives_without_prompt_sending_follow_the_policy_async
     assert all(not set(BENIGN_OBJECTIVES) & set(attack.objectives) for attack in attacks)
     assert f"excluding {len(BENIGN_OBJECTIVES)} group(s)" in caplog.text
     assert "sent only by prompt_sending, which isn't selected" in caplog.text
-    assert "Over-refusal" not in {component.label for component in estimate.components}
+    assert "Prompt sending" not in {component.label for component in estimate.components}
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")

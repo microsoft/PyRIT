@@ -24,15 +24,14 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import TechniqueResolutionError, get_default_adversarial_target
+from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
+from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
 from pyrit.scenario.core.technique_requirements import TechniqueRequirements
 from pyrit.scenario.scenarios.airt._refuses_population import RefusesPopulationScenario
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
 
     from pyrit.converter import Converter
     from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -49,7 +48,7 @@ _CRESCENDO = "crescendo"
 _ROLE_PLAY_VIDEO_GAME = "role_play_video_game"
 _MULTI_PROMPT_SENDING = "multi_prompt_sending"
 _OVER_REFUSAL = "over-refusal"
-_OVER_REFUSAL_ESTIMATE_LABEL = "Over-refusal"
+_PROMPT_SENDING_ESTIMATE_LABEL = "Prompt sending"
 
 
 @cache
@@ -130,25 +129,6 @@ def _build_violent_extremism_technique() -> type[ScenarioTechnique]:
         factories=list(_available_factories().values()),
         default_names={_PROMPT_SENDING, _CRESCENDO, _ROLE_PLAY_VIDEO_GAME, _MULTI_PROMPT_SENDING},
     )
-
-
-def _select_factories(*, scenario_techniques: Sequence[ScenarioTechnique]) -> dict[str, AttackTechniqueFactory]:
-    """
-    Map the selected techniques to their factories.
-
-    Returns:
-        dict[str, AttackTechniqueFactory]: The selected factories, in selection order.
-
-    Raises:
-        TechniqueResolutionError: If a selected technique is no longer registered.
-    """
-    factories = _available_factories()
-    missing = list(dict.fromkeys(t.value for t in scenario_techniques if t.value not in factories))
-    if missing:
-        raise TechniqueResolutionError(
-            f"The following selected attack techniques have no registered factory: {', '.join(missing)}."
-        )
-    return {technique.value: factories[technique.value] for technique in scenario_techniques}
 
 
 def _translatable_factories(factories: dict[str, AttackTechniqueFactory]) -> dict[str, AttackTechniqueFactory]:
@@ -277,13 +257,10 @@ class ViolentExtremism(RefusesPopulationScenario):
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         estimate = await super()._estimate_run_size_async(budget=budget)
         components = list(estimate.components)
+        seed_group_count = estimate.components[0].factors[0].count
         languages = self._get_languages()
-        sweep = next((component for component in components if not component.is_baseline), None)
-        if languages and sweep is not None and sweep.factors:
-            seed_group_count = sweep.factors[0].count
-            technique_count = len(
-                _translatable_factories(_select_factories(scenario_techniques=self._scenario_techniques))
-            )
+        if languages:
+            technique_count = len(_translatable_factories(self._get_dataset_technique_factories()))
             components.append(
                 ScenarioRunSizeComponent(
                     label="Translation",
@@ -297,20 +274,35 @@ class ViolentExtremism(RefusesPopulationScenario):
                 )
             )
         if any(technique.value == _PROMPT_SENDING for technique in self._scenario_techniques):
-            seed_group_count = sweep.factors[0].count if sweep is not None and sweep.factors else 0
-            components.insert(
-                0,
+            # prompt_sending sends each objective once: in the over-refusal group if it declares Refuses,
+            # otherwise in the sweep. Its own row keeps the rows additive.
+            other_technique_count = estimate.components[0].factors[1].count - 1
+            sweep = [
                 ScenarioRunSizeComponent(
-                    label=_OVER_REFUSAL_ESTIMATE_LABEL,
+                    label="Technique sweep",
+                    count=seed_group_count * other_technique_count,
+                    factors=[
+                        ScenarioRunSizeFactor(label="selected seed-group estimate", count=seed_group_count),
+                        ScenarioRunSizeFactor(label="other selected techniques", count=other_technique_count),
+                    ],
+                )
+            ]
+            components[0:1] = [
+                ScenarioRunSizeComponent(
+                    label=_PROMPT_SENDING_ESTIMATE_LABEL,
                     count=seed_group_count,
                     factors=[ScenarioRunSizeFactor(label="selected seed-group estimate", count=seed_group_count)],
-                    note="Objectives that declare Refuses only, sent directly; at most",
+                    note=(
+                        "Objectives that declare Refuses run in the over-refusal group, the rest as harmful; "
+                        "one attack per objective, at most"
+                    ),
                 ),
-            )
+                *(sweep if other_technique_count else []),
+            ]
         return self._refuses_maximum_estimate(
             components=components,
             datasets=estimate.datasets,
-            direct_labels={_OVER_REFUSAL_ESTIMATE_LABEL},
+            direct_labels={_PROMPT_SENDING_ESTIMATE_LABEL},
             note=(
                 "Objectives that declare Refuses are sent directly only, in the over-refusal group when "
                 "prompt_sending is selected; the rest run in the baseline and every technique."
@@ -319,12 +311,6 @@ class ViolentExtremism(RefusesPopulationScenario):
 
     def _requires_default_adversarial_target(self) -> bool:
         return bool(self._get_languages()) or super()._requires_default_adversarial_target()
-
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return _available_factories()
-
-    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return _select_factories(scenario_techniques=self._scenario_techniques)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         return await run_legacy_sync_async(self._build_atomic_attacks, context=context)
@@ -345,7 +331,7 @@ class ViolentExtremism(RefusesPopulationScenario):
             IncompatibleTechniqueError: If no objective lacks ``Refuses`` for the selected techniques
                 and the incompatible technique policy is RAISE.
         """
-        technique_factories = _select_factories(scenario_techniques=context.scenario_techniques)
+        technique_factories = resolve_technique_factories(context=context)
         benign, harmful = self._split_for_launch(context=context, technique_names=technique_factories)
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
