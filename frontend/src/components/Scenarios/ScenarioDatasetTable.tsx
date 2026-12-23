@@ -234,6 +234,8 @@ export default function ScenarioDatasetTable({
               ? settingsFor(source.name)?.max_size ?? sourceDefault : sourceDefault
             const cap = typeof source.max_size === 'number' || source.max_size === 'all' ? source.max_size : inherited
             const displayedCap = !canLimit || total === 'all' ? cap : cap === 'all' ? total : Math.min(cap, total)
+            // The compatible list can't name a default that only gets its name from the form, such as a generated dataset.
+            const unlisted = compatibleOnly && !metadata && !defaults.sources.some((item) => item.name === source.name)
             const rowLoading = loadingNames.includes(source.name)
             const size = !metadata && (loading || rowLoading)
               ? 'Loading...' : datasetSize(metadata, canLimit ? displayedCap : 'all')
@@ -279,7 +281,7 @@ export default function ScenarioDatasetTable({
                 {metadata.harm_categories.length === 0 && metadata.modalities.length === 0 && <Text size={200}>No metadata labels.</Text>}
               </div> : !rowLoading && <Text size={200}>
                 {loading ? 'Loading...' : metadataError ? 'Details unavailable'
-                  : compatibleOnly && !metadata ? 'Not in the compatible list' : 'Not stored in memory'}
+                  : unlisted ? 'Not in the compatible list' : 'Not stored in memory'}
               </Text>}</TableCell>
               <TableCell className={styles.actionsCell}>
                 {canSelect && (compatibleOnly || selected.length > 1) && <Button appearance="subtle" className={styles.button}

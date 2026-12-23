@@ -16,7 +16,8 @@ import threading
 import uuid
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
@@ -959,6 +960,26 @@ class Scenario(ABC):
         """
         return self._technique_class.resolve(scenario_techniques, default=self._default_technique)
 
+    @contextmanager
+    def _default_params(self) -> Generator[None, None, None]:
+        """
+        Describe the scenario from its parameter defaults, with the required ones unset, then restore its parameters.
+
+        A run on the same instance afterwards still uses the parameters it was given and needs the required ones.
+        """
+        params, params_resolved = self.params, self._params_resolved
+        self.params = resolve_declared_params(
+            declared=list(self.supported_parameters()),
+            raw_args={},
+            owner=f"Scenario '{type(self).__name__}'",
+            allow_missing_required=True,
+        )
+        self._params_resolved = True
+        try:
+            yield
+        finally:
+            self.params, self._params_resolved = params, params_resolved
+
     @final
     async def get_default_run_size_estimate_async(self) -> ScenarioRunSizeEstimate:
         """
@@ -970,21 +991,15 @@ class Scenario(ABC):
         Returns:
             ScenarioRunSizeEstimate: Structured default-run estimate.
         """
-        self.params = resolve_declared_params(
-            declared=list(self.supported_parameters()),
-            raw_args={},
-            owner=f"Scenario '{type(self).__name__}'",
-            allow_missing_required=True,
-        )
-        self._params_resolved = True
-        # Options depend on the current configuration, so drop any left by an earlier call on this instance.
-        self._dataset_config = self._resolve_default_dataset_config()
-        try:
-            validate_minimum_selection(config=self._dataset_config, options=self.get_dataset_options())
-        except DatasetConstraintError as error:
-            # A scenario that needs a dataset and has no default has no default run to size.
-            return ScenarioRunSizeEstimate.unavailable(note=str(error))
-        return await self.get_run_size_estimate_async(target_is_configured=False)
+        with self._default_params():
+            # Options depend on the current configuration, so drop any left by an earlier call on this instance.
+            self._dataset_config = self._resolve_default_dataset_config()
+            try:
+                validate_minimum_selection(config=self._dataset_config, options=self.get_dataset_options())
+            except DatasetConstraintError as error:
+                # A scenario that needs a dataset and has no default has no default run to size.
+                return ScenarioRunSizeEstimate.unavailable(note=str(error))
+            return await self.get_run_size_estimate_async(target_is_configured=False)
 
     USES_DATASET_SIZE_LIMIT: ClassVar[bool] = True
 
@@ -1649,7 +1664,8 @@ class Scenario(ABC):
         name qualifies. Otherwise required ingredient datasets are kept, stored datasets are kept
         unless their stored structure facts rule them out, and datasets that aren't stored are kept
         only for a subset or fixed selection or as one of the scenario's defaults. Datasets with filters
-        or custom grouping are never ruled out, since the facts describe their raw contents.
+        or custom grouping are never ruled out, since the facts describe their raw contents. A scenario
+        without parameters yet lists for its defaults, so a required one can still be unset.
 
         Args:
             dataset_names (Sequence[str]): Named catalog datasets, in the order to return them.
@@ -1661,6 +1677,11 @@ class Scenario(ABC):
         Raises:
             ValueError: If the scenario's parameters are invalid.
         """
+        if not self._params_resolved:
+            with self._default_params():
+                return await self.get_compatible_dataset_names_async(
+                    dataset_names=dataset_names, loaded_dataset_names=loaded_dataset_names
+                )
         await asyncio.to_thread(
             self._resolve_runtime_configuration, require_objective_target=False, require_minimum_selection=False
         )
