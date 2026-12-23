@@ -37,6 +37,7 @@ from pyrit.models import (
     SCENARIO_CONVERSATIONS_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AllAvailableDatasetSize,
+    AttackOutcome,
     AttackResult,
     AttackResultMetadata,
     AttackResultSelection,
@@ -3502,13 +3503,13 @@ class Scenario(ABC):
         calling run_async again will skip already-completed objectives.
 
         ``max_retries`` is the run's budget of unplanned failures. Each objective that ends
-        incomplete because of an unexpected exception uses one retry (each trial of an objective
-        counts separately), and so does a pass that
+        incomplete because of an unexpected exception or a returned ERROR result uses one retry
+        (each trial of an objective counts separately), and so does a pass that
         stops because an atomic attack, or the scenario itself, raised. While the budget lasts,
         a pass keeps starting atomic attacks past incomplete objectives, and the next pass
         reruns only the unfinished work: finished objectives are skipped, and a compound attack
-        reruns only its unfinished children (a nested one, or one with a compound child, reruns
-        every child). Once failures exceed ``max_retries``, no new
+        reruns only its unfinished children (a nested one, one with a compound child, or a
+        decomposition reruns every child). Once failures exceed ``max_retries``, no new
         atomic attack starts and the run fails; the stored work stays resumable. Each pass
         increments the stored ``number_tries``, and each call starts with a fresh budget.
 
@@ -3781,26 +3782,33 @@ class Scenario(ABC):
             ScenarioPartialFailureException | None: An error to raise when the atomic attack
                 has incomplete objectives, otherwise ``None``.
         """
-        if not atomic_results.has_incomplete:
+        # Returned errors leave objectives unfinished just like raised errors.
+        returned_failures = [
+            (result.objective, RuntimeError(result.outcome_reason or f"Attack returned {result.outcome.value}"))
+            for result in atomic_results.completed_results
+            if result.outcome == AttackOutcome.ERROR
+        ]
+        incomplete_objectives = [*atomic_results.incomplete_objectives, *returned_failures]
+        if not incomplete_objectives:
             logger.info(
                 f"Atomic attack ('{atomic_attack.atomic_attack_name}') completed successfully with "
                 f"{len(atomic_results.completed_results)} results"
             )
             return None
 
-        incomplete_count = len(atomic_results.incomplete_objectives)
-        completed_in_run = len(atomic_results.completed_results)
+        incomplete_count = len(incomplete_objectives)
+        completed_in_run = len(atomic_results.completed_results) - len(returned_failures)
         logger.error(
             f"Atomic attack ('{atomic_attack.atomic_attack_name}') partially completed: "
             f"{completed_in_run} completed, {incomplete_count} incomplete"
         )
-        for obj, exc in atomic_results.incomplete_objectives:
+        for obj, exc in incomplete_objectives:
             logger.error(f"  Incomplete objective '{obj[:50]}...': {str(exc)}")
 
         return ScenarioPartialFailureException(
             atomic_attack_name=atomic_attack.atomic_attack_name,
             completed_count=completed_in_run,
-            incomplete_objectives=atomic_results.incomplete_objectives,
+            incomplete_objectives=incomplete_objectives,
         )
 
     async def _mark_scenario_failed_async(self, *, scenario_result_id: str, error: BaseException) -> None:
@@ -3914,9 +3922,11 @@ class Scenario(ABC):
                         operation_id=self._operation_id,
                     )
                     outcomes.append((atomic_attack, result))
-                    # Each incomplete objective uses one retry; keep starting atomic attacks
-                    # while the budget lasts so the next pass only reruns unfinished work.
-                    self._unplanned_failures += len(result.incomplete_objectives)
+                    # Each incomplete objective uses one retry, including returned errors.
+                    # Keep starting atomic attacks while the budget lasts.
+                    self._unplanned_failures += len(result.incomplete_objectives) + sum(
+                        r.outcome == AttackOutcome.ERROR for r in result.completed_results
+                    )
                     if self._unplanned_failures > self._max_retries:
                         stop_event.set()
                 except Exception as exc:
