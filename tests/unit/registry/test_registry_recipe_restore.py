@@ -468,17 +468,38 @@ class TestRestoreFailures:
         assert failures["unknown"].reason is RestoreFailureReason.UNKNOWN_CLASS
         assert not imported
 
-    async def test_refuses_a_stored_credential(self, tmp_path: Path) -> None:
-        stored_key = {**_IDENTITY_TARGET, "params": {**_IDENTITY_TARGET["params"], "api_key": "sk-secret-value"}}
-        _save(tmp_path, RegistryRecipeKind.TARGETS, "stored_key", stored_key)
+    @pytest.mark.parametrize(
+        ("kind", "recipe"),
+        [
+            (
+                RegistryRecipeKind.TARGETS,
+                {**_IDENTITY_TARGET, "params": {**_IDENTITY_TARGET["params"], "api_key": "sk-secret-value"}},
+            ),
+            (
+                RegistryRecipeKind.SCORERS,
+                {
+                    "class_module": "pyrit.score.float_scale.secret_disclosure_scorer",
+                    "class_name": "SecretDisclosureScorer",
+                    "params": {"secret": "sk-secret-value"},
+                },
+            ),
+        ],
+        ids=["target_key", "secret_a_scorer_looks_for"],
+    )
+    async def test_refuses_a_stored_credential(
+        self, tmp_path: Path, kind: RegistryRecipeKind, recipe: dict[str, Any]
+    ) -> None:
+        _save(tmp_path, kind, "stored_key", recipe)
         _save(tmp_path, RegistryRecipeKind.TARGETS, "good", _IDENTITY_TARGET)
 
         report = await _restore(tmp_path)
 
         (failure,) = report.failures
-        assert (failure.name, failure.reason) == ("stored_key", RestoreFailureReason.UNSUPPORTED_CREDENTIAL)
+        assert (failure.kind, failure.name) == (kind, "stored_key")
+        assert failure.reason is RestoreFailureReason.UNSUPPORTED_CREDENTIAL
         assert "sk-secret-value" not in failure.message
         assert [ref.name for ref in report.restored] == ["good"]
+        assert ScorerRegistry.get_registry_singleton().instances.get_names() == []
 
     @pytest.mark.parametrize(
         ("name", "left_out"),
