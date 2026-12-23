@@ -1223,11 +1223,12 @@ class MessageScorer(Scorer):
         if self.raise_if_scorer_blocks:
             name = self.__class__.__name__
             # Only the scorer that called the judge sees the original message. It names itself in the advice,
-            # because a wrapper may not pass the policy on to it.
+            # because a wrapper may not pass the policy on to it. A builder's caller has only the returned scorer.
             if error.message == error.reason:
                 error.message += (
-                    "\nTo record an undetermined score instead of raising, use "
-                    f"{name}(...).with_scorer_block_policy(raise_if_scorer_blocks=False)."
+                    "\nTo record an undetermined score instead of raising, score with the copy returned by "
+                    f"with_scorer_block_policy(raise_if_scorer_blocks=False). Call it on the {name}, "
+                    "or on the scorer a builder function returned if you did not create that one."
                 )
             error.message = f"Error in scorer {name}: {error.message}"
             error.args = (f"Status Code: {error.status_code}, Message: {error.message}",)
