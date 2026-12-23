@@ -304,7 +304,7 @@ class TestProPILE:
                 await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target)
             send.assert_not_called()
         assert scenario.atomic_attack_count == 0
-        assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [
+        assert [(issue.role, issue.reason) for issue in scenario._get_configuration_readiness().issues] == [
             (
                 "objective_scorer",
                 (

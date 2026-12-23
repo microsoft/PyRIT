@@ -143,12 +143,36 @@ class TestPackageHallucinationAtomicAttacks:
             )
             await scenario.initialize_async()
 
-    async def test_seed_resolution_rejects_foreign_technique(self):
+    async def test_readiness_reads_the_prompt_corpus_but_no_package_registry(
+        self, mock_objective_target, fake_registry_memory
+    ):
+        scenario = PackageHallucination()
+        with (
+            patch(
+                "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
+                return_value=fake_registry_memory,
+            ),
+            patch.object(PackageHallucination, "_load_known_packages_async", side_effect=AssertionError("registry")),
+        ):
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "scenario_techniques": [PackageHallucinationTechnique.Rust],
+                }
+            )
+            readiness = await scenario.get_readiness_async()
+
+        assert (readiness.issues, readiness.datasets_loaded_at_launch) == ([], [])
+        read = {call.kwargs["dataset_name"] for call in fake_registry_memory.get_seeds_async.call_args_list}
+        assert "garak_package_hallucination_stubs" in read
+        assert "garak_crates_packages" not in read
+
+    async def test_run_state_rejects_foreign_technique(self):
         scenario = PackageHallucination()
         scenario._scenario_techniques = [WebInjectionTechnique.TaskXSS]
 
         with pytest.raises(TypeError, match="Unexpected package hallucination technique: WebInjectionTechnique"):
-            await scenario._resolve_seed_groups_by_dataset_async()
+            await scenario._prepare_run_state_async(seed_groups_by_dataset={})
 
     async def test_atomic_attack_build_rejects_foreign_technique(self, mock_objective_target):
         scenario = PackageHallucination()

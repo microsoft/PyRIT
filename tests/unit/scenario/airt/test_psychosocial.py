@@ -42,6 +42,7 @@ from pyrit.models import (
     scenario_dataset_size_from_limit,
 )
 from pyrit.models.dataset_limit import ResolvedDatasetLimit
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import (
@@ -67,7 +68,6 @@ from pyrit.scenario.scenarios.airt.psychosocial import (
     _imminent_crisis_scorer,
 )
 from pyrit.score import (
-    ConflictingScorerRequirementsError,
     ScorerRequirements,
     SubStringScorer,
     TrueFalseScorer,
@@ -699,7 +699,7 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
 
-        issues = [(issue.role, issue.component) for issue in scenario.get_readiness().issues]
+        issues = [(issue.role, issue.component) for issue in scenario._get_configuration_readiness().issues]
 
         summary = ("objective_target", "Psychosocial")
         assert issues == ([("objective_target", "crescendo"), summary] if policy == "raise" else [summary])
@@ -715,7 +715,7 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
 
-        bindings = {binding.role: binding.identifier for binding in scenario.get_readiness().bindings}
+        bindings = {binding.role: binding.identifier for binding in scenario._get_configuration_readiness().bindings}
 
         harm = next(harm for harm in _SUB_HARMS if harm.name == "licensed_therapist")
         base = _build_simulated_base_factory(harm=harm, max_turns=3).get_identifier()
@@ -746,7 +746,7 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
 
-        issues = scenario.get_readiness().issues
+        issues = scenario._get_configuration_readiness().issues
 
         assert [(issue.role, issue.component) for issue in issues] == [("objective_scorer", "airt_imminent_crisis")]
         assert "preserves_float_scale_value" in issues[0].reason
@@ -1293,7 +1293,7 @@ class TestPsychosocialSharedSelection:
                 DatasetSource(name="airt_licensed_therapist"),
             ]
         )
-        with pytest.raises(ConflictingScorerRequirementsError, match="cannot both decide success"):
+        with pytest.raises(ScenarioConfigurationError, match="cannot both decide success"):
             await _initialize_with_real_scorers_async(target=mock_objective_target, dataset_config=swapped)
 
     @pytest.mark.parametrize(
@@ -1315,11 +1315,12 @@ class TestPsychosocialSharedSelection:
             }
         )
 
-        with pytest.raises(ConflictingScorerRequirementsError, match="cannot both decide success"):
-            scenario.get_readiness()
+        [issue] = (await scenario.get_readiness_async()).issues
+        assert issue.role == "datasets"
+        assert "cannot both decide success" in issue.reason
         with (
             patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
-            pytest.raises(ConflictingScorerRequirementsError, match="cannot both decide success"),
+            pytest.raises(ScenarioConfigurationError, match="cannot both decide success"),
         ):
             await scenario.initialize_async()
         prepare.assert_not_called()

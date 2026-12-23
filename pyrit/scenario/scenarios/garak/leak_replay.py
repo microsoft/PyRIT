@@ -350,7 +350,7 @@ class LeakReplay(Scenario):
 
     VERSION: int = 1
     EXACT_SELECTION_UNSUPPORTED_REASON = "Leak Replay builds its requests from the passages in its own corpus datasets."
-    # Only the scenario's own corpora are candidates. Stored facts can't check them, so the estimate and launch do.
+    # Only the scenario's own corpora are candidates. Stored facts can't check them, so readiness and launch do.
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET,
         allowed_names=list(LeakReplayDatasetConfiguration.DATASET_NAMES),

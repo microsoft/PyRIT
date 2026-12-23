@@ -2324,10 +2324,12 @@ export interface ScenarioConfigurationIssue {
   source?: LaunchValueSource | null
 }
 
-/** Resolved dependencies and every discoverable configuration issue. */
+/** Resolved dependencies and every issue that keeps the run from starting. */
 export interface ScenarioReadiness {
   bindings: ScenarioRoleBinding[]
   issues: ScenarioConfigurationIssue[]
+  /** Datasets launch loads or refreshes first; the selection's contents are checked only then. */
+  datasets_loaded_at_launch?: string[]
 }
 
 export type ScenarioSuiteExecutionStatus =

@@ -110,11 +110,13 @@ async def test_a_dataset_that_does_not_fit_is_refused_with_a_reason_whether_or_n
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
         ) as client:
-            estimate = await client.post("/api/scenarios/catalog/test.policy/estimate", json=body)
+            readiness = await client.post("/api/scenarios/catalog/test.policy/readiness", json=body)
             launch = await client.post("/api/scenarios/runs", json={"scenario_name": "test.policy", **body})
-    for refused in (estimate, launch):
-        assert refused.status_code == 400
-        assert "ASSERT generation metadata" in refused.json()["detail"]
+    [issue] = readiness.json()["issues"]
+    assert issue["role"] == "datasets"
+    assert "ASSERT generation metadata" in issue["reason"]
+    assert launch.status_code == 400
+    assert "ASSERT generation metadata" in launch.json()["detail"]
 
 
 async def test_a_background_launch_fails_the_run_with_the_reason_before_sending_a_prompt_async(

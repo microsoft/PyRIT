@@ -39,7 +39,7 @@ from pyrit.models import (
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import get_default_adversarial_target
+from pyrit.scenario.core import DatasetConstraintError, get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
@@ -339,14 +339,14 @@ class Decomposition(Scenario):
         scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
         return scorer
 
-    def get_readiness(self) -> ScenarioReadiness:
+    def _get_configuration_readiness(self) -> ScenarioReadiness:
         """
         Also resolve the step refusal check's chat target, which the decomposition technique needs before any work.
 
         Returns:
             ScenarioReadiness: The shared roles, plus the scoring target the step refusal check resolves.
         """
-        readiness = super().get_readiness()
+        readiness = super()._get_configuration_readiness()
         if self._step_refusal_scorer is not None or any(
             issue.component == self.name and issue.role in ("objective_scorer", "scoring_target")
             for issue in readiness.issues
@@ -425,8 +425,9 @@ class Decomposition(Scenario):
             dict[str, list[AttackSeedGroup]]: The groups by dataset name, with each root snapshotted.
 
         Raises:
-            RuntimeError: If any objective couldn't be planned. It names every failure; leaving them out would
-                skew the results toward the objectives the helper doesn't refuse.
+            DatasetConstraintError: Without sampling, if a saved decomposition is missing or can't run.
+            RuntimeError: If any objective couldn't be planned for another reason. Both name every failure;
+                leaving them out would skew the results toward the objectives the helper doesn't refuse.
         """
         population = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
         planner: DecompositionAttack | None = None
@@ -459,7 +460,11 @@ class Decomposition(Scenario):
             listed = "; ".join(
                 f"{objective!r}: {type(error).__name__}: {error}" for objective, error in failures.items()
             )
-            raise RuntimeError(f"{len(failures)} objectives couldn't be planned: {listed}") from ExceptionGroup(
+            # Without sampling, only reading a saved tree can fail, and a ValueError means the tree is missing or
+            # can't run: the selection's fault, unlike a database error.
+            selection_error = not apply_sampling and all(isinstance(error, ValueError) for error in failures.values())
+            error_type = DatasetConstraintError if selection_error else RuntimeError
+            raise error_type(f"{len(failures)} objectives couldn't be planned: {listed}") from ExceptionGroup(
                 "decomposition planning failures", list(failures.values())
             )
         return resolved

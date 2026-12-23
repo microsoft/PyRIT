@@ -377,10 +377,11 @@ class ScenarioService:
         """
         Find stored seed groups for an exact list for the scenario, marked with their issues.
 
-        The scenario is built once with the request's scan settings and checks them before any row is
-        read, so settings its requirements reject as a whole fail the search, as they fail the estimate.
-        By default the search reads the loaded datasets the scenario draws from under those settings;
-        requested ``dataset_names`` may name any loaded named dataset instead. The response names the
+        The scenario is built once with the request's scan settings and resolves them before any row is
+        read, so settings that don't resolve fail the search. Whether the settings can run, such as a
+        missing required technique, is readiness's answer. By default the search reads the loaded datasets
+        the scenario draws from under those settings; requested ``dataset_names`` may name any loaded named
+        dataset instead. The response names the
         datasets in catalog order. The page is the dataset service's seed-group listing, and its rows are
         built into seed groups from the members the page read, so the search reads them once. The
         scenario assesses those seed groups, so each row is marked with the issues an exact list of the
@@ -394,9 +395,8 @@ class ScenarioService:
         Raises:
             SeedGroupSelectionError: ``unsupported`` if the scenario doesn't run exact seed-group lists.
             MemoryDataException: If a row's stored seeds are damaged.
-            ValueError: If the technique selection or objective target fails the scenario's requirements, a
-                requested dataset isn't loaded, the search would read more datasets than one read covers, or
-                the cursor is invalid.
+            ValueError: If the scan settings don't resolve, a requested dataset isn't loaded, the search would
+                read more datasets than one read covers, or the cursor is invalid.
         """
         try:
             scenario_class = self._registry.get_class(scenario_name)

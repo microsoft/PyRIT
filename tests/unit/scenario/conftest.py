@@ -26,7 +26,7 @@ def mock_dataset_preparation() -> Generator[AsyncMock, None, None]:
         patch.object(DatasetConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
         patch.object(ScenarioRequiredData, "prepare_async", new=prepare),
         patch("pyrit.scenario.core.scenario.prepare_configurations_async", new_callable=AsyncMock),
-        patch.object(DatasetConfiguration, "check_preparation_async", new_callable=AsyncMock),
-        patch.object(ScenarioRequiredData, "check_preparation_async", new_callable=AsyncMock),
+        patch.object(DatasetConfiguration, "check_preparation_async", new_callable=AsyncMock, return_value=[]),
+        patch.object(ScenarioRequiredData, "check_preparation_async", new_callable=AsyncMock, return_value=[]),
     ):
         yield prepare
