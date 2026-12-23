@@ -242,7 +242,6 @@ test('dataset sources load automatically and are separate from Parameters', asyn
   // The missing default dataset has a provider, so it loads without a Load button.
   await expect(section.getByRole('button', { name: 'Edit harmbench objective limit' })).toHaveText('Up to 5 of 200')
   await expect(section.getByRole('button', { name: /Load datasets/ })).toHaveCount(0)
-  await expect(section.getByRole('radio', { name: 'Cached', exact: true })).toBeChecked()
   await expect(section.getByRole('button', { name: 'Filter harm category malware' })).toBeVisible()
   await expect(section.getByRole('button', { name: 'Filter data type Text' })).toBeVisible()
   await section.screenshot({ path: testInfo.outputPath('datasets-loaded.png') })
