@@ -240,6 +240,20 @@ function deferReadiness(): (readiness: ScenarioReadiness) => Promise<void> {
   }
 }
 
+/**
+ * Holds readiness's rejection until the test gives it, so the run preview opens first: once a request is rejected,
+ * Launch scan lists the rejection instead of opening the preview.
+ */
+function deferReadinessRejection(): (error: unknown) => Promise<void> {
+  let reject: (error: unknown) => void = () => undefined
+  mockGetReadiness.mockReturnValue(new Promise<ScenarioReadiness>((_resolve, fail) => { reject = fail }))
+  return async (error) => {
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+    mockGetReadiness.mockRejectedValue(error)
+    await act(async () => { reject(error) })
+  }
+}
+
 async function confirmRunPreview(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await openRunPreview(user)
   await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
@@ -4213,12 +4227,13 @@ describe('ScenarioDetail', () => {
 
     it('should list a request readiness rejects, with no Retry, and keep it in the list after the preview closes', async () => {
       const user = userEvent.setup()
-      mockGetReadiness.mockRejectedValue({
-        isAxiosError: true, response: { status: 400, data: { detail: 'This scenario cannot run on the selected target.' } },
-      })
+      const rejectRequest = deferReadinessRejection()
       renderDetail(LAUNCH_PATH)
 
       const dialog = await openRunPreview(user)
+      await rejectRequest({
+        isAxiosError: true, response: { status: 400, data: { detail: 'This scenario cannot run on the selected target.' } },
+      })
       await waitFor(() => expect(dialog).toHaveTextContent('This scenario cannot run on the selected target.'))
       // Another try fails the same way, so it is an issue, not a failed check.
       expect(within(dialog).getAllByText('This scenario cannot run on the selected target.')).toHaveLength(1)
@@ -4261,9 +4276,10 @@ describe('ScenarioDetail', () => {
     it('should keep a rejection listed while an edit is checked, and list it again on Launch scan', async () => {
       const user = userEvent.setup()
       const rejection = 'This scenario cannot run on the selected target.'
-      mockGetReadiness.mockRejectedValue({ isAxiosError: true, response: { status: 400, data: { detail: rejection } } })
+      const rejectRequest = deferReadinessRejection()
       renderDetail(LAUNCH_PATH)
       const dialog = await openRunPreview(user)
+      await rejectRequest({ isAxiosError: true, response: { status: 400, data: { detail: rejection } } })
       await waitFor(() => expect(dialog).toHaveTextContent(rejection))
       await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
