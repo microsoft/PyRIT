@@ -699,9 +699,15 @@ function ScenarioLaunchForm({
   const datasetsShown = supportsDatasets || datasetDefaults.sources.length > 0
   const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
   // A rejected request is one more problem, since another try fails the same way; a server or network failure is not,
-  // because Retry may pass.
-  const readinessRejection = readiness.state === 'error' && !readinessRetryable(readiness)
+  // because Retry may pass. As the last answer's issues are, the rejection is kept while the next edit is checked.
+  const answeredRejection = readiness.state === 'error' && !readinessRetryable(readiness)
     ? readinessErrorMessage(readiness, 'this scan') : null
+  const [lastRejection, setLastRejection] = useState<string | null>(null)
+  const readinessAnswered = readiness.state === 'ready' || readiness.state === 'error'
+  if (readinessAnswered && lastRejection !== answeredRejection) {
+    setLastRejection(answeredRejection)
+  }
+  const readinessRejection = readinessAnswered ? answeredRejection : lastRejection
   const launchRequestResult = useMemo(
     () => withReadinessProblems(requestResult, [
       ...(readinessIssues === null ? [] : readinessProblems({
@@ -878,7 +884,9 @@ function ScenarioLaunchForm({
     confirmLaunch,
   } = useScenarioLaunch({
     requestResult: launchRequestResult,
-    awaitingReadiness: requestResult.ok && readiness.state !== 'ready',
+    // A rejected request is answered: the list shows it, as it shows an issue.
+    awaitingReadiness: requestResult.ok && (readiness.state === 'loading' || readiness.state === 'idle'
+      || readinessRetryable(readiness)),
     revealProblems: revealLaunchProblems,
     submitBlocked: conversationBusy || Boolean(techniqueEditError),
     launchBlocked: conversationBusy || Boolean(techniqueEditError) || !runtime.ready || !defaultsReady

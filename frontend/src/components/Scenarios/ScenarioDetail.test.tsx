@@ -4221,6 +4221,7 @@ describe('ScenarioDetail', () => {
       const dialog = await openRunPreview(user)
       await waitFor(() => expect(dialog).toHaveTextContent('This scenario cannot run on the selected target.'))
       // Another try fails the same way, so it is an issue, not a failed check.
+      expect(within(dialog).getAllByText('This scenario cannot run on the selected target.')).toHaveLength(1)
       expect(dialog).not.toHaveTextContent('Could not check whether this scan can launch')
       expect(within(dialog).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
       expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
@@ -4243,10 +4244,48 @@ describe('ScenarioDetail', () => {
       await waitFor(() => expect(dialog).toHaveTextContent('Could not check whether this scan can launch: Network Error'))
       expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
       mockGetReadiness.mockResolvedValue(READY)
-      await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
+      // A failure Retry may pass is not a problem with the scan, so closing the preview leaves nothing in the list.
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
+
+      const retryDialog = await openRunPreview(user)
+      await waitFor(() => expect(retryDialog).toHaveTextContent('Network Error'))
+      mockGetReadiness.mockResolvedValue(READY)
+      await user.click(within(retryDialog).getByRole('button', { name: 'Retry' }))
 
       await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
-      expect(dialog).not.toHaveTextContent('Could not check whether this scan can launch')
+      expect(retryDialog).not.toHaveTextContent('Could not check whether this scan can launch')
+    })
+
+    it('should keep a rejection listed while an edit is checked, and list it again on Launch scan', async () => {
+      const user = userEvent.setup()
+      const rejection = 'This scenario cannot run on the selected target.'
+      mockGetReadiness.mockRejectedValue({ isAxiosError: true, response: { status: 400, data: { detail: rejection } } })
+      renderDetail(LAUNCH_PATH)
+      const dialog = await openRunPreview(user)
+      await waitFor(() => expect(dialog).toHaveTextContent(rejection))
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent(rejection)
+
+      // A rejection is answered, so Launch scan reveals the list instead of reopening the preview.
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.getByTestId('launch-problems')).toHaveTextContent(rejection)
+      const callsBeforeEdit = mockGetReadiness.mock.calls.length
+
+      const answerEdit = deferReadiness()
+      await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
+
+      // The edit's check hasn't answered, so the list keeps the rejection and says it is being checked again.
+      expect(screen.getByTestId('launch-problems')).toHaveTextContent(rejection)
+      expect(screen.getByText('Checking whether this scan can launch...')).toHaveAttribute('role', 'status')
+      await answerEdit(READY)
+
+      await waitFor(() => expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument())
+      expect(screen.queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
     })
   })
 
