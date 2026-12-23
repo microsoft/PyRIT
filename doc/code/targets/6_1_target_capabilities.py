@@ -52,7 +52,8 @@ print("Returns:", *sorted(map(sorted, target.capabilities.output_modalities)))
 # ## 2. Set what a target supports
 #
 # Each target class has defaults. If you set `underlying_model` to a model PyRIT knows, such as `gpt-4o`, they come
-# from that model's profile. `model_name` alone doesn't do this, because it can be a deployment's name.
+# from that model's profile. `model_name` alone adds only the model's support for tool calls in the history, because it
+# can be a deployment's name.
 #
 # If your endpoint is different, for example because a gateway drops features, pass what it really supports as
 # `custom_configuration`. If you don't know, [ask the endpoint](./6_2_discover_target_capabilities.ipynb).

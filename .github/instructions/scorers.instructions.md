@@ -102,7 +102,7 @@ In `_build_identifier`, record every setting that can change a score, such as pr
 thresholds. When the scorer's fixed rules change, record a version, such as `excerpt_rule_version` in
 `SystemPromptExtractionScorer`. PyRIT looks up published metrics by the scorer's evaluation hash, so if
 something is missing, the scorer shows another scorer's accuracy. See
-[Identifiers and evaluation identifiers](../../doc/code/framework.md#identifiers-and-evaluation-identifiers).
+[Adding a Setting](../../doc/code/memory/3_memory_data_types.md#adding-a-setting).
 
 ## Common pitfalls
 

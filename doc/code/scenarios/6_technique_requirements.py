@@ -81,6 +81,9 @@ factory = AttackTechniqueFactory(
 # `required` also accepts a target that [adapts](../targets/6_1_target_capabilities.ipynb) by putting the system
 # prompt in the user message. Here's
 # [when not to use it](../../contributing/12_requirements_and_capabilities.md#rules-to-follow).
+#
+# For now, a technique can't declare what its setup needs from the adversarial chat. Declare that in
+# [the scenario's `adversarial_chat`](./7_scenario_requirements.ipynb) instead.
 
 # %%
 from pyrit.prompt_target import OpenAIChatTarget, TargetCapabilities, TargetConfiguration

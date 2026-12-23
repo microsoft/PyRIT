@@ -54,10 +54,10 @@ setup needs belongs to its attack technique.
 
 In `_build_identifier`, record every setting that shapes the conversation and that the base class doesn't
 already record: prompts, templates, limits, and any other scorer or target the attack uses. If one is
-missing, two different attacks count as the same technique. Pass a new setting through
-`_non_default_params`, which leaves it out at its default, so stored results still match. If you change a
-recorded setting's default, record the setting every time instead. See
-[Identifiers and evaluation identifiers](../../doc/code/framework.md#identifiers-and-evaluation-identifiers).
+missing, two different attacks count as the same technique. If a new setting's default keeps the old
+behavior, pass it through `_non_default_params`, which leaves it out at its default, so stored results
+still match. If you change a recorded setting's default, record the setting every time instead. See
+[Adding a Setting](../../doc/code/memory/3_memory_data_types.md#adding-a-setting).
 
 ## Common pitfalls
 

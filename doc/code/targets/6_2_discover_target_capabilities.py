@@ -74,6 +74,7 @@ print("Applied:", target.capabilities == found)
 # |---|---|---|
 # | The endpoint rejected a capability | Not supported | Not supported |
 # | It rejected a data type the target declares | Kept, unless you named it in `test_modalities`. Tool calls are always kept | Removed |
+# | It rejected a file | That file type is removed | That file type is removed |
 # | The request timed out or hit another error | Same as a rejection | Raises `CapabilityDiscoveryError` and changes nothing |
 #
 # To tell a rejection from an outage, `raise_on_error=True` sends a plain request first. Once that works, HTTP 400,
@@ -100,8 +101,8 @@ print("Declared:", *sorted(map(sorted, target.capabilities.input_modalities)))
 print("Found:   ", *sorted(map(sorted, found.input_modalities)))
 
 # %% [markdown]
-# If you test `binary_path`, PyRIT also finds out which common file types the target takes. A target that takes all of
-# them is assumed to take any file.
+# If you test `binary_path`, PyRIT also finds out which common file types the target takes. If the target takes all of
+# them and a file of an unknown type too, PyRIT assumes that it takes any file.
 #
 # To test made-up [tool calls in the history](./6_1_target_capabilities.ipynb), pass `raise_on_error=True`,
 # `capabilities=[]`, and `test_modalities={frozenset({"function_call"}), frozenset({"function_call_output"})}`. PyRIT

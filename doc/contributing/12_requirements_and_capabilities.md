@@ -59,10 +59,10 @@ The run is also refused if the scorer can't judge a result that an objective exp
 
 ## Rules to follow
 
-Follow [the framework's rules](../code/framework.md#requirements-and-capabilities). In practice:
+The framework has [the main rules](../code/framework.md#requirements-and-capabilities). Two more:
 
 - **Don't repeat a requirement.** A technique's requirements are added to its attack's, and a scenario's apply whichever techniques run.
-- **Use `required` by default.** It accepts a target that adapts. Use `native_required` only when adapting would change what you're testing.
+- **Use `required` by default.** It accepts a target that adapts. Use `native_required` only when adapting would change what you're testing. For example, a test of whether a target leaks its system prompt means nothing if that prompt was moved into the user message.
 
 ## Add a requirement
 

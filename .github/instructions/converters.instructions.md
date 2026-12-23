@@ -61,7 +61,7 @@ def _build_identifier(self) -> ComponentIdentifier:
 
 Include: encoding types, templates, offsets, model names.
 Exclude: retry counts, logging config, timeouts.
-See [Identifiers and evaluation identifiers](../../doc/code/framework.md#identifiers-and-evaluation-identifiers).
+See [Adding a Setting](../../doc/code/memory/3_memory_data_types.md#adding-a-setting).
 
 ## Standard Imports
 

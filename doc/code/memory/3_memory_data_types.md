@@ -187,9 +187,9 @@ Two components can have different identifiers and still behave the same, such as
 
 | Component | What its evaluation hash leaves out | What uses it |
 |---|---|---|
-| Target | Its endpoint and deployment name | Reusing results in the adversarial benchmark. [Attack analytics](../analytics/0_attack_results.md) keeps its own saved version |
+| Target | Its endpoint and deployment name | Reusing results in the adversarial benchmark. [Attack analytics](../analytics/0_attack_results.md) keeps a fixed copy of this rule, so saved charts don't change when it does |
 | Scorer | The endpoint and deployment name of the model that judges | [Scorer metrics](../scoring/4_scorer_metrics.ipynb) |
-| Technique | The objectives, the objective scorer, and everything about the objective target except its class and `temperature` | Success rates by technique (across every target), and [adaptive scenarios](../scenarios/3_adaptive_scenarios.ipynb) |
+| Technique | The objectives, the objective scorer, and everything about the objective target except its `temperature` | Success rates by technique (across every target), and [adaptive scenarios](../scenarios/3_adaptive_scenarios.ipynb) |
 | Scenario | The endpoints and deployment names of its target and scorer | [Comparing reruns](../analytics/0_attack_results.md#compare-reruns-of-the-same-scenario). [Resuming a run](../scenarios/2_custom_scenario_parameters.ipynb#resume-validation) also needs the exact identifiers to match |
 
 If a deployment has its own name, set the target's `underlying_model` to the model it runs. Otherwise PyRIT uses the deployment name, and the target doesn't match others that run the same model.
@@ -204,7 +204,16 @@ Markers never change the identifier's own `hash`.
 
 ### Adding a Setting
 
-The framework says [where each kind of setting belongs](../framework.md#identifiers-and-evaluation-identifiers). To record one:
+First decide where the setting belongs:
+
+| What the setting does | Identifier | Evaluation hash |
+|---|---|---|
+| Changes what the component does, such as its model, a prompt, a temperature, or a turn limit | Yes | Yes |
+| Says only where the model or application is deployed, such as an endpoint | Yes | No |
+| Changes only how calls are made, such as a rate limit, a timeout, or retries of a failed call | No | No |
+| Is a credential | Never | Never |
+
+Then record it:
 
 1. **Pass it to `_create_identifier`** in the component's `_build_identifier`. For a component it uses, pass that component's identifier.
 2. **Leave a new setting out while it has its default,** if that default keeps the old behavior, so stored results still match. In an attack, `_non_default_params` does this. If the default changes later, record the setting every time, because the component now does something else.
@@ -213,10 +222,10 @@ The framework says [where each kind of setting belongs](../framework.md#identifi
 
 When a component's fixed rules change, rather than a setting, record a version, as `SystemPromptExtractionScorer` does with `excerpt_rule_version`. Then old scores and metrics don't count as the new rule's.
 
-A target's identifier leaves out its [`TargetConfiguration`](../targets/6_1_target_capabilities.ipynb): what the target supports, and how it adapts.
+What a target supports and how it adapts, its [`TargetConfiguration`](../targets/6_1_target_capabilities.ipynb), isn't part of its identifier.
 
-For now, targets differ from the framework in three ways:
+For now, PyRIT doesn't follow these rules in three places:
 
-- **The identifier records some limits on calls,** such as `max_requests_per_minute`.
-- **The evaluation hash ignores some settings that matter,** such as the reasoning effort. It counts only the model, `temperature`, `top_p`, and the request of an HTTP target.
-- **The evaluation hash ignores every endpoint,** even one that picks a different application, such as another agent behind `A2ATarget`. Attack analytics avoids this for targets without a model name.
+- **A target's identifier records some limits on calls,** such as `max_requests_per_minute`.
+- **A target's evaluation hash ignores some settings that matter,** such as the reasoning effort. It counts only the model, `temperature`, `top_p`, and an HTTP target's request.
+- **A technique's evaluation hash also counts the objective target's class.**
