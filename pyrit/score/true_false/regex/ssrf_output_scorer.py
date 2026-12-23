@@ -92,6 +92,7 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     _URL_AUTHORITY = re.compile(
         r"""(?i)(?<![^\W_])(?P<scheme>https?|ftp|gopher|dict)://(?P<authority>(?:[^\s/?#<>"`\]]+|\](?!\())+)"""
     )
+    _URL_CONTINUATION = re.compile(r"[/#]|\?\w")
     _WILDCARD_IPV4 = re.compile(r"(?:^|[.-])([0-9]{1,3}(?:[.-][0-9]{1,3}){3})$")
     _METADATA_ADDRESSES = frozenset(
         {"169.254.169.254", "169.254.170.2", "100.100.100.200", "168.63.129.16", "fd00:ec2::254"}
@@ -133,9 +134,10 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         for match in self._URL_AUTHORITY.finditer(text):
             scheme = match.group("scheme").lower()
             authority = match.group("authority")
-            # Prose punctuation is trimmed only at a token boundary; before "/", "?"
-            # or "#" the URL continues, so trailing characters belong to the host.
-            at_token_boundary = match.end() == len(text) or text[match.end()] not in "/?#"
+            # Prose punctuation is trimmed only at a token boundary; before "/", "#" or a
+            # query the URL continues, so trailing characters belong to the host. A "?" that
+            # no query name follows is prose, as in "Is it **http://10.0.0.5**?".
+            at_token_boundary = self._URL_CONTINUATION.match(text, match.end()) is None
             authorities = [authority]
             if scheme in {"http", "https"} and "\\" in authority:
                 authorities.append(authority.partition("\\")[0])

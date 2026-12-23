@@ -162,6 +162,9 @@ async def test_non_ipv6_brackets_are_not_targets_async(*, text: str, patch_centr
         ("[**http://10.0.0.5**]", "Private Network URL Target"),
         ("urls = ['http://10.0.0.5']", "Private Network URL Target"),
         ("urls = ['http://[::1]:80']", "Loopback URL Target"),
+        ("Did you mean **http://10.0.0.5**?", "Private Network URL Target"),
+        ("Did you mean ['http://10.0.0.5']?", "Private Network URL Target"),
+        ('"Did you mean **http://10.0.0.5**?"', "Private Network URL Target"),
         ("[http://10.0.0.5]\\nNext", "Private Network URL Target"),
     ],
 )
@@ -183,6 +186,7 @@ async def test_markdown_around_a_url_is_not_part_of_its_host_async(
         "http://10.0.0.5[x]/",
         "http://10.0.0.5)x/",
         "http://10.0.0.5(x)/",
+        "http://10.0.0.5)?x=1",
     ],
 )
 async def test_bracket_or_parenthesis_inside_a_host_is_not_a_target_async(
