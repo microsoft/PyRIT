@@ -50,7 +50,15 @@ Send a message to get a reply from the agent target; while it replies, **Stop** 
 only that reply, and the target can't be changed until the reply ends. The agent
 looks up Co-PyRIT data as you, and each reply shows what it looked up in a summary you
 can expand; a reply that is stopped or fails keeps what it looked up before it ended.
-The agent's tools are read-only. It can't start or propose scans.
+The agent can look up data and draft finding records. It can't save them or start or propose scans.
+
+Ask for a new finding, an edit, or a link to existing evidence. Only the conversation
+owner can save or dismiss the proposal. Review the operation and its
+[finding fields](../code/setup/finding_fields.md), edit the values inline, or select
+**Ask for changes** to revise just that draft. Only you can mark it **Demonstrated**.
+Unsaved edits stay in this tab until you reload. If the finding changed, ask for a
+revision based on the latest version. If a save is unconfirmed, check the operation
+before requesting another change.
 
 Above the message box, a chip names the attack, scan, or page you're viewing, which
 your next message shares with the agent; remove it to leave the page out, or select

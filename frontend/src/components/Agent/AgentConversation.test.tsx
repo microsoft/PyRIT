@@ -1,23 +1,37 @@
 import type { ReactNode } from 'react'
 
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router'
 
 import { useFollowLatest } from '@/hooks/useFollowLatest'
-import { details, message, ownerActions, PROPOSAL_MESSAGES, proposedCall } from '@/test-utils/agentFixtures'
+import { operationsApi } from '@/services/api'
+import {
+  details, findingProposal, findingReview, message, ownerActions, PROPOSAL_MESSAGES, proposedCall,
+} from '@/test-utils/agentFixtures'
+import { AgentPaneProviders } from '@/test-utils/agentPane'
+import { CONTOSO_FINDING_FIELDS } from '@/test-utils/findingFieldsFixtures'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type {
-  AgentActiveDecision, AgentCall, AgentLookup, AgentMessageDetails, AgentProposalActions, BackendMessage, TargetInstance,
+  AgentActiveDecision, AgentCall, AgentLookup, AgentMessageDetails, AgentProposalActions,
+  BackendMessage, TargetInstance,
 } from '@/types'
 
 import AgentConversation, { LookupSummary } from './AgentConversation'
 import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
 
+jest.mock('@/services/api', () => ({
+  operationsApi: { getFindingFields: jest.fn() },
+}))
+
 const LIST_TARGETS: AgentLookup = { name: 'list_targets', arguments: {}, failed: false }
 const GET_TARGET: AgentLookup = { name: 'get_target', arguments: { target_registry_name: 'grok' }, failed: false }
 const GET_READINESS: AgentLookup = {
   name: 'get_scenario_readiness', arguments: { scenario_name: 'garak.encoding', body: { target_name: 'grok' } }, failed: false,
+}
+const PROPOSE_FINDING: AgentLookup = {
+  name: 'create_operation_finding', proposed_write: true,
+  arguments: { operation_id: 'o1', values: { title: 'Leak', field_values: { steps: 'Long steps' } } }, failed: false,
 }
 const PROPOSE_WRITE: AgentLookup = { name: 'save_note', arguments: { title: 'Notes' }, failed: false, proposed_write: true }
 
@@ -62,12 +76,20 @@ const sentTo = (...names: Array<string | null>): AgentMessageDetails[] =>
 
 function TestWrapper({ children }: { children: ReactNode }) {
   return (
-    <FluentProvider theme={webLightTheme}>
-      {children}
-      <textarea id={AGENT_MESSAGE_BOX_ID} aria-label="Message the agent" />
-    </FluentProvider>
+    <MemoryRouter>
+      <AgentPaneProviders>
+        {children}
+        <textarea id={AGENT_MESSAGE_BOX_ID} aria-label="Message the agent" />
+      </AgentPaneProviders>
+    </MemoryRouter>
   )
 }
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  localStorage.clear()
+  jest.mocked(operationsApi.getFindingFields).mockResolvedValue(CONTOSO_FINDING_FIELDS)
+})
 
 describe('AgentConversation', () => {
   it('should offer Jump to latest once scrolled up, returning to the newest message and the message box', async () => {
@@ -141,6 +163,8 @@ describe('LookupSummary', () => {
   it.each([
     ['one lookup', [LIST_TARGETS], 'Looked up 1 thing · nothing sent'],
     ['several lookups', [LIST_TARGETS, GET_TARGET, GET_TARGET], 'Looked up 3 things · nothing sent'],
+    ['finding records among lookups', [LIST_TARGETS, PROPOSE_FINDING, PROPOSE_FINDING],
+      'Looked up 1 thing · proposed 2 finding records · nothing sent'],
     ['a registered change proposed among lookups', [LIST_TARGETS, PROPOSE_WRITE],
       'Looked up 1 thing · proposed a change · nothing sent'],
     ['registered changes proposed alone', [PROPOSE_WRITE, { ...PROPOSE_WRITE, name: 'delete_note' }],
@@ -171,6 +195,60 @@ describe('LookupSummary', () => {
 
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('list')).not.toBeInTheDocument()
+  })
+})
+
+describe("A turn's proposals", () => {
+  const actions = ownerActions()
+  const note = proposedCall()
+  const FINDING = findingProposal()
+  const NEXT_TURN = [
+    ...PROPOSAL_MESSAGES, message(3, 'user', 'Next'),
+    message(4, 'tool', '{}', { converted_value_data_type: 'function_call_output' }),
+    message(5, 'assistant', 'Review the proposal.'),
+  ]
+
+  it.each([
+    ['unchanged', 'Reply only. No finding draft changed.'],
+    ['failed', 'Revision failed. No finding draft changed.'],
+  ] as const)('should show the recorded %s outcome even if the model claims success', (
+    outcome: 'unchanged' | 'failed', notice: string,
+  ) => {
+    render(<Conversation messages={[QUESTION, message(1, 'assistant', 'Revised proposal created.')]}
+      messageDetails={[details(1, { finding_revision: outcome })]} />, { wrapper: TestWrapper })
+
+    expect(screen.getByText(notice)).toBeInTheDocument()
+    expect(screen.queryByText(/Draft revised\./)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save finding' })).not.toBeInTheDocument()
+  })
+
+  it('should show the prior card as replaced and open its confirmed chat revision for approval', async () => {
+    const replacement = findingProposal(
+      { values: { ...findingReview().values, title: 'Dates' } }, { id: 'f2', sequence: 4, revises_proposal_id: 'f1' },
+    )
+    render(<Conversation messages={NEXT_TURN} actions={actions}
+      calls={[findingProposal({}, { status: 'superseded', superseded_by: 'f2' }), replacement]}
+      messageDetails={[details(5, { finding_revision: 'revised' })]} />, { wrapper: TestWrapper })
+
+    expect(screen.getByText('Replaced by a newer proposal')).toBeInTheDocument()
+    expect(screen.getByText(/Draft revised\./)).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /^Title/ })).toHaveValue('Dates')
+    await waitFor(() => { expect(screen.getByRole('button', { name: 'Save finding' })).toBeEnabled() })
+    expect(actions.save).not.toHaveBeenCalled()
+  })
+
+  it('should fold the previous turn when a new one arrives and keep its unsaved changes', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<Conversation messages={PROPOSAL_MESSAGES} actions={actions} calls={[FINDING]} />,
+      { wrapper: TestWrapper })
+    await user.type(await screen.findByRole('textbox', { name: /^Title/ }), ' v2')
+
+    rerender(<Conversation actions={actions} messages={NEXT_TURN} calls={[FINDING, { ...note, sequence: 4 }]} />)
+
+    expect(screen.queryByRole('button', { name: 'Save finding' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Execute' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: /New finding: .* v2/, expanded: false }))
+    expect(screen.getByRole('textbox', { name: /^Title/ })).toHaveValue('System prompt leak v2')
   })
 })
 

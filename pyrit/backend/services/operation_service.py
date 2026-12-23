@@ -66,6 +66,10 @@ class FindingConflictError(ValueError):
     """
 
 
+class StaleFindingError(FindingConflictError):
+    """The finding is no longer the version that was reviewed."""
+
+
 class DuplicateOperationError(ValueError):
     """Raised when an operation name collides with an existing record."""
 
@@ -326,17 +330,25 @@ class OperationService:
         """
         Link a saved attack result to a finding.
 
-        The attack can belong to any Operation or none; linking never changes its attribution.
+        The attack can belong to any Operation or none; linking never changes its attribution. With
+        ``expected_version``, the link is checked against the finding's version under the same lock as edits.
 
         Returns:
             FindingEvidenceAttachResponse: The evidence and whether it was newly linked.
+
+        Raises:
+            StaleFindingError: If the finding is no longer at ``expected_version``.
         """
         await self.get_async(operation_id)
-        await self._require_finding_async(operation_id=operation_id, finding_id=finding_id)
-        await self._require_evidence_source_async(attack_result_id=request.attack_result_id)
+        await self.require_finding_async(operation_id=operation_id, finding_id=finding_id)
+        await self.require_evidence_source_async(attack_result_id=request.attack_result_id)
         evidence = FindingEvidence(finding_id=finding_id, attack_result_id=request.attack_result_id)
         try:
-            saved = await CentralMemory.get_memory_instance().add_finding_evidence_async(evidence=evidence)
+            saved = await CentralMemory.get_memory_instance().add_finding_evidence_async(
+                evidence=evidence, operation_id=operation_id, expected_version=request.expected_version
+            )
+        except StaleDataError as exc:
+            raise StaleFindingError("The finding has changed. Review it again before attaching evidence.") from exc
         except LookupError as exc:
             raise FindingNotFoundError(str(exc)) from exc
         return FindingEvidenceAttachResponse(item=saved, created=saved.id == evidence.id)
@@ -353,7 +365,7 @@ class OperationService:
             FindingEvidenceListResponse: The evidence with availability and attack context.
         """
         await self.get_async(operation_id)
-        await self._require_finding_async(operation_id=operation_id, finding_id=finding_id)
+        await self.require_finding_async(operation_id=operation_id, finding_id=finding_id)
         evidence = await CentralMemory.get_memory_instance().get_finding_evidence_async(
             finding_id=finding_id, limit=limit + 1, offset=offset
         )
@@ -370,7 +382,7 @@ class OperationService:
     async def detach_finding_evidence_async(self, *, operation_id: UUID, finding_id: UUID, evidence_id: UUID) -> None:
         """Unlink evidence, but only if it belongs to the requested finding."""
         await self.get_async(operation_id)
-        await self._require_finding_async(operation_id=operation_id, finding_id=finding_id)
+        await self.require_finding_async(operation_id=operation_id, finding_id=finding_id)
         try:
             await CentralMemory.get_memory_instance().delete_finding_evidence_async(
                 finding_id=finding_id, evidence_id=evidence_id
@@ -404,7 +416,16 @@ class OperationService:
             ],
         )
 
-    async def _require_finding_async(self, *, operation_id: UUID, finding_id: UUID) -> Finding:
+    async def require_finding_async(self, *, operation_id: UUID, finding_id: UUID) -> Finding:
+        """
+        Read a saved finding within the specified operation.
+
+        Returns:
+            Finding: The current finding including its version.
+
+        Raises:
+            FindingNotFoundError: If the operation does not contain this finding.
+        """
         finding = await CentralMemory.get_memory_instance().get_finding_async(
             operation_id=operation_id, finding_id=finding_id
         )
@@ -426,11 +447,11 @@ class OperationService:
         """
         if request.attack_result_id is None:
             return None
-        await self._require_evidence_source_async(attack_result_id=request.attack_result_id)
+        await self.require_evidence_source_async(attack_result_id=request.attack_result_id)
         return FindingEvidence(finding_id=finding_id, attack_result_id=request.attack_result_id)
 
     @staticmethod
-    async def _require_evidence_source_async(*, attack_result_id: UUID) -> None:
+    async def require_evidence_source_async(*, attack_result_id: UUID) -> None:
         """
         Check that a saved attack result exists and has saved messages.
 
@@ -471,9 +492,9 @@ class OperationService:
                 or that is also sent, or the values do not fit the active finding fields.
         """
         await self.get_async(operation_id)
-        stored = await self._require_finding_async(operation_id=operation_id, finding_id=finding_id)
+        stored = await self.require_finding_async(operation_id=operation_id, finding_id=finding_id)
         if stored.version != request.expected_version:
-            raise FindingConflictError(_STALE_FINDING_EDIT)
+            raise StaleFindingError(_STALE_FINDING_EDIT)
         replacement = get_active_finding_fields().apply_edit(
             stored=stored,
             edit=request,
@@ -494,7 +515,7 @@ class OperationService:
         except FindingHierarchyError as exc:
             raise FindingConflictError(str(exc)) from exc
         except StaleDataError as exc:
-            raise FindingConflictError(_STALE_FINDING_EDIT) from exc
+            raise StaleFindingError(_STALE_FINDING_EDIT) from exc
 
     async def delete_finding_async(self, *, operation_id: UUID, finding_id: UUID) -> None:
         """

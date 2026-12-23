@@ -5,8 +5,11 @@ from collections.abc import Awaitable
 from typing import Annotated, TypeVar
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 
+from pyrit.backend.models import ProblemDetail
+from pyrit.backend.models.common import STALE_FINDING_PROBLEM_TYPE
 from pyrit.backend.models.operations import (
     FindingCreateRequest,
     FindingEvidenceAttachResponse,
@@ -32,6 +35,7 @@ from pyrit.backend.services.operation_service import (
     FindingNotFoundError,
     OperationNotFoundError,
     OperationService,
+    StaleFindingError,
 )
 from pyrit.common import print_deprecation_message
 from pyrit.memory.memory_interface import OperationInUseError
@@ -266,8 +270,8 @@ async def export_operation_findings_async(*, operation_id: UUID, request: Findin
 
 @router.put("/{operation_id}/findings/{finding_id}", response_model=FindingResponse)
 async def update_operation_finding_async(
-    *, operation_id: UUID, finding_id: UUID, request: FindingUpdateRequest
-) -> Finding:
+    *, operation_id: UUID, finding_id: UUID, request: FindingUpdateRequest, http_request: Request
+) -> Finding | JSONResponse:
     """
     Replace a finding's current field values in its operation, including its parent.
 
@@ -277,15 +281,15 @@ async def update_operation_finding_async(
     A finding moves with its sub-findings. Its paths are unchanged.
 
     Send the ``version`` returned when reading the finding as ``expected_version``. A successful edit increments
-    it; a stale edit returns 409 without changing the finding. Read the latest values and reconcile the draft
-    before retrying.
+    it; a stale edit returns 409 with type ``/errors/stale-finding`` without changing the finding. Read the latest
+    values and reconcile the draft before retrying.
 
     Returns:
-        Finding: The updated finding.
+        Finding | JSONResponse: The updated finding, or the stale-finding problem.
 
     Raises:
-        HTTPException: 409 for a stale version, or when the finding would move while its parent's paths use it,
-            or under itself or one of its sub-findings; 422 when values do not fit the active finding fields.
+        HTTPException: 409 when the finding would move while its parent's paths use it, or under itself or one of
+            its sub-findings; 422 when values do not fit the active finding fields.
     """
     try:
         return await _require_operation_async(
@@ -293,6 +297,8 @@ async def update_operation_finding_async(
         )
     except FindingValuesError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except StaleFindingError as exc:
+        return _stale_finding(exc=exc, request=http_request)
     except FindingConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
@@ -342,19 +348,31 @@ async def delete_operation_finding_async(*, operation_id: UUID, finding_id: UUID
 
 @router.post("/{operation_id}/findings/{finding_id}/evidence", response_model=FindingEvidenceAttachResponse)
 async def attach_finding_evidence_async(
-    *, operation_id: UUID, finding_id: UUID, request: FindingEvidenceCreateRequest, response: Response
-) -> FindingEvidenceAttachResponse:
+    *,
+    operation_id: UUID,
+    finding_id: UUID,
+    request: FindingEvidenceCreateRequest,
+    response: Response,
+    http_request: Request,
+) -> FindingEvidenceAttachResponse | JSONResponse:
     """
     Link a saved attack result to a finding, or return the existing link.
 
+    With ``expected_version``, a finding that changed since it was read returns 409 with type
+    ``/errors/stale-finding`` and nothing is linked.
+
     Returns:
-        FindingEvidenceAttachResponse: The evidence and whether it was newly linked.
+        FindingEvidenceAttachResponse | JSONResponse: The evidence and whether it was newly linked, or the
+            stale-finding problem.
     """
-    result = await _require_operation_async(
-        OperationService().attach_finding_evidence_async(
-            operation_id=operation_id, finding_id=finding_id, request=request
+    try:
+        result = await _require_operation_async(
+            OperationService().attach_finding_evidence_async(
+                operation_id=operation_id, finding_id=finding_id, request=request
+            )
         )
-    )
+    except StaleFindingError as exc:
+        return _stale_finding(exc=exc, request=http_request)
     response.status_code = status.HTTP_201_CREATED if result.created else status.HTTP_200_OK
     return result
 
@@ -407,4 +425,17 @@ def _name_conflict(exc: DuplicateOperationError) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail={"message": str(exc), "operation": exc.existing.model_dump(mode="json")},
+    )
+
+
+def _stale_finding(*, exc: StaleFindingError, request: Request) -> JSONResponse:
+    problem = ProblemDetail(
+        type=STALE_FINDING_PROBLEM_TYPE,
+        title="Finding changed",
+        status=status.HTTP_409_CONFLICT,
+        detail=str(exc),
+        instance=request.url.path,
+    )
+    return JSONResponse(
+        status_code=problem.status, media_type="application/problem+json", content=problem.model_dump(exclude_none=True)
     )

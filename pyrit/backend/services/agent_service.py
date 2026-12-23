@@ -30,6 +30,7 @@ from pyrit.backend.models.agent import (
 )
 from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.services.agent_approval import AgentApprovalService, AgentProposalConflictError
+from pyrit.backend.services.agent_findings import FINDING_OPERATIONS
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.backend.services.agent_tools import AgentRestToolset, AgentToolProvider
 from pyrit.backend.services.component_lifecycle import construct_component_async, release_component_async
@@ -42,6 +43,7 @@ from pyrit.models import (
     CoPyRITAgentMessageDetails,
     CoPyRITAgentTurnEnd,
     CoPyRITAgentTurnOutcome,
+    CoPyRITFindingValues,
     CoPyRITPageReference,
     Message,
     MessagePiece,
@@ -367,6 +369,7 @@ class AgentService:
         dismiss: bool,
         toolset: AgentRestToolset,
         authorization: str | None,
+        values: CoPyRITFindingValues | None = None,
     ) -> AgentCallView:
         """
         Approve or dismiss a stored call as the conversation owner.
@@ -384,6 +387,7 @@ class AgentService:
                 dismiss=dismiss,
                 toolset=toolset,
                 authorization=authorization,
+                values=values,
             )
             return AgentCallView.from_call(call, owner=True)
         finally:
@@ -446,7 +450,7 @@ class AgentService:
         executing = next((call for call in calls if call.status == "executing"), None)
         running = turn is not None or remote_turn is not None or conversation_id in self._starting
         interrupted = not running and any(CoPyRITAgentMessageDetails.unanswered(messages[-1:]))
-        details = CoPyRITAgentMessageDetails.describe(messages)
+        details = CoPyRITAgentMessageDetails.describe(messages, pending_calls=calls)
         active_turn = _active_turn_view(turn) if turn else None
         if not turn and remote_turn and conversation_id not in self._starting:
             target = next(
@@ -467,7 +471,11 @@ class AgentService:
             message_details=details,
             pending_calls=[AgentCallView.from_call(call, owner=owner) for call in calls],
             active_turn=active_turn,
-            active_decision=ActiveAgentDecisionView(proposal_id=executing.id) if executing else None,
+            active_decision=ActiveAgentDecisionView(
+                proposal_id=executing.id, action="save" if executing.operation in FINDING_OPERATIONS else "execute"
+            )
+            if executing
+            else None,
             interrupted=interrupted,
             can_continue=owner,
         )
@@ -625,6 +633,8 @@ class AgentService:
             if call.status == "pending":
                 continue
             outcome = f"superseded by {call.superseded_by}" if call.superseded_by else call.status
+            if call.result and call.result.get("finding_id"):
+                outcome += f" {call.result['finding_id']}"
             with_page_notes.append(
                 MessagePiece(
                     role="user",

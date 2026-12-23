@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         CoPyRITAgentTurnOutcome,
         CoPyRITPageReference,
     )
+    from pyrit.models.agent_finding import CoPyRITFindingProposal, CoPyRITFindingValues
     from pyrit.models.analytics import (
         AttackAnalyticsCell,
         AttackAnalyticsConverterDirection,
@@ -517,6 +518,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "CoPyRITAgentMessageDetails": "pyrit.models.agent_conversation",
     "CoPyRITAgentTurnEnd": "pyrit.models.agent_conversation",
     "CoPyRITAgentTurnOutcome": "pyrit.models.agent_conversation",
+    "CoPyRITFindingProposal": "pyrit.models.agent_finding",
+    "CoPyRITFindingValues": "pyrit.models.agent_finding",
     "CoPyRITPageReference": "pyrit.models.agent_conversation",
     "AssertBehaviorCategory": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorDefinition": "pyrit.models.seeds.assert_generation",

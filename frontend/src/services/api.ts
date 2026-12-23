@@ -9,6 +9,7 @@ import type {
   AgentCall,
   AgentConversationListResponse,
   AgentConversationResponse,
+  AgentFindingValues,
   AgentStatus,
   AgentTurnRequest,
   AgentTurnStarted,
@@ -551,10 +552,11 @@ export const agentApi = {
     )
   },
 
-  /** Approve only the arguments saved with the proposal. */
-  executeCall: async (conversationId: string, callId: string): Promise<AgentCall> => {
+  /** Runs a call the agent proposed, as the caller; a finding's create or update sends the owner's reviewed values. */
+  executeCall: async (conversationId: string, callId: string, values: AgentFindingValues | null): Promise<AgentCall> => {
     const response = await apiClient.post<AgentCall>(
       `/agent/conversations/${encodeURIComponent(conversationId)}/calls/${encodeURIComponent(callId)}/execute`,
+      values === null ? {} : { values },
     )
     return response.data
   },

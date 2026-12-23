@@ -1358,7 +1358,9 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   **204** once the turn has ended, or **404** if it already ended, for example because the
   reply just finished. Read the conversation again to see how it ended.
 - `POST /api/agent/conversations/{id}/calls/{call_id}/execute` - Approve the stored call through
-  its registered REST route as the owner. Send no body. The operation and arguments cannot change.
+  its registered REST route as the owner. For a finding create or update, optionally send
+  `values` with `title`, `severity`, `field_values`, and `demonstrated`. All other arguments,
+  including the destination, evidence and version, are fixed. Other calls take no overrides.
 - `POST /api/agent/conversations/{id}/calls/{call_id}/dismiss` - Keep the card in history but
   prevent further approvals. This does not execute the call.
 
@@ -1381,18 +1383,24 @@ the calls, arguments, proposals, and replies as written, but only the tool name 
 and each failed call without its reason, since results can include private registry entries. An agent
 conversation can't be branched into an attack or prepended to a scan.
 
-Each turn uses a copy of the agent target with only the server's read-only [REST tools](#rest-tools).
+Each turn uses a copy of the agent target with read-only [REST tools](#rest-tools) and local proposal tools.
 The copy runs lookups in-process with the caller's `Authorization` header. Later turns replay the
 saved calls and results. Completed rounds remain in the [saved conversation](../../doc/code/memory/3_memory_data_types.md#agent-conversations)
 even when a turn stops, fails, or is interrupted. Exceeding five minutes or 10 tool rounds,
 or requesting tool calls the target can't read, ends the turn as failed. The message gives
 the reason. The backend logs failures with their tracebacks, including failures to save a turn end.
 
-`AgentRestToolset.OPERATIONS` registers only lookups by default. If a write is explicitly
-registered, the agent can propose it but cannot run it or call its own approval endpoints.
+`AgentRestToolset.OPERATIONS` registers lookups and three finding proposals: `create_operation_finding`,
+`update_operation_finding`, and `attach_finding_evidence`. The agent cannot run writes or call its own approval endpoints.
 Valid requests return `awaiting_approval` and a server-generated `call_id`. The owner can
 review the arguments, **Execute**, **Dismiss**, or **Ask for changes**. A revision uses the
 same tool with `revises_proposal_id` outside `body`. Omit it for independent proposals.
+
+For findings, `review.finding` holds the draft and `finding_revision` on a reply reports whether
+a replacement was recorded. Only the owner sets `demonstrated`. Edits and evidence links check
+the reviewed finding version at write time. A **409** with type `/errors/stale-finding` means
+the owner must review a fresh proposal. A confirmed save returns `result.finding_id` and, for a
+create or update, `result.values`.
 
 The database coordinates turns and owner decisions across workers. An approval claims its
 call before contacting the destination and records the outcome afterward. No transaction stays

@@ -26,8 +26,9 @@ from pyrit.backend.middleware import register_error_handlers
 from pyrit.backend.middleware.auth import AuthenticatedUser
 from pyrit.backend.routes import agent, attacks
 from pyrit.backend.services.agent_targets import AgentTargetService
+from pyrit.backend.services.agent_tools import AgentRestToolset
 from pyrit.memory import MemoryInterface
-from pyrit.models import CoPyRITAgentConversation, MessagePiece
+from pyrit.models import CoPyRITAgentConversation, Finding, FindingFields, MessagePiece, Operation
 from pyrit.prompt_target import TextTarget
 from pyrit.registry import TargetRegistry
 from unit.async_utils import TEST_WATCHDOG_SECONDS
@@ -87,6 +88,53 @@ def _roles_and_text(body: Any) -> list[tuple[str, str]]:
 
 def _titles(body: Any) -> list[str]:
     return [item["title"] for item in body["items"]]
+
+
+_FindingChat = tuple[AsyncClient, str, dict[str, Any]]
+
+
+def _finding_draft(*, operation_id: str, title: str) -> dict[str, Any]:
+    return {
+        "operation_id": operation_id,
+        "body": {"title": title, "severity": "sev2", "field_values": {"steps": "Review the dates in the export."}},
+    }
+
+
+def _finding_proposals(page: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{**call["review"]["finding"], **call} for call in page["pending_calls"] if "finding" in call["review"]]
+
+
+def _revise(proposal_id: str, **changes: Any) -> tuple[str, dict[str, object]]:
+    return "create_operation_finding", {"revises_proposal_id": proposal_id, "body": changes}
+
+
+@pytest.fixture(name="finding_chat")
+async def finding_chat_async(
+    *,
+    request: pytest.FixtureRequest,
+    agent_target: MockAgentTarget,
+    sqlite_instance: MemoryInterface,
+    contoso_finding_fields: FindingFields,
+) -> AsyncGenerator[_FindingChat, None]:
+    """An owner and their conversation after the agent has drafted the requested findings."""
+    operation = await sqlite_instance.add_operation_async(Operation(name="Review"))
+    titles = getattr(request, "param", ("Date formats",))
+    agent_target.calls = [
+        ("create_operation_finding", _finding_draft(operation_id=str(operation.id), title=title)) for title in titles
+    ]
+    with patch.object(agent, "AgentRestToolset", return_value=AgentRestToolset(app=app)):
+        async with _client_async(_ALICE) as owner:
+            conversation_id = (await _start_async(owner, "Draft my findings"))["conversation_id"]
+            yield owner, conversation_id, await _read_when_done_async(owner, conversation_id)
+
+
+async def _reply_async(
+    *, chat: _FindingChat, message: str, after: int | None = None, **selection: str
+) -> dict[str, Any]:
+    owner, conversation_id, _ = chat
+    response = await owner.post(f"/api/agent/conversations/{conversation_id}/turns", json=_turn(message, **selection))
+    assert response.status_code == 202, response.text
+    return await _read_when_done_async(owner, conversation_id, after=after)
 
 
 def _tool_values(body: Any, data_type: str, field: str) -> list[Any]:
@@ -260,6 +308,217 @@ async def test_another_operator_cannot_branch_or_save_an_attack_from_an_agent_co
     assert await sqlite_instance.get_attack_results_async() == []
 
 
+async def test_only_owner_can_save_reviewed_finding_and_other_readers_see_the_result_async(
+    *, finding_chat: _FindingChat, sqlite_instance: MemoryInterface
+) -> None:
+    owner, conversation_id, page = finding_chat
+    (proposal,) = _finding_proposals(page)
+    operation_id = uuid.UUID(proposal["operation_id"])
+    path = f"/api/agent/conversations/{conversation_id}/calls/{proposal['id']}"
+    reviewed = {**proposal["values"], "title": "Reviewed title", "field_values": {"steps": "Edited notes"}}
+    body = {"values": reviewed}
+    async with _client_async(_ALICE_ELSEWHERE) as reader:
+        assert (await reader.post(f"{path}/execute", json=body)).status_code == 403
+        assert (await reader.post(f"{path}/dismiss")).status_code == 403
+        changed = {**body, "operation_id": str(uuid.uuid4())}
+        assert (await owner.post(f"{path}/execute", json=changed)).status_code == 422
+        assert await sqlite_instance.get_findings_async(operation_id=operation_id) == []
+
+        saved = await owner.post(f"{path}/execute", json=body)
+        assert saved.status_code == 200, saved.text
+        assert (await owner.post(f"{path}/execute", json=body)).status_code == 409
+        assert (await owner.post(f"{path}/dismiss")).status_code == 409
+        shared = await _read_when_done_async(reader, conversation_id, after=page["messages"][-1]["turn_number"])
+
+    (finding,) = await sqlite_instance.get_findings_async(operation_id=operation_id)
+    assert finding.model_dump(include=set(reviewed)) == reviewed
+    assert not finding.demonstrated
+    assert not shared["can_continue"]
+    assert not shared["interrupted"]
+    (updated,) = _finding_proposals(shared)
+    assert shared["messages"] == shared["message_details"] == []
+    assert shared["pending_calls"] == [saved.json()]
+    assert updated["status"] == "succeeded"
+    assert updated["result"] == {"values": reviewed, "finding_id": str(finding.id)}
+    assert "decided_by" not in updated
+
+
+async def test_findings_lookups_and_stale_edit_keep_the_current_record_and_the_draft_async(
+    *,
+    agent_target: MockAgentTarget,
+    compatibility_headers: dict[str, str],
+    retired_value_finding_async: Finding,
+    sqlite_instance: MemoryInterface,
+) -> None:
+    finding = retired_value_finding_async
+    operation = {"operation_id": str(finding.operation_id)}
+    record = {**operation, "finding_id": str(finding.id)}
+    draft = {"expected_version": finding.version, "title": "Suggested title"}
+    agent_target.calls = [
+        ("get_operation_finding_fields", operation),
+        ("list_operation_findings", operation),
+        ("list_finding_evidence", record),
+        ("update_operation_finding", {**record, "body": {**draft, "demonstrated": True}}),
+        ("update_operation_finding", {**record, "body": draft}),
+    ]
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test", headers=compatibility_headers) as client:
+        conversation_id = (await _start_async(client, "Draft a title change"))["conversation_id"]
+        page = await _read_when_done_async(client, conversation_id)
+        lookups = [item for detail in page["message_details"] for item in detail["lookups"]]
+        assert [lookup["failed"] for lookup in lookups] == [False, False, False, True, False]
+        (proposal,) = _finding_proposals(page)
+        assert proposal["previous"]["title"] == finding.title
+        assert proposal["values"]["title"] == "Suggested title"
+        changed = await client.put(
+            f"/api/operations/{finding.operation_id}/findings/{finding.id}",
+            json={**proposal["previous"], "title": "Another editor's title", "expected_version": finding.version},
+        )
+        assert changed.status_code == 200, changed.text
+        path = f"/api/agent/conversations/{conversation_id}/calls/{proposal['id']}"
+        stale = await client.post(f"{path}/execute", json={"values": proposal["values"]})
+        assert stale.status_code == 409
+        assert stale.json()["type"] == "/errors/stale-finding"
+        after = await _read_when_done_async(client, conversation_id)
+        (refused,) = _finding_proposals(after)
+        assert refused["values"] == proposal["values"]
+        assert refused["status"] == "failed"
+        assert (await client.post(f"{path}/dismiss")).status_code == 200
+    (current,) = await sqlite_instance.get_findings_async(operation_id=finding.operation_id)
+    assert current.title == "Another editor's title"
+
+
+async def test_chat_revisions_chain_without_the_button_and_never_save_a_finding_async(
+    *, finding_chat: _FindingChat, agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    owner, conversation_id, page = finding_chat
+    (original,) = _finding_proposals(page)
+    agent_target.calls = [_revise(original["id"], title="Inconsistent export dates")]
+    revised = await _reply_async(
+        chat=finding_chat, message="Make the title more specific.", after=page["messages"][-1]["turn_number"]
+    )
+    first, second = _finding_proposals(revised)
+    assert revised["message_details"][-1]["finding_revision"] == "revised"
+    assert first["id"] == original["id"] == second["revises_proposal_id"]
+    assert first["superseded_by"] == second["id"]
+    assert second["values"] == {**original["values"], "title": "Inconsistent export dates"}
+
+    steps = {"steps": "Review dates."}
+    agent_target.calls = [_revise(second["id"], field_values=steps)]
+    final = await _reply_async(chat=finding_chat, message="Shorten the steps.")
+    old, middle, current = _finding_proposals(final)
+    revisions = [detail["finding_revision"] for detail in final["message_details"] if detail["finding_revision"]]
+    assert revisions == ["revised", "revised"]
+    assert old == first
+    assert middle["id"] == second["id"] == current["revises_proposal_id"]
+    assert middle["superseded_by"] == current["id"]
+    assert current["superseded_by"] is None
+    assert current["values"] == {**second["values"], "field_values": steps}
+    for previous in (old, middle):
+        path = f"/api/agent/conversations/{conversation_id}/calls/{previous['id']}/execute"
+        assert (await owner.post(path, json={"values": previous["values"]})).status_code == 409
+    assert await sqlite_instance.get_findings_async(operation_id=uuid.UUID(original["operation_id"])) == []
+
+
+@pytest.mark.parametrize("finding_chat", [("Dates", "Headings")], indirect=True)
+async def test_ambiguous_revision_and_wrong_selection_do_not_retire_a_draft_async(
+    *, finding_chat: _FindingChat, agent_target: MockAgentTarget
+) -> None:
+    _, _, page = finding_chat
+    drafts = _finding_proposals(page)
+    first, second = drafts
+    for change, selection in (
+        (_revise(str(uuid.uuid4()), severity="sev1"), {}),
+        (_revise(second["id"], severity="sev1"), {"revises_proposal_id": first["id"]}),
+        (_revise(first["id"], severity="sev2"), {}),
+    ):
+        agent_target.calls = [change]
+        page = await _reply_async(chat=finding_chat, message="Change the severity.", **selection)
+        assert _finding_proposals(page) == drafts
+        assert [call for detail in page["message_details"] for call in detail["lookups"]][-1]["failed"]
+        assert page["message_details"][-1]["finding_revision"] == "failed"
+
+    agent_target.calls = [_revise(second["id"], severity="sev1")]
+    final = await _reply_async(chat=finding_chat, message="Change Headings to Sev 1.")
+    kept, old, new = _finding_proposals(final)
+    assert kept == first
+    assert old["superseded_by"] == new["id"]
+    assert new["values"]["severity"] == "sev1"
+
+
+async def test_prose_alone_does_not_confirm_a_revision_or_invalidate_the_pending_draft_async(
+    *, finding_chat: _FindingChat, agent_target: MockAgentTarget
+) -> None:
+    owner, conversation_id, initial = finding_chat
+    (original,) = _finding_proposals(initial)
+    agent_target.calls = []
+    agent_target.respond = lambda question: [
+        MessagePiece(
+            role="assistant", conversation_id=question.conversation_id, original_value="Revised proposal created."
+        ).to_message()
+    ]
+    unrelated = await _reply_async(chat=finding_chat, message="What day is it?")
+    assert unrelated["message_details"][-1]["finding_revision"] is None
+    page = await _reply_async(
+        chat=finding_chat, message="Shorten the description to two sentences.", revises_proposal_id=original["id"]
+    )
+    assert page["message_details"][-1]["finding_revision"] == "unchanged"
+    assert _finding_proposals(page) == [original]
+
+    path = f"/api/agent/conversations/{conversation_id}/calls/{original['id']}/dismiss"
+    assert (await owner.post(path)).status_code == 200
+    agent_target.calls = [_revise(original["id"], severity="sev1")]
+    final = await _reply_async(chat=finding_chat, message="Change it again")
+    assert [item["id"] for item in _finding_proposals(final)] == [original["id"]]
+    assert final["message_details"][-1]["finding_revision"] == "failed"
+
+
+@pytest.mark.parametrize("same_operation", [False, True], ids=["different operation", "same operation"])
+async def test_asking_for_changes_does_not_replace_a_finding_with_an_unrelated_draft_async(
+    *, finding_chat: _FindingChat, agent_target: MockAgentTarget, sqlite_instance: MemoryInterface, same_operation: bool
+) -> None:
+    _, _, initial = finding_chat
+    (original,) = _finding_proposals(initial)
+    operation_id = original["operation_id"]
+    if not same_operation:
+        other = await sqlite_instance.add_operation_async(Operation(name="Other"))
+        operation_id = str(other.id)
+    agent_target.calls = [
+        ("create_operation_finding", _finding_draft(operation_id=operation_id, title="Another")),
+        _revise(original["id"], title="Replacement"),
+    ]
+    updated = await _reply_async(
+        chat=finding_chat, message="Draft another finding and change this title", revises_proposal_id=original["id"]
+    )
+    old, unrelated, new = _finding_proposals(updated)
+    assert old["superseded_by"] == new["id"]
+    assert new["revises_proposal_id"] == original["id"]
+    assert (new["operation_id"], new["values"]["title"]) == (original["operation_id"], "Replacement")
+    assert (unrelated["operation_id"], unrelated["values"]["title"]) == (operation_id, "Another")
+    assert unrelated["superseded_by"] is None
+    assert unrelated["revises_proposal_id"] is None
+    assert updated["message_details"][-1]["finding_revision"] == "revised"
+
+
+@pytest.mark.parametrize("response", [ValueError("lost outcome"), ('{"id": "another record"}', False)])
+async def test_invalid_reviewed_values_are_retryable_but_an_unknown_save_is_not(
+    finding_chat: _FindingChat, response: ValueError | tuple[str, bool]
+) -> None:
+    owner, conversation_id, initial = finding_chat
+    (proposal,) = _finding_proposals(initial)
+    path = f"/api/agent/conversations/{conversation_id}/calls/{proposal['id']}/execute"
+    refused = await owner.post(path, json={"values": {**proposal["values"], "title": " "}})
+    assert refused.status_code == 422
+    page = await _read_when_done_async(owner, conversation_id)
+    assert _finding_proposals(page)[0]["status"] == "pending"
+    with patch.object(AgentRestToolset, "call_async", side_effect=[response]):
+        assert (await owner.post(path, json={"values": proposal["values"]})).status_code == 500
+    page = await _read_when_done_async(owner, conversation_id)
+    assert page["active_decision"] is None
+    assert _finding_proposals(page)[0]["status"] == "unknown"
+    assert (await owner.post(path, json={"values": proposal["values"]})).status_code == 409
+
+
 async def test_registered_write_requires_owner_approval_of_the_saved_arguments(agent_target: MockAgentTarget) -> None:
     toolset = MockRestToolset(results={"save_note": {"private": "not for readers"}}, writes={"save_note"})
     arguments = {"body": {"title": "Review"}}
@@ -278,6 +537,8 @@ async def test_registered_write_requires_owner_approval_of_the_saved_arguments(a
             assert (await reader.post(f"{path}/execute")).status_code == 403
             assert (await reader.post(f"{path}/dismiss")).status_code == 403
             assert (await owner.post(f"{path}/execute", json={"arguments": {"other": 1}})).status_code == 422
+            values = {"title": "Note", "severity": "low", "field_values": {}, "demonstrated": False}
+            assert (await owner.post(f"{path}/execute", json={"values": values})).status_code == 422
             toolset.writes.clear()
             assert (await owner.post(f"{path}/execute")).status_code == 409
             assert not toolset.calls

@@ -16,20 +16,30 @@ import { fluentRef } from '@/utils/fluentRef'
 
 import { useAgentConversationStyles } from './AgentConversation.styles'
 import { focusAgentMessageBox } from './agentPaneIds'
+import FindingProposalCard from './FindingProposalCard'
 import { ToggledRegion } from './ProposalCard'
 import WriteProposalCard from './WriteProposalCard'
 
+const FINDING_OPERATIONS = new Set(['create_operation_finding', 'update_operation_finding', 'attach_finding_evidence'])
+
 function describeLookups(lookups: readonly AgentLookup[]): string {
-  const changes = lookups.filter((lookup: AgentLookup) => lookup.proposed_write).length
-  const lookedUp = lookups.length - changes
+  const findings = lookups.filter((lookup: AgentLookup) => FINDING_OPERATIONS.has(lookup.name))
+  const failed = findings.filter((lookup: AgentLookup) => lookup.failed).length
+  const drafted = findings.length - failed
+  const changes = lookups.filter((lookup: AgentLookup) => lookup.proposed_write && !FINDING_OPERATIONS.has(lookup.name)).length
+  const lookedUp = lookups.length - findings.length - changes
   const parts: string[] = []
   if (lookedUp) parts.push(`Looked up ${lookedUp} ${lookedUp === 1 ? 'thing' : 'things'}`)
-  if (changes) parts.push(`${lookedUp ? 'proposed' : 'Proposed'} ${changes === 1 ? 'a change' : `${changes} changes`}`)
-  return [...parts, 'nothing sent'].join(' · ')
+  if (drafted) parts.push(`proposed ${drafted === 1 ? 'a finding record' : `${drafted} finding records`}`)
+  if (failed) parts.push(`tried to propose ${failed === 1 ? 'a finding record' : `${failed} finding records`}`)
+  if (changes) parts.push(`proposed ${changes === 1 ? 'a change' : `${changes} changes`}`)
+  const summary = [...parts, 'nothing sent'].join(' · ')
+  return summary.charAt(0).toUpperCase() + summary.slice(1)
 }
 
-function formatArguments(args: Record<string, unknown>): string {
-  return Object.entries(args)
+function formatArguments(lookup: AgentLookup): string {
+  if (FINDING_OPERATIONS.has(lookup.name)) return ''
+  return Object.entries(lookup.arguments)
     .map(([name, value]: [string, unknown]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
     .join(', ')
 }
@@ -55,7 +65,7 @@ export function LookupSummary({ lookups }: LookupSummaryProps) {
       {expanded && (
         <ul id={listId} className={styles.lookupList}>
           {lookups.map((lookup: AgentLookup, index: number) => {
-            const args = formatArguments(lookup.arguments)
+            const args = formatArguments(lookup)
             // Lookups have no ID, and a turn's list only grows, so a position always names the same call.
             return (
               <li key={index} className={styles.lookup}>
@@ -84,9 +94,16 @@ function ProposalGroup({ proposals, current, ...controls }: ProposalGroupProps) 
   const completed = proposals.every(proposalCompleted)
   const [expanded, setExpanded] = useProposalExpansion(completed, current)
   const singleCurrent = current && proposals.length === 1
-  const cards = proposals.map((proposal: AgentCall) => (
-    <WriteProposalCard key={proposal.id} proposal={proposal} current={singleCurrent} {...controls} />
-  ))
+  const cards = proposals.map((proposal: AgentCall) => {
+    const { finding } = proposal.review
+    if (finding) {
+      return (
+        <FindingProposalCard key={proposal.id} proposal={proposal} finding={finding} current={singleCurrent}
+          {...controls} />
+      )
+    }
+    return <WriteProposalCard key={proposal.id} proposal={proposal} current={singleCurrent} {...controls} />
+  })
   if (proposals.length === 1) return <>{cards}</>
 
   return (
@@ -144,7 +161,18 @@ export default function AgentConversation({
         return <div key={item.key} className={styles.operatorMessage}>{item.text}</div>
       case 'reply':
         return (
-          <MarkdownContent key={item.key} content={item.text} className={styles.reply} appLink={agentAppLink} />
+          <div key={item.key}>
+            <MarkdownContent content={item.text} className={styles.reply} appLink={agentAppLink} />
+            {item.findingRevision && (
+              <Text as="p" size={200} className={mergeClasses(
+                styles.turnEnd, item.findingRevision === 'failed' && styles.turnEndFailed,
+              )}>
+                {item.findingRevision === 'revised' ? 'Draft revised. Review the replacement below.'
+                  : item.findingRevision === 'failed' ? 'Revision failed. No finding draft changed.'
+                  : 'Reply only. No finding draft changed.'}
+              </Text>
+            )}
+          </div>
         )
       case 'turnEnd':
         // A stopped or interrupted turn is routine; any other ended on an error.

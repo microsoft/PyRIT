@@ -6,9 +6,10 @@ import {
 } from '@fluentui/react-components'
 
 import { useFindingFields } from '@/hooks/useFindingFields'
+import { useOperationExecuted } from '@/hooks/useOperationExecuted'
 import { operationsApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
-import type { FindingFields, OperationListItem } from '@/types'
+import type { AgentCall, FindingFields, OperationListItem } from '@/types'
 import { severityCountBadges, type SeverityCountBadge } from '@/utils/findingFields'
 import { useOperationsStyles } from './Operations.styles'
 import OperationCreateDialog from './OperationCreateDialog'
@@ -47,8 +48,14 @@ export default function OperationsPage() {
   const [operations, setOperations] = useState<OperationListItem[]>([])
   const [settledRevision, setSettledRevision] = useState(-1)
   const [revision, setRevision] = useState(0)
+  // Counts finding writes the Agent pane confirmed, which change the counts without the page showing a reload.
+  const [findingWrites, setFindingWrites] = useState(0)
   const [error, setError] = useState('')
   const loading = settledRevision !== revision
+
+  useOperationExecuted((call: AgentCall) => {
+    if (call.review.finding) setFindingWrites((count: number) => count + 1)
+  })
 
   useEffect(() => {
     let ignore = false
@@ -56,7 +63,7 @@ export default function OperationsPage() {
       .then(result => { if (!ignore) { setOperations(result.items); setError(''); setSettledRevision(revision) } })
       .catch((cause: unknown) => { if (!ignore) { setError(toApiError(cause).detail); setSettledRevision(revision) } })
     return () => { ignore = true }
-  }, [revision])
+  }, [revision, findingWrites])
 
   return (
     <section className={styles.root} aria-label="Operations">

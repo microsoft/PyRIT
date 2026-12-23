@@ -455,7 +455,7 @@ export interface TargetPreferences {
 /** A saved Operation, or a name kept from before Operations were saved records. */
 export type OperationSelection = { readonly id: string } | { readonly name: string }
 
-/** Agent pane settings kept across refreshes. The draft is never saved. */
+/** Agent pane settings kept across refreshes. Drafts are never saved. */
 export interface AgentPanePreferences {
   readonly open: boolean
   readonly width: number
@@ -529,6 +529,25 @@ export interface AgentLookup {
   readonly proposed_write?: boolean
 }
 
+/** The owner reviews these fields, but cannot change the proposal's destination. */
+export type AgentFindingValues = Readonly<Pick<Finding, 'title' | 'severity' | 'field_values' | 'demonstrated'>>
+
+/** The finding record a call writes, which the conversation's owner reviews before saving it. */
+export interface AgentFindingReview {
+  /** A new finding, an edit of `finding_id`, or attaching `attack_result_id` to it as evidence. */
+  readonly kind: 'create' | 'update' | 'attach'
+  readonly operation_id: string
+  readonly operation_name: string
+  readonly finding_id: string | null
+  /** For an edit, the finding's version it was proposed from; a save after the finding changed is refused. */
+  readonly expected_version: number | null
+  readonly attack_result_id: string | null
+  /** The proposed values; for an attach, the saved finding's. */
+  readonly values: AgentFindingValues
+  /** For an edit, the finding's values when the agent proposed it; null for a new finding or an attach. */
+  readonly previous: AgentFindingValues | null
+}
+
 /**
  * Where a proposed call stands. `executing` is still running, so is read again; `unknown` may have run, so is never
  * offered again; `failed` didn't run, so can be retried.
@@ -542,11 +561,18 @@ export interface AgentCall {
   readonly sequence: number
   readonly operation: string
   readonly arguments: Record<string, unknown>
-  readonly review: Record<string, unknown>
+  /** What a specialized review shows; empty for a write the owner approves as saved. */
+  readonly review: {
+    readonly finding?: AgentFindingReview
+  }
   readonly revises_proposal_id: string | null
   readonly superseded_by: string | null
   readonly status: AgentCallStatus
-  readonly result: Record<string, unknown> | null
+  readonly result: {
+    readonly finding_id?: string
+    /** For a saved finding, the values saved, with the owner's edits. */
+    readonly values?: AgentFindingValues
+  } | null
   /** Why it failed; null for readers other than the owner. */
   readonly detail: string | null
 }
@@ -556,9 +582,11 @@ export interface AgentProposalActionFailure {
   readonly detail: string
   /** The backend may have acted, as after a timeout or a server error; the next read says whether it did. */
   readonly uncertain: boolean
+  /** The backend refused a finding record as stale, its finding having changed since the agent proposed it. */
+  readonly conflict: boolean
 }
 
-export type AgentProposalAction = 'dismiss' | 'execute'
+export type AgentProposalAction = 'dismiss' | 'save' | 'execute'
 
 /** The decision being sent, or confirmed by reading the conversation again; no other can be made meanwhile. */
 export interface AgentActiveDecision {
@@ -570,6 +598,8 @@ export interface AgentActiveDecision {
 export interface AgentProposalActions {
   readonly execute: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   readonly dismiss: (proposalId: string) => Promise<AgentProposalActionFailure | null>
+  /** Saves a proposed finding record with the reviewed values; an attach sends none. */
+  readonly save: (proposalId: string, values: AgentFindingValues | null) => Promise<AgentProposalActionFailure | null>
   /** Has the next message ask the agent to change the proposal `label` names; sends nothing itself. */
   readonly askForChanges: (proposalId: string, label: string) => void
 }
@@ -580,6 +610,13 @@ export interface AgentProposalControls {
   readonly actions?: AgentProposalActions | undefined
   readonly activeDecision: AgentActiveDecision | null
   readonly responding: boolean
+}
+
+/** The owner's unsaved edits of a proposed finding, kept in memory until saved or dismissed. */
+export interface AgentFindingDraft {
+  readonly values: AgentFindingValues
+  /** Why the save was refused as stale; Save stays off, and the edits stay, until the agent proposes it again. */
+  readonly conflict: string | null
 }
 
 /** A proposal the operator's next message asks the agent to change. */
@@ -604,6 +641,8 @@ export interface AgentMessageDetails {
   readonly follows_unanswered: boolean
   /** The tool calls the message holds, in order. */
   readonly lookups: AgentLookup[]
+  /** Result of a follow-up about an open draft, derived from the recorded tool results. */
+  readonly finding_revision?: 'revised' | 'unchanged' | 'failed' | null
 }
 
 export interface ActiveAgentTurn {
@@ -622,7 +661,7 @@ export interface AgentConversationResponse {
   readonly pending_calls: AgentCall[]
   readonly active_turn: ActiveAgentTurn | null
   /** Present only while the backend is processing an owner action, independently of a chat turn. */
-  readonly active_decision?: { readonly proposal_id: string; readonly action: 'execute' } | null
+  readonly active_decision?: { readonly proposal_id: string; readonly action: 'execute' | 'save' } | null
   /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
   readonly interrupted: boolean
   /** Whether the caller owns the conversation, so can send and stop. */
@@ -630,7 +669,8 @@ export interface AgentConversationResponse {
 }
 
 export type AgentConversationItem = { readonly key: string } & (
-  | { readonly kind: 'operator' | 'reply' | 'targetSwitch'; readonly text: string }
+  | { readonly kind: 'operator' | 'targetSwitch'; readonly text: string }
+  | { readonly kind: 'reply'; readonly text: string; readonly findingRevision: AgentMessageDetails['finding_revision'] }
   | {
       /** A turn that ended without a reply; the outcome is null for an error reply the backend didn't classify. */
       readonly kind: 'turnEnd'

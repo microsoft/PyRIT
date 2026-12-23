@@ -8,16 +8,19 @@ from fastapi import FastAPI
 
 from pyrit.backend.main import app
 from pyrit.backend.rest_tools import RestToolset
+from pyrit.backend.services.agent_findings import FINDING_OPERATIONS
 from pyrit.backend.services.agent_tools import AgentRestToolset, AgentToolProvider
 from pyrit.prompt_target import ToolInputError
 from unit.backend.mocks import MockRestToolset
 
 
-async def test_the_agent_exposes_only_explicitly_read_only_rest_operations_async() -> None:
+async def test_the_agent_offers_only_lookups_and_finding_proposals_async() -> None:
     toolset = AgentRestToolset(app=app)
     tools = await AgentToolProvider(toolset=toolset, authorization=None).get_tools_async()
-    assert [tool.name for tool in tools] == [name for name, read_only in RestToolset.OPERATIONS.items() if read_only]
-    assert all(operation.read_only for operation in toolset.operations)
+    lookups = {name for name, read_only in RestToolset.OPERATIONS.items() if read_only}
+    lookups.update({"get_operation_finding_fields", "list_operation_findings", "list_finding_evidence"})
+    assert {tool.name for tool in tools} == lookups | set(FINDING_OPERATIONS)
+    assert {operation.name for operation in toolset.operations if not operation.read_only} == set(FINDING_OPERATIONS)
 
 
 async def test_only_lookups_are_dispatched_and_registered_writes_are_intercepted() -> None:

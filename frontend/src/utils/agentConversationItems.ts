@@ -37,7 +37,7 @@ function textItem(
     return { kind: 'turnEnd', key, text: shown.error.description ?? shown.content, outcome: details?.turn_end ?? null }
   }
   if (message.role === 'user') return { kind: 'operator', key, text: shown.content }
-  return shown.content ? { kind: 'reply', key, text: shown.content } : undefined
+  return shown.content ? { kind: 'reply', key, text: shown.content, findingRevision: details?.finding_revision } : undefined
 }
 
 /**

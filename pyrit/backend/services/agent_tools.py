@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from pyrit.backend.rest_tools import RestOperation, RestToolset
-from pyrit.models import CoPyRITAgentMessageDetails, Message
+from pyrit.backend.services.agent_findings import FINDING_OPERATIONS, finding_tool_parameters, prepare_finding_async
+from pyrit.models import CoPyRITAgentMessageDetails, CoPyRITFindingProposal, Message
 from pyrit.models.agent_approval import CoPyRITPendingCall
 from pyrit.prompt_target import Tool, ToolInputError
 
@@ -19,7 +20,11 @@ class AgentRestToolset(RestToolset):
     """The pane's registration. Writes can only be proposed, not run by the agent."""
 
     OPERATIONS: ClassVar[dict[str, bool]] = {
-        name: True for name, read_only in RestToolset.OPERATIONS.items() if read_only
+        **{name: True for name, read_only in RestToolset.OPERATIONS.items() if read_only},
+        **dict.fromkeys(FINDING_OPERATIONS, False),
+        "get_operation_finding_fields": True,
+        "list_operation_findings": True,
+        "list_finding_evidence": True,
     }
 
     def offered(self, operation: RestOperation) -> bool:
@@ -29,7 +34,9 @@ class AgentRestToolset(RestToolset):
         Returns:
             bool: Whether the registered operation is eligible for the agent.
         """
-        if operation.read_only and RestToolset.OPERATIONS.get(operation.name) is False:
+        if operation.read_only and (
+            RestToolset.OPERATIONS.get(operation.name) is False or operation.name in FINDING_OPERATIONS
+        ):
             return False
         return not operation.path.startswith(("/api/agent/", "/agent/")) and operation.name not in {
             "execute_agent_call",
@@ -55,6 +62,7 @@ class _Draft:
 
     operation: str
     arguments: dict[str, Any]
+    review: dict[str, Any]
     source: uuid.UUID | None
 
 
@@ -128,6 +136,7 @@ class AgentToolProvider:
                 sequence=0,
                 operation=name,
                 arguments=draft.arguments,
+                review=draft.review,
                 revises_proposal_id=draft.source,
             )
         return calls
@@ -147,7 +156,7 @@ class _WriteProposalTool(Tool):
     def __init__(self, *, operation: RestOperation, provider: AgentToolProvider) -> None:
         self._operation = operation
         sources = [key for key, draft in provider._drafts.items() if draft.operation == operation.name]
-        schema = operation.input_schema
+        schema = finding_tool_parameters(operation) if operation.name in FINDING_OPERATIONS else operation.input_schema
         properties = dict(schema["properties"])
         properties.pop(RestToolset.RESPONSE_FIELDS, None)
         if sources:
@@ -171,17 +180,31 @@ class _WriteProposalTool(Tool):
             original = self._provider._drafts.get(reference) if isinstance(reference, str) else None
             if original is None or original.operation != self.name:
                 raise ToolInputError("Choose a pending proposal for this operation, respecting the owner's selection.")
-        try:
-            payload = self._provider._toolset.validate_write_arguments(operation=self._operation, arguments=payload)
-        except ValueError as error:
-            raise ToolInputError(f"No change proposed. {error}") from error
-        if original and any(payload.get(key) != original.arguments.get(key) for key in self._operation.path_parameters):
-            raise ToolInputError("A replacement cannot change the destination of this proposal.")
-        if original:
-            del self._provider._drafts[str(original.id)]
         call_id = uuid.uuid4()
+        review: dict[str, Any] = {}
+        if self.name in FINDING_OPERATIONS:
+            try:
+                previous = CoPyRITFindingProposal.model_validate(original.review.get("finding")) if original else None
+                payload, finding = await prepare_finding_async(
+                    operation=self.name, arguments=payload, proposal_id=call_id, original=previous
+                )
+            except (ValueError, LookupError) as error:
+                raise ToolInputError(f"No finding proposed. {error}") from error
+            review = {"finding": finding.model_dump(mode="json")}
+        else:
+            try:
+                payload = self._provider._toolset.validate_write_arguments(operation=self._operation, arguments=payload)
+            except ValueError as error:
+                raise ToolInputError(f"No change proposed. {error}") from error
+            if original and any(
+                payload.get(key) != original.arguments.get(key) for key in self._operation.path_parameters
+            ):
+                raise ToolInputError("A replacement cannot change the destination of this proposal.")
+        source = original.id if original else None
+        if source is not None and self._provider._drafts.pop(str(source), None) is None:
+            raise ToolInputError("This proposal already has a replacement in this reply.")
         self._provider._held[str(call_id)] = _Draft(
-            operation=self.name, arguments=payload, source=original.id if original else None
+            operation=self.name, arguments=payload, review=review, source=source
         )
         result = _result(text=json.dumps({"status": "awaiting_approval", "call_id": str(call_id)}))
         result["pending_call_id"] = str(call_id)

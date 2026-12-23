@@ -17,6 +17,7 @@ from pyrit.models import (
     CoPyRITAgentLookup,
     CoPyRITAgentMessageDetails,
     CoPyRITAgentTurnOutcome,
+    CoPyRITFindingValues,
     CoPyRITPageReference,
 )
 from pyrit.models.agent_approval import CoPyRITPendingCall, CoPyRITPendingCallStatus
@@ -56,9 +57,11 @@ class AgentTurnRequest(BaseModel):
 
 
 class AgentCallApproval(BaseModel):
-    """Approval takes no overrides. Only the saved request can run."""
+    """Only the owner-reviewed values can change. The saved proposal fixes all record IDs and versions."""
 
     model_config = ConfigDict(extra="forbid")
+
+    values: CoPyRITFindingValues | None = Field(None, description="Reviewed fields, omitted for evidence links")
 
 
 class AgentCallView(BaseModel):
@@ -135,7 +138,7 @@ class ActiveAgentDecisionView(BaseModel):
     """An owner action still running on the backend, not a historical receipt."""
 
     proposal_id: UUID
-    action: Literal["execute"] = "execute"
+    action: Literal["execute", "save"] = "execute"
 
 
 class AgentConversationResponse(BaseModel):

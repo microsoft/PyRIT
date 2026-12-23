@@ -170,6 +170,7 @@ class ProblemDetail(BaseModel):
 
 # Problem type for a write refused because the entry changed since it was read, so it should be read again first.
 ENTRY_CHANGED_PROBLEM_TYPE = "/errors/entry-changed"
+STALE_FINDING_PROBLEM_TYPE = "/errors/stale-finding"
 
 
 class SeedGroupSelectionProblemDetail(ProblemDetail):

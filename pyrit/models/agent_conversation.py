@@ -20,6 +20,7 @@ from pydantic import (
     ValidationError,
 )
 
+from pyrit.models.agent_approval import CoPyRITPendingCall
 from pyrit.models.messages.message import Message
 from pyrit.models.messages.message_piece import MessagePiece
 from pyrit.models.messages.tool_content import FunctionArguments, FunctionCallContent, FunctionOutputContent
@@ -350,11 +351,16 @@ class CoPyRITAgentMessageDetails(BaseModel):
         default_factory=list, description="The tool calls the message holds, in order"
     )
 
+    finding_revision: Literal["revised", "unchanged", "failed"] | None = Field(
+        None, description="The outcome of a finding follow-up, based on actual tool results, not the agent's prose"
+    )
+
     @classmethod
-    def describe(cls, messages: Sequence[Message]) -> list["CoPyRITAgentMessageDetails"]:
+    def describe(
+        cls, messages: Sequence[Message], *, pending_calls: Sequence[CoPyRITPendingCall] = ()
+    ) -> list["CoPyRITAgentMessageDetails"]:
         """
-        Describe each saved message: the operator's agent target, how a turn ended, whether an operator message
-        follows an unanswered one, and the tool calls the agent made.
+        Describe messages and completed tool rounds without deriving approval state from transcript text.
 
         A saved result answers the latest call before it with its call ID, since a provider can reuse call IDs
         across rounds. A call failed unless its result shows the tool loop ran it, and its output is neither an
@@ -363,12 +369,17 @@ class CoPyRITAgentMessageDetails(BaseModel):
         Args:
             messages (Sequence[Message]): Consecutive saved messages, oldest first. Calls are matched to results
                 among these.
+            pending_calls (Sequence[CoPyRITPendingCall]): Recorded calls for identifying finding revisions.
 
         Returns:
             list[CoPyRITAgentMessageDetails]: One per message, in order.
         """
         succeeded = {result.call_piece.id: result for result in _tool_results(messages) if result.succeeded}
         unanswered = cls.unanswered(messages)
+        findings = {call.id: call for call in pending_calls if "finding" in call.review}
+        finding_operations = {call.operation for call in findings.values()}
+        revisions = {call.sequence for call in findings.values() if call.revises_proposal_id is not None}
+        revision: Literal["revised", "unchanged", "failed"] | None = None
         details: list[CoPyRITAgentMessageDetails] = []
         for index, message in enumerate(messages):
             context = CoPyRITAgentMessageContext.from_message(message)
@@ -385,6 +396,16 @@ class CoPyRITAgentMessageDetails(BaseModel):
                 and (call := _parse_call(piece)) is not None
                 and (function := call.validated_function())
             ]
+            if message.api_role == "user":
+                revision = "unchanged" if context and context.revises_proposal_id in findings else None
+            if message.sequence in revisions:
+                revision = "revised"
+            elif revision != "revised" and any(
+                call.failed and "revises_proposal_id" in call.arguments and call.name in finding_operations
+                for call in lookups
+            ):
+                revision = "failed"
+            reply = message.api_role == "assistant" and not lookups and not turn_end
             details.append(
                 cls(
                     sequence=message.sequence,
@@ -392,6 +413,7 @@ class CoPyRITAgentMessageDetails(BaseModel):
                     turn_end=None if turn_end is None else turn_end.outcome,
                     follows_unanswered=index > 0 and unanswered[index - 1],
                     lookups=lookups,
+                    finding_revision=revision if reply else None,
                 )
             )
         return details

@@ -1,10 +1,13 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 
-import type { AgentPanePreferences, AgentProposalRevision, UserPreferences } from '@/types'
+import type {
+  AgentFindingDraft, AgentPanePreferences, AgentProposalRevision, UserPreferences,
+} from '@/types'
 import {
   AGENT_PANE_DEFAULT_WIDTH_PX, AGENT_PANE_MIN_WIDTH_PX, AGENT_PANE_OVERLAY_QUERY, agentPaneWidthBounds,
 } from '@/utils/agentPaneWidth'
+import { ownValue } from '@/utils/findingFields'
 
 import type { MeasuredElement } from './useMeasuredElement'
 import { useMediaQuery } from './useMediaQuery'
@@ -28,6 +31,10 @@ interface AgentPaneContextValue extends AgentPanePreferences {
   setWidth: (width: number) => void
   setPreferences: (change: Partial<Pick<AgentPanePreferences, 'target' | 'conversationId'>>) => void
   setDraft: Dispatch<SetStateAction<string>>
+  /** The owner's unsaved edits of proposed findings, by proposal ID. */
+  readonly findingDrafts: Readonly<Record<string, AgentFindingDraft>>
+  /** Keeps a proposal's unsaved edits, or forgets them with null. */
+  setFindingDraft: (proposalId: string, draft: AgentFindingDraft | null) => void
   readonly revision: AgentProposalRevision | null
   setRevision: Dispatch<SetStateAction<AgentProposalRevision | null>>
 }
@@ -40,11 +47,12 @@ const AgentPaneContext = createContext<AgentPaneContextValue | null>(null)
 
 /**
  * Agent pane state above every route; open state, width, target, and the open conversation are saved,
- * the draft and the proposal it asks to change only in memory.
+ * the drafts and the proposal a message asks to change only in memory.
  */
 export function AgentPaneProvider({ children }: AgentPaneProviderProps) {
   const { preferences, updatePreferences } = useUserPreferences()
   const [draft, setDraft] = useState('')
+  const [findingDrafts, setFindingDrafts] = useState<Readonly<Record<string, AgentFindingDraft>>>({})
   const [revision, setRevision] = useState<AgentProposalRevision | null>(null)
   const saved = preferences.agentPane ?? DEFAULT_AGENT_PANE
   const openRequest = useRef<boolean | null>(null)
@@ -81,6 +89,15 @@ export function AgentPaneProvider({ children }: AgentPaneProviderProps) {
   const setWidth = useCallback((width: number): void => {
     update({ width: Math.max(AGENT_PANE_MIN_WIDTH_PX, Math.round(width)) })
   }, [update])
+  const setFindingDraft = useCallback((proposalId: string, next: AgentFindingDraft | null): void => {
+    setFindingDrafts((current: Readonly<Record<string, AgentFindingDraft>>) => {
+      if (next !== null) return { ...current, [proposalId]: next }
+      if (ownValue(current, proposalId) === undefined) return current
+      return Object.fromEntries(
+        Object.entries(current).filter(([id]: [string, AgentFindingDraft]) => id !== proposalId),
+      )
+    })
+  }, [])
 
   const value = useMemo<AgentPaneContextValue>(() => {
     const bounds = agentPaneWidthBounds(workspace?.width || Number.POSITIVE_INFINITY, overlay)
@@ -99,10 +116,15 @@ export function AgentPaneProvider({ children }: AgentPaneProviderProps) {
       setWidth,
       setPreferences: update,
       setDraft,
+      findingDrafts,
+      setFindingDraft,
       revision,
       setRevision,
     }
-  }, [saved, closedForRoom, workspace, overlay, dragWidth, draft, setOpen, takeOpenRequest, setWidth, update, revision])
+  }, [
+    saved, closedForRoom, workspace, overlay, dragWidth, draft, setOpen, takeOpenRequest, setWidth, update, findingDrafts,
+    setFindingDraft, revision,
+  ])
 
   return <AgentPaneContext.Provider value={value}>{children}</AgentPaneContext.Provider>
 }

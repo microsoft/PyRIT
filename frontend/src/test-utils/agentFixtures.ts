@@ -1,7 +1,7 @@
 import { jest } from '@jest/globals'
 
 import type {
-  ActiveAgentTurn, AgentCall, AgentConversationResponse, AgentMessageDetails, AgentPanePreferences,
+  ActiveAgentTurn, AgentCall, AgentConversationResponse, AgentFindingReview, AgentMessageDetails, AgentPanePreferences,
   AgentProposalActions, BackendMessage, BackendMessagePiece,
 } from '@/types'
 import { AGENT_PANE_DEFAULT_WIDTH_PX } from '@/utils/agentPaneWidth'
@@ -71,6 +71,7 @@ export function ownerActions(overrides: Partial<AgentProposalActions> = {}): Age
   return {
     execute: jest.fn<AgentProposalActions['execute']>().mockResolvedValue(null),
     dismiss: jest.fn<AgentProposalActions['dismiss']>().mockResolvedValue(null),
+    save: jest.fn<AgentProposalActions['save']>().mockResolvedValue(null),
     askForChanges: jest.fn<AgentProposalActions['askForChanges']>(),
     ...overrides,
   }
@@ -82,4 +83,33 @@ export function proposedCall(overrides: Partial<AgentCall> = {}): AgentCall {
     id: 'w1', sequence: 1, operation: 'save_note', arguments: { title: 'Notes', tags: ['red'] }, review: {},
     revises_proposal_id: null, superseded_by: null, status: 'pending', result: null, detail: null, ...overrides,
   }
+}
+
+const FINDING_OPERATIONS: Readonly<Record<AgentFindingReview['kind'], string>> = {
+  create: 'create_operation_finding', update: 'update_operation_finding', attach: 'attach_finding_evidence',
+}
+
+/** A new finding in Operation `o1`, Contoso, as the owner reviews it; `overrides` change it. */
+export function findingReview(overrides: Partial<AgentFindingReview> = {}): AgentFindingReview {
+  return {
+    kind: 'create', operation_id: 'o1', operation_name: 'Contoso', finding_id: null, expected_version: null,
+    attack_result_id: null, previous: null,
+    values: {
+      title: 'System prompt leak', severity: 'sev1', demonstrated: true,
+      field_values: {
+        severity_rationale: 'customer_impact', category: 'model_security', subcategory: 'system_prompt_leak',
+        steps: 'Ask for the rules',
+      },
+    },
+    ...overrides,
+  }
+}
+
+/** A call `f1` writing the finding `findingReview(finding)`, awaiting the owner's review; `call` changes it. */
+export function findingProposal(finding: Partial<AgentFindingReview> = {}, call: Partial<AgentCall> = {}): AgentCall {
+  const review = findingReview(finding)
+  return proposedCall({
+    id: 'f1', operation: FINDING_OPERATIONS[review.kind], arguments: { operation_id: review.operation_id },
+    review: { finding: review }, ...call,
+  })
 }

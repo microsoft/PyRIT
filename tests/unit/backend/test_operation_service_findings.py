@@ -21,7 +21,7 @@ async def test_finding_changed_between_service_read_and_write_is_rejected(
 ) -> None:
     finding = retired_value_finding_async
     saved = await _update_async(finding=finding, field_values={"steps": "New steps"})
-    with patch.object(OperationService, "_require_finding_async", return_value=finding):
+    with patch.object(OperationService, "require_finding_async", return_value=finding):
         with pytest.raises(FindingConflictError, match="Your edits have not been saved"):
             await _update_async(finding=finding, field_values={"steps": "Stale edit"})
     assert await read_finding_async(memory=sqlite_instance, finding=finding) == saved

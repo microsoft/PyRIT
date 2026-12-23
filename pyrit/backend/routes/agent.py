@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from pyrit.backend.middleware.auth import caller_principal, current_user_alias
@@ -28,7 +29,7 @@ from pyrit.backend.models.agent import (
     AgentTurnRequest,
     AgentTurnStarted,
 )
-from pyrit.backend.models.common import MAX_ITEMS, CursorStr
+from pyrit.backend.models.common import MAX_ITEMS, STALE_FINDING_PROBLEM_TYPE, CursorStr
 from pyrit.backend.services.agent_approval import AgentProposalConflictError, AgentProposalError
 from pyrit.backend.services.agent_service import (
     AgentTurnActiveError,
@@ -37,6 +38,7 @@ from pyrit.backend.services.agent_service import (
 )
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.backend.services.agent_tools import AgentRestToolset
+from pyrit.models import FindingValuesError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -52,8 +54,6 @@ def _conversation_errors() -> Generator[None, None, None]:
         yield
     except (AgentTurnActiveError, AgentProposalConflictError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except AgentProposalError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except LookupError as exc:
@@ -237,23 +237,47 @@ async def dismiss_agent_call_async(
 
 @router.post(
     "/conversations/{conversation_id}/calls/{call_id}/execute",
-    responses={403: _NOT_OWNER, 404: _NOT_FOUND, 409: {"model": ProblemDetail, "description": "Unavailable proposal"}},
+    response_model=AgentCallView,
+    responses={
+        403: _NOT_OWNER,
+        404: _NOT_FOUND,
+        409: {"model": ProblemDetail, "description": "Stale finding or unavailable proposal"},
+    },
 )
 async def execute_agent_call_async(
     *, conversation_id: uuid.UUID, call_id: uuid.UUID, request: Request, body: AgentCallApproval | None = None
-) -> AgentCallView:
+) -> AgentCallView | JSONResponse:
     """
-    Approve the stored request as the owner without changing its arguments.
+    Approve the stored request as the owner. Only reviewed finding values may change.
 
     Returns:
-        AgentCallView: The confirmed call.
+        AgentCallView | JSONResponse: The confirmed call or a stale finding conflict.
     """
-    with _conversation_errors():
-        return await get_agent_service().decide_call_async(
-            conversation_id=conversation_id,
-            call_id=call_id,
-            owner_principal=caller_principal(request),
-            dismiss=False,
-            toolset=AgentRestToolset(app=request.app),
-            authorization=request.headers.get("authorization"),
+    try:
+        with _conversation_errors():
+            return await get_agent_service().decide_call_async(
+                conversation_id=conversation_id,
+                call_id=call_id,
+                owner_principal=caller_principal(request),
+                dismiss=False,
+                toolset=AgentRestToolset(app=request.app),
+                authorization=request.headers.get("authorization"),
+                values=body.values if body else None,
+            )
+    except FindingValuesError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except AgentProposalError as exc:
+        if not exc.stale:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        problem = ProblemDetail(
+            type=STALE_FINDING_PROBLEM_TYPE,
+            title="Finding changed",
+            status=status.HTTP_409_CONFLICT,
+            detail=exc.detail,
+            instance=request.url.path,
+        )
+        return JSONResponse(
+            status_code=problem.status,
+            media_type="application/problem+json",
+            content=problem.model_dump(exclude_none=True),
         )

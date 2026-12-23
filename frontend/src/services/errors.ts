@@ -169,6 +169,14 @@ export function isEntryChangedError(error: ApiError): boolean {
   return error.status === 409 && error.type === ENTRY_CHANGED_ERROR_TYPE
 }
 
+/** Problem type the backend gives a proposed finding record whose finding changed since the agent proposed it. */
+const STALE_FINDING_ERROR_TYPE = '/errors/stale-finding'
+
+/** Whether the backend refused a proposed finding record as stale; other conflicts, such as a running turn, aren't. */
+export function isStaleFindingError(error: ApiError): boolean {
+  return error.status === 409 && error.type === STALE_FINDING_ERROR_TYPE
+}
+
 /** Why the backend refused to save an entry, without its note that the entry can still be created unsaved. */
 export function notSaveableReason(error: ApiError): string | null {
   if (!isNotSaveableError(error) || !isAxiosError(error.raw)) return null

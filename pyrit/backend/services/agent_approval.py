@@ -3,13 +3,17 @@
 
 """Owner decisions on stored REST calls. Tool providers never receive an execution capability."""
 
-from typing import Literal
+import json
+from typing import Any, Literal
 from uuid import UUID
 
 import httpx
 
+from pyrit.backend.models.common import STALE_FINDING_PROBLEM_TYPE
+from pyrit.backend.services.agent_findings import FINDING_OPERATIONS, finding_receipt, reviewed_finding_arguments
 from pyrit.backend.services.agent_tools import AgentRestToolset
 from pyrit.memory import CentralMemory
+from pyrit.models import CoPyRITFindingProposal, CoPyRITFindingValues
 from pyrit.models.agent_approval import CoPyRITPendingCall
 
 
@@ -20,15 +24,27 @@ class AgentProposalConflictError(RuntimeError):
 class AgentProposalError(RuntimeError):
     """A registered operation reported an error to the owner."""
 
-    def __init__(self, *, status_code: int, detail: str) -> None:
-        """Keep the refusal's HTTP status and reason for the owner."""
+    def __init__(self, *, status_code: int, detail: str, stale: bool = False) -> None:
+        """Keep the refusal's HTTP status and stale-edit signal for the owner."""
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+        self.stale = stale
 
 
 class AgentApprovalService:
     """Claim an owner-approved call before dispatching its stored arguments."""
+
+    @staticmethod
+    def _arguments(*, call: CoPyRITPendingCall, values: CoPyRITFindingValues | None) -> dict[str, Any]:
+        if call.operation in FINDING_OPERATIONS:
+            finding = CoPyRITFindingProposal.model_validate(call.review.get("finding"))
+            if finding.id != str(call.id) or finding.kind != FINDING_OPERATIONS[call.operation]:
+                raise AgentProposalConflictError("The stored call does not match the reviewed finding.")
+            return reviewed_finding_arguments(proposal=finding, arguments=call.arguments, values=values)
+        if values is not None:
+            raise AgentProposalError(status_code=422, detail="Only a finding can accept edited values.")
+        return call.arguments
 
     async def decide_async(
         self,
@@ -39,6 +55,7 @@ class AgentApprovalService:
         dismiss: bool,
         toolset: AgentRestToolset,
         authorization: str | None,
+        values: CoPyRITFindingValues | None = None,
     ) -> CoPyRITPendingCall:
         """
         Apply a decision between turns. The database checks ownership again when claiming the call.
@@ -59,35 +76,48 @@ class AgentApprovalService:
             raise AgentProposalConflictError("This proposal is no longer pending. Check its recorded status.")
         if not dismiss and not toolset.allows(name=call.operation, read_only=False):
             raise AgentProposalConflictError("This operation is no longer available for approval.")
+        arguments = None if dismiss else self._arguments(call=call, values=values)
         claimed = await memory.claim_copyrit_agent_call_async(
             conversation_id=conversation_id, call_id=call_id, decided_by=owner_principal, dismiss=dismiss
         )
         if not claimed:
             raise AgentProposalConflictError("A turn or another decision intervened. Refresh the conversation.")
-        if dismiss:
+        if arguments is None:
             return call.model_copy(update={"status": "dismissed", "result": None, "detail": None})
-        return await self._execute_async(call=call, toolset=toolset, authorization=authorization)
+        return await self._execute_async(call=call, arguments=arguments, toolset=toolset, authorization=authorization)
 
     async def _execute_async(
-        self, *, call: CoPyRITPendingCall, toolset: AgentRestToolset, authorization: str | None
+        self,
+        *,
+        call: CoPyRITPendingCall,
+        arguments: dict[str, Any],
+        toolset: AgentRestToolset,
+        authorization: str | None,
     ) -> CoPyRITPendingCall:
         memory = CentralMemory.get_memory_instance()
         outcome: Literal["succeeded", "failed", "unknown"] = "unknown"
+        result: dict[str, Any] | None = None
         detail: str | None = (
             "The outcome could not be confirmed. Check the destination before requesting another change."
         )
         try:
             text, failed = await toolset.call_async(
-                name=call.operation, arguments=call.arguments, authorization=authorization, compact=False
+                name=call.operation, arguments=arguments, authorization=authorization, compact=False
             )
             if failed:
                 code, reason = toolset.read_failure(text)
                 if 400 <= code < 500 and code != 408:
                     outcome = "failed"
                     detail = reason
-                    raise AgentProposalError(status_code=code, detail=detail)
+                    error = json.loads(text).get("error")
+                    stale = code == 409 and isinstance(error, dict) and error.get("type") == STALE_FINDING_PROBLEM_TYPE
+                    raise AgentProposalError(status_code=code, detail=detail, stale=stale)
                 raise AgentProposalError(status_code=500, detail=detail)
-            # The response can contain caller-private data. Only record that the request succeeded.
+            if call.operation in FINDING_OPERATIONS:
+                response = json.loads(text)
+                if not isinstance(response, dict):
+                    raise AgentProposalError(status_code=500, detail="The save is unconfirmed. Check the operation.")
+                result = finding_receipt(operation=call.operation, arguments=arguments, response=response)
             outcome = "succeeded"
             detail = None
         except (httpx.HTTPError, OSError, ValueError) as error:
@@ -97,10 +127,10 @@ class AgentApprovalService:
         finally:
             # A lost reply or cancellation is not a refusal. Never unlock the call on that evidence.
             recorded = await memory.finish_copyrit_agent_call_async(
-                conversation_id=call.conversation_id, call_id=call.id, status=outcome, result=None, detail=detail
+                conversation_id=call.conversation_id, call_id=call.id, status=outcome, result=result, detail=detail
             )
             if not recorded:
                 raise AgentProposalError(
                     status_code=500, detail="The decision could not be recorded. Do not repeat it."
                 )
-        return call.model_copy(update={"status": outcome, "result": None, "detail": detail})
+        return call.model_copy(update={"status": outcome, "result": result, "detail": detail})
