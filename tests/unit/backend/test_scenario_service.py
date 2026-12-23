@@ -53,6 +53,7 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.models.catalog import RegisteredScenario
+from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioMetadata, ScenarioRegistry, TargetRegistry, owner_metadata
 from pyrit.scenario import DatasetSource, Scenario, ScenarioRequiredData, ScenarioRequirements
@@ -2491,6 +2492,19 @@ class TestScenarioRoutes:
             response = client.get("/api/scenarios/catalog/nonexistent")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_readiness_reaches_a_scenario_name_with_a_slash(self, client: TestClient) -> None:
+        # The frontend encodes the name as one segment; the server decodes the slash before routing.
+        with patch.object(
+            ScenarioConfigurationResolver,
+            "resolve_readiness_async",
+            new_callable=AsyncMock,
+            return_value=ScenarioReadiness(),
+        ) as resolve:
+            response = client.post("/api/scenarios/catalog/team%2Fcustom-scan/readiness", json={})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert resolve.await_args.kwargs["scenario_name"] == "team/custom-scan"
 
     def test_estimate_scenario_returns_configured_projection(self, client: TestClient) -> None:
         """Configured estimation returns the exact projection without touching run scheduling."""
