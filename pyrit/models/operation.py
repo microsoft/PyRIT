@@ -61,3 +61,20 @@ class OperationUsage(BaseModel):
     findings: int = Field(ge=0)
     attacks: int = Field(ge=0)
     scenario_runs: int = Field(ge=0)
+
+
+class OperationActivity(BaseModel):
+    """
+    What was run for an Operation, by ID. Activity attributed only by a deprecated name is not included.
+
+    ``attacks`` counts every attack, including those that scenario runs made. ``target_models`` names the models
+    behind the objective targets, or a target's class where it records no model. The activity times are both None
+    when nothing was run.
+    """
+
+    attacks: int = Field(default=0, ge=0)
+    scenario_runs: int = Field(default=0, ge=0)
+    target_models: list[str] = Field(default_factory=list)
+    operators: list[str] = Field(default_factory=list)
+    first_activity_at: AwareDatetime | None = None
+    last_activity_at: AwareDatetime | None = None

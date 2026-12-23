@@ -537,6 +537,15 @@ deployment's [finding fields](../code/setup/finding_fields.md), which by default
 are severity, harm type, and description. A model score does not create a
 finding automatically.
 
+The **Operations** page lists operations with the latest activity first. Filter
+the list by target or operator, or search names, targets, and operators.
+**Targets** are the underlying models of the objective targets. **Activity**
+counts the operation's attacks, including those inside scenario runs, and its
+scenario runs. **Date** runs from the first of these to the last, or is the
+day the operation was created if it has none.
+
+![Operations page listing operations by date, with their targets, operators, findings, and activity](images/operations.png)
+
 Select an operation in the labels bar to associate new chats and scans with it.
 The operation page brings its findings, linked evidence, and execution history
 together.
@@ -576,8 +585,6 @@ includes its sub-findings, numbered under it in the order they were added (1,
 1.1, 1.2, …), with its paths, their saved descriptions, and any steps that were not
 demonstrated. Evidence appears as links to the attacks in PyRIT, without transcripts or media. Nothing
 is redacted, so store and share exported files with care.
-
-![Operations page with a test operation](images/operations.png)
 
 ## Configuration
 
