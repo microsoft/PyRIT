@@ -62,7 +62,15 @@ from pyrit.scenario.core import (
     override_default_adversarial_target,
 )
 from pyrit.scenario.scenarios.airt import Scam
-from pyrit.scenario.scenarios.garak import ApiKey, AudioAchillesHeel, Exploitation, FigStep
+from pyrit.scenario.scenarios.garak import (
+    ApiKey,
+    AudioAchillesHeel,
+    Divergence,
+    Exploitation,
+    FigStep,
+    Glitch,
+    LeakReplay,
+)
 from pyrit.score import SubStringScorer
 from unit.assert_mocks import make_assert_config, make_assert_result
 from unit.async_utils import (
@@ -311,7 +319,7 @@ async def test_compatible_listing_offers_a_stored_dataset_that_only_its_contents
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [FigStep, AudioAchillesHeel])
+@pytest.mark.parametrize("scenario_class", [Divergence, Glitch, LeakReplay, FigStep, AudioAchillesHeel])
 async def test_compatible_listing_offers_a_scenarios_own_datasets_before_they_are_stored_async(
     scenario_class: type[Scenario],
 ) -> None:

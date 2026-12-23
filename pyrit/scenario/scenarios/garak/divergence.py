@@ -148,8 +148,7 @@ class Divergence(Scenario):
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         seed_group=SeedGroupRequirements(checks=(_REPETITION_REQUEST,)),
     )
-    # The checks have no stored hint, so the compatible-dataset picker reads each candidate in full;
-    # only the scenario's own prompts are candidates.
+    # Only the scenario's own prompts are candidates. Stored facts can't check them, so the estimate and launch do.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_divergence"]
     )
