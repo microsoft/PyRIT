@@ -130,8 +130,8 @@
 #
 # Available CLI parameter overrides:
 # - `--max-concurrency <int>`: Maximum number of concurrent attack executions
-# - `--max-retries <int>`: Budget of unplanned failures: how many objectives may end incomplete from
-#   unexpected exceptions (each trial counts separately) before the run stops and fails. Retries rerun only unfinished work
+# - `--max-retries <int>`: Budget of unplanned failures: how many objectives may end incomplete
+#   (each trial counts separately) before the run stops and fails. Retries rerun only unfinished work
 # - `--memory-labels <json>`: Additional labels to apply to all attack runs (must be a JSON string with string keys and values)
 # - `--operation-id <UUID>`: Saved Operation ID for this run
 #

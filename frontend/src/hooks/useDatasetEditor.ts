@@ -20,7 +20,7 @@ import type { DatasetMutationResponse } from '@/types'
 /** The edit drawer: the stored row it started from, the user's draft, and how saving went. */
 export interface RowEditorState {
   readonly mode: 'edit' | 'add'
-  readonly exampleId: string | null
+  readonly groupId: string | null
   /** What the table names the row, so its Delete names it alike; empty for an add. */
   readonly label: string
   /** Null until the stored row loads. */
@@ -37,7 +37,7 @@ export interface RowEditorState {
 
 /** A delete waiting for the user to confirm, with the stored row it would remove. */
 export interface RowDeleteState {
-  readonly exampleId: string
+  readonly groupId: string
   readonly label: string
   readonly base: RowBase | null
   /** The row changed after the dialog opened, so the user is asked again. */
@@ -49,7 +49,7 @@ export interface RowDeleteState {
 /** A committed save, add, or delete, which the page shows by reading the dataset again. */
 export interface SavedChange {
   readonly kind: 'edit' | 'add' | 'delete'
-  readonly exampleId: string | null
+  readonly groupId: string | null
   readonly datasetExists: boolean
 }
 
@@ -65,9 +65,9 @@ const ROW_GONE = 'This row is no longer in the dataset.'
 const ROW_EMPTIED = 'Someone else removed the rest of this row. Use Delete to remove it.'
 const SEED_FIELD = /(?:^|\.)seeds\.(\d+)$/
 
-async function loadRow(selectionKey: string, exampleId: string): Promise<RowBase | null> {
+async function loadRow(name: string, groupId: string): Promise<RowBase | null> {
   try {
-    return rowBase(await datasetsApi.getSeedExample(exampleId, selectionKey, undefined, { editable: true }))
+    return rowBase(await datasetsApi.getSeedGroupDetail(groupId, name, undefined, { editable: true }))
   } catch (error) {
     if (toApiError(error).status === 404) return null
     throw error
@@ -75,9 +75,9 @@ async function loadRow(selectionKey: string, exampleId: string): Promise<RowBase
 }
 
 /** The dataset's version for an add, or null when it isn't stored, so the add creates it. */
-async function loadVersion(selectionKey: string): Promise<string | null> {
+async function loadVersion(name: string): Promise<string | null> {
   try {
-    return (await datasetsApi.listSeedExamples({ selection_key: selectionKey, limit: 1, editable: true })).version ?? null
+    return (await datasetsApi.listSeedGroups({ dataset_name: name, limit: 1, editable: true })).version ?? null
   } catch (error) {
     if (toApiError(error).status === 404) return null
     throw error
@@ -95,8 +95,8 @@ function deleteManifest(name: string, base: RowBase) {
 }
 
 interface DatasetEditorOptions {
+  /** The named dataset's name, which both reads and saves use. */
   readonly name: string
-  readonly selectionKey: string
   readonly onSaved: (change: SavedChange) => void
 }
 
@@ -106,7 +106,7 @@ interface DatasetEditorOptions {
  * teammate made are kept and the edit saves again; a field both changed, or a seed one side removed and
  * the other changed, waits for the user. A row is removed only through Delete.
  */
-export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorOptions) {
+export function useDatasetEditor({ name, onSaved }: DatasetEditorOptions) {
   const [editor, setEditor] = useState<RowEditorState | null>(null)
   const [deletion, setDeletion] = useState<RowDeleteState | null>(null)
   const [changes, setChanges] = useState<RowChanges>({ revision: 0, rows: {}, added: null, deleted: null })
@@ -119,9 +119,9 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
       const revision = current.revision + 1
       return {
         revision,
-        rows: change.kind !== 'add' && change.exampleId != null ? { ...current.rows, [change.exampleId]: revision } : current.rows,
-        added: change.kind === 'add' ? change.exampleId : null,
-        deleted: change.kind === 'delete' ? change.exampleId : null,
+        rows: change.kind !== 'add' && change.groupId != null ? { ...current.rows, [change.groupId]: revision } : current.rows,
+        added: change.kind === 'add' ? change.groupId : null,
+        deleted: change.kind === 'delete' ? change.groupId : null,
       }
     })
     onSaved(change)
@@ -132,10 +132,10 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
     setEditor((state) => (state ? change(state) : state))
   }
 
-  const begin = (mode: 'edit' | 'add', exampleId: string | null, label: string): number => {
+  const begin = (mode: 'edit' | 'add', groupId: string | null, label: string): number => {
     session.current += 1
     setEditor({
-      mode, exampleId, label, base: null, draft: null, dirty: false, saving: false,
+      mode, groupId, label, base: null, draft: null, dirty: false, saving: false,
       loadError: null, formError: null, fieldErrors: {}, conflicts: [],
     })
     return session.current
@@ -147,9 +147,9 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
     update(current, (state) => ({ ...state, base, draft, dirty: false }))
   }
 
-  const openEdit = (exampleId: string, label: string): void => {
-    const current = begin('edit', exampleId, label)
-    loadRow(selectionKey, exampleId).then(
+  const openEdit = (groupId: string, label: string): void => {
+    const current = begin('edit', groupId, label)
+    loadRow(name, groupId).then(
       (base) => {
         if (base) loaded(current, base, draftFromBase(base))
         else update(current, (state) => ({ ...state, loadError: ROW_GONE }))
@@ -195,18 +195,18 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
   }
 
   const saved = (
-    current: number, mode: 'edit' | 'add', exampleId: string | null,
+    current: number, mode: 'edit' | 'add', groupId: string | null,
     result: Pick<DatasetMutationResponse, 'seeds' | 'dataset_exists'>,
   ): void => {
     if (session.current !== current) return
     setEditor(null)
-    const added = result.seeds?.find((seed) => seed.operation === 'added')?.example_id ?? null
-    record({ kind: mode, exampleId: mode === 'add' ? added : exampleId, datasetExists: result.dataset_exists !== false })
+    const added = result.seeds?.find((seed) => seed.operation === 'added')?.group_id ?? null
+    record({ kind: mode, groupId: mode === 'add' ? added : groupId, datasetExists: result.dataset_exists !== false })
   }
 
   const save = (): void => {
     if (!editor?.base || !editor.draft) return
-    const { mode, exampleId, draft: edited } = editor
+    const { mode, groupId, draft: edited } = editor
     const current = session.current
     update(current, (state) => ({ ...state, saving: true, formError: null, fieldErrors: {} }))
     const attempt = async (base: RowBase, draft: RowDraft, retried: boolean): Promise<void> => {
@@ -218,22 +218,22 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
       const mutation = rowMutation({ name, base, draft })
       if (mutation.manifest.seeds.length === 0 && (mutation.manifest.delete_seed_ids ?? []).length === 0) {
         // The stored row already matches the draft, as when a teammate saved the same change.
-        saved(current, mode, exampleId, { dataset_exists: true })
+        saved(current, mode, groupId, { dataset_exists: true })
         return
       }
       try {
         const result = await datasetsApi.updateDataset(mutation.manifest, mutation.files)
-        saved(current, mode, exampleId, result)
+        saved(current, mode, groupId, result)
       } catch (error) {
         if (toApiError(error).status !== 409 || retried) {
           failed(current, error, mutation.seedKeys)
           return
         }
         if (mode === 'add') {
-          await attempt(addBase(await loadVersion(selectionKey)), draft, true)
+          await attempt(addBase(await loadVersion(name)), draft, true)
           return
         }
-        const latest = await loadRow(selectionKey, exampleId ?? '')
+        const latest = await loadRow(name, groupId ?? '')
         if (session.current !== current) return
         if (latest == null) {
           update(current, (state) => ({ ...state, saving: false, formError: 'Someone else deleted this row, so your changes were not saved.' }))
@@ -247,7 +247,7 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
         if (saving) await attempt(latest, rebased.draft, true)
       }
     }
-    const start = mode === 'add' ? loadVersion(selectionKey).then(addBase) : Promise.resolve(editor.base)
+    const start = mode === 'add' ? loadVersion(name).then(addBase) : Promise.resolve(editor.base)
     start.then((base) => attempt(base, edited, false)).catch((error: unknown) => { failed(current, error, []) })
   }
 
@@ -256,30 +256,30 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
     setEditor(null)
   }
 
-  const requestDelete = (exampleId: string, label: string): void => {
-    const known = editor?.exampleId === exampleId ? editor.base : null
-    setDeletion({ exampleId, label, base: known, changed: false, busy: known == null, error: null })
+  const requestDelete = (groupId: string, label: string): void => {
+    const known = editor?.groupId === groupId ? editor.base : null
+    setDeletion({ groupId, label, base: known, changed: false, busy: known == null, error: null })
     if (known) return
-    loadRow(selectionKey, exampleId).then(
+    loadRow(name, groupId).then(
       (base) => {
-        setDeletion((state) => (state?.exampleId === exampleId
+        setDeletion((state) => (state?.groupId === groupId
           ? { ...state, base, busy: false, error: base ? null : ROW_GONE }
           : state))
       },
       (error: unknown) => {
-        setDeletion((state) => (state?.exampleId === exampleId ? { ...state, busy: false, error: apiErrorMessage(toApiError(error)) } : state))
+        setDeletion((state) => (state?.groupId === groupId ? { ...state, busy: false, error: apiErrorMessage(toApiError(error)) } : state))
       },
     )
   }
 
   const confirmDelete = (): void => {
     if (!deletion?.base) return
-    const { exampleId, label } = deletion
+    const { groupId, label } = deletion
     setDeletion({ ...deletion, busy: true, error: null })
     const finish = (datasetExists: boolean): void => {
       setDeletion(null)
-      if (editor?.exampleId === exampleId) close()
-      record({ kind: 'delete', exampleId, datasetExists })
+      if (editor?.groupId === groupId) close()
+      record({ kind: 'delete', groupId, datasetExists })
     }
     const attempt = async (base: RowBase, retried: boolean): Promise<void> => {
       try {
@@ -287,10 +287,10 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
         finish(result.dataset_exists !== false)
       } catch (error) {
         if (toApiError(error).status !== 409 || retried) throw error
-        const latest = await loadRow(selectionKey, exampleId)
+        const latest = await loadRow(name, groupId)
         if (latest == null) finish(true)
         else if (rowSignature(latest.members) === rowSignature(base.members)) await attempt(latest, true)
-        else setDeletion({ exampleId, label, base: latest, changed: true, busy: false, error: null })
+        else setDeletion({ groupId, label, base: latest, changed: true, busy: false, error: null })
       }
     }
     attempt(deletion.base, false).catch((error: unknown) => {

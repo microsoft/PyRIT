@@ -4,17 +4,17 @@ import type { ReactNode, Ref } from 'react'
 import { Badge, Button, Text } from '@fluentui/react-components'
 import { ClipboardRegular } from '@fluentui/react-icons'
 
-import type { SeedCondition, SeedExampleDetailResponse, SeedRecord } from '@/types'
+import type { SeedCondition, SeedGroupDetailResponse, SeedRecord } from '@/types'
 
 import SeedMedia from './SeedMedia'
-import { useSeedExampleDetailStyles } from './SeedExampleDetail.styles'
+import { useSeedGroupDetailStyles } from './SeedGroupDetail.styles'
 
 const MISSING_LABEL = 'Missing'
 const NONE_LABEL = 'None'
 const COPY_FAILED_MESSAGE = 'Could not copy to the clipboard.'
 
-interface SeedExampleDetailProps {
-  detail: SeedExampleDetailResponse
+interface SeedGroupDetailProps {
+  detail: SeedGroupDetailResponse
   headingRef?: Ref<HTMLHeadingElement>
   /** Refetch signed display URLs for one member. The stored value stays unchanged. */
   onRefreshUrls?: (memberId: string) => Promise<string | null>
@@ -47,7 +47,7 @@ interface FieldProps {
 }
 
 function Field({ label, children }: FieldProps) {
-  const styles = useSeedExampleDetailStyles()
+  const styles = useSeedGroupDetailStyles()
   return (
     <>
       <dt className={styles.term}>{label}</dt>
@@ -62,7 +62,7 @@ function StoredText({ value }: { value: string | null }) {
 }
 
 function StoredStrings({ values }: { values: readonly string[] | null }) {
-  const styles = useSeedExampleDetailStyles()
+  const styles = useSeedGroupDetailStyles()
   if (values == null) return MISSING_LABEL
   if (values.length === 0) return NONE_LABEL
   return (
@@ -75,7 +75,7 @@ function StoredStrings({ values }: { values: readonly string[] | null }) {
 }
 
 function HarmCategories({ categories }: { categories: readonly string[] | null }) {
-  const styles = useSeedExampleDetailStyles()
+  const styles = useSeedGroupDetailStyles()
   if (categories == null) return MISSING_LABEL
   if (categories.length === 0) return NONE_LABEL
   return (
@@ -88,7 +88,7 @@ function HarmCategories({ categories }: { categories: readonly string[] | null }
 }
 
 function Conditions({ conditions }: { conditions: SeedCondition[] | null }) {
-  const styles = useSeedExampleDetailStyles()
+  const styles = useSeedGroupDetailStyles()
   if (conditions == null) return MISSING_LABEL
   if (conditions.length === 0) return NONE_LABEL
   return (
@@ -125,7 +125,7 @@ function memberCopyField(memberId: string, key: string | null): MemberCopyField 
   return null
 }
 
-// Memoized so copy feedback, which lives in SeedExampleDetail, re-renders only the members
+// Memoized so copy feedback, which lives in SeedGroupDetail, re-renders only the members
 // whose own copied/failed state changed instead of the whole list.
 const MemberView = memo(function MemberView({
   member,
@@ -135,7 +135,7 @@ const MemberView = memo(function MemberView({
   onCopy,
   onRefreshUrls,
 }: MemberViewProps) {
-  const styles = useSeedExampleDetailStyles()
+  const styles = useSeedGroupDetailStyles()
   const valueKey = memberCopyKey(member.id, 'value')
   const idKey = memberCopyKey(member.id, 'id')
   const conversationId = generationConversationId(member.metadata)
@@ -210,16 +210,16 @@ const MemberView = memo(function MemberView({
 })
 
 /** Inspection view for stored members. Text stays text. Media loads only when asked and never plays itself. */
-export default function SeedExampleDetail({
+export default function SeedGroupDetail({
   detail,
   headingRef,
   onRefreshUrls,
-}: SeedExampleDetailProps) {
-  const styles = useSeedExampleDetailStyles()
+}: SeedGroupDetailProps) {
+  const styles = useSeedGroupDetailStyles()
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [failedKey, setFailedKey] = useState<string | null>(null)
   const keys = memberKeys(detail.members)
-  const exampleCopyKey = `example:${detail.example_id}`
+  const groupCopyKey = `seed-group:${detail.group_id}`
 
   // Stable across renders so the memoized members are not invalidated by a new callback.
   const copyText = useCallback((key: string, value: string): void => {
@@ -245,7 +245,7 @@ export default function SeedExampleDetail({
         {detail.name ?? 'Seed group'}
       </h2>
       <dl className={styles.fields}>
-        <Field label="Seed group ID">{detail.example_id}</Field>
+        <Field label="Seed group ID">{detail.group_id}</Field>
         <Field label="Pieces">{detail.piece_count.toLocaleString('en-US')}</Field>
         <Field label="Objectives">{detail.objective_count.toLocaleString('en-US')}</Field>
       </dl>
@@ -254,12 +254,12 @@ export default function SeedExampleDetail({
           className={styles.touchTarget}
           appearance="secondary"
           icon={<ClipboardRegular />}
-          onClick={() => { copyText(exampleCopyKey, detail.example_id) }}
+          onClick={() => { copyText(groupCopyKey, detail.group_id) }}
         >
-          {copiedKey === exampleCopyKey ? 'Copied seed group ID' : 'Copy seed group ID'}
+          {copiedKey === groupCopyKey ? 'Copied seed group ID' : 'Copy seed group ID'}
         </Button>
       </div>
-      {failedKey === exampleCopyKey ? <p role="alert" className={styles.note}>{COPY_FAILED_MESSAGE}</p> : null}
+      {failedKey === groupCopyKey ? <p role="alert" className={styles.note}>{COPY_FAILED_MESSAGE}</p> : null}
       {detail.members.length === 0 ? <Text>No stored members were returned.</Text> : null}
       {detail.members.map((member, index) => (
         <MemberView

@@ -168,6 +168,15 @@ class Sweep(Scenario):
             )
         return super()._get_default_objective_scorer()
 
+    def _baseline_needs_technique(self) -> bool:
+        """
+        Say whether the baseline sends only groups that a technique also runs.
+
+        Returns:
+            bool: False with ``stop_on_success``, which tries the baseline on every objective.
+        """
+        return super()._baseline_needs_technique() and not self.params.get("stop_on_success")
+
     def _skips_technique(self, factory: AttackTechniqueFactory) -> bool:
         """
         With ``stop_on_success`` and a pool, judge each technique only by the candidates a dataset can select.

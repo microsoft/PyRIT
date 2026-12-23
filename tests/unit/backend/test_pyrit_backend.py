@@ -4,6 +4,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+import uvicorn
 
 from pyrit.backend import pyrit_backend
 
@@ -160,32 +161,63 @@ class TestMain:
         assert "WARNING" not in captured.err
 
 
+@pytest.mark.parametrize(
+    ("host", "frontend", "expected"),
+    [
+        ("localhost", True, "PyRIT GUI ready at http://localhost:8123"),
+        ("::1", False, "PyRIT backend ready at http://[::1]:8123"),
+        ("0.0.0.0", False, "PyRIT backend ready at http://localhost:8123"),
+    ],
+)
+async def test_ready_url_after_startup_async(host: str, frontend: bool, expected: str, capsys) -> None:
+    from pyrit.backend.main import app
+
+    server = pyrit_backend.PyRITServer(uvicorn.Config(app, host=host, port=8123))
+    with (
+        patch("uvicorn.Server.startup") as startup,
+        patch.object(app.state, "runtime_lifecycle", MagicMock(reported_state="ready"), create=True),
+        patch.object(app.state, "frontend_available", frontend, create=True),
+    ):
+        server.started = True
+        await server.startup()
+        startup.assert_awaited_once()
+        assert capsys.readouterr().out.strip() == expected
+
+
+@pytest.mark.parametrize(("started", "state"), [(False, "ready"), (True, "failed")])
+async def test_no_ready_message_on_failure_async(started: bool, state: str, capsys) -> None:
+    from pyrit.backend.main import app
+
+    server = pyrit_backend.PyRITServer(uvicorn.Config(app))
+    with (
+        patch("uvicorn.Server.startup"),
+        patch.object(app.state, "runtime_lifecycle", MagicMock(reported_state=state), create=True),
+    ):
+        server.started = started
+        await server.startup()
+        assert "ready at" not in capsys.readouterr().out
+
+
 class TestRunServer:
     """Tests for uvicorn startup."""
 
-    @patch("uvicorn.run")
-    def test_starts_uvicorn_without_reload(self, mock_run: MagicMock) -> None:
-        pyrit_backend._run_server(host="localhost", port=8000, log_level="warning", reload=False)
+    @patch("pyrit.backend.pyrit_backend.PyRITServer")
+    def test_starts_uvicorn_without_reload(self, server: MagicMock) -> None:
+        pyrit_backend._run_server(host="localhost", port=8123, log_level="warning", reload=False)
 
-        mock_run.assert_called_once_with(
-            "pyrit.backend.main:app",
-            host="localhost",
-            port=8000,
-            log_level="warning",
-            reload=False,
-        )
+        config = server.call_args.args[0]
+        assert config.app == "pyrit.backend.main:app"
+        assert (config.host, config.port, config.log_level) == ("localhost", 8123, "warning")
+        server.return_value.run.assert_called_once_with()
 
-    @patch("uvicorn.run")
-    def test_reload_uses_uvicorn_reloader(self, mock_run: MagicMock) -> None:
+    @patch("pyrit.backend.pyrit_backend.ChangeReload")
+    @patch("uvicorn.Config.bind_socket")
+    def test_reload_uses_uvicorn_reloader(self, bind: MagicMock, reload: MagicMock) -> None:
         pyrit_backend._run_server(host="localhost", port=8000, log_level="warning", reload=True)
 
-        mock_run.assert_called_once_with(
-            "pyrit.backend.main:app",
-            host="localhost",
-            port=8000,
-            log_level="warning",
-            reload=True,
-        )
+        assert reload.call_args.args[0].should_reload
+        assert reload.call_args.kwargs["sockets"] == [bind.return_value]
+        reload.return_value.run.assert_called_once_with()
 
 
 class TestParseArgsDoesNotAcceptLegacyFlags:

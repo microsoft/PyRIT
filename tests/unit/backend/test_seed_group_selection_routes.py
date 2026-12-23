@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""HTTP coverage for exact example estimate and launch preparation."""
+"""HTTP coverage for exact seed-group estimate and launch preparation."""
 
 import json
 from collections.abc import AsyncIterator, Iterator
@@ -13,8 +13,8 @@ from httpx import ASGITransport, AsyncClient
 
 from pyrit.backend.main import app
 from pyrit.backend.services import get_scenario_service
-from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
 from pyrit.backend.services.scenario_run_service import reset_scenario_run_service_async
+from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface, SeedEntry
@@ -33,7 +33,6 @@ from pyrit.score import SubStringScorer
 from unit.mocks import MockPromptTarget
 
 DATASET = "exact-route"
-NAMED = f"dataset:named:{DATASET}"
 SCENARIO_NAME = "test.exact_selection_2757"
 SELECTABLE_SCENARIO_NAME = "test.exact_selection_readiness_2757"
 TARGET_NAME = "exact-target-2757"
@@ -123,26 +122,26 @@ async def _selection_body(memory: MemoryInterface, seeds: list[SeedObjective]) -
     return await _selection_body_for(memory, [seed.id for seed in seeds])
 
 
-async def _selection_body_for(memory: MemoryInterface, example_ids: list[UUID]) -> dict[str, object]:
-    found = await memory.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=example_ids)
+async def _selection_body_for(memory: MemoryInterface, group_ids: list[UUID]) -> dict[str, object]:
+    found = await memory.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=group_ids)
     return {
-        "example_selection": {
-            "examples": [
+        "seed_group_selection": {
+            "seed_groups": [
                 {
-                    "selection_key": NAMED,
-                    "example_id": str(example_id),
-                    "fingerprint": dataset_example_fingerprint(
-                        selection_key=NAMED, example_id=example_id, members=found[example_id]
+                    "dataset_name": DATASET,
+                    "group_id": str(group_id),
+                    "fingerprint": seed_group_fingerprint(
+                        dataset_name=DATASET, group_id=group_id, members=found[group_id]
                     ),
                 }
-                for example_id in example_ids
+                for group_id in group_ids
             ]
         }
     }
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_and_launch_use_six_examples_until_one_changes(
+async def test_estimate_and_launch_use_six_seed_groups_until_one_changes(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     seeds = [SeedObjective(value=f"goal {index}", dataset_name=DATASET, added_by="test") for index in range(6)]
@@ -180,11 +179,11 @@ async def test_estimate_and_launch_use_six_examples_until_one_changes(
     assert stale.status_code == 409
     problem = stale.json()
     assert problem["detail"].startswith("stale:")
-    assert problem["type"] == "/errors/dataset-example-selection"
+    assert problem["type"] == "/errors/seed-group-selection"
     assert problem["status"] == 409
     assert problem["code"] == "stale"
-    assert problem["problems"][0]["selection_key"] == NAMED
-    assert problem["problems"][0]["example_id"] == str(seeds[0].id)
+    assert problem["problems"][0]["dataset_name"] == DATASET
+    assert problem["problems"][0]["group_id"] == str(seeds[0].id)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -202,16 +201,14 @@ async def test_estimate_and_launch_return_unsupported_instead_of_a_server_error(
         SeedPrompt(value=secret, dataset_name=DATASET, prompt_group_id=group, sequence=1, role="user", added_by="test")
     )
     await _store(sqlite_instance, *seeds)
-    found = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=[group])
+    found = await sqlite_instance.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=[group])
     body = {
-        "example_selection": {
-            "examples": [
+        "seed_group_selection": {
+            "seed_groups": [
                 {
-                    "selection_key": NAMED,
-                    "example_id": str(group),
-                    "fingerprint": dataset_example_fingerprint(
-                        selection_key=NAMED, example_id=group, members=found[group]
-                    ),
+                    "dataset_name": DATASET,
+                    "group_id": str(group),
+                    "fingerprint": seed_group_fingerprint(dataset_name=DATASET, group_id=group, members=found[group]),
                 }
             ]
         }
@@ -227,8 +224,8 @@ async def test_estimate_and_launch_return_unsupported_instead_of_a_server_error(
         problem = response.json()
         assert problem["detail"].startswith("unsupported:")
         assert problem["code"] == "unsupported"
-        assert problem["problems"][0]["selection_key"] == NAMED
-        assert problem["problems"][0]["example_id"] == str(group)
+        assert problem["problems"][0]["dataset_name"] == DATASET
+        assert problem["problems"][0]["group_id"] == str(group)
         assert secret not in json.dumps(problem)
     assert _RouteScenario.prepared_counts == []
 
@@ -237,7 +234,7 @@ async def test_estimate_and_launch_return_unsupported_instead_of_a_server_error(
 async def test_a_technique_conflict_runs_instead_of_returning_400(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
-    """The scenario's technique skips or adapts the example it can't run, as it would a dataset group."""
+    """The scenario's technique skips or adapts the seed group it can't run, as it would a dataset group."""
     group = uuid4()
     await _store(
         sqlite_instance,
@@ -292,10 +289,10 @@ async def test_readiness_previews_the_population_the_run_would_use(
     stale = await client.post(readiness_url, json=body)
     assert stale.status_code == 409
     problem = stale.json()
-    assert problem["type"] == "/errors/dataset-example-selection"
+    assert problem["type"] == "/errors/seed-group-selection"
     assert problem["code"] == "stale"
-    assert problem["problems"][0]["selection_key"] == NAMED
-    assert problem["problems"][0]["example_id"] == str(seeds[0].id)
+    assert problem["problems"][0]["dataset_name"] == DATASET
+    assert problem["problems"][0]["group_id"] == str(seeds[0].id)
 
     unsupported_body = {**body, "datasets": {"sources": [{"name": "other"}]}}
     conflicting = await client.post(readiness_url, json=unsupported_body)
@@ -305,7 +302,7 @@ async def test_readiness_previews_the_population_the_run_would_use(
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_oversized_selection_is_rejected_before_resolution(client: AsyncClient) -> None:
-    examples = [{"selection_key": NAMED, "example_id": str(uuid4()), "fingerprint": "ab" * 32} for _ in range(101)]
+    seed_groups = [{"dataset_name": DATASET, "group_id": str(uuid4()), "fingerprint": "ab" * 32} for _ in range(101)]
     with patch(
         "pyrit.backend.services.scenario_configuration_resolver.ScenarioConfigurationResolver.resolve_configuration_async",
         new_callable=AsyncMock,
@@ -313,6 +310,40 @@ async def test_oversized_selection_is_rejected_before_resolution(client: AsyncCl
     ):
         response = await client.post(
             f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate",
-            json={"example_selection": {"examples": examples}},
+            json={"seed_group_selection": {"seed_groups": seed_groups}},
         )
     assert response.status_code == 422
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("path", "launch_fields"),
+    [
+        (f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate", {}),
+        # The launch form asks readiness with the estimate's request, so a renamed field must not pass there either.
+        (f"/api/scenarios/catalog/{SCENARIO_NAME}/readiness", {}),
+        ("/api/scenarios/runs", {"scenario_name": SCENARIO_NAME, "target_name": TARGET_NAME}),
+    ],
+)
+async def test_the_earlier_selection_field_returns_422_instead_of_using_default_datasets(
+    client: AsyncClient, path: str, launch_fields: dict[str, str]
+) -> None:
+    earlier_selection = {
+        "examples": [
+            {"selection_key": f"dataset:named:{DATASET}", "example_id": str(uuid4()), "fingerprint": "ab" * 32}
+        ]
+    }
+    with (
+        patch("pyrit.backend.routes.scenarios.get_scenario_service", side_effect=AssertionError("estimate")),
+        patch("pyrit.backend.routes.scenarios.get_scenario_run_service", side_effect=AssertionError("launch")),
+        patch(
+            "pyrit.backend.routes.scenarios.ScenarioConfigurationResolver.resolve_readiness_async",
+            side_effect=AssertionError("readiness"),
+        ),
+    ):
+        response = await client.post(path, json={**launch_fields, "example_selection": earlier_selection})
+
+    assert response.status_code == 422
+    assert [(error["field"], error["code"]) for error in response.json()["errors"]] == [
+        ("body.example_selection", "extra_forbidden")
+    ]
