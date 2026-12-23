@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
+from pyrit.backend.services.scenario_service import ScenarioService
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
@@ -33,7 +34,7 @@ from pyrit.scenario.core import (
 )
 from pyrit.scenario.core.dataset_overrides import apply_dataset_overrides
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
-from pyrit.scenario.scenarios.airt import RapidResponse
+from pyrit.scenario.scenarios.airt import Jailbreak, RapidResponse
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
     Exploitation,
@@ -371,6 +372,43 @@ def test_dataset_overrides_are_rejected_for_a_fixed_dataset_scenario(overrides: 
         Exploitation().set_params_from_args(args=resolved)
 
 
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("request_fields", "expected"),
+    [
+        pytest.param({"techniques": ["jailbreak_multi_turn"]}, "No compatible techniques", id="unsupported_delivery"),
+        pytest.param(
+            {"techniques": ["jailbreak_multi_turn"], "scenario_params": {"incompatible_technique_policy": "raise"}},
+            "'jailbreak_multi_turn' is incompatible",
+            id="unsupported_delivery_under_raise",
+        ),
+        pytest.param({"scenario_params": {"unknown": 1}}, "Unknown parameter 'unknown'", id="parameter"),
+    ],
+)
+async def test_readiness_reports_what_only_the_estimate_used_to_refuse_async(
+    request_fields: dict[str, Any], expected: str
+) -> None:
+    # The launch form no longer blocks on a refused estimate, so readiness must report each of these itself.
+    target = MockPromptTarget()
+    target.apply_capabilities(capabilities=target.capabilities.model_copy(update={"supports_multi_turn": False}))
+    request = ScenarioRunSizeEstimateRequest(target_name="single_turn", **request_fields)
+    with (
+        patch.object(ScenarioRegistry, "_discover"),
+        patch.object(ScenarioConfigurationResolver, "resolve_target", return_value=target),
+        patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
+        override_default_adversarial_target(MockPromptTarget()),
+    ):
+        registry = ScenarioRegistry()
+        registry.register_class(Jailbreak, name="test.refused")
+        with patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry):
+            with pytest.raises(ValueError):
+                await ScenarioService().estimate_scenario_run_size_async(scenario_name="test.refused", request=request)
+            readiness = await ScenarioConfigurationResolver.resolve_readiness_async(
+                scenario_name="test.refused", request=request
+            )
+    assert any(expected in issue.reason for issue in readiness.issues), readiness.issues
+
+
 def _readiness_scenario(readiness_async: Any) -> Any:
     def create(*, scenario_name: str, request: Any, dataset_config: Any = None) -> MagicMock:
         scenario = MagicMock()
@@ -405,10 +443,10 @@ async def test_readiness_runs_at_most_four_checks_at_once_async() -> None:
         tasks = [
             asyncio.create_task(
                 ScenarioConfigurationResolver.resolve_readiness_async(
-                    scenario_name="s", request=ScenarioRunSizeEstimateRequest(scenario_params={"index": index})
+                    scenario_name="s", request=ScenarioRunSizeEstimateRequest()
                 )
             )
-            for index in range(5)
+            for _ in range(5)
         ]
         try:
             await wait_for_event_async(event=four_started, tasks=tasks)

@@ -16,6 +16,7 @@ from pyrit.backend.services.seed_group_selection import (
 from pyrit.models import SeedGroupSelectionError
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
+from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario.core import override_default_adversarial_target, resolve_technique_tokens
 from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
 from pyrit.score import TrueFalseScorer
@@ -163,6 +164,12 @@ class ScenarioConfigurationResolver:
             configured = request.model_copy(update=updates)
             with override_default_adversarial_target(target):
                 try:
+                    if request.scenario_params:
+                        reject_non_external_params(
+                            params=request.scenario_params,
+                            declared=cls.resolve_scenario_class(scenario_name=scenario_name).supported_parameters(),
+                            owner=scenario_name,
+                        )
                     scenario = await asyncio.to_thread(
                         cls.create_configured_scenario,
                         scenario_name=scenario_name,

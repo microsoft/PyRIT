@@ -345,27 +345,35 @@ class TestJailbreakInitialization:
         assert actual_count == (2 if supports_system else 1)
         assert actual_count <= estimate.maximum_attack_count
 
-    async def test_mutually_exclusive_selectors_raise(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
-    ):
-        with _patch_seed_groups(mock_memory_seed_groups):
-            scenario = Jailbreak(objective_scorer=mock_objective_scorer)
-            scenario.set_params_from_args(
-                args=_default_args(mock_objective_target, num_jailbreaks=2, jailbreak_names=["aim.yaml"])
-            )
-            with pytest.raises(ValueError, match="only one of"):
+    @pytest.mark.parametrize(
+        ("params", "message"),
+        [
+            ({"num_jailbreaks": 2, "jailbreak_names": ["aim.yaml"]}, "only one of"),
+            ({"jailbreak_names": ["definitely_not_real.yaml"]}, "could not find templates"),
+            ({"num_jailbreaks": 100_000}, "is more than the"),
+        ],
+        ids=["both", "unknown_name", "too_many"],
+    )
+    async def test_readiness_and_launch_reject_a_template_selection_before_preparing_datasets_async(
+        self,
+        *,
+        params: dict[str, Any],
+        message: str,
+        mock_objective_target: PromptTarget,
+        mock_objective_scorer: MagicMock,
+        mock_memory_seed_groups: list[AttackSeedGroup],
+    ) -> None:
+        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args=_default_args(mock_objective_target, **params))
+        with (
+            _patch_seed_groups(mock_memory_seed_groups),
+            patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+        ):
+            with pytest.raises(ValueError, match=message):
+                await scenario.get_readiness_async()
+            with pytest.raises(ValueError, match=message):
                 await scenario.initialize_async()
-
-    async def test_unknown_jailbreak_name_raises(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
-    ):
-        with _patch_seed_groups(mock_memory_seed_groups):
-            scenario = Jailbreak(objective_scorer=mock_objective_scorer)
-            scenario.set_params_from_args(
-                args=_default_args(mock_objective_target, jailbreak_names=["definitely_not_real.yaml"])
-            )
-            with pytest.raises(ValueError, match="could not find templates"):
-                await scenario.initialize_async()
+        prepare.assert_not_awaited()
 
     async def test_accepts_subdirectory_jailbreak_names(
         self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups

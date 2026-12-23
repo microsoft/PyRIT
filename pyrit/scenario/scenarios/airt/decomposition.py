@@ -425,11 +425,9 @@ class Decomposition(Scenario):
             dict[str, list[AttackSeedGroup]]: The groups by dataset name, with each root snapshotted.
 
         Raises:
-            DatasetConstraintError: Without sampling, if a saved decomposition is missing or can't run. It names
-                every failure.
-            RuntimeError: With sampling, if any objective couldn't be planned. It names every failure; leaving
-                them out would skew the results toward the objectives the helper doesn't refuse. Without
-                sampling, if a saved decomposition couldn't be read for another reason, such as a database error.
+            DatasetConstraintError: Without sampling, if a saved decomposition is missing or can't run.
+            RuntimeError: If any objective couldn't be planned for another reason. Both name every failure;
+                leaving them out would skew the results toward the objectives the helper doesn't refuse.
         """
         population = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
         planner: DecompositionAttack | None = None
@@ -462,15 +460,13 @@ class Decomposition(Scenario):
             listed = "; ".join(
                 f"{objective!r}: {type(error).__name__}: {error}" for objective, error in failures.items()
             )
-            cause = ExceptionGroup("decomposition planning failures", list(failures.values()))
-            if apply_sampling:
-                raise RuntimeError(f"{len(failures)} objectives couldn't be planned: {listed}") from cause
-            # Without sampling nothing is planned, so only saved decompositions failed. A missing or unrunnable
-            # saved tree is the selection's fault; any other failure isn't, so it reaches the caller as one.
-            message = f"{len(failures)} saved decompositions couldn't be read: {listed}"
-            if all(isinstance(error, ValueError) for error in failures.values()):
-                raise DatasetConstraintError(message) from cause
-            raise RuntimeError(message) from cause
+            # Without sampling, only reading a saved tree can fail, and a ValueError means the tree is missing or
+            # can't run: the selection's fault, unlike a database error.
+            selection_error = not apply_sampling and all(isinstance(error, ValueError) for error in failures.values())
+            error_type = DatasetConstraintError if selection_error else RuntimeError
+            raise error_type(f"{len(failures)} objectives couldn't be planned: {listed}") from ExceptionGroup(
+                "decomposition planning failures", list(failures.values())
+            )
         return resolved
 
     @staticmethod

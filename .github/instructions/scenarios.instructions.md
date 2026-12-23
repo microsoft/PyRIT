@@ -260,7 +260,8 @@ Options:
   same check and warns at launch, and samples the result's `eligible` groups (see `AdversarialBenchmark`).
   Without a baseline, each of those is one a selected technique can use. With one, make each sample keep
   at least one group whose ID is in `coverage.usable_ids` (see `Psychosocial`). One that builds groups
-  without the base resolver skips the check, but readiness still runs its resolver.
+  without the base resolver skips the check, unless its resolver calls `_check_dataset_population`
+  (see `Execute`).
 - A resolver only reads the selection and checks it: it never changes the instance, fetches, plans, or
   loads scorer data, because readiness runs it too. Raise `DatasetConstraintError` for a selection it
   can't use. Check stored data the attacks need there too, so readiness reports it (see `Suffix`), and set

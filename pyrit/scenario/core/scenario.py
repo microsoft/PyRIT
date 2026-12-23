@@ -2514,25 +2514,17 @@ class Scenario(ABC):
 
         This is the one verdict on whether the run can start, and launch runs the same checks before it
         builds. Call it on the configured scenario before ``initialize_async``; it leaves the instance as
-        launch finds it. Readiness checks, in launch's order. Issues from step 1 or 2 end the check; step 4
-        runs after step 3 either way and doesn't repeat an issue step 3 reported:
+        launch finds it. It checks, in launch's order, stopping after step 1 or 2 if either has an issue:
 
         1. The configured roles, techniques and scorer requirements, without reading datasets.
         2. That preparation can load every selected source. When launch loads or refreshes a selected
-           dataset first, readiness lists it in ``datasets_loaded_at_launch`` and leaves the selection's
-           contents to launch, which checks them once they load: it never judges a stored copy that
-           launch replaces.
+           dataset first, readiness lists it in ``datasets_loaded_at_launch`` and stops: it never judges a
+           stored copy that launch replaces.
         3. For a passed seed-group list, what the scenario does with each group (``seed_group_issues``).
            These mark rows; they aren't the verdict.
-        4. The selection, read by the scenario's own resolver without sampling and checked as launch
-           checks it: seed-group requirements, the selected techniques under the incompatible technique
-           policy, and the stored data a scenario's resolver checks (such as PromptInject's technique
-           templates).
+        4. The selection, read by the scenario's own resolver without sampling and checked as launch checks it.
 
-        Readiness reads the selection, plus the data a required-data scenario builds its groups from or
-        checks. Launch alone checks what it samples, sets up, builds or fetches: ``max_total`` coverage of
-        required keys, a scenario's checks of its built attacks (such as whether the objective scorer can
-        judge the objectives' conditions, and the "no usable selected techniques" backstop), and fetched data.
+        Launch alone checks what depends on the random sample, the attacks it builds, or data it fetches.
 
         Returns:
             ScenarioReadiness: Effective bindings, and the issues that keep the run from starting.

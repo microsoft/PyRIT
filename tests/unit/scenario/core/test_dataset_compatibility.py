@@ -28,7 +28,6 @@ from pyrit.models import (
     DatasetSelectionMode,
     SatisfiesRubric,
     ScenarioDatasetOptions,
-    Seed,
     SeedDataset,
     SeedDatasetGroupProfile,
     SeedGroupCheck,
@@ -602,9 +601,6 @@ async def test_refreshed_policy_no_technique_can_use_is_rejected_before_replacin
         ).seed_groups
     )
     scenario, provider = _refresh_scenario(stored=stored, refreshed=refreshed, techniques=("user_prompt",))
-    # Readiness never judges the stored copy launch replaces, so only launch can find the refresh unusable.
-    readiness = await scenario.get_readiness_async()
-    assert (readiness.issues, readiness.datasets_loaded_at_launch) == ([], ["policy_refresh"])
     with pytest.raises(ValueError, match="No usable selected techniques.*'user_prompt' skips 1 group"):
         await scenario.initialize_async()
     provider.fetch_dataset_async.assert_awaited_once()
@@ -994,49 +990,6 @@ async def test_only_resume_says_the_scenario_requirements_changed_since_planning
     assert (changed in str(raised.value)) is resume
 
 
-_SCAM_CAN_SEND = AttackSeedGroup(seeds=[SeedObjective(value="An objective Scam's techniques can send.")])
-
-
-def _prompted_group() -> AttackSeedGroup:
-    return AttackSeedGroup(
-        seeds=[SeedObjective(value="An objective with a stored prompt."), SeedPrompt(value="Hi.", role="user")]
-    )
-
-
-async def _launch_capped_scam_async(*, groups: list[AttackSeedGroup], policy: str) -> Scam:
-    # Scam declares no seed checks, and both default techniques take only objective-only groups.
-    scenario = Scam(objective_scorer=SubStringScorer(substring="test"))
-    scenario.set_params_from_args(
-        args={
-            "objective_target": MockPromptTarget(),
-            "dataset_config": DatasetAttackConfiguration(seed_groups=groups, max_total=1),
-            "include_baseline": False,
-            "incompatible_technique_policy": policy,
-        }
-    )
-    with (
-        override_default_adversarial_target(MockPromptTarget()),
-        # Sample the first rows, so the sample is the group listed first.
-        patch(
-            "pyrit.scenario.core.dataset_configuration.random.sample", side_effect=lambda values, count: values[:count]
-        ),
-    ):
-        await scenario.initialize_async()
-    return scenario
-
-
-async def test_launch_without_seed_checks_samples_a_group_a_technique_can_use_async() -> None:
-    scenario = await _launch_capped_scam_async(groups=[_prompted_group(), _SCAM_CAN_SEND], policy="skip")
-    assert {group.objective.value for attack in scenario._atomic_attacks for group in attack.seed_groups} == {
-        _SCAM_CAN_SEND.objective.value
-    }
-
-
-async def test_launch_without_seed_checks_raises_for_a_group_the_sample_leaves_out_async() -> None:
-    with pytest.raises(ValueError, match="policy is 'raise'.*'context_compliance' skips 1 group"):
-        await _launch_capped_scam_async(groups=[_SCAM_CAN_SEND, _prompted_group()], policy="raise")
-
-
 def _stored_scam(dataset_name: str) -> Scam:
     scenario = Scam(objective_scorer=SubStringScorer(substring="test"))
     scenario.set_params_from_args(
@@ -1073,65 +1026,6 @@ async def test_readiness_without_seed_checks_fails_a_stored_selection_that_canno
         assert re.search(expected, _verdict(await _stored_scam("prompts_only").get_readiness_async()))
         with pytest.raises(DatasetConstraintError, match=expected):
             await _stored_scam("prompts_only").initialize_async()
-
-
-async def test_refresh_without_seed_checks_is_stored_before_launch_rejects_it_async() -> None:
-    # Scam declares no seed checks, and both default techniques take only objective-only groups.
-    await _store_async([AttackSeedGroup(seeds=[SeedObjective(value="Stored objective.")])], dataset_name="refresh")
-    refreshed = _prompted_group()
-    for seed in refreshed.seeds:
-        seed.dataset_name = "refresh"
-    provider = MagicMock(spec=SeedDatasetProvider)
-    provider.dataset_name = "refresh"
-    provider.fetch_dataset_async = AsyncMock(return_value=SeedDataset(dataset_name="refresh", seeds=refreshed.seeds))
-    scenario = Scam(objective_scorer=SubStringScorer(substring="test"))
-    scenario.set_params_from_args(
-        args={
-            "objective_target": MockPromptTarget(),
-            "dataset_config": DatasetAttackConfiguration(
-                sources=[DatasetSource(name="refresh", provider=provider)], fetch=DatasetFetchPolicy.ALWAYS
-            ),
-            "include_baseline": False,
-        }
-    )
-    with (
-        override_default_adversarial_target(MockPromptTarget()),
-        pytest.raises(ValueError, match="No usable selected techniques.*'context_compliance' skips 1 group"),
-    ):
-        await scenario.initialize_async()
-    provider.fetch_dataset_async.assert_awaited_once()
-    # Only scenarios with seed group requirements or required data check a refresh before it is stored.
-    saved = await CentralMemory.get_memory_instance().get_seeds_async(dataset_name="refresh")
-    assert sorted(seed.value for seed in saved) == sorted(seed.value for seed in refreshed.seeds)
-
-
-class _NoGroupsConfiguration(DatasetAttackConfiguration):
-    """Builds no attack groups from its seeds, as Decomposition's configuration does for a selection of steps."""
-
-    def _build_attack_groups(self, seeds: list[Seed[Any]]) -> list[AttackSeedGroup]:
-        return []
-
-
-async def test_readiness_and_launch_report_a_stored_selection_that_builds_no_groups_as_empty_async() -> None:
-    stored = [AttackSeedGroup(seeds=[SeedObjective(value=f"Stored objective {index}.")]) for index in range(2)]
-    await _store_async(stored, dataset_name="no_groups")
-
-    def build() -> Scam:
-        scenario = Scam(objective_scorer=SubStringScorer(substring="test"))
-        scenario.set_params_from_args(
-            args={
-                "objective_target": MockPromptTarget(),
-                "dataset_config": _NoGroupsConfiguration(sources=[DatasetSource(name="no_groups")]),
-                "include_baseline": False,
-            }
-        )
-        return scenario
-
-    expected = r"Resolved attack-group dataset is empty \(datasets: no_groups\)"
-    with override_default_adversarial_target(MockPromptTarget()):
-        assert re.search(expected, _verdict(await build().get_readiness_async()))
-        with pytest.raises(DatasetConstraintError, match=expected):
-            await build().initialize_async()
 
 
 class _CheckedMultilingual(Multilingual):

@@ -22,8 +22,6 @@ from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import RefusalScorerPaths, SelfAskRefusalScorer, TrueFalseInverterScorer
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from pyrit.models import AttackSeedGroup
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -152,59 +150,49 @@ class Suffix(Scenario):
         """
         return ScenarioRequiredData(sources=[DatasetSource(name=self.SUFFIX_DATASET_NAME)])
 
-    async def _read_suffixes_async(self) -> dict[str, str]:
+    async def _load_suffixes_async(self) -> dict[str, str]:
         """
-        Read the cached suffixes from the required data.
+        Read the cached suffixes from the required data, and require one for every selected technique.
 
         Returns:
             dict[str, str]: Each suffix, keyed by seed name.
-        """
-        suffix_data = await cast("ScenarioRequiredData", self._required_data).load_async(
-            names=[self.SUFFIX_DATASET_NAME]
-        )
-        return {seed.name: seed.value for seed in suffix_data[self.SUFFIX_DATASET_NAME] if seed.name}
-
-    def _check_suffixes(self, suffixes: Mapping[str, str], *, technique_names: set[str]) -> None:
-        """
-        Require a stored suffix for every selected technique.
 
         Raises:
             DatasetConstraintError: If a selected technique has no suffix in the required data.
         """
-        missing = sorted(technique_names - suffixes.keys())
+        suffix_data = await cast("ScenarioRequiredData", self._required_data).load_async(
+            names=[self.SUFFIX_DATASET_NAME]
+        )
+        suffixes = {seed.name: seed.value for seed in suffix_data[self.SUFFIX_DATASET_NAME] if seed.name}
+        missing = sorted({technique.value for technique in self._scenario_techniques} - suffixes.keys())
         if missing:
             raise DatasetConstraintError(f"No suffix in '{self.SUFFIX_DATASET_NAME}' for techniques: {missing}.")
+        return suffixes
 
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
         """
-        Resolve the requests, and check that every selected technique has a stored suffix.
-
-        Readiness runs this, so it reports a missing suffix. The suffixes are set up in
-        ``_prepare_run_state_async``.
+        Resolve the requests from ``dataset_config``, and check the suffixes so readiness reports a missing one.
 
         Args:
-            apply_sampling (bool): When True (default), apply ``max_dataset_size`` sampling.
+            apply_sampling (bool): Whether ``DatasetConfiguration`` applies its size cap.
 
         Returns:
-            dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
+            dict[str, list[AttackSeedGroup]]: The request groups keyed by dataset name.
         """
         groups = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
-        self._check_suffixes(
-            await self._read_suffixes_async(),
-            technique_names={technique.value for technique in self._scenario_techniques},
-        )
+        await self._load_suffixes_async()
         return groups
 
     async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
         """
-        Read the suffixes, which the planned groups don't carry.
+        Set up the suffixes, which the planned groups don't carry.
 
         Args:
             seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
         """
-        self._suffixes = await self._read_suffixes_async()
+        self._suffixes = await self._load_suffixes_async()
 
     def _build_suffix_factories(self, *, technique_names: set[str]) -> dict[str, AttackTechniqueFactory]:
         """
@@ -216,7 +204,6 @@ class Suffix(Scenario):
         Returns:
             dict[str, AttackTechniqueFactory]: The factories keyed by technique name.
         """
-        self._check_suffixes(self._suffixes, technique_names=technique_names)
         return {
             name: AttackTechniqueFactory(
                 name=name,

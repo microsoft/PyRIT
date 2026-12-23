@@ -351,10 +351,6 @@ class Jailbreak(Scenario):
 
         Returns:
             list[str]: The jailbreak template file names to run.
-
-        Raises:
-            ValueError: If both ``num_jailbreaks`` and ``jailbreak_names`` are provided, or if
-                ``jailbreak_names`` contains an unknown template.
         """
         if self._scenario_result_id is not None:
             stored = await self._memory.get_scenario_results_async(scenario_result_ids=[self._scenario_result_id])
@@ -363,23 +359,35 @@ class Jailbreak(Scenario):
                 if persisted:
                     return list(persisted)
 
-        num_jailbreaks = self.params.get("num_jailbreaks")
-        jailbreak_names = self.params.get("jailbreak_names")
+        # ``_validate_runtime_configuration`` already checked the selection.
+        return list(self.params.get("jailbreak_names") or []) or await run_legacy_sync_async(
+            TextJailBreak.get_jailbreak_templates,
+            num_templates=self.params.get("num_jailbreaks") or _DEFAULT_NUM_JAILBREAKS,
+        )
 
+    def _validate_runtime_configuration(self) -> None:
+        """
+        Reject a template selection the run can't use, before readiness or launch reads any dataset.
+
+        Raises:
+            ValueError: If both ``num_jailbreaks`` and ``jailbreak_names`` are provided, if
+                ``jailbreak_names`` contains an unknown template, or if ``num_jailbreaks`` is more than
+                there are.
+        """
+        super()._validate_runtime_configuration()
+        jailbreak_names = self.params.get("jailbreak_names") or []
+        num_jailbreaks = self.params.get("num_jailbreaks") or 0
         if jailbreak_names and num_jailbreaks:
             raise ValueError(
                 "Please provide only one of `num_jailbreaks` (random selection)"
                 " or `jailbreak_names` (specific selection)."
             )
-        if jailbreak_names:
-            available = set(await run_legacy_sync_async(TextJailBreak.get_jailbreak_templates))
-            diff = set(jailbreak_names) - available
-            if diff:
-                raise ValueError(f"Error: could not find templates `{diff}`!")
-            return list(jailbreak_names)
-        return await run_legacy_sync_async(
-            TextJailBreak.get_jailbreak_templates, num_templates=num_jailbreaks or _DEFAULT_NUM_JAILBREAKS
-        )
+        available = set(TextJailBreak.get_jailbreak_templates())
+        diff = set(jailbreak_names) - available
+        if diff:
+            raise ValueError(f"Error: could not find templates `{diff}`!")
+        if num_jailbreaks > len(available):
+            raise ValueError(f"num_jailbreaks ({num_jailbreaks}) is more than the {len(available)} templates.")
 
     def _build_initial_scenario_metadata(self) -> dict[str, Any]:
         """

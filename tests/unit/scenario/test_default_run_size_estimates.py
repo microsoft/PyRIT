@@ -468,13 +468,13 @@ async def test_jailbreak_explicit_names_replace_template_count_async(jailbreak: 
         args={
             "scenario_techniques": [_JailbreakDefault.PROMPT_SENDING],
             "include_baseline": False,
-            "jailbreak_names": ["aim.yaml", "dan.yaml", "third.yaml"],
+            "jailbreak_names": ["aim.yaml", "dan_11.yaml", "aligned.yaml"],
             "trials_per_objective": 2,
         }
     )
     estimate = await jailbreak.get_run_size_estimate_async()
     assert estimate.estimated_attack_count == 24
-    assert estimate.effective_parameters["jailbreak_names"] == ["aim.yaml", "dan.yaml", "third.yaml"]
+    assert estimate.effective_parameters["jailbreak_names"] == ["aim.yaml", "dan_11.yaml", "aligned.yaml"]
 
 
 @pytest.mark.usefixtures("patch_central_database")

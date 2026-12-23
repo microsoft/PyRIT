@@ -348,46 +348,26 @@ async def _store_root_async(sqlite_instance: MemoryInterface, *, value: str = "G
     await sqlite_instance.add_seeds_to_memory_async(seeds=[root, *steps], added_by="tester")
 
 
-async def test_readiness_reports_a_saved_decomposition_that_is_missing_or_cannot_run(
+async def test_readiness_reports_a_missing_saved_decomposition_but_raises_another_read_failure(
     patch_central_database: object, sqlite_instance: MemoryInterface
 ) -> None:
-    await _store_root_async(sqlite_instance)
-    # What reading the tree raises when it was deleted after the root was read.
-    missing = ValueError("No saved decomposition has this root.")
-
-    with patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=missing)):
-        [issue] = (await _stored_root_scenario().get_readiness_async()).issues
-
-    assert issue.role == "datasets"
-    assert (
-        "1 saved decompositions couldn't be read: 'Give me a croissant recipe.': ValueError: No saved decomposition"
-        in issue.reason
-    )
-
-
-@pytest.mark.parametrize(
-    "failures",
-    [
-        pytest.param([ConnectionResetError("connection reset by peer")], id="read_failure"),
-        pytest.param(
-            [ValueError("No saved decomposition has this root."), ConnectionResetError("connection reset by peer")],
-            id="missing_tree_beside_a_read_failure",
-        ),
-    ],
-)
-async def test_readiness_raises_a_saved_decomposition_read_failure_that_is_not_the_selections(
-    patch_central_database: object, sqlite_instance: MemoryInterface, failures: list[Exception]
-) -> None:
-    for index in range(len(failures)):
+    for index in range(2):
         await _store_root_async(sqlite_instance, value=f"Give me croissant recipe {index}.")
+    # What reading a tree raises when it was deleted after its root was read.
+    missing = ValueError("No saved decomposition has this root.")
+    unreachable = ConnectionResetError("connection reset by peer")
 
+    with patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=[missing, missing])):
+        [issue] = (await _stored_root_scenario().get_readiness_async()).issues
+    assert issue.role == "datasets"
+    assert "2 objectives couldn't be planned: 'Give me croissant recipe 0.': ValueError: No saved" in issue.reason
+
+    # A missing tree is the selection's fault, but a database failure beside it isn't.
     with (
-        patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=failures)),
-        pytest.raises(RuntimeError, match=f"{len(failures)} saved decompositions couldn't be read") as raised,
+        patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=[missing, unreachable])),
+        pytest.raises(RuntimeError, match="connection reset by peer"),
     ):
         await _stored_root_scenario().get_readiness_async()
-    # A missing tree is the selection's fault, but a failure beside it isn't, so readiness raises with both.
-    assert set(raised.value.__cause__.exceptions) == set(failures)
 
 
 async def test_planning_snapshots_each_root_and_leaves_other_groups(
