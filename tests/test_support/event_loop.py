@@ -10,7 +10,8 @@ cannot bind or connect a socket. A named pipe does the same job without a port.
 This replaces ``BaseProactorEventLoop._make_self_pipe``, which has the same body in CPython 3.11 to 3.15. The
 replacement sets ``_ssock`` and ``_csock`` and increments ``_internal_fds``, as asyncio does. asyncio then reads
 ``_ssock`` through ``IocpProactor.recv``, which uses ``ReadFile`` for anything that is not a socket. The pipe comes
-from ``asyncio.windows_utils`` and ``_winapi``, which are private too.
+from ``asyncio.windows_utils`` and ``_winapi``, which are private too. If the pipe cannot be created, the replacement
+closes ``_proactor`` and calls ``BaseEventLoop.close``.
 
 Before supporting Python 3.16, compare these members with 3.15 again. Delete this module once every supported
 Python creates Proactor wakeup channels without TCP.
@@ -21,7 +22,7 @@ import io
 import msvcrt
 import os
 import sys
-from asyncio import proactor_events, windows_utils
+from asyncio import base_events, proactor_events, windows_utils
 from collections.abc import Generator
 from contextlib import contextmanager
 from functools import partial
@@ -66,7 +67,13 @@ def _open_wakeup_pipe() -> tuple[windows_utils.PipeHandle, _WakeupWriter]:
 
 
 def _make_self_pipe(loop: Any) -> None:
-    loop._ssock, loop._csock = _open_wakeup_pipe()
+    try:
+        loop._ssock, loop._csock = _open_wakeup_pipe()
+    except BaseException:
+        # The loop's own close() needs the missing pipe, so its destructor would fail. Close the other parts here.
+        loop._proactor.close()
+        base_events.BaseEventLoop.close(loop)
+        raise
     loop._internal_fds += 1
 
 

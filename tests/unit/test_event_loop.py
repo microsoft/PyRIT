@@ -4,6 +4,7 @@
 """Regression coverage for Windows event-loop wakeup channels, which must not take TCP ports."""
 
 import asyncio
+import gc
 import os
 import socket
 import sys
@@ -143,8 +144,9 @@ def test_wakeup_that_races_with_close_is_ignored() -> None:
         loop.close()
 
 
-def test_failed_pipe_setup_raises_and_closes_both_ends() -> None:
+def test_failed_pipe_setup_raises_and_cleans_up() -> None:
     handles: list[int] = []
+    destructor_errors: list[str] = []
     create_pipe = windows_utils.pipe
 
     def record_pipe(*, overlapped: tuple[bool, bool]) -> tuple[int, int]:
@@ -154,13 +156,18 @@ def test_failed_pipe_setup_raises_and_closes_both_ends() -> None:
     def fail_setup(handle: int, flags: int) -> int:
         raise OSError("setup failed")
 
-    with (
-        patch.object(windows_utils, "pipe", record_pipe),
-        patch.object(msvcrt, "open_osfhandle", fail_setup),
-        pytest.raises(OSError, match="setup failed"),
-    ):
-        asyncio.new_event_loop()
+    # Collect other tests' garbage first, so the hook sees only this loop's destructor.
+    gc.collect()
+    with patch.object(sys, "unraisablehook", lambda args: destructor_errors.append(repr(args.exc_value))):
+        with (
+            patch.object(windows_utils, "pipe", record_pipe),
+            patch.object(msvcrt, "open_osfhandle", fail_setup),
+            pytest.raises(OSError, match="setup failed"),
+        ):
+            asyncio.new_event_loop()
+        gc.collect()
 
+    assert destructor_errors == []
     assert len(handles) == 2
     for handle in handles:
         with pytest.raises(OSError) as error:
