@@ -119,6 +119,7 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSourceKind,
     MissingDatasetError,
     get_datasets_to_load,
+    provider_errors_as_constraint_errors,
 )
 from pyrit.scenario.core.dataset_overrides import (
     apply_dataset_overrides,
@@ -2134,7 +2135,8 @@ class Scenario(ABC):
     async def _prepare_datasets_async(self) -> None:
         """Load the required and selected datasets that memory doesn't store yet."""
         names, providers = self._get_datasets_to_load()
-        await load_datasets_async(names=names, providers=providers)
+        with provider_errors_as_constraint_errors():
+            await load_datasets_async(names=names, providers=providers)
 
     async def _check_dataset_preparation_async(self) -> list[str]:
         """
@@ -2144,10 +2146,11 @@ class Scenario(ABC):
             list[str]: The datasets preparation loads at launch.
 
         Raises:
-            ValueError: If a missing dataset has no provider.
+            DatasetConstraintError: If a missing dataset has no provider.
         """
         names, providers = self._get_datasets_to_load()
-        return await find_missing_datasets_async(names=names, providers=providers)
+        with provider_errors_as_constraint_errors():
+            return await find_missing_datasets_async(names=names, providers=providers)
 
     def _get_datasets_to_load(self) -> tuple[list[str], dict[str, "SeedDatasetProvider"]]:
         required = self._required_data.sources if self._required_data is not None else ()

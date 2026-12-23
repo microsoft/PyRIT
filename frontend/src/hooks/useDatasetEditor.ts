@@ -127,12 +127,8 @@ export function useDatasetEditor({ name, onSaved }: DatasetEditorOptions) {
     onSaved(change)
   }
 
-  // A running delete's answer lands in its own dialog, so the dialog stays until it comes.
-  const cancelDelete = (): void => { setDeletion((state) => (state?.busy && state.base ? state : null)) }
-
-  /** The whole dataset was replaced, so the page reads its rows again, and a delete not yet confirmed has no row. */
+  /** The whole dataset was replaced, so the page reads its rows again and forgets the last add or delete. */
   const rowsReplaced = (): void => {
-    cancelDelete()
     setChanges((current) => ({ revision: current.revision + 1, rows: {}, added: null, deleted: null }))
   }
 
@@ -320,6 +316,7 @@ export function useDatasetEditor({ name, onSaved }: DatasetEditorOptions) {
     close,
     requestDelete,
     confirmDelete,
-    cancelDelete,
+    // A running delete's answer lands in its own dialog, so the dialog stays until it comes.
+    cancelDelete: () => { setDeletion((state) => (state?.busy && state.base ? state : null)) },
   }
 }

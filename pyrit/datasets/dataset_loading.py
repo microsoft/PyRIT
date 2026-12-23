@@ -38,6 +38,10 @@ class DatasetFetchError(RuntimeError):
         self.dataset_name = dataset_name
 
 
+class DatasetProviderError(ValueError):
+    """Raised when a dataset has no provider to load it from, or its provider returns no seeds or another dataset's."""
+
+
 @dataclass
 class _DatasetWriter:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -100,7 +104,9 @@ async def load_datasets_async(
         memory (MemoryInterface | None): The memory to load into. Defaults to the central memory.
 
     Raises:
-        ValueError: If a dataset to load has no provider, or its provider returns invalid data.
+        DatasetProviderError: If a dataset to load has no provider, or its provider returns no seeds or another
+            dataset's.
+        ValueError: If the fetched seeds don't form valid groups or objective trees.
         DatasetFetchError: If a provider fails to fetch a dataset.
     """
     if not names:
@@ -145,7 +151,7 @@ async def find_missing_datasets_async(
         list[str]: The datasets that memory doesn't store, in the given order.
 
     Raises:
-        ValueError: If a missing dataset has no provider.
+        DatasetProviderError: If a missing dataset has no provider.
     """
     if not names:
         return []
@@ -167,7 +173,7 @@ async def _find_providers_async(
         dict[str, SeedDatasetProvider]: The providers, keyed by dataset name, in the given order.
 
     Raises:
-        ValueError: If a dataset to load has no provider.
+        DatasetProviderError: If a dataset to load has no provider.
     """
     stored_names = set() if reload else set(await memory.get_seed_dataset_names_async())
     to_load = [name for name in dict.fromkeys(names) if name not in stored_names]
@@ -177,7 +183,7 @@ async def _find_providers_async(
         found.update(await SeedDatasetProvider.get_providers_by_name_async(dataset_names=unresolved))
     unavailable = [name for name in to_load if name not in found]
     if unavailable:
-        raise ValueError(
+        raise DatasetProviderError(
             f"Datasets {unavailable} have no provider to reload them from."
             if reload
             else f"Datasets {unavailable} are missing and have no provider. Import them first."
@@ -197,7 +203,8 @@ async def _fetch_datasets_async(
         dict[str, SeedDataset]: The fetched datasets, keyed by dataset name.
 
     Raises:
-        ValueError: If provider data is invalid.
+        DatasetProviderError: If a provider returns no seeds or another dataset's.
+        ValueError: If the fetched seeds don't form valid groups or objective trees.
         DatasetFetchError: If a provider fails to fetch a dataset; it names the dataset and the provider's
             error is its cause.
     """
@@ -220,7 +227,7 @@ async def _fetch_datasets_async(
             or dataset.dataset_name != name
             or any(seed.dataset_name != name for seed in dataset.seeds)
         ):
-            raise ValueError(f"Provider for '{name}' must return non-empty seeds with that dataset name.")
+            raise DatasetProviderError(f"Provider for '{name}' must return non-empty seeds with that dataset name.")
         SeedDataset.group_seed_prompts_by_prompt_group_id(dataset.seeds)
         dataset.get_decomposition_tree()
         fetched[name] = dataset

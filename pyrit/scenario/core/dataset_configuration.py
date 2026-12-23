@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import random
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
@@ -36,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, TypeVar, cast
 
 from pyrit.common import print_deprecation_message
 from pyrit.datasets import load_datasets_async
+from pyrit.datasets.dataset_loading import DatasetProviderError
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AllAvailableDatasetSize,
@@ -51,7 +53,7 @@ from pyrit.models import (
 from pyrit.models.dataset_limit import DatasetLimit, ResolvedDatasetLimit, normalize_dataset_limit
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Generator, Sequence
 
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.memory import MemoryInterface
@@ -159,6 +161,25 @@ def get_datasets_to_load(sources: Sequence[DatasetSource]) -> tuple[list[str], d
         if providers.setdefault(source.name, source.provider) is not source.provider:
             raise DatasetConstraintError(f"Dataset '{source.name}' has two different providers. Configure only one.")
     return [source.name for source in sources], providers
+
+
+@contextmanager
+def provider_errors_as_constraint_errors() -> Generator[None]:
+    """
+    Report a configured dataset that its provider can't supply like any other unusable dataset configuration.
+
+    A provider's failed fetch keeps its own error, ``DatasetFetchError``.
+
+    Yields:
+        None: While the configured datasets load, or are checked for what would load.
+
+    Raises:
+        DatasetConstraintError: If a dataset has no provider, or its provider returns no seeds or another dataset's.
+    """
+    try:
+        yield
+    except DatasetProviderError as error:
+        raise DatasetConstraintError(str(error)) from error
 
 
 class DatasetSourceKind(Enum):
@@ -553,12 +574,15 @@ class DatasetConfiguration:
         Load the configured datasets that memory doesn't store yet, from their configured or registered providers.
 
         Raises:
-            ValueError: If a source cannot be fetched or provider data is invalid.
+            DatasetConstraintError: If a missing dataset has no provider or two different ones, or its provider
+                returns no seeds or another dataset's.
+            ValueError: If the fetched seeds don't form valid groups or objective trees.
             DatasetFetchError: If a provider fails to fetch a dataset.
         """
         self.validate_configuration()
         names, providers = get_datasets_to_load(self._get_named_sources())
-        await load_datasets_async(names=names, providers=providers)
+        with provider_errors_as_constraint_errors():
+            await load_datasets_async(names=names, providers=providers)
 
     def _default_validators(self) -> list[Callable[[ResolvedDataset], None]]:
         """

@@ -121,7 +121,7 @@ export default function DatasetSelection() {
           </h1>
           <div className={styles.headerActions}>
             {dataset?.loaded && (
-              <RegenerateDatasetLink key={datasetQueryName(dataset)} datasetName={dataset.dataset_name} />
+              <RegenerateDatasetLink key={datasetQueryName(dataset)} datasetName={dataset.dataset_name} disabled={reload.loading} />
             )}
             {/* The button stays mounted while reloading so keyboard focus stays on it. */}
             {dataset?.loaded && dataset.provider_available && (
@@ -135,7 +135,12 @@ export default function DatasetSelection() {
               </Button>
             )}
             {editable && (
-              <Button appearance="primary" icon={<AddRegular />} onClick={() => { editor.openAdd(seedBrowser.query.harmCategories) }}>
+              <Button
+                appearance="primary"
+                icon={<AddRegular />}
+                disabledFocusable={reload.loading}
+                onClick={() => { editor.openAdd(seedBrowser.query.harmCategories) }}
+              >
                 Add to dataset
               </Button>
             )}
@@ -167,7 +172,9 @@ export default function DatasetSelection() {
                 browserState={seedBrowser}
                 activeAttackId={chatOrigin?.attackId ?? null}
                 activeConversationId={chatOrigin?.conversationId ?? null}
-                editing={editable ? { changes: editor.changes, onEdit: editor.openEdit, onDelete: editor.requestDelete } : undefined}
+                editing={editable
+                  ? { changes: editor.changes, disabled: reload.loading, onEdit: editor.openEdit, onDelete: editor.requestDelete }
+                  : undefined}
               />
             ) : (
               <DatasetNotLoaded key={datasetQueryName(dataset)} dataset={dataset} onLoaded={handleLoaded} />

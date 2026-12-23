@@ -9,7 +9,8 @@ import json
 import logging
 from typing import TYPE_CHECKING
 
-from pyrit.models import ScenarioPreset, StoredPreset, drop_saved_dataset_fetch
+from pyrit.models import ScenarioPreset, StoredPreset
+from pyrit.models.scenario_dataset import drop_saved_dataset_fetch
 from pyrit.registry.file_document_storage import DocumentConflictError, FileDocumentStorage
 
 if TYPE_CHECKING:

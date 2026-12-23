@@ -102,7 +102,6 @@ from pyrit.models import (
     SeedGroupSelection,
     SeedGroupSelectionError,
     TargetIdentifier,
-    drop_saved_dataset_fetch,
     project_behavioral_identity,
 )
 from pyrit.models.catalog import (
@@ -113,6 +112,7 @@ from pyrit.models.catalog import (
     ScenarioRunSummary,
 )
 from pyrit.models.catalog.scenario import ScenarioOverloadSummary, ScenarioScorerSummary, ScenarioTargetSummary
+from pyrit.models.scenario_dataset import drop_saved_dataset_fetch
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.output.scorer.json import format_scorer_type
 from pyrit.prompt_target import PromptTarget

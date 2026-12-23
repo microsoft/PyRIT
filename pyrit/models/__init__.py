@@ -216,7 +216,6 @@ if TYPE_CHECKING:
         SeedGroupSelectionErrorCode,
         SeedGroupSelectionProblem,
         StoredSeedGroupReference,
-        drop_saved_dataset_fetch,
     )
     from pyrit.models.scenario_dataset_preparation import ScenarioDatasetPreparation
     from pyrit.models.scenario_dataset_size_estimate import (
@@ -587,7 +586,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioDatasetRequest": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSettings": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSourceSettings": "pyrit.models.scenario_dataset",
-    "drop_saved_dataset_fetch": "pyrit.models.scenario_dataset",
     "SeedGroupInput": "pyrit.models.scenario_dataset",
     "SeedGroupInputMedia": "pyrit.models.scenario_dataset",
     "SeedGroupInputTurn": "pyrit.models.scenario_dataset",

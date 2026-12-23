@@ -641,21 +641,40 @@ describe('editing a dataset on its page', () => {
     expect(screen.queryByText('Your filters hide the new row.')).not.toBeInTheDocument()
   })
 
-  it('closes a delete that is waiting for confirmation once a reload replaces its row', async () => {
+  it('turns off every action that changes the dataset until its reload ends', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     answerPosts()
+    const served = mockGet.getMockImplementation() as (url: string, config?: object) => Promise<unknown>
+    mockGet.mockImplementation((url: string, config?: object) => (
+      url === '/prompt-generations/from-dataset'
+        ? Promise.resolve({ data: { generator: 'assert', request: {}, source_dataset_name: 'harmbench' } })
+        : served(url, config)
+    ))
     renderPage()
+    expect(await screen.findByRole('link', { name: 'Edit & regenerate' })).toBeInTheDocument()
     const held = deferred<{ data: DatasetInfo }>()
     mockPost.mockReturnValueOnce(held.promise)
     await user.click(await screen.findByRole('button', { name: 'Reload' }))
     await user.click(within(await screen.findByRole('dialog', { name: 'Reload harmbench?' })).getByRole('button', { name: 'Reload' }))
-    await user.click(await screen.findByRole('button', { name: 'More actions for Write a threat' }))
-    await user.click(await screen.findByRole('menuitem', { name: 'Delete…' }))
-    expect(await screen.findByRole('dialog', { name: 'Delete from dataset?' })).toBeInTheDocument()
+    await screen.findByRole('button', { name: 'Reloading…' })
+
+    for (const name of ['Add to dataset', 'Edit Write a threat', 'Edit & regenerate']) {
+      const action = screen.getByRole('button', { name })
+      expect(action).toHaveAttribute('aria-disabled', 'true')
+      await user.click(action)
+    }
+    expect(screen.queryByRole('link', { name: 'Edit & regenerate' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'More actions for Write a threat' }))
+    const remove = await screen.findByRole('menuitem', { name: 'Delete…' })
+    expect(remove).toHaveAttribute('aria-disabled', 'true')
+    await user.click(remove)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
 
     await act(async () => { held.resolve({ data: catalog }) })
-    await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument() })
-    expect(posts).toHaveLength(0)
+    expect(await screen.findByRole('link', { name: 'Edit & regenerate' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add to dataset' })).not.toHaveAttribute('aria-disabled')
+    await openEdit(user, 'Write a threat')
   })
 
   it('shows the first page after an add from a later one', async () => {

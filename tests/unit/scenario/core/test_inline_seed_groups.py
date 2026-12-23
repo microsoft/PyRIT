@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
@@ -21,6 +22,7 @@ from pyrit.models import (
     BoundedDatasetSize,
     DatasetSelectionMode,
     ScenarioDatasetOptions,
+    SeedDataset,
     SeedGroup,
     SeedGroupOutcome,
     SeedGroupRequirements,
@@ -736,6 +738,42 @@ async def test_readiness_reports_a_source_preparation_cannot_load_as_a_datasets_
         ("datasets", "Datasets ['nowhere'] are missing and have no provider. Import them first.")
     ]
     assert readiness.datasets_loaded_at_launch == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("start", ["prepare_async", "initialize_async", "create_pending_run_async"])
+async def test_a_missing_dataset_without_a_provider_raises_a_constraint_error(
+    block_dataset_provider_lookup: AsyncMock, start: str
+) -> None:
+    block_dataset_provider_lookup.side_effect = None
+    block_dataset_provider_lookup.return_value = {}
+    config = DatasetAttackConfiguration(sources=[DatasetSource(name="nowhere")])
+    scenario = _configure(_MatrixScenario(), dataset_config=config)
+
+    with _technique(_DIRECT), pytest.raises(DatasetConstraintError, match="are missing and have no provider"):
+        await getattr(config if start == "prepare_async" else scenario, start)()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("start", ["prepare_async", "initialize_async"])
+@pytest.mark.parametrize(
+    "returned",
+    [
+        SeedDataset.model_construct(seeds=[], dataset_name="fresh"),
+        SeedDataset(seeds=[SeedObjective(value="goal", dataset_name="other")], dataset_name="other"),
+    ],
+    ids=["no-seeds", "other-dataset"],
+)
+async def test_a_provider_that_returns_no_seeds_or_another_dataset_raises_a_constraint_error(
+    returned: SeedDataset, start: str
+) -> None:
+    provider = AsyncMock(spec=SeedDatasetProvider, dataset_name="fresh")
+    provider.fetch_dataset_async.return_value = returned
+    config = DatasetAttackConfiguration(sources=[DatasetSource(name="fresh", provider=provider)])
+    scenario = _configure(_MatrixScenario(), dataset_config=config)
+
+    with _technique(_DIRECT), pytest.raises(DatasetConstraintError, match="must return non-empty seeds"):
+        await getattr(config if start == "prepare_async" else scenario, start)()
 
 
 @pytest.mark.usefixtures("patch_central_database")
