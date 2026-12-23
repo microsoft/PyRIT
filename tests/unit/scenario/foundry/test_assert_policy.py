@@ -1795,9 +1795,34 @@ async def test_baselines_use_only_judges_checked_against_their_group_async(harne
     for unit in scenario._atomic_attacks:
         if unit.atomic_attack_name.startswith("baseline"):
             baseline_judges[store(unit)].add(unit.attack_technique.attack.get_attack_scoring_config().objective_scorer)
+    # Only a group with several judges needs them in its baseline names.
+    assert Counter(
+        (store(unit), unit.atomic_attack_name.split("__")[-1])
+        for unit in scenario._atomic_attacks
+        if unit.atomic_attack_name.startswith("baseline") and "__judge" in unit.atomic_attack_name
+    ) == {("B", "judge0"): 1, ("B", "judge1"): 1}
     # prompt_sending ran store B only and picked the store B judge; red_teaming ran both and picked the
     # general judge. Store A's baseline must not get the judge that was never checked against its policy.
     assert baseline_judges == {"A": {judge}, "B": {store_b_judge, judge}}
+
+
+@pytest.mark.parametrize("pooled", [False, True], ids=["scorer", "pool"])
+async def test_baselines_cover_groups_no_technique_runs_async(harness: _Harness, pooled: bool) -> None:
+    await _store_two_policies_in_one_dataset_async()
+    judge = AssertJudgeScorer(chat_target=harness.judge)
+    scenario = await harness.initialize_async(
+        AssertPolicy(
+            objective_scorer=CompatibleScorers(candidates=[judge]) if pooled else judge,
+            adversarial_chat=harness.adversarial,
+        ),
+        scenario_techniques=[_technique("prompt_sending")],
+        include_baseline=True,
+        **_datasets("assert_a"),
+    )
+
+    # prompt_sending can't run store A's group, which carries tester prompts; its baseline still runs.
+    counts = Counter(unit.atomic_attack_name.split("__")[0] for unit in scenario._atomic_attacks)
+    assert counts == {"baseline": 2, "prompt_sending": 1}
 
 
 async def test_assert_metrics_count_each_prompt_case_once_per_baseline_judge_async(harness: _Harness) -> None:

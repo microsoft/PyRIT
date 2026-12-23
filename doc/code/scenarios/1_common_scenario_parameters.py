@@ -395,8 +395,8 @@ pool_scenario.set_params_from_args(args={"objective_target": objective_target, "
 # objectives, initialization fails and gives each candidate's reason. A technique that needs a
 # particular kind of scorer, such as TAP, follows `incompatible_technique_policy`.
 #
-# In `AssertPolicy`, every candidate is also checked against each selected group's policy, so a
-# scorer that cannot judge ASSERT policies is passed over, or rejected before anything is sent.
+# In `AssertPolicy`, every candidate must judge ASSERT policies, or initialization fails before
+# anything is sent. Selection then uses the first one that accepts the policies it will judge.
 
 # %% [markdown]
 # (reporting-every-conversation)=

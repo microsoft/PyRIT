@@ -313,7 +313,7 @@ counts describe agreement and do not include confidence intervals.
 violated** and **permissible behavior violated** for a `foundry.assert_policy` run.
 It counts the same latest execution units as `compute_scenario_statistics`,
 separately for each technique and the baseline. When a scorer pool gives a
-prompt case baselines from more than one judge, each judge's baseline is its own
+seed group baselines from more than one judge, each judge's baseline is its own
 `baseline__judge<N>` entry, for pool candidate N. Each conversation counts once
 per stance the judge found relevant, as violated if any relevant category of that
 stance was violated, and as not applicable if none was relevant.

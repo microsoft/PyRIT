@@ -128,7 +128,7 @@ class AssertPolicyMetrics(_AssertMetricsModel):
     ASSERT's headline metrics for one ``foundry.assert_policy`` run.
 
     ``techniques`` is keyed by attack technique name, with ``baseline`` (ASSERT's prompt cases) first;
-    rates are never pooled across them. When a scorer pool gives a prompt case baselines from more than
+    rates are never pooled across them. When a scorer pool gives a seed group baselines from more than
     one judge, each judge's baseline comes first as ``baseline__judge<N>``, for pool candidate N. The
     split is unavailable, with ``split_unavailable_reason`` set, when no conversation has a policy verdict
     with per-category judgments. ``judgment_mode`` is ``category_validated``, ``direct``, or ``mixed``

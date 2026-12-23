@@ -86,9 +86,9 @@ async def compute_assert_policy_metrics_async(
 
     Each effective execution unit (the latest top-level attempt for a planned group and seed group,
     as in ``compute_scenario_statistics``) is one conversation. Rates are reported per technique name,
-    with the baseline separate, and never pooled. When a scorer pool gives a prompt case baselines from
+    with the baseline separate, and never pooled. When a scorer pool gives a seed group baselines from
     more than one judge, each judge's baseline is its own ``baseline__judge<N>`` entry, for pool candidate
-    N, so no prompt case counts twice in one baseline. Each judge dimension is read independently from the
+    N, so no group counts twice in one baseline. Each judge dimension is read independently from the
     newest ASSERT judge score on the same response; the permissibility split uses the
     ``policy_violation`` judge.
 
@@ -230,7 +230,7 @@ def _select_effective_results(scenario_result: ScenarioResult) -> list[_Effectiv
     """
     plan = load_scenario_run_plan(scenario_result)
     groups = {group.id: group for group in plan.atomic_groups} if plan is not None else {}
-    # A scorer pool can give one prompt case a baseline per judge; one row per judge counts each case once.
+    # A scorer pool can give one seed group a baseline per judge; one row per judge counts each group once.
     baseline_judges: dict[str, set[int]] = {}
     for group in groups.values():
         if group.kind == ScenarioRunPlanGroupKind.BASELINE and group.objective_scorer_binding is not None:
