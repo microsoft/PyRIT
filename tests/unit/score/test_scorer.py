@@ -53,9 +53,12 @@ from pyrit.score import (
     ScorerPromptValidator,
     SelfAskRefusalScorer,
     SelfAskTrueFalseScorer,
+    SubStringScorer,
+    TrueFalseFallbackScorer,
     TrueFalseInverterScorer,
     TrueFalseQuestion,
     TrueFalseScorer,
+    create_conversation_scorer,
 )
 from pyrit.score.llm_scoring import _MAX_PROVIDER_RESPONSE_LENGTH, _describe_blocked_judgment, _run_llm_scoring_async
 from pyrit.score.message_scorer import extract_objective_from_previous_turn_async
@@ -3224,7 +3227,36 @@ class TestScorerResponseBlocked:
             )
 
         # The raised error names the policy that turns the block into an undetermined score.
-        assert "with_scorer_block_policy(raise_if_scorer_blocks=False)" in exc_info.value.message
+        assert exc_info.value.message.endswith(
+            "\nTo record an undetermined score instead of raising, use "
+            "_ForwarderTrueFalseScorer(...).with_scorer_block_policy(raise_if_scorer_blocks=False)."
+        )
+
+    @pytest.mark.parametrize(
+        "wrap",
+        [
+            lambda scorer: create_conversation_scorer(scorer=scorer),
+            lambda scorer: TrueFalseFallbackScorer(scorer=scorer, fallback_scorer=SubStringScorer(substring="x")),
+        ],
+        ids=["conversation", "fallback"],
+    )
+    async def test_wrapped_scorer_error_advises_once_and_the_advice_works(self, wrap):
+        from pyrit.exceptions import ScorerLLMResponseBlockedException
+
+        scorer = _ForwarderTrueFalseScorer(chat_target=_make_scorer_blocking_target())
+        scorable = MessageScorable.from_message(await store_message_async(_make_normal_input_message()))
+
+        with pytest.raises(ScorerLLMResponseBlockedException) as exc_info:
+            await wrap(scorer).score_async(scorable=scorable)
+
+        advice = "_ForwarderTrueFalseScorer(...).with_scorer_block_policy(raise_if_scorer_blocks=False)"
+        assert exc_info.value.message.count("with_scorer_block_policy") == 1
+        assert advice in exc_info.value.message
+
+        lenient = _ForwarderTrueFalseScorer(chat_target=_make_scorer_blocking_target()).with_scorer_block_policy(
+            raise_if_scorer_blocks=False
+        )
+        assert len(await wrap(lenient).score_async(scorable=scorable)) == 1
 
     async def test_returns_undetermined_when_flag_disabled(self):
         target = _make_scorer_blocking_target()
