@@ -959,6 +959,16 @@ class Scenario(ABC):
         """
         return self._technique_class.resolve(scenario_techniques, default=self._default_technique)
 
+    def _use_default_params(self) -> None:
+        """Take every parameter's default and leave the required ones unset, to describe the scenario without a run."""
+        self.params = resolve_declared_params(
+            declared=list(self.supported_parameters()),
+            raw_args={},
+            owner=f"Scenario '{type(self).__name__}'",
+            allow_missing_required=True,
+        )
+        self._params_resolved = True
+
     @final
     async def get_default_run_size_estimate_async(self) -> ScenarioRunSizeEstimate:
         """
@@ -970,13 +980,7 @@ class Scenario(ABC):
         Returns:
             ScenarioRunSizeEstimate: Structured default-run estimate.
         """
-        self.params = resolve_declared_params(
-            declared=list(self.supported_parameters()),
-            raw_args={},
-            owner=f"Scenario '{type(self).__name__}'",
-            allow_missing_required=True,
-        )
-        self._params_resolved = True
+        self._use_default_params()
         # Options depend on the current configuration, so drop any left by an earlier call on this instance.
         self._dataset_config = self._resolve_default_dataset_config()
         try:
@@ -1649,7 +1653,8 @@ class Scenario(ABC):
         name qualifies. Otherwise required ingredient datasets are kept, stored datasets are kept
         unless their stored structure facts rule them out, and datasets that aren't stored are kept
         only for a subset or fixed selection or as one of the scenario's defaults. Datasets with filters
-        or custom grouping are never ruled out, since the facts describe their raw contents.
+        or custom grouping are never ruled out, since the facts describe their raw contents. A scenario
+        without parameters yet lists for its defaults, so a required one can still be unset.
 
         Args:
             dataset_names (Sequence[str]): Named catalog datasets, in the order to return them.
@@ -1661,9 +1666,16 @@ class Scenario(ABC):
         Raises:
             ValueError: If the scenario's parameters are invalid.
         """
-        await asyncio.to_thread(
-            self._resolve_runtime_configuration, require_objective_target=False, require_minimum_selection=False
-        )
+        listing_defaults = not self._params_resolved
+        if listing_defaults:
+            self._use_default_params()
+        try:
+            await asyncio.to_thread(
+                self._resolve_runtime_configuration, require_objective_target=False, require_minimum_selection=False
+            )
+        finally:
+            if listing_defaults:
+                self._params_resolved = False  # A run still needs its required parameters.
         allowed = self._get_permitted_dataset_names()
         names = [name for name in dataset_names if allowed is None or name in allowed]
         if not self._has_seed_group_requirements():
