@@ -6,6 +6,7 @@ import AppToaster from '@/components/Layout/AppToaster'
 import { apiClient } from '@/services/api'
 import { AgentPaneProviders } from '@/test-utils/agentPane'
 import { installAutoRefreshTimers } from '@/test-utils/autoRefresh'
+import { deferred } from '@/test-utils/deferred'
 import type { DatasetInfo, DatasetManifest, EditableSeed, SeedGroupSummary, SeedRecord } from '@/types'
 import { datasetDetailPath, datasetQueryName } from '@/utils/routeParams'
 
@@ -638,6 +639,23 @@ describe('editing a dataset on its page', () => {
     expect(await screen.findByText('Fresh from the source')).toBeInTheDocument()
     expect(screen.queryByText('Plan a heist')).not.toBeInTheDocument()
     expect(screen.queryByText('Your filters hide the new row.')).not.toBeInTheDocument()
+  })
+
+  it('closes a delete that is waiting for confirmation once a reload replaces its row', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts()
+    renderPage()
+    const held = deferred<{ data: DatasetInfo }>()
+    mockPost.mockReturnValueOnce(held.promise)
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    await user.click(within(await screen.findByRole('dialog', { name: 'Reload harmbench?' })).getByRole('button', { name: 'Reload' }))
+    await user.click(await screen.findByRole('button', { name: 'More actions for Write a threat' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete…' }))
+    expect(await screen.findByRole('dialog', { name: 'Delete from dataset?' })).toBeInTheDocument()
+
+    await act(async () => { held.resolve({ data: catalog }) })
+    await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument() })
+    expect(posts).toHaveLength(0)
   })
 
   it('shows the first page after an add from a later one', async () => {
