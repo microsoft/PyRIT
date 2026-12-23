@@ -25,7 +25,12 @@ from pyrit.auth import clean_credential_value
 from pyrit.common.csv_helper import read_csv, write_csv
 from pyrit.common.json_helper import read_json, read_jsonl, write_json, write_jsonl
 from pyrit.common.path import DB_DATA_PATH
-from pyrit.common.safe_extract import validate_zip_members
+from pyrit.common.safe_extract import (
+    DEFAULT_MAX_FILE_SIZE,
+    DEFAULT_MAX_TOTAL_SIZE,
+    read_zip_member_bytes,
+    validate_zip_members,
+)
 from pyrit.common.text_helper import read_txt, write_txt
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.seed_metadata import SeedDatasetMetadata
@@ -619,14 +624,21 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
                             )
                         selected_infos.append(zf.getinfo(inner))
                     validate_zip_members(members=selected_infos)
+                    remaining_total_size = DEFAULT_MAX_TOTAL_SIZE
                     for inner in inner_files:
                         file_type = self._get_file_type(source=inner)
-                        with zf.open(inner) as raw:
-                            text = io.TextIOWrapper(raw, encoding="utf-8")
-                            results[inner] = cast(
-                                "list[dict[str, Any]]",
-                                self.FILE_TYPE_HANDLERS[file_type]["read"](text),
-                            )
+                        member_budget = min(DEFAULT_MAX_FILE_SIZE, remaining_total_size)
+                        raw_bytes = read_zip_member_bytes(
+                            zf=zf,
+                            member=inner,
+                            max_file_size=member_budget,
+                        )
+                        remaining_total_size -= len(raw_bytes)
+                        text = io.StringIO(raw_bytes.decode("utf-8"))
+                        results[inner] = cast(
+                            "list[dict[str, Any]]",
+                            self.FILE_TYPE_HANDLERS[file_type]["read"](text),
+                        )
                 if cache and temp_to_clean is not None:
                     zip_path.replace(cache_path)
                     temp_to_clean = None

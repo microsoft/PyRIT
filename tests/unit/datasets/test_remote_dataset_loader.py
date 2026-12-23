@@ -620,6 +620,46 @@ class TestFetchZipFromUrl:
             with pytest.raises(UnsafeArchiveError, match="compression ratio"):
                 await loader._fetch_zip_from_url_async(source=self.SOURCE, inner_files=["bomb.jsonl"], cache=False)
 
+    async def test_forged_understated_zip_size_raises_unsafe_archive_error_async(self, tmp_path, monkeypatch) -> None:
+        from pyrit.common.safe_extract import UnsafeArchiveError
+
+        monkeypatch.setattr(
+            "pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DB_DATA_PATH",
+            tmp_path,
+        )
+        monkeypatch.setattr(
+            "pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DEFAULT_MAX_FILE_SIZE",
+            256,
+        )
+        monkeypatch.setattr(
+            "pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DEFAULT_MAX_TOTAL_SIZE",
+            256,
+        )
+        import secrets
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("forged.json", '[{"prompt": "' + secrets.token_hex(6000) + '"}]')
+
+        # Declare file_size=5000 (> MIN_READ_SIZE) so bounded read trips at 256 bytes before EOF.
+        orig_getinfo = zipfile.ZipFile.getinfo
+
+        def _forged_getinfo(self_zf: zipfile.ZipFile, name: str) -> zipfile.ZipInfo:
+            info = orig_getinfo(self_zf, name)
+            info.file_size = 5000
+            return info
+
+        with (
+            patch(
+                "pyrit.datasets.seed_datasets.remote.remote_dataset_loader.requests.get",
+                return_value=self._mock_streaming_response(buf.getvalue()),
+            ),
+            patch.object(zipfile.ZipFile, "getinfo", _forged_getinfo),
+        ):
+            loader = ConcreteRemoteLoader()
+            with pytest.raises(UnsafeArchiveError, match="actual uncompressed size"):
+                await loader._fetch_zip_from_url_async(source=self.SOURCE, inner_files=["forged.json"], cache=False)
+
 
 class TestFetchFromHuggingFaceDownloadMode:
     """The cache flag must drive the HuggingFace download_mode so cache=False re-downloads."""

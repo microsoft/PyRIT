@@ -187,6 +187,48 @@ def validate_zip_members(
             raise UnsafeArchiveError(f"total uncompressed size exceeds {max_total_size} bytes")
 
 
+def read_zip_member_bytes(
+    *,
+    zf: zipfile.ZipFile,
+    member: str | zipfile.ZipInfo,
+    max_file_size: int = DEFAULT_MAX_FILE_SIZE,
+    chunk_size: int = 65_536,
+) -> bytes:
+    """
+    Read a ZIP archive member in bounded chunks to defeat forged uncompressed-size headers.
+
+    A crafted DEFLATE entry can declare a tiny ``file_size`` in its ZIP header while expanding
+    to gigabytes during decompression. Reading in fixed chunks enforces ``max_file_size``
+    against the actual decompressed byte count before allocating or parsing the full payload.
+
+    Args:
+        zf: Open ``ZipFile`` instance.
+        member: Member name or ``ZipInfo`` to read.
+        max_file_size: Maximum decompressed bytes permitted for this member.
+        chunk_size: Read chunk size in bytes. Defaults to 64 KiB.
+
+    Returns:
+        bytes: The decompressed member contents.
+
+    Raises:
+        UnsafeArchiveError: If the actual decompressed byte count exceeds ``max_file_size``.
+    """
+    member_name = member.filename if isinstance(member, zipfile.ZipInfo) else member
+    chunks: list[bytes] = []
+    total_read = 0
+    with zf.open(member) as raw:
+        while True:
+            to_read = min(chunk_size, max_file_size - total_read + 1)
+            chunk = raw.read(to_read)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > max_file_size:
+                raise UnsafeArchiveError(f"member {member_name!r} actual uncompressed size exceeds cap {max_file_size}")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _validate_members(
     members: list[zipfile.ZipInfo],
     *,
