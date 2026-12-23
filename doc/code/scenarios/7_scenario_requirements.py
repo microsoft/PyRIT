@@ -48,11 +48,11 @@ for scenario in ScenarioRegistry.get_registry_singleton().get_all_registered_cla
 # | `seed_group` | Every seed group in the run |
 # | `baseline_seed_group` | Only the seed groups in the baseline, the plain run that techniques are compared with |
 # | `objective_scorer` | The scorer that decides success. See [Scorer Capabilities](../scoring/9_scorer_capabilities.ipynb) |
-# | `adversarial_chat` | The default chat that writes prompts, when the scenario itself needs something from it |
+# | `adversarial_chat` | The default chat that writes prompts, when the scenario itself uses it. Reuse what the component that calls it declares, such as `TranslationConverter.TARGET_REQUIREMENTS` |
 # | `required_techniques` | Techniques that must always be selected |
 #
 # If the needs depend on how a run is set up, override `get_requirements()`. PyRIT also calls it to list scenarios,
-# before any run is set up, so it must work without run settings.
+# before any run is set up. Return `REQUIREMENTS` unchanged in that case, and never raise.
 #
 # `Scenario` and `build_matrix_atomic_attacks` apply these needs for you. If you use `MatrixAtomicAttackBuilder`
 # yourself, pass it the requirements and policy from `context`.
