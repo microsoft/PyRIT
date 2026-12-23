@@ -7,20 +7,28 @@ import json
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import accumulate
 from typing import Any, ClassVar
+
+from pydantic import ValidationError
 
 from pyrit.backend.rest_tools import RestOperation, RestToolset
 from pyrit.backend.services.agent_findings import FINDING_OPERATIONS, finding_tool_parameters, prepare_finding_async
-from pyrit.models import CoPyRITAgentMessageDetails, CoPyRITFindingProposal, Message
+from pyrit.models import CoPyRITAgentMessageDetails, CoPyRITFindingProposal, Message, ScenarioRunSizeEstimateRequest
 from pyrit.models.agent_approval import CoPyRITPendingCall
+from pyrit.models.agent_conversation import CoPyRITScanEstimate
+from pyrit.models.catalog import RunScenarioRequest
 from pyrit.prompt_target import Tool, ToolInputError
+from pyrit.prompt_target.common.tool_loop import MAX_ERROR_MESSAGE_CHARS
 
 
 class AgentRestToolset(RestToolset):
     """The pane's registration. Writes can only be proposed, not run by the agent."""
 
+    SCAN = "start_scenario_run"
     OPERATIONS: ClassVar[dict[str, bool]] = {
         **{name: True for name, read_only in RestToolset.OPERATIONS.items() if read_only},
+        SCAN: False,
         **dict.fromkeys(FINDING_OPERATIONS, False),
         "get_operation_finding_fields": True,
         "list_operation_findings": True,
@@ -69,12 +77,18 @@ class _Draft:
 class AgentToolProvider:
     """Offer read-only lookups as the caller and local proposals that require an owner decision."""
 
+    PROPOSAL_NOTE: ClassVar[str] = "Propose a scan for the conversation owner to review. This starts nothing."
+    _NOTHING_PROPOSED: ClassVar[str] = (
+        "Nothing was proposed: the scan can't start as requested. Fix the request and call start_scenario_run again."
+    )
+
     def __init__(
         self,
         *,
         toolset: AgentRestToolset,
         authorization: str | None,
         drafts: Sequence[CoPyRITPendingCall] = (),
+        operator: str | None = None,
     ) -> None:
         """
         Initialize the provider.
@@ -83,9 +97,11 @@ class AgentToolProvider:
             toolset (AgentRestToolset): The REST operations registered for the agent.
             authorization (str | None): The caller's Authorization header, sent with every call.
             drafts (Sequence[CoPyRITPendingCall]): Pending calls in scope for this turn.
+            operator (str | None): The conversation's operator label, which a proposed scan is labeled with.
         """
         self._toolset = toolset
         self._authorization = authorization
+        self._operator = operator
         self._drafts = {str(draft.id): draft for draft in drafts if draft.pending}
         self._held: dict[str, _Draft] = {}
 
@@ -146,6 +162,114 @@ class AgentToolProvider:
             raise ToolInputError(f"'{name}' is not available as a read-only lookup.")
         return await self._toolset.call_async(name=name, arguments=arguments, authorization=self._authorization)
 
+    async def _prepare_scan_async(self, *, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | str:
+        # Checked as the REST operation checks its body.
+        try:
+            request = RunScenarioRequest.model_validate(arguments.get("body"), extra="forbid")
+        except ValidationError as error:
+            problems = [
+                {"field": ".".join(["body", *(str(part) for part in problem["loc"])]), "message": problem["msg"]}
+                for problem in error.errors(include_url=False, include_context=False, include_input=False)
+            ]
+            raise self._refusal(reason={"error": "invalid_request"}, errors=problems) from error
+        misplaced = [
+            name
+            for name in ("max_concurrency", "max_retries", "include_baseline")
+            if name in (request.scenario_params or {}) and getattr(request, name) is not None
+        ]
+        problems = [
+            {"field": f"body.scenario_params.{name}", "message": f"Set body.{name} instead."} for name in misplaced
+        ]
+        for key in arguments.keys() - {"body", RestToolset.RESPONSE_FIELDS}:
+            problems.append({"field": key, "message": "Put scan settings inside body."})
+        if problems:
+            raise self._refusal(reason={"error": "invalid_request"}, errors=problems)
+        # Start runs initializers and resumes a scan before its own checks; the estimate sees neither, so it could
+        # refuse a request Start accepts.
+        estimate = None
+        if not (request.initializers or request.initializer_args or request.scenario_result_id):
+            # The estimate checks the stored contents of the datasets its scenario requires; it fetches no providers
+            # and calls no model.
+            estimated = request.model_dump(
+                mode="json", exclude_unset=True, include=set(ScenarioRunSizeEstimateRequest.model_fields)
+            )
+            # Only the fields the card shows, so an estimate with many components or datasets still fits a response.
+            text, failed = await self._lookup_async(
+                name="estimate_scenario_run_size",
+                arguments={
+                    "scenario_name": request.scenario_name,
+                    "body": estimated,
+                    RestToolset.RESPONSE_FIELDS: list(CoPyRITScanEstimate.model_fields),
+                },
+            )
+            if failed:
+                failure = _json_object(text)
+                status, detail = self._toolset.read_failure(text)
+                # A call refused before it was sent, such as one with invalid path parameters, has no status.
+                if "status" not in failure and isinstance(failure.get("error"), str):
+                    status = 400
+                if status in (400, 404, 422):
+                    problem = failure.get("error")
+                    errors = problem.get("errors") if isinstance(problem, dict) else None
+                    raise self._refusal(
+                        reason={"status": status, "detail": detail}, errors=errors if isinstance(errors, list) else []
+                    )
+                return text
+            summary = _json_object(text)
+            if "status" in summary:
+                estimate = CoPyRITScanEstimate.model_validate(summary)
+        # Explicit defaults change model_fields_set, which the scenario route uses to resolve launch options.
+        body = request.model_dump(mode="json", exclude_unset=True)
+        labels = dict(request.labels or {})
+        labels.pop("operator", None)
+        if self._operator is not None:
+            labels["operator"] = self._operator
+        if labels or "labels" in body:
+            body["labels"] = labels
+        review: dict[str, Any] = {"estimate": estimate.model_dump(mode="json")} if estimate else {}
+        if not request.scenario_result_id:
+            body["prepare_in_background"] = True
+            # A new scan whose scenario declares concurrency, as every built-in one does, runs at the route's default.
+            if "max_concurrency" not in request.model_fields_set:
+                review["max_concurrency"] = request.max_concurrency
+        return {"body": body}, review
+
+    @classmethod
+    def _refusal(cls, *, reason: dict[str, Any], errors: list[Any]) -> ToolInputError:
+        prefix = f"{cls._NOTHING_PROPOSED} "
+        budget = MAX_ERROR_MESSAGE_CHARS - len(prefix)
+        refusal = dict(reason)
+        if errors:
+            refusal.update(errors=[], more_errors=len(errors))
+
+        # Escaping can expand the detail. Shorten the text, never the serialized JSON.
+        detail = reason.get("detail", "")
+        while detail and len(_compact_json(refusal)) > budget:
+            detail = detail[: len(detail) // 2]
+            refusal["detail"] = detail + "..."
+
+        if errors:
+            room = budget - len(_compact_json(refusal))
+            shown = sum(size <= room for size in accumulate(len(_compact_json(error)) + 1 for error in errors))
+            refusal["errors"] = errors[:shown]
+            if shown < len(errors):
+                refusal["more_errors"] = len(errors) - shown
+            else:
+                del refusal["more_errors"]
+        return ToolInputError(prefix + _compact_json(refusal))
+
+
+def _json_object(text: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _compact_json(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"))
+
 
 def _result(*, text: str, failed: bool = False) -> dict[str, object]:
     # The MCP result shape already used in saved conversations.
@@ -159,6 +283,9 @@ class _WriteProposalTool(Tool):
         schema = finding_tool_parameters(operation) if operation.name in FINDING_OPERATIONS else operation.input_schema
         properties = dict(schema["properties"])
         properties.pop(RestToolset.RESPONSE_FIELDS, None)
+        if operation.name == AgentRestToolset.SCAN:
+            # The approval supplies its own request ID, so a retried start can't start a second scan.
+            properties.pop("client_request_id", None)
         if sources:
             properties["revises_proposal_id"] = {
                 "type": "string",
@@ -167,7 +294,11 @@ class _WriteProposalTool(Tool):
             }
         super().__init__(
             name=operation.name,
-            description=f"Propose for owner approval only. Nothing is executed.\n{operation.description}",
+            description=(
+                provider.PROPOSAL_NOTE
+                if operation.name == AgentRestToolset.SCAN
+                else f"Propose for owner approval only. Nothing is executed.\n{operation.description}"
+            ),
             parameters={**schema, "properties": properties, "additionalProperties": False},
         )
         self._provider = provider
@@ -182,7 +313,12 @@ class _WriteProposalTool(Tool):
                 raise ToolInputError("Choose a pending proposal for this operation, respecting the owner's selection.")
         call_id = uuid.uuid4()
         review: dict[str, Any] = {}
-        if self.name in FINDING_OPERATIONS:
+        if self.name == AgentRestToolset.SCAN:
+            prepared = await self._provider._prepare_scan_async(arguments=payload)
+            if isinstance(prepared, str):
+                return _result(text=prepared, failed=True)
+            payload, review = prepared
+        elif self.name in FINDING_OPERATIONS:
             try:
                 previous = CoPyRITFindingProposal.model_validate(original.review.get("finding")) if original else None
                 payload, finding = await prepare_finding_async(

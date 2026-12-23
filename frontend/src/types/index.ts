@@ -554,6 +554,15 @@ export interface AgentFindingReview {
  */
 export type AgentCallStatus = 'pending' | 'executing' | 'succeeded' | 'failed' | 'unknown' | 'dismissed' | 'superseded'
 
+/** How many attacks a proposed scan runs, when the backend could already tell. */
+export interface AgentScanEstimate {
+  readonly status: string
+  readonly estimated_attack_count: number | null
+  readonly minimum_attack_count?: number | null
+  readonly maximum_attack_count?: number | null
+  readonly note?: string | null
+}
+
 /** A registered write the agent proposed, which runs only when the conversation's owner approves it. */
 export interface AgentCall {
   readonly id: string
@@ -561,9 +570,14 @@ export interface AgentCall {
   readonly sequence: number
   readonly operation: string
   readonly arguments: Record<string, unknown>
-  /** What a specialized review shows; empty for a write the owner approves as saved. */
+  /**
+   * What a specialized review shows: a finding's draft, or a scan's estimate and the concurrency the route runs a new
+   * scan at when the request leaves it out; empty for a write the owner approves as saved.
+   */
   readonly review: {
     readonly finding?: AgentFindingReview
+    readonly estimate?: AgentScanEstimate | null
+    readonly max_concurrency?: number
   }
   readonly revises_proposal_id: string | null
   readonly superseded_by: string | null
@@ -572,6 +586,8 @@ export interface AgentCall {
     readonly finding_id?: string
     /** For a saved finding, the values saved, with the owner's edits. */
     readonly values?: AgentFindingValues
+    /** For a started scan, its scenario result ID. */
+    readonly scenario_result_id?: string
   } | null
   /** Why it failed; null for readers other than the owner. */
   readonly detail: string | null
@@ -586,7 +602,7 @@ export interface AgentProposalActionFailure {
   readonly conflict: boolean
 }
 
-export type AgentProposalAction = 'dismiss' | 'save' | 'execute'
+export type AgentProposalAction = 'start' | 'dismiss' | 'save' | 'execute'
 
 /** The decision being sent, or confirmed by reading the conversation again; no other can be made meanwhile. */
 export interface AgentActiveDecision {
@@ -596,6 +612,7 @@ export interface AgentActiveDecision {
 
 /** What the conversation's owner can do with the agent's proposals; each decision resolves to why it failed, or null. */
 export interface AgentProposalActions {
+  readonly start: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   readonly execute: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   readonly dismiss: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   /** Saves a proposed finding record with the reviewed values; an attach sends none. */
@@ -661,7 +678,7 @@ export interface AgentConversationResponse {
   readonly pending_calls: AgentCall[]
   readonly active_turn: ActiveAgentTurn | null
   /** Present only while the backend is processing an owner action, independently of a chat turn. */
-  readonly active_decision?: { readonly proposal_id: string; readonly action: 'execute' | 'save' } | null
+  readonly active_decision?: { readonly proposal_id: string; readonly action: 'execute' | 'start' | 'save' } | null
   /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
   readonly interrupted: boolean
   /** Whether the caller owns the conversation, so can send and stop. */

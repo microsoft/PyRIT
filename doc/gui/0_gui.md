@@ -50,7 +50,12 @@ Send a message to get a reply from the agent target; while it replies, **Stop** 
 only that reply, and the target can't be changed until the reply ends. The agent
 looks up Co-PyRIT data as you, and each reply shows what it looked up in a summary you
 can expand; a reply that is stopped or fails keeps what it looked up before it ended.
-The agent can look up data and draft finding records. It can't save them or start or propose scans.
+The agent's lookups are read-only. It can propose a scan or draft finding records, but only the
+conversation owner can start or save them.
+
+Review a proposed scan's settings and attack estimate, then select **Start**, **Dismiss**, or
+**Ask for changes**. If a start is uncertain, check **Scan history** before trying again; the
+same proposal never starts a second scan.
 
 Ask for a new finding, an edit, or a link to existing evidence. Only the conversation
 owner can save or dismiss the proposal. Review the operation and its

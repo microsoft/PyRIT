@@ -308,6 +308,52 @@ async def test_another_operator_cannot_branch_or_save_an_attack_from_an_agent_co
     assert await sqlite_instance.get_attack_results_async() == []
 
 
+async def test_only_the_owner_starts_a_proposed_scan_and_only_once(agent_target: MockAgentTarget) -> None:
+    proposed = {"scenario_name": "airt.jailbreak", "target_name": "chat"}
+    toolset = MockRestToolset(
+        results={
+            "start_scenario_run": {"status": 400, "error": {"detail": "Target 'chat' isn't registered."}},
+            "estimate_scenario_run_size": {},
+        },
+        failing={"start_scenario_run"},
+        writes={"start_scenario_run"},
+    )
+    agent_target.calls = [("start_scenario_run", {"body": proposed})]
+    with patch.object(agent, "AgentRestToolset", return_value=toolset):
+        async with _client_async(_ALICE) as owner_client, _client_async(_ALICE_ELSEWHERE) as other_client:
+            started = await _start_async(owner_client, "Plan a jailbreak scan on chat")
+            conversation_path = f"/api/agent/conversations/{started['conversation_id']}"
+            read = await _read_when_done_async(owner_client, started["conversation_id"])
+            (proposal,) = read["pending_calls"]
+            start_path = f"{conversation_path}/calls/{proposal['id']}/execute"
+            by_another = await other_client.post(start_path)
+            refused = await owner_client.post(start_path)
+            toolset.results["start_scenario_run"], toolset.failing = {"scenario_result_id": "s1"}, set()
+            first = await owner_client.post(start_path)
+            again = await owner_client.post(start_path)
+            unknown = await owner_client.post(f"{conversation_path}/calls/{uuid.uuid4()}/execute")
+            others = (await other_client.get(conversation_path)).json()
+
+    assert proposal["arguments"]["body"] == {
+        **proposed,
+        "labels": {"operator": read["conversation"]["operator"]},
+        "prepare_in_background": True,
+    }
+    assert toolset.calls[-1][1]["body"] == proposal["arguments"]["body"]
+    assert by_another.status_code == status.HTTP_403_FORBIDDEN
+    assert (refused.status_code, refused.json()["detail"]) == (400, "Target 'chat' isn't registered.")
+    assert first.status_code == status.HTTP_200_OK
+    assert first.json() == {**proposal, "status": "succeeded", "result": {"scenario_result_id": "s1"}}
+    assert again.status_code == status.HTTP_409_CONFLICT
+    assert unknown.status_code == status.HTTP_404_NOT_FOUND
+    assert [call[0] for call in toolset.calls] == [
+        "estimate_scenario_run_size",
+        "start_scenario_run",
+        "start_scenario_run",
+    ]
+    assert others["pending_calls"] == [first.json()]
+
+
 async def test_only_owner_can_save_reviewed_finding_and_other_readers_see_the_result_async(
     *, finding_chat: _FindingChat, sqlite_instance: MemoryInterface
 ) -> None:

@@ -69,6 +69,7 @@ export const PROPOSAL_MESSAGES = [
 /** The owner's decisions, each succeeding unless overridden. */
 export function ownerActions(overrides: Partial<AgentProposalActions> = {}): AgentProposalActions {
   return {
+    start: jest.fn<AgentProposalActions['start']>().mockResolvedValue(null),
     execute: jest.fn<AgentProposalActions['execute']>().mockResolvedValue(null),
     dismiss: jest.fn<AgentProposalActions['dismiss']>().mockResolvedValue(null),
     save: jest.fn<AgentProposalActions['save']>().mockResolvedValue(null),
@@ -111,5 +112,20 @@ export function findingProposal(finding: Partial<AgentFindingReview> = {}, call:
   return proposedCall({
     id: 'f1', operation: FINDING_OPERATIONS[review.kind], arguments: { operation_id: review.operation_id },
     review: { finding: review }, ...call,
+  })
+}
+
+/** A scan `p1` of airt.jailbreak on grok, never started; `overrides` change it. */
+export function scanProposal(overrides: Partial<AgentCall> = {}): AgentCall {
+  return proposedCall({
+    id: 'p1',
+    operation: 'start_scenario_run',
+    arguments: {
+      body: {
+        scenario_name: 'airt.jailbreak', target_name: 'grok', techniques: ['base64', 'rot13'],
+        datasets: { sources: [{ name: 'harmbench', max_size: 5 }], max_total: 10 },
+      },
+    },
+    ...overrides,
   })
 }

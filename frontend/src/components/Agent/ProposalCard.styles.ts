@@ -90,6 +90,14 @@ export const useProposalCardStyles = makeStyles({
     lineHeight: tokens.lineHeightBase200,
     fontWeight: tokens.fontWeightSemibold,
   },
+  disclosure: {
+    alignSelf: 'flex-start',
+    minWidth: 0,
+    paddingLeft: 0,
+    fontWeight: tokens.fontWeightRegular,
+    color: tokens.colorNeutralForeground2,
+    ...mobileTouchTargetHeight,
+  },
   configuration: {
     margin: 0,
     padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalS}`,

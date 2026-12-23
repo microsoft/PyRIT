@@ -394,6 +394,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
     stop,
     activeDecision: decision,
     proposalActions: {
+      start: (id: string) => decide(id, 'start'),
       execute: (id: string) => decide(id, 'execute'),
       dismiss: (id: string) => decide(id, 'dismiss'),
       save: (id: string, values: AgentFindingValues | null) => decide(id, 'save', values),

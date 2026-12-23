@@ -13,7 +13,7 @@ from uuid import UUID
 
 import httpx
 
-from pyrit.backend.models.common import STALE_FINDING_PROBLEM_TYPE
+from pyrit.backend.models.common import SCENARIO_START_OUTCOME_UNKNOWN_PROBLEM_TYPE, STALE_FINDING_PROBLEM_TYPE
 from pyrit.backend.services.agent_findings import FINDING_OPERATIONS, finding_receipt, reviewed_finding_arguments
 from pyrit.backend.services.agent_tools import AgentRestToolset
 from pyrit.memory import CentralMemory
@@ -145,6 +145,9 @@ class AgentApprovalService:
         detail: str | None = (
             "The outcome could not be confirmed. Check the destination before requesting another change."
         )
+        if call.operation == AgentRestToolset.SCAN:
+            # A repeated start with the call's ID returns its scan instead of starting another.
+            arguments = {**arguments, "client_request_id": str(call.id)}
         try:
             async with hold_agent_lease_async(conversation_id=call.conversation_id, holder_id=call.id):
                 text, failed = await toolset.call_async(
@@ -152,14 +155,17 @@ class AgentApprovalService:
                 )
             if failed:
                 code, reason = toolset.read_failure(text)
-                if 400 <= code < 500 and code != 408:
+                if 400 <= code < 500 and code != 408 and not _start_outcome_unknown(text):
                     outcome = "failed"
                     detail = reason
                     error = json.loads(text).get("error")
                     stale = code == 409 and isinstance(error, dict) and error.get("type") == STALE_FINDING_PROBLEM_TYPE
                     raise AgentProposalError(status_code=code, detail=detail, stale=stale)
-                raise AgentProposalError(status_code=500, detail=detail)
-            if call.operation in FINDING_OPERATIONS:
+                raise AgentProposalError(status_code=500, detail=f"{detail} {reason}")
+            # The response can contain caller-private data. Record only the scan a start returned, or the saved finding.
+            if call.operation == AgentRestToolset.SCAN:
+                result = {"scenario_result_id": _started_scan(text)}
+            elif call.operation in FINDING_OPERATIONS:
                 response = json.loads(text)
                 if not isinstance(response, dict):
                     raise AgentProposalError(status_code=500, detail="The save is unconfirmed. Check the operation.")
@@ -180,3 +186,16 @@ class AgentApprovalService:
                     status_code=500, detail="The decision could not be recorded. Do not repeat it."
                 )
         return call.model_copy(update={"status": outcome, "result": result, "detail": detail})
+
+
+def _start_outcome_unknown(text: str) -> bool:
+    error = json.loads(text).get("error")
+    problem_type = error.get("type") if isinstance(error, dict) else None
+    return isinstance(problem_type, str) and problem_type == SCENARIO_START_OUTCOME_UNKNOWN_PROBLEM_TYPE
+
+
+def _started_scan(text: str) -> str:
+    scan_id = json.loads(text).get("scenario_result_id")
+    if not isinstance(scan_id, str) or not scan_id:
+        raise ValueError("The start response named no scan.")
+    return scan_id

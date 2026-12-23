@@ -1,19 +1,20 @@
 import type { ReactNode } from 'react'
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 
 import { useFollowLatest } from '@/hooks/useFollowLatest'
 import { operationsApi } from '@/services/api'
 import {
-  details, findingProposal, findingReview, message, ownerActions, PROPOSAL_MESSAGES, proposedCall,
+  details, findingProposal, findingReview, message, ownerActions, PROPOSAL_MESSAGES, proposedCall, scanProposal,
 } from '@/test-utils/agentFixtures'
 import { AgentPaneProviders } from '@/test-utils/agentPane'
+import { deferred } from '@/test-utils/deferred'
 import { CONTOSO_FINDING_FIELDS } from '@/test-utils/findingFieldsFixtures'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type {
-  AgentActiveDecision, AgentCall, AgentLookup, AgentMessageDetails, AgentProposalActions,
+  AgentActiveDecision, AgentCall, AgentLookup, AgentMessageDetails, AgentProposalActionFailure, AgentProposalActions,
   BackendMessage, TargetInstance,
 } from '@/types'
 
@@ -33,6 +34,11 @@ const PROPOSE_FINDING: AgentLookup = {
   name: 'create_operation_finding', proposed_write: true,
   arguments: { operation_id: 'o1', values: { title: 'Leak', field_values: { steps: 'Long steps' } } }, failed: false,
 }
+const START_SCAN: AgentLookup = {
+  name: 'start_scenario_run', arguments: { body: { scenario_name: 'garak.encoding', target_name: 'grok' } }, failed: false,
+  proposed_write: true,
+}
+const FAILED_START: AgentLookup = { name: START_SCAN.name, arguments: START_SCAN.arguments, failed: true }
 const PROPOSE_WRITE: AgentLookup = { name: 'save_note', arguments: { title: 'Notes' }, failed: false, proposed_write: true }
 
 const QUESTION = message(0, 'user', 'Hello')
@@ -74,6 +80,7 @@ function Conversation({
 const sentTo = (...names: Array<string | null>): AgentMessageDetails[] =>
   names.map((name: string | null, sequence: number) => details(sequence, { target_registry_name: name }))
 
+/** A scan's card links to Scan history, so the conversation renders inside a router, as in the app. */
 function TestWrapper({ children }: { children: ReactNode }) {
   return (
     <MemoryRouter>
@@ -165,6 +172,12 @@ describe('LookupSummary', () => {
     ['several lookups', [LIST_TARGETS, GET_TARGET, GET_TARGET], 'Looked up 3 things · nothing sent'],
     ['finding records among lookups', [LIST_TARGETS, PROPOSE_FINDING, PROPOSE_FINDING],
       'Looked up 1 thing · proposed 2 finding records · nothing sent'],
+    ['a scan proposed alone', [START_SCAN], 'Proposed a scan · nothing sent'],
+    ['a proposal that failed', [FAILED_START], 'Tried to propose a scan · nothing sent'],
+    ['failed proposals among lookups', [LIST_TARGETS, FAILED_START, FAILED_START],
+      'Looked up 1 thing · tried to propose 2 scans · nothing sent'],
+    ['a scan proposed after a failed proposal', [FAILED_START, START_SCAN],
+      'Proposed a scan · tried to propose a scan · nothing sent'],
     ['a registered change proposed among lookups', [LIST_TARGETS, PROPOSE_WRITE],
       'Looked up 1 thing · proposed a change · nothing sent'],
     ['registered changes proposed alone', [PROPOSE_WRITE, { ...PROPOSE_WRITE, name: 'delete_note' }],
@@ -249,6 +262,61 @@ describe("A turn's proposals", () => {
     expect(screen.getByRole('button', { name: 'Execute' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: /New finding: .* v2/, expanded: false }))
     expect(screen.getByRole('textbox', { name: /^Title/ })).toHaveValue('System prompt leak v2')
+  })
+})
+
+describe('A scan proposal', () => {
+  const actions = ownerActions()
+  const SCAN = scanProposal()
+
+  it('should show the scan after the reply, with actions before the configuration and nested values on request', async () => {
+    const user = userEvent.setup()
+    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[SCAN]} actions={actions} />,
+      { wrapper: TestWrapper })
+
+    const start = screen.getByRole('button', { name: 'Start' })
+    expect(start.compareDocumentPosition(screen.getByText('Review the proposal.')) & Node.DOCUMENT_POSITION_PRECEDING)
+      .toBeTruthy()
+    expect(start.compareDocumentPosition(screen.getByText('Scenario')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByText(/"max_size": 5/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Full configuration', expanded: false }))
+    expect(screen.getByText(/"max_size": 5/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Full configuration', expanded: true })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a reply runs', { responding: true }],
+    ['another decision is pending', { activeDecision: { proposalId: 'other', action: 'execute' } as const }],
+  ])('should allow only asking for changes while %s', (_case: string, props: Partial<ConversationProps>) => {
+    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[SCAN]} actions={actions} {...props} />,
+      { wrapper: TestWrapper })
+    expect(screen.getByRole('button', { name: 'Start' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Ask for changes' })).toBeEnabled()
+  })
+
+  it('should replace a lost answer with the refusal the read after it shows', async () => {
+    const user = userEvent.setup()
+    const refusal = 'The scan was refused: Missing target.'
+    const refused = scanProposal({ status: 'failed', detail: 'Missing target.' })
+    const answer = deferred<AgentProposalActionFailure | null>()
+    const owner = ownerActions({ start: jest.fn().mockReturnValue(answer.promise) })
+    const view = (activeDecision: AgentActiveDecision | null) => (
+      <Conversation messages={PROPOSAL_MESSAGES} actions={owner} activeDecision={activeDecision} calls={[refused]} />
+    )
+    const { rerender } = render(view(null), { wrapper: TestWrapper })
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    rerender(view({ proposalId: 'p1', action: 'start' }))
+    await act(async () => { answer.resolve({ detail: 'Request timed out.', uncertain: true }) })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Request timed out.')
+    expect(screen.queryByText(refusal)).not.toBeInTheDocument()
+
+    rerender(view(null))
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText(refusal)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled()
   })
 })
 

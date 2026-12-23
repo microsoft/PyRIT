@@ -314,7 +314,9 @@ class AgentService:
                     raise LookupError("Approval request not found in this conversation.")
                 if not drafts[0].pending:
                     raise AgentProposalConflictError("This proposal is no longer pending.")
-            tools = AgentToolProvider(toolset=toolset, authorization=authorization, drafts=drafts)
+            tools = AgentToolProvider(
+                toolset=toolset, authorization=authorization, drafts=drafts, operator=conversation.operator
+            )
             async with self._turn_copy_async(target=target, tools=tools) as turn_target:
                 if saved is None:
                     await memory.add_copyrit_agent_conversation_async(
@@ -481,7 +483,14 @@ class AgentService:
             pending_calls=[AgentCallView.from_call(call, owner=owner) for call in calls],
             active_turn=active_turn,
             active_decision=ActiveAgentDecisionView(
-                proposal_id=executing.id, action="save" if executing.operation in FINDING_OPERATIONS else "execute"
+                proposal_id=executing.id,
+                action=(
+                    "start"
+                    if executing.operation == AgentRestToolset.SCAN
+                    else "save"
+                    if executing.operation in FINDING_OPERATIONS
+                    else "execute"
+                ),
             )
             if executing
             else None,
@@ -644,6 +653,10 @@ class AgentService:
             outcome = f"superseded by {call.superseded_by}" if call.superseded_by else call.status
             if call.result and call.result.get("finding_id"):
                 outcome += f" {call.result['finding_id']}"
+            if call.result and call.result.get("scenario_result_id"):
+                outcome += f" scan {call.result['scenario_result_id']}"
+            if call.status == "failed" and call.detail:
+                outcome += f": {call.detail}"
             with_page_notes.append(
                 MessagePiece(
                     role="user",
