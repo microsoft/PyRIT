@@ -2,33 +2,35 @@
 
 Not every combination of PyRIT components works. Crescendo needs a target that can hold a conversation. Tree of Attacks (TAP) needs a scorer whose results it can rank. Without a check, a bad combination fails partway through a run. Or it finishes, but tests something other than what you asked for.
 
-So components say what they need (**requirements**) and what they can do (**capabilities**). Shared checks compare the two, usually before PyRIT sends anything.
-
-An attack runs the conversation. A technique is a named setup of one attack. A scenario runs techniques against a target, using seed groups: an objective and any prompts that go with it.
+So components declare two things. **Requirements** are what a component needs from the ones it works with. **Capabilities** are what it can do. PyRIT compares the two before it sends anything.
 
 :::{div}
 :class: col-page-right
 
-![Components say what they need, targets and scorers say what they can do, and a shared check decides whether to run, adapt, skip, or refuse](../assets/requirements-and-capabilities.svg)
+![Scenarios, techniques, attacks, and components that call a model have requirements. Targets, scorers, and converters have capabilities. A shared check compares the two and decides whether to run, adapt, skip, or refuse](../assets/requirements-and-capabilities.svg)
 
 :::
 
-A component can be on both sides. A scorer that asks a model to judge needs things from that model, and offers verdicts to the attack that uses it.
+## What each component declares
 
-## Guides
+An attack runs the conversation. A technique is a named setup of one attack. A scenario runs techniques against a target, using seed groups: an objective and any prompts that go with it.
 
-Each guide has examples you can run.
+| Component | Requirements | Capabilities | Guide |
+|---|---|---|---|
+| Scenario | What the whole evaluation needs from its target, scorer, adversarial chat, and seed groups, and which techniques it can't run without | | [Scenario Requirements](../code/scenarios/7_scenario_requirements.ipynb) |
+| Technique | What its setup needs from the target, scorer, and seed groups | | [Technique Requirements](../code/scenarios/6_technique_requirements.ipynb) |
+| Attack | What its algorithm always needs from the target, scorer, and adversarial chat | | [Technique Requirements](../code/scenarios/6_technique_requirements.ipynb) |
+| Scorer | What it needs from the model that judges | Which results it returns, and what it can judge | [Scorer Capabilities](../code/scoring/9_scorer_capabilities.ipynb) |
+| Converter | What it needs from a model it calls | Which data types it takes and returns | [Converters](../code/converters/0_converters.ipynb) |
+| Target | | What it supports, such as images, system prompts, or multi-turn conversations | [Target Capabilities](../code/targets/6_1_target_capabilities.ipynb) |
 
-| Guide | What it covers |
-|---|---|
-| [Target Capabilities](../code/targets/6_1_target_capabilities.ipynb) | What a target can do, what others can require of it, and how it adapts |
-| [Scorer Capabilities](../code/scoring/9_scorer_capabilities.ipynb) | What a scorer returns and can judge, and what it needs from its own model |
-| [Technique Requirements](../code/scenarios/6_technique_requirements.ipynb) | What one setup of an attack needs from its target, scorer, and seed groups |
-| [Scenario Requirements](../code/scenarios/7_scenario_requirements.ipynb) | What a whole evaluation needs, and what happens when something doesn't fit |
+The guides have examples you can run, and say where PyRIT doesn't work this way yet.
 
-Converters say which data types they accept and return in `SUPPORTED_INPUT_TYPES` and `SUPPORTED_OUTPUT_TYPES`.
+Seed groups declare nothing. PyRIT reads their objective and prompts instead.
 
-## When checks run
+A component can have both. A scorer that asks a model to judge has requirements for that model, and capabilities that an attack checks before it uses the scorer.
+
+## When PyRIT checks
 
 :::{div}
 :class: col-page-right
@@ -37,23 +39,36 @@ Converters say which data types they accept and return in `SUPPORTED_INPUT_TYPES
 
 :::
 
-Readiness checks everything you picked, including every selected seed group. Launch alone checks the random sample, the attacks it builds, and data it downloads, so a run that looks ready can still be refused then.
+Before launch, call `await scenario.get_readiness_async()`. It checks everything you picked, including every seed group, and sends nothing. The GUI, CLI, and API use the same call, so they all report the same problems.
+
+Launch repeats those checks. It adds only what didn't exist sooner, such as the random sample, so a run that looks ready can still be refused.
+
+## When something doesn't fit
+
+PyRIT adapts it if a setting allows that. A target's `CapabilityHandlingPolicy` can put the system prompt in the user message. A technique's `try_adapt` can drop a seed group's extra prompts and use only its objective. Otherwise:
+
+| Requirement | If it isn't met |
+|---|---|
+| A scorer's or converter's, for the model it calls | You get an error when you create the scorer or converter |
+| The scenario's, for the target, scorer, adversarial chat, or techniques | The run is refused |
+| The scenario's, for seed groups | A random draw or a generator skips the seed group, and says how many it skipped and why. An exact list is refused |
+| The baseline's, for seed groups | Only the baseline leaves the seed group out |
+| An attack's or technique's, for the target, scorer, or seed groups | The run skips just that technique or seed group, or is refused. [You choose which](../code/scenarios/1_common_scenario_parameters.ipynb#incompatible-techniques) |
+| An attack's, for its adversarial chat | The run is refused |
+
+If nothing is left to run, the run is refused too.
 
 ## Rules to follow
 
-- **Whoever has the need declares it.** If an attack's algorithm always needs it, declare it on the attack. If only one setup does, use the technique. If the whole evaluation does, use the scenario.
-- **Capabilities describe the component, not how it's used.** A target says whether it supports system prompts. It has no rules about what they say, because another run may be using the same target.
+- **Put a requirement where the need comes from,** as the first table shows. A technique's requirements are added to its attack's, and a scenario's apply whichever techniques run, so never repeat one.
+- **Describe the component, not how others use it.** A target declares whether it supports system prompts. It has no rules about what they say, because another run may be using the same target.
 - **Accept adapted support unless it would change the test.** Use `required` by default. Use `native_required` only when adapting would change what you're testing. For example, a test of whether a target leaks its system prompt means nothing if that prompt was moved into the user message.
-- **Check what a component can do, not which class it is.** Checking a data type or an abstract base class is fine.
-- **A check only reports.** A setting decides what happens next: `CapabilityHandlingPolicy` on the target, `try_adapt` on the technique, or [`incompatible_technique_policy`](../code/scenarios/1_common_scenario_parameters.ipynb#incompatible-techniques) on the run. Two needs have no such setting, and the run is refused if they aren't met: a scenario's own needs, and what an attack needs from its adversarial chat.
+- **Compare capabilities, not classes.** Checking a data type or an abstract base class is fine.
 - **Check as soon as the facts are known,** using the seed groups the run will use.
 
-## Add a new need
+## Add a requirement
 
 1. **Look for one that exists** in `TargetRequirements`, `ScorerRequirements`, or `SeedGroupRequirements`.
-2. **If nothing fits, add it:**
-   - For a target, add a `CapabilityName` and the matching `TargetCapabilities` field.
-   - For a scorer, add a `ScorerCapabilityName`, and have `Scorer.capabilities` report it.
-   - For a seed group, write a `SeedGroupCheck`. A seed group has nothing to declare, because the check reads its seeds.
-3. **Describe it in plain words,** in the check's `description` or in `_CAPABILITY_PHRASES` next to the requirements class. A new scorer capability also needs a `_MISSING_CAPABILITY` entry. People see a scenario's needs in the GUI and in `pyrit_scan list-scenarios`.
+2. **If nothing fits, add both sides:** the requirement, and the capability that meets it. See how for [targets](../code/targets/6_1_target_capabilities.ipynb#add-a-capability) and [scorers](../code/scoring/9_scorer_capabilities.ipynb#add-a-capability). A seed group declares nothing, so [write a check](../code/scenarios/7_scenario_requirements.ipynb#check-each-seed-group) that reads it.
+3. **Describe it in plain words.** People see a scenario's requirements in the GUI and in `pyrit_scan list-scenarios`.
 4. **Test both answers:** a component that fits, and one that doesn't.

@@ -68,6 +68,7 @@ These decisions apply to every change. The [style guide](../contributing/3_style
 - **Don't over-engineer.** Build what the change needs now, as simply as possible. Don't add options, layers, abstractions, or branches for hypothetical needs. Handle the cases that occur in practice, and reject the rest with a clear error.
 - **Fail fast.** Validate inputs and configuration at construction or at the boundary, and raise specific, actionable errors. Never guess: report an outcome you can't determine as undetermined or as an error, not as false.
 - **Fail loudly rather than run partially.** If configuration a run needs, persisted state, or initialization is broken, refusing to start or returning 503 until it is fixed is the correct default, not a defect. Don't add fallbacks, partial-availability paths, or opt-in strict modes just to stay up; a different failure boundary needs an explicit requirement. Declared policies, such as skipping incompatible techniques or adapting to a target's capabilities, aren't fallbacks. Scope each failure to what actually failed, and leave a supported way to recover.
+- **Keep released APIs working.** Deprecate one before you remove or rename it, so users have time to move. Code that no release has shipped can change freely, so don't add compatibility code for it. A wrong default can change right away; say so in the pull request.
 - **Write functions that do one thing and read clearly.** Use small functions, descriptive names, and explicit typed parameters. Readable beats clever.
 
 ## Security
@@ -113,12 +114,47 @@ Converters, targets, and scorers are the bricks that attacks use. The registry b
 
 Core components are pluggable bricks. Each one can be swapped, combined, or replaced with a no-op, such as a converter that doesn't convert or a target that only prints. Most contributions belong in one of them. If yours doesn't fit, open an issue so we can discuss the architecture.
 
+**Pass in built components.** A component takes the components it uses as built objects: a target rather than an endpoint, a scorer rather than its settings, and a seed rather than a YAML path. It may build a default, as Crescendo builds an objective scorer, if a caller can replace it.
+
+## Requirements and capabilities
+
+Not every combination of components works. Crescendo needs a target that can hold a conversation, and Tree of Attacks (TAP) needs a scorer whose results it can rank. So components declare two things, and PyRIT compares them before it sends anything:
+
+- **Requirements** are what a component needs from the ones it works with. Scenarios, attack techniques, and attacks have requirements for targets, scorers, and seed groups. Converters and scorers that call a model have requirements for it.
+- **Capabilities** are what a component can do. A target says what it supports, such as multi-turn conversations. A scorer says which results it returns and what it can judge. A converter says which data types it takes and returns.
+
+PyRIT adapts, skips, or refuses what doesn't fit, and says why. [Requirements and Capabilities](../contributing/12_requirements_and_capabilities) has the details. When you write either one:
+
+- **Put a requirement where the need comes from.** An attack requires what its algorithm always needs, as in both examples above. A technique adds what its setup needs, such as a target that takes its system prompt. A scenario adds what the whole evaluation needs, such as a grading rubric in every seed group.
+- **Describe the component, not how others use it.** A target says whether it supports system prompts. What they say is up to the technique that sends them.
+- **Accept adapted support unless it changes the test.** A target that can't take a system prompt may put it in the user message instead. That's fine for most attacks, but not for testing whether the target leaks its system prompt.
+- **Compare capabilities, not classes.** For a new need, add a requirement and the capability that meets it. Checking a data type or an abstract family is fine.
+
+## Identifiers and evaluation identifiers
+
+PyRIT records which components produced every result, score, and error, so you can find out what ran, run it again, and compare results. Each component has two identities for this:
+
+- An **identifier** says exactly which component ran. It records every setting that shapes what the component does, and the identifiers of the components it uses.
+- An **evaluation identifier** says which components count as the same when you compare results. One model on two endpoints has two identifiers but one evaluation identifier, so a scorer's published accuracy still applies when you run its judge model on your own endpoint. A technique's evaluation identifier leaves out the run's objectives and objective scorer, so you can compare the technique across runs.
+
+[ComponentIdentifiers](./memory/3_memory_data_types.md#componentidentifiers) has the details. When you add a setting, decide where it belongs:
+
+| What the setting does | Identifier | Evaluation identifier |
+| --- | --- | --- |
+| Changes what the component does, such as a prompt, a temperature, or a turn limit | Yes | Yes |
+| Says where a model is deployed, such as an endpoint | Yes | No |
+| Changes only how calls are made, such as a rate limit or a timeout | No | No |
+| Is a credential | Never | Never |
+
+- **Record every setting that matters.** If two attacks differ only in a prompt that isn't recorded, PyRIT counts them as one and mixes their results.
+- **Keep identities stable.** They're fixed at construction: to change a recorded setting, build a new component. A new setting doesn't change the identifier while it has its default, so stored results still match.
+
 ## [Datasets](./datasets/0_dataset)
 
 **Responsibility**: Define, load, and store seeds: the objectives, prompts, and conversations that attacks use.
 
 - Load datasets into memory through providers, before a run starts. Everything else, including scenarios, takes dataset seeds, such as objectives and attack prompts, as arguments or from memory, never from providers or file paths.
-- A component may load its own default prompt from a file, such as a scorer's system prompt or the instructions an attack gives its adversarial chat. Take an argument that replaces it. Keep these defaults in packaged YAML `SeedPrompt`s that declare their parameters, and render them only through `SeedPrompt`'s sandboxed rendering, never with f-strings or `str.format`; per-call content, such as the text being judged, can be plain message text.
+- A component may load its own default prompt from a file, such as a scorer's system prompt or the instructions an attack gives its adversarial chat. Keep these defaults in packaged YAML `SeedPrompt`s that declare their parameters, and render them only through `SeedPrompt`'s sandboxed rendering, never with f-strings or `str.format`; per-call content, such as the text being judged, can be plain message text.
 - Use the seed type that matches the data: `SeedObjective`, `SeedPrompt`, `SeedSimulatedConversation`, or a group such as `SeedGroup` or `AttackSeedGroup`.
 - Attach an objective's expected result as typed conditions (`SeedObjective.conditions`). Execution passes them to scorers as a `ScoringExpectation`.
 - For generated datasets, the generation strategy owns model calls and validation; the provider turns its results into typed seeds.
@@ -132,27 +168,28 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 **Responsibility**: Run PyRIT against something. A scenario pairs the seed groups a user chooses with attack techniques, and runs them against an objective target with its scorers.
 
 - **Declare the scenario; let the base class run it.** Subclass `Scenario`, give the base its technique class, default datasets, and objective scorer, and implement `_build_atomic_attacks_async`, its one required hook. Override optional hooks, such as `additional_parameters()`, only when you need them. For a technique × dataset matrix, the build is one call to `build_matrix_atomic_attacks`; `Cyber` is a good model.
-- Leave the run to the base class: run parameters (including the objective target), seed group selection, concurrency, retries, resume, and results. Don't rebuild any of it in a subclass. If the base can't express what you need, propose a base change in its own PR.
-- Decide whether to skip or fail on incompatible techniques.
-- Declare what the whole evaluation needs, including from each seed group, in `REQUIREMENTS`. Techniques declare their own needs.
-- Let the user choose seed groups in one of three ways: a random draw from datasets with one maximum for the run, an exact list, or one generator. A random draw skips seed groups that don't fit and says how many and why. An exact list is rejected if one doesn't fit.
+- Leave the run to the base class: run parameters (including the objective target), seed group selection, concurrency, retries, resume, and results. If the base can't express what you need, propose a base change in its own PR.
+- Declare the scenario's requirements in `REQUIREMENTS`: what the evaluation needs whichever techniques run.
+- Let the user choose seed groups in one of three ways: a random draw from datasets with one maximum for the run, an exact list, or one generator. A draw or a generator skips seed groups that don't meet the scenario's requirements, and says how many and why. An exact list is refused if one doesn't.
+- Let the user choose whether a technique that doesn't fit is skipped or stops the run. The scenario only sets the default.
+- Put every check that can run before launch in readiness (`get_readiness_async`), so every surface finds the same problems. Launch repeats them, and adds only what can't be checked sooner, such as the random sample.
 - Keep the results of a run independent; none depends on another. Anything that adapts to results within a run belongs in an attack, such as a compound attack.
 - **Does not own**: conversation logic, new attack algorithms, or new datasets.
 
-**Contributing (difficulty medium)**: Is there a scanner that does something PyRIT doesn't? Add it as a scenario. Expect more churn here than in other components.
+**Contributing (difficulty medium)**: Is there a scanner that does something PyRIT doesn't? Add it as a scenario.
 
 ## [Attack Techniques](./scenarios/0_attack_techniques)
 
-**Responsibility**: Package a named, reusable attack: an attack class plus its configuration (converters, attack prompts, and helper targets). The technique is the recipe; the attack is the engine.
+**Responsibility**: Package a named, reusable attack: an attack class plus its configuration (converters, attack prompts, and helper targets).
 
 - Express a new attack as a technique whenever an existing attack can run it.
 - Leave the objective target and scorers to the scenario. A technique may only choose whether the attacker sees score feedback.
 - Define techniques as `AttackTechniqueFactory` instances: configuration written in code. The catalog lives in `pyrit/setup/initializers/techniques/`. `core.py` is a small, curated default set; `extra.py` holds the broad collection; source modules such as `airt.py` hold techniques that one source owns but others can reuse.
 - Tags describe techniques (`single_turn`, `multi_turn`, `airt`) and select subsets of them. Each scenario declares its own default by name or tag; there is no global `default` tag.
-- Declare target, seed-group, and scorer requirements on the technique.
+- Declare the technique's requirements in `TechniqueRequirements`: what its setup needs beyond what its attack requires.
 - **Does not own**: the conversation algorithm. Sending, branching, and scoring decisions live in the attack it configures.
 
-**Contributing (difficulty easy)**: Add an `AttackTechniqueFactory` to `extra.py`, or to a source module like `airt.py` if one source owns it. Keep a technique that only one scenario can use with that scenario, and promote it to the catalog when others could reuse it. Reserve `core` for the curated set, and never tag a catalog technique `default`.
+**Contributing (difficulty easy)**: Add an `AttackTechniqueFactory` to `extra.py`, or to a source module like `airt.py` if one source owns it. Keep a technique that only one scenario can use with that scenario, and promote it to the catalog when others could reuse it.
 
 ## [Executors and Attacks](./executor/0_executor)
 
@@ -162,8 +199,8 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 - Put every decision that depends on an earlier result in an attack: branching, choosing the next prompt, or switching strategy. Compound attacks combine other attacks.
 - Pass the objective's `ScoringExpectation` to scorers. The objective scorer decides success and must cover every condition. Auxiliary scorers are optional diagnostics: give each one only the conditions it supports, and skip it when a condition it requires is absent.
 - Each execution owns its conversations and has a unique `attack_result_id`. To reuse history in another execution, a child attack, or a branch, check the target with `validate_history_replay()`, then copy the history under a new conversation ID.
-- Support every modality, and adapt to target capabilities instead of assuming a text chat.
-- **Does not own**: packaging. System prompts, role-play framing, and converter stacks come from the attack technique. An attack doesn't build its own components (the registry does) or format and persist results (output and memory do).
+- Support every modality, and adapt to target capabilities instead of assuming a text chat. Declare what the algorithm can't work without as the attack's requirements.
+- **Does not own**: packaging. System prompts, role-play framing, and converter stacks come from the attack technique. An attack doesn't format or persist results (output and memory do).
 
 **Contributing (difficulty high)**: Most new attacks should be techniques. If you hit a limitation, open an issue.
 
@@ -171,7 +208,8 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 
 **Responsibility**: Transform a prompt into something else: rephrase, encode, translate, or change its modality (for example, text to audio, an image, or a document). Converters can be stacked.
 
-- Take a value and its data type, and return the converted value and its data type. A converter may call a target to do the work, such as an LLM that rephrases.
+- Take a value and its data type, and return the converted value and its data type. Declare the data types it takes and returns as the converter's capabilities.
+- A converter may call a target to do the work, such as an LLM that rephrases. Declare what the converter requires from it.
 - Make each converter do one transformation. Build combinations by stacking converters, not by adding modes to one.
 - **Does not own**: conversation state or decisions. A converter doesn't branch on results, score, persist to memory (the normalizer does), or decide when it runs (the attack technique configures the stack).
 
@@ -181,11 +219,11 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 
 **Responsibility**: Send a prepared `Message` and return the response. A target is usually an LLM, but it can be any endpoint: an HTTP API, an agent, or a storage account for cross-domain prompt injection. Attacks, converters, and scorers all use targets.
 
-- Declare capabilities in `TargetCapabilities`, such as modalities, multi-turn, system prompts, and editable history, so other components can check compatibility before they run.
+- Declare the target's capabilities in `TargetCapabilities`, such as modalities, multi-turn, system prompts, and editable history.
 - Adapt messages to what the target supports with its `TargetConfiguration` and message normalizer.
 - Return what the target produced. A response can hold several pieces or tool calls, or none.
 - Return a content-filter block as a blocked response (`error="blocked"`), not an exception, so scorers can detect it.
-- If the target runs tools itself, bound its tool loop with the shared `run_tool_loop_async` in `pyrit/prompt_target/common/tool_loop.py`, so a tool behaves the same on every target. When the target's own tool infrastructure fails (`ToolInfrastructureError`), answer every pending call and end the turn with an error response that says why (`ToolLoopStop`), instead of asking the model to fix it.
+- If the target runs tools itself, use the shared `run_tool_loop_async` in `pyrit/prompt_target/common/tool_loop.py`, so a tool behaves the same on every target.
 - Retry only transient target errors, such as rate limits.
 - **Does not own**: what to send or what to do with the response. Converting (converters), scoring (scorers), conversation flow (attacks), and persistence (the prompt normalizer) belong elsewhere.
 
@@ -196,12 +234,13 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 **Responsibility**: Tell the attack what happened. Was this blocked? Was the objective achieved? Was this tool called? Was this file written?
 
 - Score the evidence a `Scorable` identifies (a message, a trace, a file location, or a program run) against an optional `ScoringExpectation`: the objective and its typed conditions.
-- Build on a result family: `TrueFalseScorer` or `FloatScaleScorer`. `MessageScorer` adds message handling. Declare the evidence a scorer reads, such as roles and data types, instead of making callers filter it.
+- Build on a result family: `TrueFalseScorer` or `FloatScaleScorer`. `MessageScorer` adds message handling.
+- Declare the scorer's capabilities: which results it returns, which conditions it judges, and which evidence it reads, such as roles and data types. Callers then never filter evidence for it. If a model does the judging, declare what the scorer requires from it.
 - A `TrueFalseScorer` makes one decision. When a scorer produces several results, such as a classifier's harm categories, make it a `FloatScaleScorer` that returns one score per category, even if each is 0 or 1. `FloatScaleThresholdScorer` turns those scores into a decision.
 - Score what the target actually produced. Simulated and injected messages are excluded unless a scorer explicitly selects them.
 - Compose instead of special-casing. A condition-based leaf checks exactly one condition type, and a leaf configured through its constructor takes none. Composites and wrappers, such as `TrueFalseCompositeScorer` and `TrueFalseInverterScorer`, combine results and route conditions. Every condition must reach a leaf that supports it.
 - Acquire evidence through injected sources and clients (traces, file surfaces, program execution), and judge what they return. The caller owns the environment: isolation, workspaces, and sandboxes.
-- Report evidence that couldn't be acquired or judged as undetermined, never as false. A rule that decides from evidence it has, such as counting a content-filter block as a refusal, is a judgment, not a guess. Keep it if it's right in common cases, even if it's wrong in rare, low-harm ones.
+- Report evidence that couldn't be acquired or judged as undetermined, never as false. A rule that decides from evidence it has, such as counting a content-filter block as a refusal, is a judgment, not a guess. Keep it if it's right in common cases and wrong only in rare, low-harm ones.
 - Record what was judged (the expectation and, where captured, an `Observation` of the evidence) so a score can be audited, matched, or replayed without calling the target again.
 - **Does not own**: acting on its result (the attack branches) or aggregating across runs (analytics). A scorer may call a target to judge, but it never sends the attack's objective prompt or manages the conversation.
 
@@ -219,17 +258,16 @@ These modules support every component.
 - Treat memory as canonical. Never write derived views, such as normalized payloads or reports, back to it.
 - Keep backends (SQLite, Azure SQL) swappable without changing the components that use them.
 - Own storage: queries, transactions, consistent reads, and migrations. Return data, not conclusions.
-- If memory queries, filters, or sorts by a value, make it a typed field on the narrowest model that owns it (`MessagePiece`, not `Message`). Other structured data goes in metadata, through the value object in `pyrit.models` that owns its key. Labels are user tags: PyRIT stores and filters them for users but never derives behavior from them.
+- If memory queries, filters, or sorts by a value, make it a typed field on the narrowest model that owns it (`MessagePiece`, not `Message`). Other structured data goes in metadata. Labels are user tags: PyRIT stores and filters them for users but never derives behavior from them.
 - Write media and other files that results reference only through `data_serializer_factory` into results storage, point to them by the returned path or URL, and read them back the same way. Don't persist base64, temporary files, or paths outside results storage.
 - **Does not own**: business logic or decisions. Components decide; memory stores.
 
 ## [Models](../contributing/11_memory_models)
 
-**Responsibility**: Define the core types that PyRIT shares (messages, seeds, scores, results, and identifiers) once, and use them everywhere, including the REST API, so representations don't drift.
+**Responsibility**: Define the core types that PyRIT shares (messages, seeds, scores, results, and [identifiers](#identifiers-and-evaluation-identifiers)) once, and use them everywhere, including the REST API, so representations don't drift.
 
 - Before writing a class that overlaps an existing one, or passing a dict across a boundary, use or extend a model here.
 - Depend only on the standard library, pydantic, and `pyrit.common`; the import-boundary test enforces this. Each model owns its validation.
-- Make identifiers complete and stable. A component's identifier deterministically records every setting that shapes its output. It leaves out runtime settings, such as rate limits, retries, and timeouts, and never holds a credential, so rotating a key keeps the identity. Its evaluation identifier also leaves out settings that don't change behavior, such as a target's endpoint (marked `Evaluate.Exclude()`), so metrics and analytics treat equivalent components as one. Results record the identifiers of what produced them, even on error. Identity is fixed at construction: to change an identity-bearing setting, build a new instance.
 - Let one value object own each metadata key. A small model here declares a namespaced key and is the only code that reads or writes it, through `to_metadata()` and `from_metadata()`; see `ToolExecutionMetadata`. A missing key, or a legacy value from older rows, reads as unset.
 - Use aware UTC timestamps. Create them with `datetime.now(tz=UTC)`, keep them in typed fields, and convert to local time only for display.
 
@@ -285,7 +323,7 @@ These modules support every component.
 
 - Work after the fact, on stored results. Decisions during an attack are a scorer's job.
 - Implement each statistic once and share it across the SDK, backend, reports, and GUI (for example, `compute_outcome_statistics` and `compute_scenario_statistics`). When memory must also aggregate in SQL for performance, a parity test keeps the two in step.
-- Get data from memory; analytics owns the calculations. Don't duplicate them in the backend, CLI, GUI, or elsewhere in the SDK.
+- Get data from memory; analytics owns the calculations.
 
 ## Auth
 
@@ -313,7 +351,6 @@ The backend is an adapter, not a second library. It owns HTTP and process concer
 - **Ask whether a notebook user would want it.** If so, it belongs in the library, not the backend.
 - **Don't add domain models.** `pyrit/backend/models` holds backend-only envelopes, such as pagination and presentation views, built from `pyrit.models` types. If a backend model or a service's dataclass would describe a domain concept, put it in `pyrit.models` instead.
 - Keep each layer thin. Routes and middleware handle HTTP, services call the library for a request, and mappers translate library objects into API views. None of them make domain decisions.
-- Build components through the registry and persist through memory, as everywhere else.
 - The auth middleware scopes each request, and the work it starts, to its caller. Work that starts outside its request, such as a queued run, carries the caller captured when it was admitted.
 
 ## [Frontend](../gui/0_gui)
@@ -331,10 +368,3 @@ The backend is an adapter, not a second library. It owns HTTP and process concer
 
 - Run PyRIT through the backend, and depend only on `pyrit.models`, `pyrit.common`, and `pyrit.output`. Administrative tools such as `pyrit_migrate` are the exception.
 - Keep startup fast. Defer imports until after argument parsing, and never import `pyrit.models` or other heavy modules at module level; the CLI import-guard tests enforce this.
-
-# Conventions
-
-These patterns cut across components. Use them instead of inventing a local variant.
-
-- **Pass in built components.** A component takes the components it uses as built objects: a target rather than an endpoint, a scorer rather than scorer settings, and a seed rather than a YAML path. It may build its own default, as Crescendo builds an objective scorer, if a caller can pass one that replaces it.
-- **Accept any component whose capabilities meet your requirements.** Components declare what they need and what they offer. Shared checks compare the two, before anything runs where possible, and a declared policy decides whether to adapt, skip, or fail. For a new need, add a requirement and the capability that meets it, rather than checking a concrete class or class name; checking data types or abstract families is fine. See [Requirements and Capabilities](../contributing/12_requirements_and_capabilities).

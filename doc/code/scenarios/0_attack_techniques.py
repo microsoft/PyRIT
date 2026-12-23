@@ -118,11 +118,11 @@ pd.set_option("display.max_colwidth", None)
 print(pd.DataFrame(rows).to_string(index=False))
 
 # %% [markdown]
-# ## Target and dataset requirements
+# ## What techniques require
 #
 # Some techniques only work with certain targets, scorers, or seed groups. A factory declares what it needs in
-# `TechniqueRequirements`, in addition to what its attack class needs. By default, a
-# scenario [skips](./1_common_scenario_parameters.ipynb#incompatible-techniques) techniques that don't fit. See
+# `TechniqueRequirements`, in addition to what its attack class needs. A scenario skips techniques that don't fit, or
+# stops: [you choose](./1_common_scenario_parameters.ipynb#incompatible-techniques). See
 # [Technique Requirements](./6_technique_requirements.ipynb) for what each technique needs and how to declare
 # your own.
 

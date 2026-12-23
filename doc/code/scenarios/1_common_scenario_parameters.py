@@ -282,6 +282,8 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # already in memory that the run doesn't load or fetch again.
 # Other construction errors are not skipped. The policy covers selected techniques only: an optional
 # baseline skips groups it can't use under either policy.
+#
+# [Technique Requirements](./6_technique_requirements.ipynb) lists what each technique needs.
 
 # %% [markdown]
 # ## Trials Per Objective

@@ -376,7 +376,7 @@ charges. Existing manual chats retain their saved capabilities, including chats
 using the default temperature. Legacy chats without a snapshot retain the source's
 pre-detection capabilities for this backend session. New chats use the detected
 capabilities.
-See [target capability discovery](../code/targets/0_prompt_targets.md#discovering-live-target-capabilities)
+See [target capability discovery](../code/targets/6_2_discover_target_capabilities.ipynb)
 for shared behavior.
 
 ![Registry page with registered targets and component tabs](images/registry.png)

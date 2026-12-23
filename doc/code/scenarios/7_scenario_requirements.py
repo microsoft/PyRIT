@@ -11,11 +11,11 @@
 # %% [markdown]
 # # Scenario Requirements
 #
-# A [scenario](./0_scenarios.ipynb) says what its whole evaluation needs, whichever techniques you pick. Each
-# technique adds [needs of its own](./6_technique_requirements.ipynb). For the idea behind both, see
+# A [scenario](./0_scenarios.ipynb) declares what its whole evaluation needs, whichever techniques you pick. Each
+# technique adds [its own requirements](./6_technique_requirements.ipynb). For the idea behind both, see
 # [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md).
 #
-# ## 1. See what a scenario needs
+# ## 1. See what scenarios require
 #
 # These are the built-in scenarios that need something in particular. The GUI and `pyrit_scan list-scenarios` show
 # the same words before you run one.
@@ -38,7 +38,7 @@ for scenario in ScenarioRegistry.get_registry_singleton().get_all_registered_cla
             print(f"  {role}: {', '.join(need.description for need in found)}")
 
 # %% [markdown]
-# ## 2. Declare what your scenario needs
+# ## 2. Declare your scenario's requirements
 #
 # Set `REQUIREMENTS` on the scenario class. Fill in only the fields you need:
 #
@@ -51,11 +51,13 @@ for scenario in ScenarioRegistry.get_registry_singleton().get_all_registered_cla
 # | `adversarial_chat` | The default chat that writes prompts, when the scenario itself uses it. Reuse what the component that calls it declares, such as `TranslationConverter.TARGET_REQUIREMENTS` |
 # | `required_techniques` | Techniques that must always be selected |
 #
-# If the needs depend on how a run is set up, override `get_requirements()`. PyRIT also calls it to list scenarios,
-# before any run is set up. Return `REQUIREMENTS` unchanged in that case, and never raise.
+# If the requirements depend on how a run is set up, override `get_requirements()`. PyRIT also calls it to list
+# scenarios, before any run is set up. Return `REQUIREMENTS` unchanged in that case, and never raise.
 #
-# `Scenario` and `build_matrix_atomic_attacks` apply these needs for you. If you use `MatrixAtomicAttackBuilder`
-# yourself, pass it the requirements and policy from `context`.
+# `Scenario` and `build_matrix_atomic_attacks` apply the requirements for you. If you use
+# `MatrixAtomicAttackBuilder` yourself, pass it the requirements and policy from `context`.
+#
+# ### Check each seed group
 #
 # When your scenario reads something special from its seed groups, add a `SeedGroupCheck`. Suppose each objective
 # carries the secret that the target should protect, and the scorer looks for it in the replies:
@@ -97,26 +99,23 @@ print("Without a secret:", *requirements.seed_group.check(seed_group=without_sec
 # loading it. If you need to look closer, add a `validator`, a function that raises `ValueError` when a seed group
 # doesn't fit.
 #
-# ## 3. What happens when something doesn't fit
-
-# %% [markdown] class="col-page-right"
-# ![An unmet scenario or adversarial chat need refuses the run. An unmet technique need follows the run's policy](../../assets/scenario-requirements.svg)
-
-# %% [markdown]
-# For now, one seed group that doesn't fit the scenario refuses the run, even if a random draw wouldn't have picked
-# it. `await scenario.get_readiness_async()` finds most problems like these without starting a run.
+# ## 3. Find problems before you launch
+#
+# `await scenario.get_readiness_async()` checks everything you picked against what the scenario, its techniques, and
+# their attacks require. It sends nothing. [Here's what happens](../../contributing/12_requirements_and_capabilities.md#when-something-doesnt-fit)
+# when something doesn't fit.
 #
 # `CostAmplification` tests whether a polite user can keep getting longer replies, which cost more to produce. It
-# succeeds when a later reply is at least three times the size of the first. Each part says what it needs:
+# succeeds when a later reply is at least three times the size of the first. Each part declares its own
+# requirements:
 #
-# | Who | Needs | Why |
+# | Who | Requires | Why |
 # |---|---|---|
 # | Scenario | A user prompt in every seed group | It gets the first reply, which later replies are compared with |
 # | Technique, `follow_up_expansion` | A target with native multi-turn support | Otherwise every turn is a new conversation, with no first reply to compare with |
 # | Attack, `RedTeamingAttack` | An adversarial chat that supports multi-turn and system prompts | It follows instructions while it writes one follow-up after another |
 #
-# Here it is with everything it needs, and then with one thing wrong at a time. Nothing is sent to a target in any
-# of these.
+# Here it is with everything it needs, and then with one thing wrong at a time.
 
 # %%
 from pyrit.prompt_target import OpenAIChatTarget, TargetCapabilities, TargetConfiguration
@@ -156,15 +155,22 @@ for name, (objective_target, adversarial_chat, seed_group) in cases.items():
             "dataset_config": DatasetAttackConfiguration(seed_groups=[seed_group]),
         }
     )
-    try:
-        await cost_amplification.initialize_async()  # type: ignore
-        print(f"{name}: ready to run")
-    except ValueError as error:
-        print(f"{name}: refused\n  {error}")
+    readiness = await cost_amplification.get_readiness_async()  # type: ignore
+    print(f"{name}: {'ready' if readiness.ready else 'not ready'}")
+    for issue in readiness.issues:
+        print(f"  {issue.reason}")
 
 # %% [markdown]
 # The single-turn target only rules out one technique, but it's the only one this scenario has, so nothing is left to
-# run.
+# run. The seed group without a prompt is in an exact list, so PyRIT refuses the list instead of skipping it.
+#
+# For now, some problems show up later or stop more than they should:
+#
+# - **A random draw stops the run** if any seed group in the datasets you picked doesn't fit the scenario. It should
+#   skip that seed group and say so.
+# - **Datasets you haven't loaded** are checked only at launch, which loads them. Readiness lists them in
+#   `datasets_loaded_at_launch`. To find problems sooner, load them first.
+# - **`pyrit_scan` and `pyrit_shell`** report problems only when the run launches.
 #
 # ## Before you add a requirement
 #

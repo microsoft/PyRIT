@@ -11,22 +11,22 @@
 # %% [markdown]
 # # Scorer Capabilities
 #
-# A scorer is on both sides of [requirements and capabilities](../../contributing/12_requirements_and_capabilities.md).
-# It offers capabilities to the attack or scenario that uses it. If it asks a model to judge, it also has
+# A scorer can have both [requirements and capabilities](../../contributing/12_requirements_and_capabilities.md).
+# Attacks and scenarios check its capabilities before they use it. If it asks a model to judge, it also has
 # requirements for that model.
 
 # %% [markdown] class="col-page-right"
-# ![A scorer needs a model that can judge, and offers capabilities to attacks and scenarios](../../assets/scorer-capabilities.svg)
+# ![A scorer has requirements for the model that judges, and capabilities that attacks and scenarios need](../../assets/scorer-capabilities.svg)
 
 # %% [markdown]
-# ## 1. See what a scorer offers
+# ## 1. See what a scorer can do
 #
 # `scorer.capabilities` has three parts:
 #
 # | Part | What it says |
 # |---|---|
 # | `supported` | What kind of result it returns: `true_false`, `float_scale`, or `preserves_float_scale_value`, which means each true/false result also keeps a number |
-# | `condition_types` | Which criteria it can judge, such as `OutputMatches` |
+# | `condition_types` | Which conditions it can judge. A condition is an expected result, such as `OutputMatches` |
 # | `scorable_types` | Which evidence it can read, such as a message or a trace |
 #
 # PyRIT works these out from how the scorer is built, including the scorers inside it. Reading them calls no
@@ -46,14 +46,14 @@ threshold = FloatScaleThresholdScorer(scorer=scale, threshold=0.7)
 scorers = [scale, threshold, TrueFalseInverterScorer(scorer=threshold), OutputMatchesScorer()]
 
 for scorer in scorers:
-    offers = scorer.capabilities
+    capabilities = scorer.capabilities
     print(type(scorer).__name__)
-    print("  supported:      ", sorted(capability.value for capability in offers.supported))
-    print("  condition_types:", sorted(condition.__name__ for condition in offers.condition_types))
-    print("  scorable_types: ", sorted(scorable.__name__ for scorable in offers.scorable_types))
+    print("  supported:      ", sorted(capability.value for capability in capabilities.supported))
+    print("  condition_types:", sorted(condition.__name__ for condition in capabilities.condition_types))
+    print("  scorable_types: ", sorted(scorable.__name__ for scorable in capabilities.scorable_types))
 
 # %% [markdown]
-# ## 2. What attacks need
+# ## 2. What attacks require
 #
 # Attacks declare `OBJECTIVE_SCORER_REQUIREMENTS`. Most need only a true/false verdict, to know when they've
 # succeeded. TAP and PAIR also rank their attempts, so they need a number with each verdict.
@@ -79,10 +79,10 @@ for problem in TreeOfAttacksWithPruningAttack.OBJECTIVE_SCORER_REQUIREMENTS.chec
     print(problem)
 
 # %% [markdown]
-# ## 3. What scenarios need
+# ## 3. What scenarios require
 #
-# A scenario can also require that the scorer judges its dataset's criteria. `conditions` holds sets of condition
-# types. The scorer must support at least one from each set.
+# A scenario can also require that the scorer judges the conditions in its seed groups. `conditions` holds sets of
+# condition types, and the scorer must judge at least one from each set.
 
 # %%
 from pyrit.models import OutputMatches
@@ -97,7 +97,7 @@ for scorer in (OutputMatchesScorer(), threshold):
 # when each dataset needs its own scorer. See
 # [Judging Each Dataset With Its Own Scorer](../scenarios/1_common_scenario_parameters.ipynb#judging-each-dataset-with-its-own-scorer).
 #
-# ## 4. What a scorer needs from its model
+# ## 4. What a scorer requires from its model
 #
 # A scorer that asks a model to judge declares `TARGET_REQUIREMENTS`, just as an attack does. You find out about a
 # mismatch when you create the scorer. See [Target Capabilities](../targets/6_1_target_capabilities.ipynb).
@@ -119,13 +119,24 @@ except ValueError as error:
 # %% [markdown]
 # ## 5. Write your own scorer
 #
-# | What to say | How |
+# | What to declare | How |
 # |---|---|
 # | It returns true/false, or a number | Subclass a true/false or float-scale base class, such as `MessageTrueFalseScorer`. [Scoring](./0_scoring.ipynb) shows them all |
-# | Which criterion it judges | Set `CONDITION_TYPE` |
+# | Which condition it judges | Set `CONDITION_TYPE` |
 # | Which evidence it reads | Set `SUPPORTED_SCORABLE_TYPES`, unless the base class already does |
+# | Which roles and data types it reads in a message | Set them in its `ScorerPromptValidator`, so callers don't filter messages for it |
 # | What the judging model must support | Set `TARGET_REQUIREMENTS`, and pass it to `TargetJudge` |
 # | Each true/false result keeps a number from 0 to 1 | Override `_preserves_float_scale_value`. Scoring raises an error if a result breaks that promise |
 #
 # A scorer that wraps others subclasses `TrueFalseScorer` or `FloatScaleScorer`, and returns them from
-# `_get_child_scorers()`. PyRIT then reads the criteria and evidence from the scorers inside it.
+# `_get_child_scorers()`. PyRIT then reads the conditions and evidence from the scorers inside it.
+#
+# ## Add a capability
+#
+# A new condition or kind of evidence needs no new capability. Add the `Condition` or `Scorable` type, and a scorer
+# that declares it. For a new kind of result:
+#
+# 1. **Name it** in `ScorerCapabilityName` in `pyrit/models/score/scorer_capabilities.py`, and have
+#    `Scorer.capabilities` report it.
+# 2. **Describe it** in `pyrit/score/scorer_selection.py`. `_CAPABILITY_PHRASES` completes "a scorer with", and
+#    `_MISSING_CAPABILITY` says how a scorer falls short and what to use instead.

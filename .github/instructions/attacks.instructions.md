@@ -44,6 +44,20 @@ Requirements:
   scenarios-side wiring mistakes, the subclass check catches the
   ``__init__`` shape at class-definition time.
 
+## Requirements
+
+Declare what the algorithm always needs from its target, scorer, and adversarial chat on the class, as
+[Technique Requirements](../../doc/code/scenarios/6_technique_requirements.ipynb) shows. What only one
+setup needs belongs to its attack technique.
+
+## Identity
+
+In `_build_identifier`, record every setting that shapes the conversation and that the base class doesn't
+already record: prompts, templates, limits, and any other scorer or target the attack uses. If one is
+missing, two different attacks count as the same technique. Pass settings through `_non_default_params`,
+which leaves out defaults, so stored results still match. See
+[Identifiers and evaluation identifiers](../../doc/code/framework.md#identifiers-and-evaluation-identifiers).
+
 ## Common pitfalls
 
 - Forgetting ``*`` after ``self`` — the new check will surface this at

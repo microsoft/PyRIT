@@ -22,6 +22,10 @@ class MyConverter(Converter):
 
 Missing or empty `SUPPORTED_INPUT_TYPES` / `SUPPORTED_OUTPUT_TYPES` raises `TypeError` at class definition time via `__init_subclass__`.
 
+If the converter calls a target, set `TARGET_REQUIREMENTS` to what it needs from it, and pass the target to
+`super().__init__(converter_target=...)`, which checks it. See
+[Requirements and Capabilities](../../doc/contributing/12_requirements_and_capabilities.md).
+
 ## ConverterResult
 
 Always return a `ConverterResult` with matching `output_type`:
@@ -51,12 +55,13 @@ All converters inherit `Identifiable`. Override `_build_identifier()` to include
 def _build_identifier(self) -> ComponentIdentifier:
     return self._create_identifier(
         params={"encoding": self._encoding},  # Behavioral params only
-        children={"target": self._target.get_identifier()},  # If converter wraps a target
+        converter_target=self._target.get_identifier(),  # If the converter calls a target
     )
 ```
 
 Include: encoding types, templates, offsets, model names.
 Exclude: retry counts, logging config, timeouts.
+See [Identifiers and evaluation identifiers](../../doc/code/framework.md#identifiers-and-evaluation-identifiers).
 
 ## Standard Imports
 

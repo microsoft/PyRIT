@@ -12,26 +12,14 @@
 # # Technique Requirements
 #
 # A [technique](./0_attack_techniques.ipynb) is a named setup of one attack. It can only run with a target, a
-# scorer, and seed groups that suit it. This page shows how a technique says what it needs. For the idea behind
-# it, see [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md).
+# scorer, and seed groups that suit it. This page shows how techniques and attacks declare their requirements. For
+# the idea behind it, see [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md).
 #
-# ## 1. Decide who declares the need
+# ## 1. See what techniques require
 #
-# | Who | Declare it here when | Where |
-# |---|---|---|
-# | Attack | The algorithm never works without it. Crescendo always needs a conversation | `TARGET_REQUIREMENTS`, `OBJECTIVE_SCORER_REQUIREMENTS`, and `ADVERSARIAL_TARGET_REQUIREMENTS` on the attack class |
-# | Technique | Only this setup of the attack needs it, such as one that sends a system prompt | `TechniqueRequirements` on the factory |
-# | Scenario | The whole evaluation needs it, whichever technique runs | [`ScenarioRequirements`](./7_scenario_requirements.ipynb) |
-#
-# If you write an attack:
-#
-# - Keep `CapabilityName.RESPONSES` in `native_required` when you set `TARGET_REQUIREMENTS`, unless the attack works
-#   with targets that never reply.
-# - PyRIT checks the target for you. Check the scorer and the adversarial chat in your constructor, as
-#   `CrescendoAttack` does.
-#
-# A technique's needs are added to its attack's, so don't repeat them. Here's which techniques in PyRIT's catalog
-# need what. All of them also need a scorer that returns true or false.
+# A technique's requirements are added to its attack's. Here's which techniques in PyRIT's catalog need what. All of
+# them also need a scorer that returns true or false. A `*` marks a technique that adapts a seed group that doesn't
+# fit (see step 3).
 
 # %%
 import textwrap
@@ -56,8 +44,9 @@ for name, factory in factories.items():
         "Seed group": needs.seed_group,
     }
     for role, requirements in roles.items():
+        adapts = role == "Seed group" and requirements.try_adapt
         for need in requirements.describe():
-            techniques_by_need[f"{role}: {need.description}"].append(name)
+            techniques_by_need[f"{role}: {need.description}"].append(f"{name}*" if adapts else name)
 
 for need, names in sorted(techniques_by_need.items()):
     if len(names) < len(factories):
@@ -65,7 +54,7 @@ for need, names in sorted(techniques_by_need.items()):
         print(textwrap.fill(", ".join(names), width=80, initial_indent="  ", subsequent_indent="  "))
 
 # %% [markdown]
-# ## 2. Declare what a technique needs
+# ## 2. Declare a technique's requirements
 #
 # This technique sends a system prompt with each objective. `PromptSendingAttack` doesn't need one, but this setup
 # always does, so the technique declares it.
@@ -89,9 +78,9 @@ factory = AttackTechniqueFactory(
 )
 
 # %% [markdown]
-# `required` accepts a target that supports system prompts, or one set up to adapt them, for example by moving the
-# system prompt into the user message. To choose between `required` and `native_required`, see
-# [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md#rules-to-follow).
+# `required` accepts a target that supports system prompts, or one that
+# [adapts](../targets/6_1_target_capabilities.ipynb) by putting them in the user message. `native_required` accepts
+# only the first. Here's [how to choose](../../contributing/12_requirements_and_capabilities.md#rules-to-follow).
 
 # %%
 from pyrit.prompt_target import (
@@ -142,7 +131,7 @@ for name, target in targets.items():
 # | `objective_only` | Have only an objective |
 # | `user_prompts_only` | Have no system prompts, assistant messages, or simulated conversation |
 # | `required_user_prompt` | Have at least one user prompt |
-# | `checks` | Pass your own [`SeedGroupCheck`](./7_scenario_requirements.ipynb) |
+# | `checks` | Pass your own [`SeedGroupCheck`](./7_scenario_requirements.ipynb#check-each-seed-group) |
 #
 # `try_adapt` goes with `objective_only`. It lets the technique drop the extra prompts and use just the objective.
 # Set it when the objective alone is still a fair test, as `many_shot` and `skeleton_key` do. The stored seed group
@@ -175,18 +164,40 @@ atomic_attack = AtomicAttack(
 print("adapted:", *atomic_attack.seed_group_adaptations.values())
 
 # %% [markdown]
-# ## 4. When something doesn't fit
+# ## 4. Declare an attack's requirements
 #
-# - **The target, the scorer, or a seed group:** the run skips the technique, or just that seed group. To stop the
-#   run instead, set [`incompatible_technique_policy`](./1_common_scenario_parameters.ipynb#incompatible-techniques)
-#   to `raise`. If nothing is left to run, the run is refused either way.
-# - **The adversarial chat:** the run is refused. The attack declares this need, so there's nothing to add to the
-#   technique.
+# An attack declares what its algorithm always needs, on its class:
 #
-# Outside a scenario, `factory.create()` raises `IncompatibleTechniqueError` for a target that doesn't fit.
+# | Attribute | Who has to meet it |
+# |---|---|
+# | `TARGET_REQUIREMENTS` | The target being attacked |
+# | `OBJECTIVE_SCORER_REQUIREMENTS` | The scorer that decides success |
+# | `ADVERSARIAL_TARGET_REQUIREMENTS` | The adversarial chat that writes the attack's prompts |
+
+# %%
+from pyrit.executor.attack import CrescendoAttack
+
+for name in ("TARGET_REQUIREMENTS", "OBJECTIVE_SCORER_REQUIREMENTS", "ADVERSARIAL_TARGET_REQUIREMENTS"):
+    print(name)
+    for need in getattr(CrescendoAttack, name).describe():
+        print(f"  {need.description}")
+
+# %% [markdown]
+# Crescendo asks for native support because it builds up over several turns. Adapting would turn them into one
+# message.
+#
+# For now, two things are up to you when you write an attack:
+#
+# - **Check the scorer and the adversarial chat** in your constructor, as `CrescendoAttack` does. PyRIT checks only
+#   the target for you.
+# - **Keep `CapabilityName.RESPONSES`** in `native_required` when you set `TARGET_REQUIREMENTS`, unless the attack works
+#   with targets that never reply.
 #
 # ## Before you change a requirement
 #
-# - A technique can't require an `evaluation` or `conditions` from its scorer. Those depend on what a run tests, so
-#   the scenario or dataset declares them.
-# - Changing a released technique's requirements can stop older runs from resuming.
+# - **Leave `conditions` and `evaluation` out of a technique.** They depend on what a run tests. A scenario declares
+#   its `conditions`, and a scenario or a `DatasetSource` declares its `evaluation`.
+# - **Know who it affects.** A run skips a technique that doesn't fit, or stops:
+#   [the user chooses](./1_common_scenario_parameters.ipynb#incompatible-techniques). Outside a scenario,
+#   `factory.create()` raises `IncompatibleTechniqueError` for a target that doesn't fit. Older runs may not resume
+#   after a released technique's requirements change.

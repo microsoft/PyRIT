@@ -75,6 +75,9 @@ def __init__(self, endpoint: str, api_key: str) -> None: ...  # missing *
 
 ## Configuration and Capabilities
 
+Capabilities describe the target, never how callers use it. See
+[Target Capabilities](../../doc/code/targets/6_1_target_capabilities.ipynb), including how to add one.
+
 - Set ``_DEFAULT_CONFIGURATION`` at the class level when your target's
   capabilities differ from the base defaults (multi-turn support, non-text
   modalities, JSON-mode responses, etc.).
@@ -95,14 +98,17 @@ include parameters that affect target behaviour:
 
 ```python
 def _build_identifier(self) -> ComponentIdentifier:
-    return self._create_identifier(
-        params={"endpoint": self._endpoint, "model_name": self._model_name},
-    )
+    return self._create_identifier(params={"temperature": self._temperature, "top_p": self._top_p})
 ```
 
-Include: endpoint, model_name, deployment identifiers, custom headers that
+The base class adds the endpoint and the model names.
+
+Include: generation settings, deployment identifiers, custom headers that
 affect routing.
 Exclude: API keys, retry counts, logging config, timeouts.
+
+The evaluation hash counts only the fields that ``TargetIdentifier`` declares.
+See [Adding a Setting](../../doc/code/memory/3_memory_data_types.md#adding-a-setting).
 
 ## Exports
 

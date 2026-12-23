@@ -55,6 +55,6 @@
   <text x="320" y="272" class="label" text-anchor="middle">No</text>
   <rect x="20" y="228" width="260" height="112" rx="6" class="stop"/>
   <text x="40" y="264" class="title">Skip or refuse</text>
-  <text x="40" y="296" class="body">The run's policy decides.</text>
-  <text x="40" y="322" class="body">Skipping is the default</text>
+  <text x="40" y="296" class="body">The run's policy</text>
+  <text x="40" y="322" class="body">decides which</text>
 </svg>

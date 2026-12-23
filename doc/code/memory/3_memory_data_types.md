@@ -161,16 +161,16 @@ An operator's message records the agent target and optional page reference in `p
 (componentidentifiers)=
 ## ComponentIdentifiers
 
-[`ComponentIdentifier`](../../../pyrit/models/identifiers/component_identifier.py) is an immutable snapshot of a component's behavioral configuration. A single type is used for all components — targets, scorers, converters, and attacks — enabling uniform storage and composition.
+A [`ComponentIdentifier`](../../../pyrit/models/identifiers/component_identifier.py) records exactly which component produced a result and how it was configured. Targets, converters, scorers, attacks, and scenarios all use this one type, so PyRIT stores and compares them the same way. Every component returns its own from `get_identifier()`.
 
 **Key Fields:**
 
 - **`class_name`** / **`class_module`**: The Python class and module of the component
-- **`params`**: Behavioral parameters (e.g., `temperature`, `model_name`)
-- **`children`**: Named child identifiers for composition (e.g., a scorer's `prompt_target`)
-- **`hash`**: Content-addressed SHA256 hash computed from class, params, and children
+- **`params`**: The settings that shape what it does (e.g., `temperature`, `model_name`)
+- **`children`**: The identifiers of the components it uses (e.g., a scorer's `prompt_target`)
+- **`hash`**: SHA256 hash of the class, params, and children
 
-Identifiers are content-addressed: the same configuration always produces the same hash, and any change to params or children produces a different one. This is used throughout PyRIT to track which exact configuration produced a given result.
+The same configuration always gives the same hash, and a changed setting gives a different one.
 
 Target identifiers never record credentials, including credentials passed through `extra_body_parameters` (for example an `Authorization` entry in `extra_headers`). Earlier versions recorded those, so after upgrading, a target that passes credentials this way gets a new hash. Resuming, replaying, or rebinding existing runs or targets that use it won't match, so register such targets again. Identifiers stored before the upgrade may still contain those credentials, so rotate them.
 
@@ -181,14 +181,34 @@ For atomic attacks, `AtomicAttackIdentifier.build` composes a tree of identifier
 - **`attack_technique`** — the attack strategy and its children (target, converters, scorer, technique seeds)
 - **`seed_identifiers`** — all seeds from the seed group, for traceability
 
-### Eval Hashing
+### Evaluation Identifiers
 
-[`EvaluationIdentifier`](../../../pyrit/models/identifiers/evaluation_identifier.py) subclasses wrap a `ComponentIdentifier` and compute a separate **eval hash** that strips operational params (like endpoint URLs) so the same logical configuration on different deployments produces the same hash. This enables grouping equivalent runs for evaluation comparison.
+Two components can have different identifiers and still behave the same, such as one model deployed at two endpoints. An [`EvaluationIdentifier`](../../../pyrit/models/identifiers/evaluation_identifier.py) counts them as one. It computes a second hash, the **evaluation hash** (`eval_hash`), which leaves out what doesn't matter when you compare results:
 
-What feeds the eval hash is declared **on the strongly-typed identifier fields themselves**, via `Evaluate.*` markers attached as [`typing.Annotated`](https://docs.python.org/3/library/typing.html#typing.Annotated) metadata. This keeps the identifier classes the single source of truth — you change what an eval hash includes by editing the field, not a separate rules table:
+| Component | What its evaluation hash leaves out | What uses it |
+|---|---|---|
+| Target | Its endpoint and deployment name | Comparing targets in [attack analytics](../analytics/0_attack_results.md) |
+| Scorer | The endpoint and deployment name of the model that judges | [Scorer metrics](../scoring/4_scorer_metrics.ipynb) |
+| Technique | The objectives, the objective scorer, and the objective target's endpoint and model | Success rates by technique, and [adaptive scenarios](../scenarios/3_adaptive_scenarios.ipynb) |
+| Scenario | The endpoints and deployment names of its target and scorer | [Resuming a run](../scenarios/2_custom_scenario_parameters.ipynb#resume-validation) |
 
-- `Evaluate.Include()` — keep this field in the eval hash (the default for an unmarked field). On a param, `fallback="model_name"` substitutes another param's value when this one is empty. On a child, `only_params={...}` restricts the child subtree to those params.
-- `Evaluate.Exclude()` — drop the field (param or child) from the eval hash. Operational target params like `endpoint`, `model_name`, and `max_requests_per_minute` are excluded this way. Excluding a param also drops params without a declared field, unless the type sets `eval_keeps_undeclared_params = True`, as `ScorerIdentifier` does to keep a scorer's prompts.
-- `Evaluate.Unwrap()` — mark a wrapper passthrough slot (e.g. `TargetIdentifier.targets`). A multi-target like `RoundRobinTarget` is "looked through" to its inner target, so it eval-hashes the same as the bare inner target.
+If a deployment has its own name, set the target's `underlying_model` to the model it runs. Otherwise PyRIT uses the deployment name, and the target doesn't match others that run the same model.
 
-For example, `TargetIdentifier` excludes `endpoint` but includes `temperature`, and the `ObjectiveTargetEvaluationIdentifier` / `ScorerEvaluationIdentifier` / `AtomicAttackEvaluationIdentifier` subclasses derive their engine rules from these markers (via `derive_eval_config`). Markers affect **only** the eval hash — the identity `hash` always keeps distinct components (e.g. a wrapper vs. its inner target) distinct.
+Each field of a typed identifier, such as `TargetIdentifier`, declares whether the evaluation hash counts it, with a marker in its [`typing.Annotated`](https://docs.python.org/3/library/typing.html#typing.Annotated) type:
+
+- `Evaluate.Include()` — count the field (the default for an unmarked field). On a param, `fallback="model_name"` uses another param's value when this one is empty. On a child, `only_params={...}` counts only those params.
+- `Evaluate.Exclude()` — leave out the field, such as a target's `endpoint`. Excluding a param also leaves out params without a declared field, unless the type sets `eval_keeps_undeclared_params = True`, as `ScorerIdentifier` does to keep a scorer's prompts.
+- `Evaluate.Unwrap()` — look through a wrapper to the component inside. `RoundRobinTarget` gets the same evaluation hash as its inner target.
+
+Markers never change the identifier's own `hash`.
+
+### Adding a Setting
+
+The framework says [where each kind of setting belongs](../framework.md#identifiers-and-evaluation-identifiers). To record one:
+
+1. **Pass it to `_create_identifier`** in the component's `_build_identifier`. For a component it uses, pass that component's identifier.
+2. **Leave a new setting out while it has its default,** so stored results still match. In an attack, `_non_default_params` does this. If the default changes later, record the setting from then on, because the component now does something else.
+3. **If the evaluation hash shouldn't count it, mark it `Evaluate.Exclude()`** on the typed identifier. A new typed field also needs a database column and a migration.
+4. **Test that changing the setting changes the hash.**
+
+For now, targets differ from the framework in two ways. A target's identifier also records `max_requests_per_minute`. And its evaluation hash counts only the model, `temperature`, `top_p`, and the request of an HTTP target, so two targets with different reasoning efforts count as the same.
