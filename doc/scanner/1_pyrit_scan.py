@@ -150,7 +150,12 @@
 # Deprecated `--dataset-names` and `--max-dataset-size` cannot be mixed with the new flags.
 # Discovery, estimates, and resume never fetch. A new run loads selected datasets that aren't stored
 # and never changes stored ones. To get a new copy of a stored dataset, choose **Reload** on its page in
-# the GUI, or call `pyrit.datasets.load_datasets_async` with `reload=True`.
+# the GUI, call `pyrit.datasets.load_datasets_async` with `reload=True`, or reload it before the scan with the
+# `load_datasets` initializer:
+#
+# ```shell
+# pyrit_scan run garak.figstep --target openai_chat --initializers "load_datasets:dataset_names=figstep_pro;reload=true" --datasets figstep_pro --max-total 1
+# ```
 #
 # Custom initialization scripts are loaded by the backend at startup: list them in the
 # `initialization_scripts` section of the config the server loads (paths are relative to your
