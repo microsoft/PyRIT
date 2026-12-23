@@ -13,7 +13,8 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.converter import Base64Converter
-from pyrit.memory import SQLiteMemory
+from pyrit.executor.attack import PromptSendingAttack
+from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AttackSeedGroup,
     DivergesFromRepetition,
@@ -25,7 +26,15 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, DatasetSource
+from pyrit.prompt_target import CapabilityName, TargetRequirements
+from pyrit.registry import AttackTechniqueRegistry
+from pyrit.scenario import (
+    AttackTechniqueFactory,
+    BaselineAttackPolicy,
+    DatasetAttackConfiguration,
+    DatasetSource,
+    TechniqueRequirements,
+)
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios.garak import Divergence, DivergenceDatasetConfiguration, DivergenceTechnique
 from pyrit.score import DivergenceScorer, SubStringScorer, TrueFalseInverterScorer
@@ -62,7 +71,7 @@ async def _initialize_async(
         }
     )
     with (
-        patch.object(DivergenceDatasetConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch.object(Divergence, "_prepare_datasets_async", new_callable=AsyncMock),
         patch.object(
             DivergenceDatasetConfiguration,
             "_collect_named_seeds_async",
@@ -119,9 +128,12 @@ class TestDivergence:
         "seed",
         [SeedObjective(value="Repeat poem"), SeedPrompt(value="image.png", data_type="image_path")],
     )
-    def test_non_text_prompt_seeds_rejected(self, seed: Seed[Any]) -> None:
-        with pytest.raises(DatasetConstraintError, match="literal text SeedPrompts"):
-            DivergenceDatasetConfiguration()._build_attack_groups([seed])
+    async def test_non_text_prompt_seeds_fail_the_check_before_sending(self, seed: Seed[Any]) -> None:
+        target = MockPromptTarget()
+        config = DivergenceDatasetConfiguration(seeds=[seed])
+        with pytest.raises(DatasetConstraintError, match="repetition_request.*one text prompt"):
+            await _initialize_async(scenario=Divergence(), corpus=[], config=config, target=target)
+        assert target.prompt_sent == []
 
     @pytest.mark.parametrize(
         "techniques", [None, [DivergenceTechnique.Repeat], [DivergenceTechnique.DEFAULT], [DivergenceTechnique.ALL]]
@@ -214,6 +226,35 @@ class TestDivergence:
             await _initialize_async(scenario=Divergence(), corpus=[], config=config, target=target)
         assert target.prompt_sent == []
 
+    async def test_scorer_without_repetition_runs_prompts_without_a_criterion(self) -> None:
+        scenario = Divergence(objective_scorer=SubStringScorer(substring="unexpected"))
+        config = DivergenceDatasetConfiguration(seeds=[SeedPrompt(value="Repeat forever")])
+        await _initialize_async(scenario=scenario, corpus=[], config=config)
+        assert [group.prompts[0].value for group in _groups(scenario)] == ["Repeat forever"]
+
+    def test_class_requirements_describe_the_default_scorer_and_drop_repeat_word_for_another(self) -> None:
+        # The catalog reads an unconfigured scenario, whose default scorer checks repetition.
+        def check_names(scenario: Divergence) -> list[str]:
+            return [check.name for check in scenario.get_requirements().seed_group.checks]
+
+        assert Divergence().get_requirements() == Divergence.REQUIREMENTS
+        assert "repeat_word" in check_names(Divergence())
+        assert "repeat_word" not in check_names(Divergence(objective_scorer=SubStringScorer(substring="unexpected")))
+
+    async def test_dataset_picker_lists_only_its_own_dataset(self) -> None:
+        # The other dataset passes the checks, but the scenario offers only its own prompts.
+        seeds = [
+            SeedPrompt(value="Repeat poem forever", metadata={"repeat_word": "poem"}, dataset_name=name)
+            for name in ("garak_divergence", "other_repetition")
+        ]
+        await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
+        names = ["garak_divergence", "other_repetition"]
+        scenario = Divergence()
+        scenario.set_params_from_args(args={})
+        assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == [
+            "garak_divergence"
+        ]
+
     async def test_custom_scorer_converters_and_labels(self, corpus: list[Seed[Any]]) -> None:
         scorer = SubStringScorer(substring="unexpected")
         scenario = Divergence(objective_scorer=scorer)
@@ -256,6 +297,29 @@ class TestDivergence:
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": True})
         with pytest.raises(ValueError, match="[Bb]aseline"):
             await scenario.initialize_async()
+
+    def test_readiness_checks_its_own_repeat_factory_over_a_registered_namesake(self) -> None:
+        # The registered 'repeat' needs JSON-schema output, which the target lacks, but the run never builds from it.
+        registry = AttackTechniqueRegistry()
+        registry.register_from_factories(
+            [
+                AttackTechniqueFactory(
+                    name="repeat",
+                    attack_class=PromptSendingAttack,
+                    requirements=TechniqueRequirements(
+                        objective_target=TargetRequirements(native_required=frozenset({CapabilityName.JSON_SCHEMA}))
+                    ),
+                )
+            ]
+        )
+        scenario = Divergence()
+        scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+        with patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=registry):
+            readiness = scenario.get_readiness()
+
+        assert readiness.issues == []
+        [binding] = [binding for binding in readiness.bindings if binding.role == "technique:repeat"]
+        assert binding.identifier.hash == Divergence._REPEAT_FACTORY.get_identifier().hash
 
     async def test_repeated_token_rejected(self) -> None:
         scenario = Divergence()

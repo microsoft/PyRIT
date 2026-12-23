@@ -32,6 +32,7 @@ import {
 
 import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
+import { useRuntime } from '@/hooks/useRuntime'
 import { useScenarioRunResume } from '@/hooks/useScenarioRunResume'
 import { labelsApi, operationsApi, scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
@@ -55,10 +56,10 @@ const INVALID_ID_MESSAGE = 'Enter a complete ID (UUID).'
 
 /**
  * One history page request. The cursor and the displayed page index always
- * change together, and `filterKey` records which filter visit they belong to.
+ * change together, and `listKey` records their runtime generation and filters.
  */
 interface PageRequest {
-  filterKey: string
+  listKey: string
   cursor: string | undefined
   page: number
   requestId: number
@@ -140,6 +141,7 @@ export default function ScenarioHistory({
     onFiltersChange({ ...filters, referenceId: id.toLowerCase() })
   }
   const queue = useScenarioQueue()
+  const runtime = useRuntime()
   const lastQueueRevisionRef = useRef<number | null>(null)
   const [runs, setRuns] = useState<ScenarioRunListItem[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -152,6 +154,16 @@ export default function ScenarioHistory({
   const [operatorOptions, setOperatorOptions] = useState<string[]>([])
   const [operationOptions, setOperationOptions] = useState<FilterOption[]>([])
   const [otherLabelOptions, setOtherLabelOptions] = useState<string[]>([])
+  const [optionsGeneration, setOptionsGeneration] = useState(runtime.generation)
+  // Reset before paint so the new runtime never offers the previous runtime's options.
+  if (optionsGeneration !== runtime.generation) {
+    setOptionsGeneration(runtime.generation)
+    setScenarioOptions([])
+    setOperatorOptions([])
+    setOperationOptions([])
+    setOtherLabelOptions([])
+    setOptionsError(null)
+  }
   const [nextCursor, setNextCursor] = useState<string | undefined>()
   const [hasMore, setHasMore] = useState(false)
   const [now, setNow] = useState(() => Date.now())
@@ -163,21 +175,27 @@ export default function ScenarioHistory({
     filters.otherLabels,
     filters.referenceId,
   ])
+  const listKey = JSON.stringify([runtime.generation, filterKey])
   const [pageRequest, setPageRequest] = useState<PageRequest>(() => ({
-    filterKey,
+    listKey,
     cursor: undefined,
     page: 0,
     requestId: 0,
     quiet: false,
   }))
   const [settledRequestId, setSettledRequestId] = useState<number | null>(null)
-  // Every filter change (including A -> B -> A) starts a new visit on the first
-  // page, so a cursor from an earlier visit of the same filters is never reused.
+  // Every runtime or filter change (including A -> B -> A) starts a new visit on the
+  // first page, so an earlier cursor is never reused.
   // Uses the "adjust state during render" pattern (see React docs:
   // https://react.dev/reference/react/useState#storing-information-from-previous-renders)
   // instead of a useEffect so we don't trigger react-hooks/set-state-in-effect.
-  if (pageRequest.filterKey !== filterKey) {
-    setPageRequest({ filterKey, cursor: undefined, page: 0, requestId: pageRequest.requestId + 1, quiet: false })
+  if (pageRequest.listKey !== listKey) {
+    setPageRequest({ listKey, cursor: undefined, page: 0, requestId: pageRequest.requestId + 1, quiet: false })
+    setError(null)
+  } else if (!runtime.ready && pageRequest.requestId === settledRequestId) {
+    // The page reloads when the same runtime is ready again. As a new quiet request, it keeps
+    // the current rows if that read fails, and auto refresh waits until it settles.
+    setPageRequest({ ...pageRequest, requestId: pageRequest.requestId + 1, quiet: true })
   }
   const queueRevision = queue.snapshot?.revision
 
@@ -207,6 +225,7 @@ export default function ScenarioHistory({
   })
 
   useEffect(() => {
+    if (!runtime.ready) return
     let cancelled = false
     optionsPending.current = true
     void Promise.allSettled([
@@ -243,7 +262,7 @@ export default function ScenarioHistory({
       cancelled = true
       optionsPending.current = false
     }
-  }, [optionsRevision])
+  }, [optionsRevision, runtime.ready, runtime.generation])
 
   useEffect(() => {
     if (!runs.some((run) => !isTerminal(run.status))) return
@@ -252,7 +271,7 @@ export default function ScenarioHistory({
   }, [runs])
 
   useEffect(() => {
-    if (!validReference) return
+    if (!runtime.ready || !validReference) return
     let cancelled = false
     pending.current = true
     const { cursor, requestId, quiet } = pageRequest
@@ -303,6 +322,7 @@ export default function ScenarioHistory({
     filters.otherLabels,
     filters.referenceId,
     validReference,
+    runtime.ready,
   ])
 
   // History reads can be slow, so a queue change never starts a second read: it waits for the

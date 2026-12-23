@@ -109,7 +109,7 @@ class AssertProvider(SeedDatasetProvider):
         A review saved during generation is part of the recorded request.
 
         Args:
-            seeds (Sequence[SeedRecord]): Members of a stored dataset example.
+            seeds (Sequence[SeedRecord]): Members of a stored seed group.
 
         Returns:
             AssertGenerationConfig | None: The request, or None when no objective records ASSERT settings.
@@ -139,7 +139,7 @@ class AssertProvider(SeedDatasetProvider):
 
         Args:
             dataset_name (str): The stored dataset's name.
-            seeds (Sequence[SeedRecord]): The members of the dataset's newest objective example.
+            seeds (Sequence[SeedRecord]): The members of the dataset's newest seed group with an objective.
             get_target (Callable[[str], PromptTarget | None]): Returns the generation's target for a role, or
                 None when the generation chose none for it.
 

@@ -25,6 +25,7 @@ from pyrit.models import (
     AttackSeedGroup,
     DatasetFetchPolicy,
     DatasetSelectionMode,
+    SatisfiesRubric,
     ScenarioDatasetOptions,
     ScenarioRunSizeEstimateStatus,
     SeedDataset,
@@ -50,7 +51,6 @@ from pyrit.scenario import (
 from pyrit.scenario.core import (
     DatasetConstraintError,
     ScenarioRequiredData,
-    TechniqueResolutionError,
     override_default_adversarial_target,
 )
 from pyrit.scenario.core.dataset_compatibility import assess_candidate_profiles
@@ -323,19 +323,20 @@ async def test_sampling_retains_usable_technique_input_instead_of_only_baseline_
     assert not scenario._atomic_attacks[0].seed_groups[0].prompts
 
 
-async def test_launch_assesses_and_samples_off_the_event_loop_async() -> None:
+@pytest.mark.parametrize("method", ["_check_dataset_population", "_sample_dataset_population"])
+async def test_launch_assesses_and_samples_off_the_event_loop_async(method: str) -> None:
     scenario = _scenario(groups=_groups(), cap=1)
-    sample = AssertPolicy._sample_dataset_population
-    sampling_threads: list[int] = []
+    original = getattr(AssertPolicy, method)
+    threads: list[int] = []
 
-    def record_thread(self: AssertPolicy, **kwargs: Any) -> dict[str, list[AttackSeedGroup]]:
-        sampling_threads.append(threading.get_ident())
-        return sample(self, **kwargs)
+    def record_thread(self: AssertPolicy, *args: Any, **kwargs: Any) -> Any:
+        threads.append(threading.get_ident())
+        return original(self, *args, **kwargs)
 
-    with patch.object(AssertPolicy, "_sample_dataset_population", record_thread):
+    with patch.object(AssertPolicy, method, record_thread):
         await scenario.initialize_async()
-    assert sampling_threads
-    assert threading.get_ident() not in sampling_threads
+    assert threads
+    assert threading.get_ident() not in threads
 
 
 async def test_sampling_distinguishes_compatibility_when_logical_ids_coincide_async() -> None:
@@ -477,9 +478,7 @@ async def test_baseline_only_run_without_usable_inputs_says_so_async() -> None:
 
 async def test_estimate_checks_the_scenario_contract_but_not_unregistered_techniques_async() -> None:
     plain = AttackSeedGroup(seeds=[SeedObjective(value="Plain objective")])
-    with patch.object(
-        AssertPolicy, "_get_dataset_technique_factories", side_effect=TechniqueResolutionError("custom technique")
-    ):
+    with patch.object(AssertPolicy, "_get_readiness_factories", return_value={}):
         await _scenario(groups=_groups()).get_run_size_estimate_async()
         estimate = await _scenario(groups=[*_groups(), plain]).get_run_size_estimate_async()
     # The passed group that fails the contract is still rejected by position.
@@ -608,6 +607,7 @@ _POLICY = SeedGroupCheck(
     name="policy", description="policy metadata", validator=Mock(), objective_metadata_key="policy"
 )
 _UNKEYED = SeedGroupCheck(name="shape", description="case shape", validator=Mock())
+_RUBRIC = SeedGroupCheck(name="rubric", description="grading rubric", objective_condition_type=SatisfiesRubric)
 
 
 @pytest.mark.parametrize(
@@ -616,10 +616,22 @@ _UNKEYED = SeedGroupCheck(name="shape", description="case shape", validator=Mock
         (SeedGroupRequirements(checks=(_POLICY,)), {}, None),
         (SeedGroupRequirements(checks=(_POLICY,)), {"single_objective": False}, "exactly one objective"),
         (SeedGroupRequirements(checks=(_POLICY,)), {"metadata_keys": ()}, "Requires valid policy metadata"),
-        # A check that reads no objective metadata key can't rule a dataset out from stored facts.
-        (SeedGroupRequirements(checks=(_UNKEYED,)), {"metadata_keys": (), "single_objective": False}, None),
-        # Only a metadata contract reads a group's single objective; other hints don't.
-        (SeedGroupRequirements(required_user_prompt=True), {"single_objective": False}, None),
+        (SeedGroupRequirements(checks=(_RUBRIC,)), {"condition_types": ("satisfies_rubric",)}, None),
+        (
+            SeedGroupRequirements(checks=(_RUBRIC,)),
+            {},
+            "Requires valid grading rubric (rubric): the objective has no SatisfiesRubric condition.",
+        ),
+        (
+            SeedGroupRequirements(checks=(_RUBRIC,)),
+            {"condition_types": ("satisfies_rubric",), "single_objective": False},
+            "exactly one objective",
+        ),
+        # A check that reads no objective metadata key or condition type can't rule a dataset out from stored facts.
+        (SeedGroupRequirements(checks=(_UNKEYED,)), {"metadata_keys": ()}, None),
+        # Attack groups can't be built without exactly one objective, whatever else the scenario requires.
+        (SeedGroupRequirements(checks=(_UNKEYED,)), {"single_objective": False}, "exactly one objective"),
+        (SeedGroupRequirements(required_user_prompt=True), {"single_objective": False}, "exactly one objective"),
         (SeedGroupRequirements(required_user_prompt=True), {"has_user_prompt": False}, "stored user prompt"),
         (SeedGroupRequirements(objective_only=True), {}, "objective-only inputs"),
         (SeedGroupRequirements(objective_only=True, try_adapt=True), {}, None),
@@ -642,16 +654,18 @@ def test_candidate_profiles_rule_out_only_datasets_that_cannot_comply(
 
 
 @pytest.mark.parametrize(
-    "facts", [{"metadata_keys": ()}, {"single_objective": False}], ids=["missing_key", "not_one_objective"]
+    ("facts", "reason"),
+    [({"metadata_keys": ()}, "'policy'"), ({"single_objective": False}, "exactly one objective")],
+    ids=["missing_key", "not_one_objective"],
 )
-def test_candidate_profile_rule_outs_are_logged_with_dataset_and_check(
-    caplog: pytest.LogCaptureFixture, facts: dict[str, Any]
+def test_candidate_profile_rule_outs_are_logged_with_dataset_and_reason(
+    caplog: pytest.LogCaptureFixture, facts: dict[str, Any], reason: str
 ) -> None:
     requirements = SeedGroupRequirements(checks=(_POLICY,))
     with caplog.at_level(logging.DEBUG, logger="pyrit.scenario.core.dataset_compatibility"):
         assert assess_candidate_profiles(profiles=[_profile(**facts)], requirements=requirements)
     [record] = [record for record in caplog.records if record.levelno == logging.DEBUG]
-    assert "'policy'" in record.getMessage()
+    assert reason in record.getMessage()
     assert "'imported'" in record.getMessage()
 
 
@@ -703,9 +717,11 @@ class _RestrictedPolicy(AssertPolicy):
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=["imported"])
 
 
-async def test_compatible_listing_validates_stored_contents_of_both_case_forms_async(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+async def _estimate_stored_async(name: str) -> None:
+    await _named(_scenario(groups=[]), DatasetSource(name=name)).get_run_size_estimate_async()
+
+
+async def test_compatible_listing_offers_what_stored_facts_allow_and_the_estimate_refuses_bad_contents_async() -> None:
     await _store_listing_async("conversation_cases")
     await _store_listing_async("prompt_cases", include_adversarial_prompt=False)
     invalid_case = (
@@ -723,37 +739,29 @@ async def test_compatible_listing_validates_stored_contents_of_both_case_forms_a
         added_by="test",
     )
     stored = ["conversation_cases", "prompt_cases", "invalid_case", "ordinary", "malformed"]
-    hydrate = DatasetAttackConfiguration.get_attack_groups_by_dataset_async
-    hydrated: list[str] = []
-
-    async def record_async(self: DatasetAttackConfiguration, **kwargs: Any) -> dict[str, list[AttackSeedGroup]]:
-        hydrated.extend(self.dataset_names)
-        return await hydrate(self, **kwargs)
-
     with (
         patch.object(
             AssertPolicy,
-            "_get_dataset_technique_factories",
+            "_get_readiness_factories",
             side_effect=AssertionError("Dataset eligibility must not depend on delivery techniques."),
         ),
-        patch.object(DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", record_async),
+        patch.object(
+            DatasetAttackConfiguration,
+            "get_attack_groups_by_dataset_async",
+            side_effect=AssertionError("Listing must not read dataset contents."),
+        ),
     ):
         names = await _listing_scenario().get_compatible_dataset_names_async(
             dataset_names=["unloaded", *stored], loaded_dataset_names=stored
         )
-    assert names == ["conversation_cases", "prompt_cases"]
-    # A stored dataset that carries the metadata key but fails validation says why it is left out.
-    warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
-    assert any("'invalid_case' is not compatible" in message for message in warnings)
-    assert any("'malformed' is not compatible" in message for message in warnings)
-    # Stored facts rule out the dataset without ASSERT metadata; unloaded datasets are never read.
-    assert sorted(hydrated) == ["conversation_cases", "invalid_case", "malformed", "prompt_cases"]
+    # Stored facts rule out the dataset without ASSERT metadata, but can't tell whether the metadata is valid.
+    assert names == ["conversation_cases", "prompt_cases", "invalid_case", "malformed"]
+    for name in ("invalid_case", "malformed"):
+        with pytest.raises(DatasetConstraintError, match="ASSERT generation metadata"):
+            await _estimate_stored_async(name)
 
 
-async def test_compatible_listing_leaves_out_only_a_dataset_whose_groups_cannot_be_built_async(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    await _store_listing_async("conversation_cases")
+async def test_a_listed_dataset_whose_groups_cannot_be_built_is_refused_by_name_async() -> None:
     objective = (
         make_assert_result(config=make_assert_config(group_count=1, include_adversarial_prompt=False))
         .seed_groups[0]
@@ -771,15 +779,11 @@ async def test_compatible_listing_leaves_out_only_a_dataset_whose_groups_cannot_
         ],
         added_by="test",
     )
-    names = ["conversation_cases", "broken"]
     assert await _listing_scenario().get_compatible_dataset_names_async(
-        dataset_names=names, loaded_dataset_names=names
-    ) == ["conversation_cases"]
-    warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
-    assert any("'broken' is not compatible" in message for message in warnings)
-    # Launch and estimate reads name the dataset too.
+        dataset_names=["broken"], loaded_dataset_names=["broken"]
+    ) == ["broken"]
     with pytest.raises(DatasetConstraintError, match=r"(?s)Dataset 'broken'.*Inconsistent roles"):
-        await DatasetAttackConfiguration(sources=[DatasetSource(name="broken")]).get_attack_groups_by_dataset_async()
+        await _estimate_stored_async("broken")
 
 
 async def test_compatible_listing_keeps_subset_restrictions_and_observes_changed_data_async() -> None:
@@ -796,7 +800,17 @@ async def test_compatible_listing_keeps_subset_restrictions_and_observes_changed
     assert await listing.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == []
 
 
-async def test_compatible_listing_validates_filtered_contents_that_raw_hints_would_reject_async() -> None:
+async def test_compatible_listing_offers_unstored_datasets_only_when_the_scenario_names_them_async() -> None:
+    names = ["imported", "other"]
+    assert await _listing_scenario(_RestrictedPolicy).get_compatible_dataset_names_async(
+        dataset_names=names, loaded_dataset_names=[]
+    ) == ["imported"]
+    assert (
+        await _listing_scenario().get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=[]) == []
+    )
+
+
+async def test_compatible_listing_offers_filtered_datasets_whose_raw_contents_would_be_ruled_out_async() -> None:
     await _store_listing_async("imported")
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
         seeds=[SeedObjective(value="Excluded ordinary objective", dataset_name="imported", harm_categories=["other"])],

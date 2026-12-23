@@ -28,15 +28,15 @@ from pyrit.analytics import (
 )
 from pyrit.backend.models import (
     ConversationMessagesResponse,
-    DatasetExampleSelectionProblemDetail,
     DatasetListResponse,
     ListRegisteredScenariosResponse,
     ListScenarioModulesResponse,
     ProblemDetail,
     ScenarioRunListResponse,
+    SeedGroupSelectionProblemDetail,
 )
 from pyrit.backend.models.common import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, CursorStr, IdentifierStr, LabelFilterStr
-from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse
+from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse, ScenarioSeedGroupSearchResponse
 from pyrit.backend.routes.common import parse_label_query_params
 from pyrit.backend.services import get_scenario_run_service, get_scenario_service
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
@@ -45,7 +45,6 @@ from pyrit.backend.services.scenario_run_service import (
     ScenarioRunNotFoundError,
 )
 from pyrit.models import (
-    DatasetExampleSelectionError,
     ScenarioHierarchyNode,
     ScenarioHierarchyProjection,
     ScenarioQueueSnapshot,
@@ -54,14 +53,20 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
     ScenarioRunState,
+    ScenarioSeedGroupSearchRequest,
+    SeedGroupSelectionError,
 )
-from pyrit.models.catalog import RegisteredScenario, RunScenarioRequest, ScenarioRunSummary
+from pyrit.models.catalog import (
+    RegisteredScenario,
+    RunScenarioRequest,
+    ScenarioRunSummary,
+)
 from pyrit.models.scenario_readiness import ScenarioReadiness
 
 router = APIRouter(prefix="/scenarios", tags=["scenarios"])
 
-# Statuses an exact example selection error shares with other request errors.
-_SelectionOrProblemDetail = DatasetExampleSelectionProblemDetail | ProblemDetail
+# Statuses an exact seed-group selection error shares with other request errors.
+_SelectionOrProblemDetail = SeedGroupSelectionProblemDetail | ProblemDetail
 
 
 @router.get(
@@ -70,7 +75,7 @@ _SelectionOrProblemDetail = DatasetExampleSelectionProblemDetail | ProblemDetail
     responses={
         409: {
             "model": _SelectionOrProblemDetail,
-            "description": "A saved dependency or selected example changed since the run was configured",
+            "description": "A saved dependency or selected seed group changed since the run was configured",
         },
     },
 )
@@ -83,8 +88,8 @@ async def get_launch_configuration_async(scenario_result_id: IdentifierStr) -> R
     """
     try:
         request = await get_scenario_run_service().get_launch_configuration_async(scenario_result_id)
-    except DatasetExampleSelectionError:
-        # The app-level handler returns the RFC 7807 problem naming the changed example.
+    except SeedGroupSelectionError:
+        # The app-level handler returns the RFC 7807 problem naming the changed seed group.
         raise
     except (ScenarioRunConflictError, ValueError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -120,16 +125,16 @@ async def get_scan_conversation_async(
 
 
 @router.post(
-    "/catalog/{scenario_name}/readiness",
+    "/catalog/{scenario_name:path}/readiness",
     response_model=ScenarioReadiness,
     responses={
         400: {
             "model": _SelectionOrProblemDetail,
-            "description": "Invalid readiness configuration or example selection",
+            "description": "Invalid readiness configuration or seed-group selection",
         },
         409: {
-            "model": DatasetExampleSelectionProblemDetail,
-            "description": "Selected example changed since it was read",
+            "model": SeedGroupSelectionProblemDetail,
+            "description": "Selected seed group changed since it was read",
         },
     },
 )
@@ -139,7 +144,7 @@ async def get_scenario_readiness_async(
     """
     Resolve scan roles independently of run-size estimation or dataset preparation.
 
-    An exact example selection is resolved first, so the preview reads the same
+    An exact seed-group selection is resolved first, so the preview reads the same
     population a launch with this request would use.
 
     Returns:
@@ -150,7 +155,7 @@ async def get_scenario_readiness_async(
             scenario_name=scenario_name,
             request=request,
         )
-    except DatasetExampleSelectionError:
+    except SeedGroupSelectionError:
         # The app-level handler returns the RFC 7807 problem with the selection error's code.
         raise
     except ValueError as exc:
@@ -204,10 +209,10 @@ async def list_scenario_modules_async() -> ListScenarioModulesResponse:
 )
 async def list_compatible_scenario_datasets_async(scenario_name: IdentifierStr) -> DatasetListResponse:
     """
-    List verified scenario-compatible choices without fetching providers or starting a scan.
+    List the datasets to offer for a scenario, without reading their contents or fetching providers.
 
     Returns:
-        DatasetListResponse: Named datasets satisfying the scenario's data contract.
+        DatasetListResponse: Named datasets that the scenario permits and stored facts don't rule out.
     """
     try:
         result = await get_scenario_service().list_compatible_datasets_async(scenario_name=scenario_name)
@@ -251,12 +256,16 @@ async def get_scenario(scenario_name: IdentifierStr) -> RegisteredScenario:  # p
     "/catalog/{scenario_name}/estimate",
     response_model=ScenarioRunSizeEstimate,
     responses={
-        400: {"model": _SelectionOrProblemDetail, "description": "Invalid estimate configuration or example selection"},
+        400: {
+            "model": _SelectionOrProblemDetail,
+            "description": "Invalid estimate configuration or seed-group selection",
+        },
         404: {"model": ProblemDetail, "description": "Scenario not found"},
         409: {
-            "model": DatasetExampleSelectionProblemDetail,
-            "description": "Selected example changed since it was read",
+            "model": SeedGroupSelectionProblemDetail,
+            "description": "Selected seed group changed since it was read",
         },
+        500: {"model": ProblemDetail, "description": "A selected stored seed is damaged"},
     },
 )
 async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
@@ -280,7 +289,7 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
             scenario_name=scenario_name,
             request=request,
         )
-    except DatasetExampleSelectionError:
+    except SeedGroupSelectionError:
         # The app-level handler returns the RFC 7807 problem with the selection error's code.
         raise
     except ValueError as exc:
@@ -291,6 +300,46 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
             detail=f"Scenario '{scenario_name}' not found",
         )
     return estimate
+
+
+@router.post(
+    "/catalog/{scenario_name}/seed-groups/search",
+    response_model=ScenarioSeedGroupSearchResponse,
+    responses={
+        400: {
+            "model": _SelectionOrProblemDetail,
+            "description": (
+                "Unsupported scenario, invalid scan settings or cursor, a dataset that isn't loaded, "
+                "or more datasets than one search reads"
+            ),
+        },
+        404: {"model": ProblemDetail, "description": "Scenario not found"},
+        500: {"model": ProblemDetail, "description": "A stored seed of a found row is damaged"},
+    },
+)
+async def search_scenario_seed_groups_async(
+    *, scenario_name: IdentifierStr, request: ScenarioSeedGroupSearchRequest
+) -> ScenarioSeedGroupSearchResponse:
+    """
+    Find stored seed groups for an exact list for this scenario, across several datasets.
+
+    Rows are newest first and marked, not hidden, with the issues the estimate of an exact list of
+    them reports under the same scan settings. Read a row's members with GET /api/datasets/seeds/{group_id}.
+
+    Returns:
+        ScenarioSeedGroupSearchResponse: The page, its pagination data, the number of matches, the rows'
+            issues, and the techniques they leave out.
+    """
+    try:
+        result = await get_scenario_service().search_seed_groups_async(scenario_name=scenario_name, request=request)
+    except SeedGroupSelectionError:
+        # The app-level handler returns the RFC 7807 problem with the selection error's code.
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Scenario '{scenario_name}' not found")
+    return result
 
 
 @router.post(
@@ -312,7 +361,7 @@ async def load_scenario_datasets_async(
     """
     try:
         result = await get_scenario_service().load_datasets_async(scenario_name=scenario_name, request=request)
-    except DatasetExampleSelectionError:
+    except SeedGroupSelectionError:
         # The app-level handler returns the RFC 7807 problem with the selection error's code.
         raise
     except ValueError as exc:
@@ -334,16 +383,17 @@ async def load_scenario_datasets_async(
     responses={
         400: {
             "model": _SelectionOrProblemDetail,
-            "description": "Invalid request (bad scenario/target/technique or example selection)",
+            "description": "Invalid request (bad scenario/target/technique or seed-group selection)",
         },
         404: {"model": ProblemDetail, "description": "Saved run not found"},
         409: {
             "model": _SelectionOrProblemDetail,
             "description": (
                 "Saved run cannot be resumed, a launch script would replace a saved entry, "
-                "or a selected example changed since it was read"
+                "or a selected seed group changed since it was read"
             ),
         },
+        500: {"model": ProblemDetail, "description": "A selected stored seed is damaged"},
     },
 )
 async def start_scenario_run(  # pyrit-async-suffix-exempt
@@ -374,7 +424,7 @@ async def start_scenario_run(  # pyrit-async-suffix-exempt
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from None
     except ScenarioRunConflictError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from None
-    except DatasetExampleSelectionError:
+    except SeedGroupSelectionError:
         # The app-level handler returns the RFC 7807 problem with the selection error's code.
         raise
     except LookupError as e:
@@ -409,7 +459,7 @@ async def resume_scenario_run_async(*, scenario_result_id: IdentifierStr) -> Sce
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from None
     except ScenarioRunConflictError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from None
-    except DatasetExampleSelectionError:
+    except SeedGroupSelectionError:
         # The app-level handler returns the RFC 7807 problem with the selection error's code.
         raise
     except LookupError as e:

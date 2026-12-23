@@ -3,6 +3,7 @@ import { ArrowDownloadRegular } from '@fluentui/react-icons'
 
 import { useDatasetLoad } from '@/hooks/useDatasetLoad'
 import type { DatasetInfo } from '@/types'
+import { datasetQueryName } from '@/utils/routeParams'
 
 import { useDatasetNotLoadedStyles } from './DatasetNotLoaded.styles'
 import { httpsUrl } from './datasetFacts'
@@ -15,7 +16,7 @@ interface DatasetNotLoadedProps {
 /** A provider's dataset that memory doesn't hold yet, with what loading it needs and a way to load it here. */
 export default function DatasetNotLoaded({ dataset, onLoaded }: DatasetNotLoadedProps) {
   const styles = useDatasetNotLoadedStyles()
-  const { loading, error, load } = useDatasetLoad(dataset.selection_key, onLoaded)
+  const { loading, error, load } = useDatasetLoad(datasetQueryName(dataset), onLoaded)
   const provider = dataset.provider
   const access = httpsUrl(provider?.access_url)
   const environment = provider?.required_environment_variables ?? []

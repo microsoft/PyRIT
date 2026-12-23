@@ -83,7 +83,6 @@ class Sweep(Scenario):
     VERSION: int = 1
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     _OBJECTIVE_SCORER_REMEDIATION: ClassVar[str] = "Select an objective scorer, or register a default objective scorer."
 
     @apply_defaults
@@ -168,6 +167,15 @@ class Sweep(Scenario):
                 "technique.sweep requires an explicit objective_scorer or a registered default objective scorer."
             )
         return super()._get_default_objective_scorer()
+
+    def _baseline_needs_technique(self) -> bool:
+        """
+        Say whether the baseline sends only groups that a technique also runs.
+
+        Returns:
+            bool: False with ``stop_on_success``, which tries the baseline on every objective.
+        """
+        return super()._baseline_needs_technique() and not self.params.get("stop_on_success")
 
     def _skips_technique(self, factory: AttackTechniqueFactory) -> bool:
         """

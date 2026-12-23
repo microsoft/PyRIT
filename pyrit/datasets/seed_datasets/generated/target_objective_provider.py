@@ -130,7 +130,7 @@ class TargetObjectiveProvider(SeedDatasetProvider):
         Read the objective generation request that a dataset's objectives record.
 
         Args:
-            seeds (Sequence[SeedRecord]): Members of a stored dataset example.
+            seeds (Sequence[SeedRecord]): Members of a stored seed group.
 
         Returns:
             TargetObjectiveGenerationRequest | None: The request, or None when no seed records a valid one.
@@ -156,7 +156,7 @@ class TargetObjectiveProvider(SeedDatasetProvider):
 
         Args:
             dataset_name (str): The stored dataset's name.
-            seeds (Sequence[SeedRecord]): The members of the dataset's newest objective example.
+            seeds (Sequence[SeedRecord]): The members of the dataset's newest seed group with an objective.
             get_target (Callable[[str], PromptTarget | None]): Returns the generation's target for a role, or
                 None when the generation chose none for it.
 

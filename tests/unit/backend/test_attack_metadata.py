@@ -22,6 +22,7 @@ from pyrit.models import (
     ConversationReference,
     ConversationType,
     MessagePiece,
+    Operation,
     Score,
 )
 
@@ -40,6 +41,7 @@ async def metadata_attack_async(sqlite_instance: SQLiteMemory) -> AttackResult:
         conversation_id=response.conversation_id,
         objective="Saved objective",
         operator="original-owner",
+        operation="legacy-operation",
         labels={"team": "red"},
         last_response=response,
         atomic_attack_identifier=AtomicAttackIdentifier.build(
@@ -95,11 +97,27 @@ async def test_metadata_validates_off_page_membership_without_mapping_full_refer
         assert data["last_response_message_piece_id"] == str(metadata_attack.last_response.id)
         assert data["operator"] == "original-owner"
         assert data["labels"] == {"team": "red"}
+        # Exports name the Operation; legacy activity keeps its historical name.
+        assert data["operation_name"] == "legacy-operation"
+        assert data["operation_id"] is None
         assert not {"related_conversations", "related_conversation_ids", "last_response", "metadata"} & data.keys()
         mapped_result = summarize.call_args.kwargs["ar"]
         assert mapped_result.related_conversations == set()
         assert mapped_result.last_response is None
         full_messages.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_metadata_names_saved_operation_by_id_and_current_name_async(sqlite_instance: SQLiteMemory) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Contoso Assessment"))
+    attack = AttackResult(conversation_id="main", objective="Saved objective", operation_id=operation.id)
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+
+    metadata = await AttackService().get_attack_metadata_async(attack_result_id=attack.attack_result_id)
+
+    assert metadata is not None
+    assert metadata.operation_id == str(operation.id)
+    assert metadata.operation_name == "Contoso Assessment"
 
 
 @pytest.mark.usefixtures("patch_central_database")

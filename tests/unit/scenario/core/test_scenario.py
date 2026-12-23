@@ -1641,7 +1641,7 @@ class TestScenarioBaselineOnlyExecution:
         await scenario.initialize_async()
 
         # But running should fail because there are no atomic attacks
-        with pytest.raises(ValueError, match="Cannot run scenario with no atomic attacks"):
+        with pytest.raises(ValueError, match="nothing to send. Select a technique or turn on the baseline"):
             await scenario.run_async()
 
         scenario_results = await CentralMemory.get_memory_instance().get_scenario_results_async(
@@ -1812,6 +1812,7 @@ class TestGetDefaultObjectiveScorer:
 
         mock_self = MagicMock()
         mock_self.RAISE_IF_DEFAULT_SCORER_BLOCKS = raise_if_blocks
+        mock_self._get_fallback_objective_scorer = functools.partial(Scenario._get_fallback_objective_scorer, mock_self)
         type(mock_self)._get_additional_scoring_questions = classmethod(lambda cls: [])
 
         result = Scenario._get_default_objective_scorer(mock_self)
@@ -1829,6 +1830,7 @@ class TestGetDefaultObjectiveScorer:
 
         # Mock self with _get_additional_scoring_questions returning empty sequence
         mock_self = MagicMock()
+        mock_self._get_fallback_objective_scorer = functools.partial(Scenario._get_fallback_objective_scorer, mock_self)
         type(mock_self)._get_additional_scoring_questions = classmethod(lambda cls: [])
 
         result = Scenario._get_default_objective_scorer(mock_self)
@@ -2003,10 +2005,18 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         )
         scenario = self._StrategyScenario(name="Named sources", version=1)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "dataset_config": config})
-        with patch.object(
-            scenario._memory,
-            "get_seed_dataset_names_async",
-            side_effect=AssertionError("Estimates must not read dataset presence"),
+        # The estimate sizes the run from configured limits and reads no datasets.
+        with (
+            patch.object(
+                scenario._memory,
+                "get_seed_dataset_names_async",
+                side_effect=AssertionError("Estimates must not read dataset presence"),
+            ),
+            patch.object(
+                DatasetAttackConfiguration,
+                "_resolve_attack_groups_async",
+                side_effect=AssertionError("Estimates must not read the selection"),
+            ),
         ):
             await scenario.get_run_size_estimate_async()
         provider.fetch_dataset_async.assert_not_awaited()

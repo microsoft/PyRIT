@@ -130,8 +130,8 @@
 #
 # Available CLI parameter overrides:
 # - `--max-concurrency <int>`: Maximum number of concurrent attack executions
-# - `--max-retries <int>`: Budget of unplanned failures: how many objectives may end incomplete from
-#   unexpected exceptions (each trial counts separately) before the run stops and fails. Retries rerun only unfinished work
+# - `--max-retries <int>`: Budget of unplanned failures: how many objectives may end incomplete
+#   (each trial counts separately) before the run stops and fails. Retries rerun only unfinished work
 # - `--memory-labels <json>`: Additional labels to apply to all attack runs (must be a JSON string with string keys and values)
 # - `--operation-id <UUID>`: Saved Operation ID for this run
 #
@@ -206,7 +206,7 @@
 #
 # #### Chain multiple converters (applied in order) and combine with plain techniques
 # ```shell
-# pyrit_scan run technique.sweep --target openai_chat --initializers load_default_datasets target scorer my_converters --datasets airt_hate --techniques role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
+# pyrit_scan run technique.sweep --target openai_chat --initializers load_datasets target scorer my_converters --datasets airt_hate --techniques role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
 # ```
 
 # %% [markdown]
