@@ -513,6 +513,10 @@ class TestAssistantResponseConverterHistoryPreservation:
         stored = await CentralMemory.get_memory_instance().get_conversation_messages_async(conversation_id=conv_id)
         assert stored[1].get_piece().original_value == "آداب! اردو جواب۔"
         assert stored[1].get_piece().converted_value == "[EN] آداب! اردو جواب۔"
+        target.validate_history(stored)
+        target._validate_request(
+            normalized_conversation=[*stored, Message.from_prompt(prompt="دوسرا سوال", role="user")]
+        )
 
         await normalizer.send_prompt_async(
             message=Message.from_prompt(prompt="دوسرا سوال", role="user"),
