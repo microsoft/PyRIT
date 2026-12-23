@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, update
 from sqlalchemy.exc import SQLAlchemyError
 from unit.async_utils import get_defined_tasks, settle_tasks_async, wait_for_completion_async, wait_for_event_async
 
@@ -21,6 +21,7 @@ from pyrit.datasets import (
     load_datasets_async,
 )
 from pyrit.memory import MemoryInterface, SeedEntry, SQLiteMemory
+from pyrit.memory.dataset_mutation import DatasetVersionConflictError
 from pyrit.memory.memory_interface import PreparedSeedBatch
 from pyrit.models import SeedDataset, SeedObjective, SeedOrigin
 
@@ -400,3 +401,93 @@ async def test_reload_checks_every_dataset_before_storing_any_async(
         await load_datasets_async(names=["first", "last"], providers=providers, reload=True)
     for name in ("first", "last"):
         assert [seed.value for seed in await sqlite_instance.get_seeds_async(dataset_name=name)] == ["Original"]
+
+
+async def _change_async(memory: SQLiteMemory, *, name: str, change: str) -> None:
+    if change == "edit":
+        async with await memory.get_session_async() as session, session.begin():
+            await session.execute(
+                update(SeedEntry)
+                .where(SeedEntry.dataset_name == name, SeedEntry.value == "First")
+                .values(value="Edited")
+            )
+    elif change == "delete":
+        await memory.remove_seeds_from_memory_async(dataset_name=name, value="First")
+    else:
+        await memory.add_seeds_to_memory_async(seeds=[SeedObjective(value="Added", dataset_name=name)], added_by="user")
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("moment", ["fetch", "replace"])
+@pytest.mark.parametrize(
+    "change, kept",
+    [
+        ("edit", ["Edited", "Second"]),
+        ("add", ["Added", "First", "Second"]),
+        ("delete", ["Second"]),
+        ("appear", ["Added"]),
+    ],
+)
+async def test_reload_keeps_a_dataset_changed_meanwhile_async(
+    *, sqlite_instance: SQLiteMemory, change: str, kept: list[str], moment: str
+) -> None:
+    if change != "appear":
+        await sqlite_instance.add_seeds_to_memory_async(
+            seeds=[SeedObjective(value=value, dataset_name="fresh") for value in ("First", "Second")], added_by="test"
+        )
+    provider = _provider("fresh")
+    replace = sqlite_instance.replace_prepared_seed_batch_async
+
+    async def fetch_async(**kwargs: Any) -> SeedDataset:
+        if moment == "fetch":
+            await _change_async(sqlite_instance, name="fresh", change=change)
+        return _dataset("fresh")
+
+    async def replace_async(**kwargs: Any) -> int:
+        if moment == "replace":
+            await _change_async(sqlite_instance, name="fresh", change=change)
+        return await replace(**kwargs)
+
+    provider.fetch_dataset_async.side_effect = fetch_async
+    with (
+        patch.object(sqlite_instance, "replace_prepared_seed_batch_async", side_effect=replace_async),
+        pytest.raises(DatasetVersionConflictError, match="'fresh' changed while it was reloading.*Reload it again"),
+    ):
+        await load_datasets_async(names=["fresh"], providers={"fresh": provider}, reload=True)
+    stored = await sqlite_instance.get_seeds_async(dataset_name="fresh")
+    assert sorted(seed.value for seed in stored) == kept
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_reload_replaces_no_dataset_when_a_later_one_changed_meanwhile_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    for name in ("first", "last"):
+        await sqlite_instance.add_seeds_to_memory_async(
+            seeds=[SeedObjective(value="First", dataset_name=name)], added_by="test"
+        )
+    last = _provider("last")
+
+    async def fetch_async(**kwargs: Any) -> SeedDataset:
+        await _change_async(sqlite_instance, name="last", change="edit")
+        return _dataset("last")
+
+    last.fetch_dataset_async.side_effect = fetch_async
+    with pytest.raises(DatasetVersionConflictError, match="'last' changed"):
+        await load_datasets_async(
+            names=["first", "last"], providers={"first": _provider("first"), "last": last}, reload=True
+        )
+    for name, value in (("first", "First"), ("last", "Edited")):
+        assert [seed.value for seed in await sqlite_instance.get_seeds_async(dataset_name=name)] == [value]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_reload_accepts_seeds_that_keep_their_stored_ids_async(sqlite_instance: SQLiteMemory) -> None:
+    seed_id = uuid.uuid4()
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(id=seed_id, value="Old", dataset_name="fresh")], added_by="test"
+    )
+    result = SeedDataset(dataset_name="fresh", seeds=[SeedObjective(id=seed_id, value="New", dataset_name="fresh")])
+    await load_datasets_async(names=["fresh"], providers={"fresh": _provider("fresh", result=result)}, reload=True)
+    stored = await sqlite_instance.get_seeds_async(dataset_name="fresh")
+    assert [(seed.id, seed.value) for seed in stored] == [(seed_id, "New")]

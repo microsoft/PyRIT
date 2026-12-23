@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
 from pyrit.memory import CentralMemory
+from pyrit.memory.dataset_mutation import CHANGED_DURING_RELOAD, DatasetVersionConflictError
 from pyrit.models import SeedDataset
 
 if TYPE_CHECKING:
@@ -91,7 +92,8 @@ async def load_datasets_async(
     Load the named datasets that memory doesn't store yet, or reload all of them.
 
     Every dataset is fetched and checked before any is stored, and each is stored in one transaction,
-    so a failed reload keeps the stored copy.
+    so a failed reload keeps the stored copy. A reload also keeps a dataset that someone changed after
+    the reload began, and raises.
 
     Loads of the same dataset in the same memory take turns. A caller that waited skips a missing
     dataset another caller stored meanwhile, and still reloads one it was asked to reload.
@@ -108,6 +110,7 @@ async def load_datasets_async(
             dataset's.
         ValueError: If the fetched seeds don't form valid groups or objective trees.
         DatasetFetchError: If a provider fails to fetch a dataset.
+        DatasetVersionConflictError: If a dataset changed while it was reloading.
     """
     if not names:
         return
@@ -119,6 +122,9 @@ async def load_datasets_async(
         # One acquisition order keeps loads that share datasets from waiting on each other.
         for name in sorted(to_load):
             await held.enter_async_context(_dataset_writer_async(memory=memory, name=name))
+        versions: dict[str, str] = {}
+        if reload:
+            versions = {name: await memory.get_dataset_version_async(dataset_name=name) for name in to_load}
         fetched = await _fetch_datasets_async(providers=to_load, reload=reload, memory=memory)
         if not reload:
             for dataset in fetched.values():
@@ -128,8 +134,15 @@ async def load_datasets_async(
             name: await memory.prepare_seed_batch_async(seeds=dataset.seeds, added_by=_ADDED_BY)
             for name, dataset in fetched.items()
         }
+        if len(batches) > 1:
+            # Each replacement checks its own dataset; this finds a change to any of them before the first.
+            for name, version in versions.items():
+                if await memory.get_dataset_version_async(dataset_name=name) != version:
+                    raise DatasetVersionConflictError(CHANGED_DURING_RELOAD.format(name))
         for name, batch in batches.items():
-            await memory.replace_prepared_seed_batch_async(dataset_name=name, batch=batch)
+            await memory.replace_prepared_seed_batch_async(
+                dataset_name=name, batch=batch, expected_version=versions[name]
+            )
 
 
 async def find_missing_datasets_async(

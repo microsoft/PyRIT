@@ -540,10 +540,18 @@ async def test_reload_dataset_replaces_the_stored_copy_and_a_failed_one_keeps_it
         provider.fetch_dataset_async.side_effect = requests.ConnectionError("Max retries exceeded")
         failed = await client.post("/api/datasets/load", json=payload)
 
+        async def edit_during_fetch_async(**kwargs: Any) -> SeedDataset:
+            await _store(sqlite_instance, SeedObjective(value="Added", dataset_name="loadable", added_by="test"))
+            return provider.fetch_dataset_async.return_value
+
+        provider.fetch_dataset_async.side_effect = edit_during_fetch_async
+        changed = await client.post("/api/datasets/load", json=payload)
+
     assert (reloaded.status_code, reloaded.json()["seed_group_count"]) == (200, 2)
     assert (failed.status_code, "Max retries exceeded" in failed.json()["detail"]) == (502, True)
     stored = await sqlite_instance.get_seeds_async(dataset_name="loadable")
-    assert sorted(seed.value for seed in stored) == ["Objective 0", "Objective 1"]
+    assert (changed.status_code, "changed while it was reloading" in changed.json()["detail"]) == (409, True)
+    assert sorted(seed.value for seed in stored) == ["Added", "Objective 0", "Objective 1"]
 
 
 async def test_reload_dataset_rejects_a_stored_dataset_without_a_provider_async(

@@ -197,6 +197,7 @@ async def list_datasets(  # pyrit-async-suffix-exempt
                 "An empty dataset_name, no registered provider for it, or fetched data that fails PyRIT's checks"
             ),
         },
+        409: {"model": ProblemDetail, "description": "The stored dataset changed while it was reloading"},
         502: {
             "model": ProblemDetail,
             "description": (

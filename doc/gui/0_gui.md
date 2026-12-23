@@ -411,7 +411,8 @@ button that loads it into memory without leaving the page. Scans that use a data
 also load it automatically.
 
 **Reload** on a loaded dataset's page gets a new copy from its provider. It replaces every
-stored row, edits included, so it asks first. If it fails, the stored rows stay.
+stored row, edits included, so it asks first. If it fails, or someone changes the dataset
+meanwhile, the stored rows stay.
 
 Each row's **…** menu copies the full text of a text row, opens **Details** below the
 table, or stages the row in Chat without copying text or reattaching files. **Use in a

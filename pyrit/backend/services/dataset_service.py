@@ -40,7 +40,7 @@ from pyrit.datasets import SeedDatasetProvider, load_datasets_async
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
-from pyrit.memory.dataset_mutation import editable_seed
+from pyrit.memory.dataset_mutation import DatasetVersionConflictError, editable_seed
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
     PromptDataType,
@@ -204,7 +204,8 @@ class DatasetService:
             DatasetInfo: The dataset as listed after loading.
 
         Raises:
-            DatasetAPIException: If the name is empty, or the dataset is still missing from memory after the load.
+            DatasetAPIException: If the name is empty, the dataset changed while it was reloading, or it is still
+                missing from memory after the load.
             DatasetFetchError: If the provider raises an error while fetching, including for data it rejects;
                 the shared handler answers 502 naming the dataset and the provider's error.
             ValueError: If no registered provider supplies the dataset, or the fetched data fails PyRIT's checks
@@ -212,7 +213,10 @@ class DatasetService:
         """
         if not dataset_name:
             raise DatasetAPIException(status_code=400, message="The unnamed aggregate has no provider to load.")
-        await load_datasets_async(names=[dataset_name], reload=reload, memory=self._memory)
+        try:
+            await load_datasets_async(names=[dataset_name], reload=reload, memory=self._memory)
+        except DatasetVersionConflictError as error:
+            raise DatasetAPIException(status_code=409, message=str(error)) from error
         listing = await self.list_datasets_async(loaded_only=True, dataset_name=dataset_name)
         loaded = next(iter(listing.items), None)
         if loaded is None:

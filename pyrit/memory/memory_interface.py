@@ -8014,8 +8014,7 @@ class MemoryInterface(abc.ABC):
         backends, where each session has its own connection. The in-memory SQLite backend shares a
         single connection across all sessions, so it does not isolate concurrent sessions from one
         another; callers that need to read a dataset while it is being replaced should use a
-        file-backed or Azure SQL backend. ``RefreshDatasets`` replaces datasets sequentially, so it
-        does not rely on cross-session isolation.
+        file-backed or Azure SQL backend.
 
         ``SeedPromptEntries`` has no dependent foreign keys, so no related rows are removed first.
         Deleting media-backed seeds (``image_path``, ``audio_path``, ``video_path``) removes only the
@@ -8042,22 +8041,50 @@ class MemoryInterface(abc.ABC):
             dataset_name=dataset_name, batch=PreparedSeedBatch(_seeds=tuple(seeds))
         )
 
-    async def replace_prepared_seed_batch_async(self, *, dataset_name: str, batch: PreparedSeedBatch) -> int:
+    async def get_dataset_version_async(self, *, dataset_name: str) -> str:
+        """
+        Read a version of a dataset's stored seeds that changes with any edit, add, or delete.
+
+        Args:
+            dataset_name (str): The dataset. One that isn't stored has a version too.
+
+        Returns:
+            str: The version, for ``replace_prepared_seed_batch_async``.
+        """
+        return await self._run_database_operation_async(self._get_dataset_version, dataset_name=dataset_name)
+
+    def _get_dataset_version(self, *, dataset_name: str) -> str:
+        from pyrit.memory.dataset_mutation import stored_dataset_version
+
+        with closing(self._get_session()) as session:
+            return stored_dataset_version(session=session, dataset_name=dataset_name, storage=self.results_storage_io)
+
+    async def replace_prepared_seed_batch_async(
+        self, *, dataset_name: str, batch: PreparedSeedBatch, expected_version: str | None = None
+    ) -> int:
         """
         Atomically replace a dataset with the prepared snapshot, without reprocessing media or hashes.
 
         Args:
             dataset_name (str): Dataset whose rows are replaced.
             batch (PreparedSeedBatch): The snapshot returned by ``prepare_seed_batch_async``.
+            expected_version (str | None): Replace the dataset only if it still has this version from
+                ``get_dataset_version_async``. Checked in the replacing transaction. None replaces any version.
 
         Returns:
             int: The number of replaced seed rows.
+
+        Raises:
+            DatasetVersionConflictError: If the dataset no longer has ``expected_version``. Nothing is replaced.
         """
         seeds = batch.seeds
         self._validate_seed_replacement(dataset_name=dataset_name, seeds=seeds)
         entries = [SeedEntry(entry=seed) for seed in seeds]
         return await self._run_database_operation_async(
-            self._replace_prepared_seeds, dataset_name=dataset_name, entries=entries
+            self._replace_prepared_seeds,
+            dataset_name=dataset_name,
+            entries=entries,
+            expected_version=expected_version,
         )
 
     @staticmethod
@@ -8080,7 +8107,9 @@ class MemoryInterface(abc.ABC):
         SeedDataset.group_seed_prompts_by_prompt_group_id(seeds)
         split_decomposition_units(seeds)
 
-    def _replace_prepared_seeds(self, *, dataset_name: str, entries: Sequence[SeedEntry]) -> int:
+    def _replace_prepared_seeds(
+        self, *, dataset_name: str, entries: Sequence[SeedEntry], expected_version: str | None
+    ) -> int:
         """
         Replace one dataset in a single transaction.
 
@@ -8088,10 +8117,21 @@ class MemoryInterface(abc.ABC):
             int: The number of deleted seed entries.
 
         Raises:
+            DatasetVersionConflictError: If the dataset no longer has ``expected_version``.
             SQLAlchemyError: If the replacement cannot be committed.
         """
+        from pyrit.memory.dataset_mutation import (
+            CHANGED_DURING_RELOAD,
+            DatasetVersionConflictError,
+            stored_dataset_version,
+        )
+
         with closing(self._get_session()) as session:
             try:
+                if expected_version is not None and expected_version != stored_dataset_version(
+                    session=session, dataset_name=dataset_name, storage=self.results_storage_io
+                ):
+                    raise DatasetVersionConflictError(CHANGED_DURING_RELOAD.format(dataset_name))
                 self._validate_decomposition_deletion(
                     session=session, seed_ids=select(SeedEntry.id).where(SeedEntry.dataset_name == dataset_name)
                 )

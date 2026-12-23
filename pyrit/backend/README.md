@@ -513,7 +513,8 @@ Discovery GETs, readiness, and estimates never fetch or write datasets.
 
 `POST /api/datasets/load` loads one named dataset, by its `dataset_name` from `GET /api/datasets`, and returns it as
 `GET /api/datasets` lists it. A stored dataset comes back unchanged. With `reload: true`, a new copy from its provider
-replaces the stored one, including manual edits; if that fails, the stored copy stays. An empty `dataset_name` (the
+replaces the stored one, including manual edits; if that fails, the stored copy stays. If the stored dataset changes
+while it reloads, the request returns 409 and the changed copy stays. An empty `dataset_name` (the
 unnamed aggregate), a name without a registered provider, or fetched data that fails PyRIT's checks (such as seeds named
 for another dataset) returns 400. A provider that raises an error while fetching, for example because its source is
 unreachable or it rejects empty or invalid data, returns 502 naming the dataset and the provider's error, as the
