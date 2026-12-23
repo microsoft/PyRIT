@@ -349,7 +349,7 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
     }
 
     dataset1 = summaries["dataset1"]
-    assert dataset1.logical_examples == 1
+    assert dataset1.seed_group_count == 1
     assert dataset1.seed_pieces == 3
     assert dataset1.objectives == 1
     assert dataset1.objective_rows == 1
@@ -369,7 +369,7 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
     assert dataset1.has_unlabeled_harm_categories is True
 
     dataset2 = summaries["dataset2"]
-    assert dataset2.logical_examples == 1
+    assert dataset2.seed_group_count == 1
     assert dataset2.seed_pieces == 1
     assert dataset2.objectives == 0
     assert dataset2.objective_rows == 0
@@ -377,7 +377,7 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
     assert dataset2.seed_types == ("prompt",)
 
     unnamed = summaries[None]
-    assert unnamed.logical_examples == 1
+    assert unnamed.seed_group_count == 1
     assert unnamed.seed_pieces == 1
     one_unnamed = await sqlite_instance.get_seed_dataset_summary_async(dataset_name=None)
     assert one_unnamed == replace(
@@ -389,7 +389,7 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
 async def test_get_seed_dataset_summaries_merges_none_and_empty_dataset_groups(
     sqlite_instance: MemoryInterface,
 ):
-    """Linked seeds with None and empty dataset names count as one unnamed logical example."""
+    """Linked seeds with None and empty dataset names count as one unnamed seed group."""
     group = SeedGroup(
         seeds=[
             SeedObjective(value="objective", dataset_name=None, data_type="text"),
@@ -402,7 +402,7 @@ async def test_get_seed_dataset_summaries_merges_none_and_empty_dataset_groups(
 
     assert len(summaries) == 1
     assert summaries[0].dataset_name is None
-    assert summaries[0].logical_examples == 1
+    assert summaries[0].seed_group_count == 1
     assert summaries[0].seed_pieces == 2
     assert summaries[0].objectives == 1
     assert summaries[0].objective_rows == 1

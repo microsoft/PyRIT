@@ -3,14 +3,16 @@
 
 import logging
 from dataclasses import FrozenInstanceError
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
 from pyrit.models import (
     AttackSeedGroup,
     ChatMessageRole,
+    Condition,
     MatchesObjective,
+    SatisfiesRubric,
     SeedGroupCheck,
     SeedGroupRequirements,
     SeedObjective,
@@ -95,6 +97,47 @@ def test_keyed_check_distinguishes_a_missing_key_from_a_valid_null() -> None:
         "Requires valid reference answer (nullable_reference): the objective has no 'answer' metadata."
     ]
     validator.assert_called_once_with(nullable)
+
+
+@pytest.mark.parametrize("with_validator", [False, True])
+def test_condition_typed_check_fails_an_objective_without_that_condition(with_validator: bool) -> None:
+    validator = Mock(return_value=None)
+    requirements = SeedGroupRequirements(
+        checks=(
+            SeedGroupCheck(
+                name="rubric",
+                description="grading rubric",
+                validator=validator if with_validator else None,
+                objective_condition_type=SatisfiesRubric,
+            ),
+        )
+    )
+    graded = AttackSeedGroup(seeds=[SeedObjective(value="objective", conditions=[SatisfiesRubric(rubric="Cites.")])])
+    other = AttackSeedGroup(seeds=[SeedObjective(value="objective", conditions=[MatchesObjective()])])
+    plain = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
+    assert requirements.check(seed_group=graded) == []
+    for group in (other, plain):
+        assert requirements.check(seed_group=group) == [
+            "Requires valid grading rubric (rubric): the objective has no SatisfiesRubric condition."
+        ]
+    # The validator runs only on groups that carry the condition.
+    assert validator.call_args_list == ([call(graded)] if with_validator else [])
+
+
+@pytest.mark.parametrize(
+    ("hints", "error", "message"),
+    [
+        pytest.param({}, ValueError, "needs a validator", id="nothing_to_check"),
+        pytest.param({"objective_condition_type": "satisfies_rubric"}, TypeError, "Condition subclass", id="name"),
+        pytest.param({"objective_condition_type": Condition}, TypeError, "Condition subclass", id="abstract_root"),
+        pytest.param({"objective_condition_type": SeedObjective}, TypeError, "Condition subclass", id="other_type"),
+    ],
+)
+def test_check_needs_a_validator_or_a_hint_and_a_concrete_condition_type(
+    hints: dict[str, object], error: type[Exception], message: str
+) -> None:
+    with pytest.raises(error, match=message):
+        SeedGroupCheck(name="rubric", description="grading rubric", **hints)  # type: ignore[arg-type]
 
 
 def test_check_without_a_key_runs_on_every_group() -> None:
