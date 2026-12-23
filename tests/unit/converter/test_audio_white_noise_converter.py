@@ -216,3 +216,15 @@ def test_white_noise_uint8_is_centred_on_midpoint_and_scaled_by_half_range() -> 
     # Samples are whole steps within the 8-bit range.
     assert np.all(noisy == np.round(noisy))
     assert noisy.min() >= 0 and noisy.max() <= 255
+
+
+@pytest.mark.parametrize("dtype", [np.int16, np.int32])
+def test_white_noise_signed_pcm_is_clipped_but_not_rounded(dtype: type[np.signedinteger]) -> None:
+    info = np.iinfo(dtype)
+    data = np.array([info.min, -1000, 0, 1000, info.max] * 100, dtype=dtype)
+    converter = AudioWhiteNoiseConverter(noise_scale=0.1)
+
+    noisy = converter._add_noise(data=data, rng=np.random.default_rng(0))
+
+    noise = np.random.default_rng(0).normal(0, 0.1 * info.max, size=data.shape)
+    np.testing.assert_array_equal(noisy, np.clip(data + noise, info.min, info.max))

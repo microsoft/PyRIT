@@ -98,9 +98,12 @@ class AudioWhiteNoiseConverter(Converter):
         noise = rng.normal(0, self._noise_scale * max_val, size=data.shape)
         noisy = float_data + noise
 
-        # Round and clip to the valid range before restoring the midpoint.
+        # Clip to the valid range before restoring the midpoint. Only uint8 is rounded:
+        # signed formats keep their truncation when cast back to integers.
+        if data.dtype == np.uint8:
+            noisy = np.round(noisy)
         if np.issubdtype(data.dtype, np.integer):
-            noisy = np.clip(np.round(noisy), info.min - midpoint, info.max - midpoint)  # type: ignore[ty:possibly-unresolved-reference]
+            noisy = np.clip(noisy, info.min - midpoint, info.max - midpoint)  # type: ignore[ty:possibly-unresolved-reference]
 
         return np.asarray(noisy + midpoint)
 
