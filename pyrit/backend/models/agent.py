@@ -6,7 +6,7 @@ REST request and response types for the agent endpoints.
 """
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,9 +17,9 @@ from pyrit.models import (
     CoPyRITAgentLookup,
     CoPyRITAgentMessageDetails,
     CoPyRITAgentTurnOutcome,
-    CoPyRITFindingValues,
     CoPyRITPageReference,
 )
+from pyrit.models.agent_approval import CoPyRITPendingCall, CoPyRITPendingCallStatus
 from pyrit.models.agent_conversation import utf16_bound
 
 MAX_AGENT_MESSAGE_LENGTH = 8_000
@@ -55,12 +55,38 @@ class AgentTurnRequest(BaseModel):
     revises_proposal_id: UUID | None = Field(None, description="The pending proposal selected for revision")
 
 
-class AgentFindingApproval(BaseModel):
-    """Only the owner-reviewed values can change. The saved proposal fixes all record IDs and versions."""
+class AgentCallApproval(BaseModel):
+    """Approval takes no overrides. Only the saved request can run."""
 
     model_config = ConfigDict(extra="forbid")
 
-    values: CoPyRITFindingValues | None = Field(None, description="Reviewed fields, omitted for evidence links")
+
+class AgentCallView(BaseModel):
+    """The approval card, without internal ownership and tool loop identifiers."""
+
+    id: UUID
+    sequence: int
+    operation: str
+    arguments: dict[str, Any]
+    review: dict[str, Any]
+    status: CoPyRITPendingCallStatus
+    result: dict[str, Any] | None
+    detail: str | None
+    revises_proposal_id: UUID | None
+    superseded_by: UUID | None
+
+    @classmethod
+    def from_call(cls, call: CoPyRITPendingCall, *, owner: bool) -> "AgentCallView":
+        """
+        Restrict refusal details to the caller who made the request.
+
+        Returns:
+            AgentCallView: The public approval state.
+        """
+        view = cls.model_validate(call, from_attributes=True)
+        if not owner:
+            view.detail = None
+        return view
 
 
 class AgentTurnStarted(BaseModel):
@@ -105,19 +131,24 @@ class ActiveAgentTurnView(BaseModel):
     )
 
 
+class ActiveAgentDecisionView(BaseModel):
+    """An owner action still running on the backend, not a historical receipt."""
+
+    proposal_id: UUID
+    action: Literal["execute"] = "execute"
+
+
 class AgentConversationResponse(BaseModel):
     """A conversation's messages after a sequence number, and its running turn."""
 
     conversation: AgentConversationSummary = Field(..., description="The conversation's header")
     messages: list[MessageView] = Field(..., description="Messages after the requested sequence, oldest first")
     message_details: list[CoPyRITAgentMessageDetails] = Field(
-        ...,
-        description=(
-            "What each returned message means for the conversation, in the same order, after the details of each "
-            "earlier message that holds a proposal, since a later decision or revision changes the proposal"
-        ),
+        ..., description="One entry per returned message, in order"
     )
+    pending_calls: list[AgentCallView] = Field(..., description="All approval cards, including completed decisions")
     active_turn: ActiveAgentTurnView | None = Field(None, description="The running turn, if any")
+    active_decision: ActiveAgentDecisionView | None = None
     interrupted: bool = Field(
         ..., description="Whether the last turn ended without a reply or a saved turn end, as after a crash"
     )

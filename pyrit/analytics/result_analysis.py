@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING, Generic, Literal, TypedDict, TypeVar, overload
 
 from pyrit.analytics.outcome_statistics import compute_outcome_statistics
@@ -195,6 +195,7 @@ async def get_cached_results_for_technique_async(
     *,
     technique_eval_hash: str,
     objective_target_eval_hash: str,
+    seed_group_ids: Collection[str] | None = None,
     additional_filters: Sequence[IdentifierFilter] | None = None,
 ) -> list[AttackResult]:
     """
@@ -206,6 +207,12 @@ async def get_cached_results_for_technique_async(
     target produces the requested ``objective_target_eval_hash`` (computed
     via ``ObjectiveTargetEvaluationIdentifier``). Returned results are sorted
     newest-first by ``timestamp`` so the most recent is at index 0.
+
+    The technique hash excludes the seed group that ran, so without ``seed_group_ids``
+    the results can come from any attack input. Pass it to reuse a result in place of
+    running a seed group. Results are matched on the seeds they recorded when they ran,
+    not on their attribution, which names the group a result counts toward. A seed group
+    includes its objective, so matching the group also matches the objective.
 
     No scenario scoping is applied; this is a behavioral cache spanning every
     run that produced the same (technique × target) combination. Callers that
@@ -221,6 +228,12 @@ async def get_cached_results_for_technique_async(
             (also exposed as ``AtomicAttack.technique_eval_hash``).
         objective_target_eval_hash (str): Behavioral eval hash of the objective
             target, as produced by ``ObjectiveTargetEvaluationIdentifier.eval_hash``.
+        seed_group_ids (Collection[str] | None): Return only results that ran one of
+            these seed groups, given as ``AttackSeedGroup.logical_id`` values. That ID
+            omits each prompt's role and sequence number, so groups with the same prompts
+            in the same order match even if their roles or turns differ. Results that
+            recorded no seeds never match. Defaults to None, which returns results for
+            every seed group.
         additional_filters (Sequence[IdentifierFilter] | None): Extra
             ``IdentifierFilter`` predicates appended to the SQL pre-filter.
             Defaults to None.
@@ -242,6 +255,8 @@ async def get_cached_results_for_technique_async(
     candidates = await memory_interface.get_attack_results_async(identifier_filters=filters)
 
     matches = [result for result in candidates if _objective_target_eval_hash_for(result) == objective_target_eval_hash]
+    if seed_group_ids is not None:
+        matches = [result for result in matches if result.logical_seed_group_id in seed_group_ids]
 
     matches.sort(key=lambda r: r.timestamp, reverse=True)
     return matches

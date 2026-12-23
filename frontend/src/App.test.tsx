@@ -11,9 +11,7 @@ import { MemoryRouter, parsePath, useLocation, useNavigate } from "react-router"
 import App from "./App";
 
 import { agentApi, attacksApi, operationsApi, scenariosApi, targetsApi } from "./services/api";
-import { details, findingProposal, PROPOSAL_MESSAGES, read, saveAgentPane } from "./test-utils/agentFixtures";
 import { deferred } from "./test-utils/deferred";
-import { DEFAULT_FINDING_FIELDS_FIXTURE } from "./test-utils/findingFieldsFixtures";
 import { makeTarget } from "./test-utils/targetFixtures";
 import { LIVE_ATTACK_POLL_INTERVAL_MS } from "./hooks/useLiveAttackMetadata";
 import type { AttackMetadata } from "./types";
@@ -124,8 +122,6 @@ jest.mock("./services/api", () => ({
   },
   operationsApi: {
     get: jest.fn(),
-    list: jest.fn(),
-    getFindingFields: jest.fn(),
   },
   scenariosApi: {
     getRunProgress: jest.fn(),
@@ -133,8 +129,6 @@ jest.mock("./services/api", () => ({
   },
   agentApi: {
     getStatus: jest.fn(() => new Promise(() => {})),
-    getConversation: jest.fn(),
-    saveProposal: jest.fn(),
   },
   setMsalInstance: jest.fn(),
 }));
@@ -873,7 +867,7 @@ describe("App", () => {
     await user.click(within(loading).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Loading feedback" })).toBeNull());
 
-    await user.click(screen.getByRole("button", { name: "Open feedback" }));
+    await user.click(await screen.findByRole("button", { name: "Open feedback" }));
     expect(await screen.findByRole("dialog", { name: "Loading feedback" })).toBeInTheDocument();
     mockFeedbackPending = null;
     await act(async () => { load.resolve(); });
@@ -939,38 +933,6 @@ describe("App", () => {
 
     expect(screen.getByText("The agent status couldn't be read.")).toBeInTheDocument();
     expect(agentApi.getStatus).toHaveBeenCalledTimes(1);
-  });
-
-  it("refreshes the open Operations list when the owner saves a finding in the Agent pane", async () => {
-    const user = userEvent.setup();
-    const operation = { id: "o1", name: "Contoso", created_at: "2026-10-06T20:00:00Z", finding_counts: {} };
-    const values = { title: "Date formats", severity: "low", demonstrated: false, field_values: {} };
-    const proposal = findingProposal({ operation_id: operation.id, values });
-    const decision = { proposal_id: proposal.id, status: "saved", finding_id: proposal.id, values } as const;
-    saveAgentPane({ conversationId: "c1" });
-    jest.mocked(operationsApi.getFindingFields).mockResolvedValue(DEFAULT_FINDING_FIELDS_FIXTURE);
-    jest.mocked(operationsApi.list).mockResolvedValueOnce({ items: [operation] })
-      .mockResolvedValueOnce({ items: [{ ...operation, finding_counts: { low: 1 } }] });
-    jest.mocked(agentApi.getConversation)
-      .mockResolvedValueOnce(read(PROPOSAL_MESSAGES, null, false, {
-        messageDetails: [details(0), details(1, { finding_proposals: [proposal] }), details(2)],
-      }))
-      .mockResolvedValueOnce(read([], null, false, {
-        messageDetails: [details(1, { finding_proposals: [{ ...proposal, decision }] })],
-      }));
-    jest.mocked(agentApi.saveProposal).mockResolvedValueOnce(decision);
-
-    renderApp("/operations");
-    const list = await screen.findByRole("table", { name: "Operations list" });
-    expect(await within(list).findByText("No findings")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Toggle agent pane" }));
-    const save = await screen.findByRole("button", { name: "Save finding" });
-    await waitFor(() => expect(save).toBeEnabled());
-    save.focus();
-    await user.keyboard("{Enter}");
-
-    expect(await within(list).findByText("1 Low")).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "New finding: Date formats", expanded: false })).toHaveFocus();
   });
 
   it("shares no page with the agent where App shows none, then the page App shows once it shows one", async () => {
@@ -1380,7 +1342,7 @@ describe("App", () => {
   });
 
   it("keeps the dataset selection query on the datasets view", async () => {
-    renderApp("/datasets/detail?selection_key=dataset%3Aunnamed");
+    renderApp("/datasets/detail?dataset_name=");
 
     expect(screen.getByTestId("main-layout")).toHaveAttribute(
       "data-current-view",
@@ -1388,7 +1350,7 @@ describe("App", () => {
     );
     expect(await screen.findByTestId("dataset-selection")).toHaveAttribute(
       "data-location",
-      "/datasets/detail?selection_key=dataset%3Aunnamed"
+      "/datasets/detail?dataset_name="
     );
   });
 

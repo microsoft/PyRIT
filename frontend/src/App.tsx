@@ -1320,10 +1320,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
               <Route path="/scanner/history/:scenarioResultId" element={<ScenarioRunPage />} />
               <Route path="/config" element={<Configuration />} />
               <Route path="/analytics" element={<AnalyticsPage onOpenAttack={handleOpenAttack} />} />
-              <Route path="/operations"
-                element={<OperationsPage findingRevisions={agentConversation.findingRevisions} />} />
-              <Route path="/operations/:operationId" element={<OperationDetailPage onOperationChanged={operation.retry}
-                findingRevisions={agentConversation.findingRevisions} />} />
+              <Route path="/operations" element={<OperationsPage />} />
+              <Route path="/operations/:operationId" element={<OperationDetailPage onOperationChanged={operation.retry} />} />
               <Route path="/findings" element={<Navigate to="/operations" replace />} />
               <Route
                 path={HISTORY_ATTACKS_PATH}

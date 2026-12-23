@@ -791,13 +791,10 @@ def test_targetless_rerun_validates_all_modern_role_references(current_hash: str
         metadata={_svc_mod._LAUNCH_REFERENCES_METADATA_KEY: {"objective_scorer_hash": "launch-scorer"}},
     )
     request = RunScenarioRequest(scenario_name="test")
-    readiness = SimpleNamespace(
-        issues=[],
-        bindings=[SimpleNamespace(role="objective_scorer", identifier=SimpleNamespace(hash=current_hash))],
-    )
+    bindings = [SimpleNamespace(role="objective_scorer", identifier=SimpleNamespace(hash=current_hash))]
     with (
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
-        patch.object(service._configuration_resolver, "resolve_readiness", return_value=readiness) as resolve,
+        patch.object(service._configuration_resolver, "resolve_role_bindings", return_value=bindings) as resolve,
     ):
         if current_hash == "launch-scorer":
             service._validate_rerun_references(stored=stored, request=request)
@@ -806,6 +803,19 @@ def test_targetless_rerun_validates_all_modern_role_references(current_hash: str
                 service._validate_rerun_references(stored=stored, request=request)
     resolve.assert_called_once_with(scenario_name="test", request=request, dataset_config=None)
     registry.create_and_initialize_async.assert_not_called()
+
+
+def test_launch_callback_records_the_bound_roles_and_leaves_readiness_issues_to_launch() -> None:
+    scenario = MagicMock(spec=Scenario)
+    scenario.get_role_bindings.return_value = [
+        SimpleNamespace(role="objective_target", identifier=SimpleNamespace(hash="target-hash"))
+    ]
+
+    metadata = ScenarioRunService._resolved_role_metadata(scenario)
+
+    # The callback never asks for readiness: initialize_async raises any issue before it stores the run.
+    assert metadata == {_svc_mod._LAUNCH_REFERENCES_METADATA_KEY: {"objective_target_hash": "target-hash"}}
+    scenario.get_readiness_async.assert_not_called()
 
 
 def test_rerun_validation_uses_saved_launch_scorer_not_effective_scorer() -> None:

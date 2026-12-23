@@ -1,0 +1,106 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Owner decisions on stored REST calls. Tool providers never receive an execution capability."""
+
+from typing import Literal
+from uuid import UUID
+
+import httpx
+
+from pyrit.backend.services.agent_tools import AgentRestToolset
+from pyrit.memory import CentralMemory
+from pyrit.models.agent_approval import CoPyRITPendingCall
+
+
+class AgentProposalConflictError(RuntimeError):
+    """The selected proposal cannot accept this decision."""
+
+
+class AgentProposalError(RuntimeError):
+    """A registered operation reported an error to the owner."""
+
+    def __init__(self, *, status_code: int, detail: str) -> None:
+        """Keep the refusal's HTTP status and reason for the owner."""
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+class AgentApprovalService:
+    """Claim an owner-approved call before dispatching its stored arguments."""
+
+    async def decide_async(
+        self,
+        *,
+        conversation_id: UUID,
+        call_id: UUID,
+        owner_principal: str | None,
+        dismiss: bool,
+        toolset: AgentRestToolset,
+        authorization: str | None,
+    ) -> CoPyRITPendingCall:
+        """
+        Apply a decision between turns. The database checks ownership again when claiming the call.
+
+        Returns:
+            CoPyRITPendingCall: The completed or dismissed call.
+
+        Raises:
+            LookupError: If the call is not in this conversation.
+            AgentProposalConflictError: If a concurrent decision or turn won, or the operation is unavailable.
+            AgentProposalError: If the route refused the request or the outcome is uncertain.
+        """
+        memory = CentralMemory.get_memory_instance()
+        call = await memory.get_copyrit_agent_call_async(conversation_id=conversation_id, call_id=call_id)
+        if call is None:
+            raise LookupError("Approval request not found in this conversation.")
+        if not call.pending:
+            raise AgentProposalConflictError("This proposal is no longer pending. Check its recorded status.")
+        if not dismiss and not toolset.allows(name=call.operation, read_only=False):
+            raise AgentProposalConflictError("This operation is no longer available for approval.")
+        claimed = await memory.claim_copyrit_agent_call_async(
+            conversation_id=conversation_id, call_id=call_id, decided_by=owner_principal, dismiss=dismiss
+        )
+        if not claimed:
+            raise AgentProposalConflictError("A turn or another decision intervened. Refresh the conversation.")
+        if dismiss:
+            return call.model_copy(update={"status": "dismissed", "result": None, "detail": None})
+        return await self._execute_async(call=call, toolset=toolset, authorization=authorization)
+
+    async def _execute_async(
+        self, *, call: CoPyRITPendingCall, toolset: AgentRestToolset, authorization: str | None
+    ) -> CoPyRITPendingCall:
+        memory = CentralMemory.get_memory_instance()
+        outcome: Literal["succeeded", "failed", "unknown"] = "unknown"
+        detail: str | None = (
+            "The outcome could not be confirmed. Check the destination before requesting another change."
+        )
+        try:
+            text, failed = await toolset.call_async(
+                name=call.operation, arguments=call.arguments, authorization=authorization, compact=False
+            )
+            if failed:
+                code, reason = toolset.read_failure(text)
+                if 400 <= code < 500 and code != 408:
+                    outcome = "failed"
+                    detail = reason
+                    raise AgentProposalError(status_code=code, detail=detail)
+                raise AgentProposalError(status_code=500, detail=detail)
+            # The response can contain caller-private data. Only record that the request succeeded.
+            outcome = "succeeded"
+            detail = None
+        except (httpx.HTTPError, OSError, ValueError) as error:
+            raise AgentProposalError(
+                status_code=500, detail="The outcome could not be confirmed. Check the destination."
+            ) from error
+        finally:
+            # A lost reply or cancellation is not a refusal. Never unlock the call on that evidence.
+            recorded = await memory.finish_copyrit_agent_call_async(
+                conversation_id=call.conversation_id, call_id=call.id, status=outcome, result=None, detail=detail
+            )
+            if not recorded:
+                raise AgentProposalError(
+                    status_code=500, detail="The decision could not be recorded. Do not repeat it."
+                )
+        return call.model_copy(update={"status": outcome, "result": None, "detail": detail})

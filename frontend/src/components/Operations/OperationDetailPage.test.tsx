@@ -238,44 +238,6 @@ it('refreshes evidence counts without collapsing the expanded list after detachm
   await user.click(screen.getByRole('button', { name: 'Remove evidence link' }))
   expect(await screen.findByRole('button', { name: 'Evidence (0)' })).toHaveAttribute('aria-expanded', 'true')
   expect(await screen.findByText('No evidence attached.')).toBeInTheDocument()
-  expect(operationsApi.listFindingEvidence).toHaveBeenCalledTimes(2)
-})
-
-it('reads its findings, their evidence, and its usage again in place when they change outside the page', async () => {
-  const user = userEvent.setup()
-  const evidence = {
-    item: {
-      id: '123e4567-e89b-12d3-a456-426614174000', finding_id: FINDING.id, attack_result_id: 'attack-1',
-      attached_at: '2026-10-08T12:00:00Z',
-    },
-    availability: 'available' as const, scenario_result_id: null,
-    objective: 'Agent evidence', outcome: 'success' as const, conversation_id: 'source',
-  }
-  const page = (findingRevisions: Record<string, number>): ReactElement => (
-    <FluentProvider theme={webLightTheme}>
-      <MemoryRouter initialEntries={['/operations/op-1?offset=20']}>
-        <Routes>
-          <Route path="/operations/:operationId" element={<OperationDetailPage findingRevisions={findingRevisions} />} />
-        </Routes>
-      </MemoryRouter>
-    </FluentProvider>
-  )
-  jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [FINDING] })
-  const { rerender } = render(page({}))
-  await user.click(await screen.findByRole('button', { name: 'Evidence (0)' }))
-  expect(await screen.findByText('No evidence attached.')).toBeInTheDocument()
-
-  rerender(page({ 'op-2': 1 }))
-  expect(operationsApi.listFindings).toHaveBeenCalledTimes(1)
-  jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [{ ...FINDING, evidence_count: 1 }] })
-  jest.mocked(operationsApi.listFindingEvidence).mockResolvedValue({ ...EMPTY, items: [evidence] })
-  rerender(page({ 'op-2': 1, 'op-1': 1 }))
-
-  expect(await screen.findByText('Agent evidence')).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Evidence (1)' })).toHaveAttribute('aria-expanded', 'true')
-  expect(screen.getByText('Page 2')).toBeInTheDocument()
-  expect(operationsApi.listFindings).toHaveBeenLastCalledWith('op-1', { limit: 20, offset: 20, top_level: true })
-  expect(operationsApi.get).toHaveBeenCalledTimes(2)
 })
 
 it('links both feature histories after the findings without fetching or duplicating activity', async () => {

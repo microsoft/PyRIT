@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { agentApi } from '@/services/api'
-import { apiErrorMessage, isStaleFindingError, toApiError } from '@/services/errors'
+import { apiErrorMessage, toApiError } from '@/services/errors'
 import type {
   ActiveAgentTurn,
   AgentActiveDecision,
+  AgentCall,
   AgentConversationResponse,
   AgentConversationSummary,
-  AgentFindingValues,
   AgentMessageDetails,
   AgentPageReference,
   AgentProposalAction,
@@ -17,11 +17,10 @@ import type {
   AgentTurnStarted,
   BackendMessage,
 } from '@/types'
-import { findProposal } from '@/utils/agentConversationItems'
-import { ownValue } from '@/utils/findingFields'
 import { mergeBackendMessages } from '@/utils/messageMapper'
 
 import { useAgentPane } from './useAgentPane'
+import { notifyOperationExecuted } from './useOperationExecuted'
 
 const READ_RETRY_DELAY_MS = 2_000
 // Read failures that mean the backend itself is down or restarting, as opposed to refusing the read.
@@ -34,7 +33,7 @@ interface ReadFailure {
 }
 
 const BLOCKED_DECISION: AgentProposalActionFailure = {
-  detail: 'Wait for the last decision to finish.', uncertain: false, conflict: false,
+  detail: 'Wait for the last decision to finish.', uncertain: false,
 }
 
 export interface AgentConversationRead {
@@ -44,6 +43,8 @@ export interface AgentConversationRead {
   readonly conversation: AgentConversationSummary | null
   readonly messages: BackendMessage[]
   readonly messageDetails: AgentMessageDetails[]
+  /** Every call the agent proposed, as the last read had them. */
+  readonly calls: AgentCall[]
   readonly activeTurn: ActiveAgentTurn | null
   readonly interrupted: boolean
   /** From Send until the backend accepts or refuses the turn. */
@@ -62,8 +63,6 @@ export interface AgentConversationRead {
   /** Blocks other decisions until a fresh read shows the outcome. */
   readonly activeDecision: AgentActiveDecision | null
   readonly proposalActions: Omit<AgentProposalActions, 'askForChanges'>
-  /** Confirmed saves by operation ID, so mounted views can refresh in place. */
-  readonly findingRevisions: Readonly<Record<string, number>>
   /** Shows a saved conversation, reading it until any running turn ends. */
   readonly open: (conversationId: string) => void
   readonly startNew: () => void
@@ -71,12 +70,12 @@ export interface AgentConversationRead {
 
 type AgentConversationView = Pick<
   AgentConversationRead,
-  'conversationId' | 'conversation' | 'messages' | 'messageDetails' | 'activeTurn' | 'interrupted' | 'canContinue'
+  'conversationId' | 'conversation' | 'messages' | 'messageDetails' | 'calls' | 'activeTurn' | 'interrupted' | 'canContinue'
 >
 
 const EMPTY_VIEW: AgentConversationView = {
-  conversationId: null, conversation: null, messages: [], messageDetails: [], activeTurn: null, interrupted: false,
-  canContinue: true,
+  conversationId: null, conversation: null, messages: [], messageDetails: [], calls: [], activeTurn: null,
+  interrupted: false, canContinue: true,
 }
 
 function openingView(conversationId: string): AgentConversationView {
@@ -108,7 +107,7 @@ function waitAsync(milliseconds: number, signal: AbortSignal): Promise<void> {
  * reads, Send, or Stop return later. After a refresh, the saved one is read the same way.
  */
 export function useAgentConversation(operator: string | null): AgentConversationRead {
-  const { conversationId: savedConversationId, setPreferences, setFindingDraft } = useAgentPane()
+  const { conversationId: savedConversationId, setPreferences } = useAgentPane()
   // Kept from the first render, so another tab opening a conversation doesn't switch this one's.
   const [restoredId] = useState(savedConversationId)
   const [view, setView] = useState<AgentConversationView>(
@@ -119,7 +118,6 @@ export function useAgentConversation(operator: string | null): AgentConversation
   const [readError, setReadError] = useState<ReadFailure | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [decision, setDecision] = useState<AgentActiveDecision | null>(null)
-  const [findingRevisions, setFindingRevisions] = useState<Readonly<Record<string, number>>>({})
   const reading = useRef<AbortController | null>(null)
   // Counts conversations opened or started; a Send or Stop answered after the count moved is for one the operator left.
   const visit = useRef(0)
@@ -128,6 +126,8 @@ export function useAgentConversation(operator: string | null): AgentConversation
   const sending = useRef<number | null>(null)
   // The visit whose decision awaits the backend, set the same way so a second press can't send another.
   const deciding = useRef<number | null>(null)
+  // Calls this tab ran whose outcome it hasn't read yet, as after a lost answer, in any conversation.
+  const unconfirmedCalls = useRef(new Set<string>())
 
   const leave = useCallback((next: AgentConversationView): void => {
     visit.current += 1
@@ -141,15 +141,8 @@ export function useAgentConversation(operator: string | null): AgentConversation
     setPreferences({ conversationId: next.conversationId })
   }, [setPreferences])
 
-  const countSave = useCallback((operationId: string): void => {
-    setFindingRevisions((current: Readonly<Record<string, number>>) => (
-      { ...current, [operationId]: (ownValue(current, operationId) ?? 0) + 1 }
-    ))
-  }, [])
-
   const readUntilEndAsync = useCallback(async (
     conversationId: string, known: BackendMessage[], knownDetails: AgentMessageDetails[], signal: AbortSignal,
-    unansweredProposalId: string | null,
   ): Promise<void> => {
     let messages = known
     let messageDetails = knownDetails
@@ -183,15 +176,13 @@ export function useAgentConversation(operator: string | null): AgentConversation
       }
       if (isAborted()) return
       setReadError(null)
-      // A read that finishes before the decision's POST cannot confirm it.
-      if (deciding.current !== visit.current) setDecision(null)
-      for (const proposal of response.message_details.flatMap((detail: AgentMessageDetails) => detail.finding_proposals ?? [])) {
-        const status = proposal.decision?.status
-        // Edits are kept until the record is saved or dismissed, wherever that was decided; a refused, stale, or
-        // replaced record keeps them.
-        if (status === 'saved' || status === 'dismissed') setFindingDraft(proposal.id, null)
-        // A save whose answer was lost is counted once the read after it shows it saved.
-        if (firstRead && status === 'saved' && proposal.id === unansweredProposalId) countSave(proposal.operation_id)
+      const active = response.active_decision
+      if (deciding.current !== visit.current) {
+        setDecision(active ? { proposalId: active.proposal_id, action: active.action } : null)
+      }
+      for (const call of response.pending_calls) {
+        if (call.status === 'executing' || (active?.proposal_id === call.id && call.status !== 'succeeded')) continue
+        if (unconfirmedCalls.current.delete(call.id) && call.status === 'succeeded') notifyOperationExecuted(call)
       }
       firstRead = false
       setView({
@@ -199,22 +190,23 @@ export function useAgentConversation(operator: string | null): AgentConversation
         conversation: response.conversation,
         messages,
         messageDetails,
+        calls: response.pending_calls,
         activeTurn: response.active_turn,
         interrupted: response.interrupted,
         canContinue: response.can_continue,
       })
-      if (response.active_turn === null) return
+      const executing = response.pending_calls.some((call: AgentCall) => call.status === 'executing')
+      if (response.active_turn === null && active == null && !executing) return
     }
-  }, [countSave, leave, setFindingDraft])
+  }, [leave])
 
   const startReading = useCallback((
     conversationId: string, known: BackendMessage[], knownDetails: AgentMessageDetails[],
-    unansweredProposalId: string | null = null,
   ): void => {
     reading.current?.abort()
     const controller = new AbortController()
     reading.current = controller
-    void readUntilEndAsync(conversationId, known, knownDetails, controller.signal, unansweredProposalId)
+    void readUntilEndAsync(conversationId, known, knownDetails, controller.signal)
   }, [readUntilEndAsync])
 
   useEffect(() => {
@@ -288,38 +280,36 @@ export function useAgentConversation(operator: string | null): AgentConversation
   }, [view.activeTurn, view.conversationId])
 
   const decide = async (
-    proposalId: string, action: AgentProposalAction, values: AgentFindingValues | null = null,
+    callId: string, action: AgentProposalAction,
   ): Promise<AgentProposalActionFailure | null> => {
     const conversationId = view.conversationId
     const decidedDuring = visit.current
-    if (conversationId === null || deciding.current === decidedDuring) return BLOCKED_DECISION
+    if (conversationId === null || decision !== null || deciding.current === decidedDuring) return BLOCKED_DECISION
     deciding.current = decidedDuring
-    setDecision({ proposalId, action })
+    setDecision({ proposalId: callId, action })
     let failure: AgentProposalActionFailure | null = null
     try {
-      if (action === 'save') {
-        const saved = await agentApi.saveProposal(conversationId, proposalId, values)
-        // Refresh the original operation even if the owner switched conversations during the save.
-        const proposal = findProposal(view.messageDetails, proposalId)
-        if (saved.status === 'saved' && proposal && 'kind' in proposal) countSave(proposal.operation_id)
-      } else if (action === 'start') {
-        await agentApi.startProposal(conversationId, proposalId)
+      if (action === 'dismiss') {
+        await agentApi.dismissCall(conversationId, callId)
       } else {
-        await agentApi.dismissProposal(conversationId, proposalId)
+        // Announced even if the owner switched conversations meanwhile; one still running, by the read that shows it ran.
+        const call = await agentApi.executeCall(conversationId, callId)
+        if (call.status === 'succeeded') notifyOperationExecuted(call)
+        else if (call.status === 'executing') unconfirmedCalls.current.add(callId)
       }
     } catch (cause: unknown) {
       const error = toApiError(cause)
       failure = {
         detail: apiErrorMessage(error),
-        uncertain: error.status === null || error.status >= 500,
-        conflict: isStaleFindingError(error),
+        uncertain: error.status === null || error.status === 408 || error.status >= 500,
       }
+      if (action !== 'dismiss' && failure.uncertain) unconfirmedCalls.current.add(callId)
     } finally {
       if (deciding.current === decidedDuring) deciding.current = null
     }
-    // The decision's records arrive with the next read, which shows how it went, as from another tab.
+    // The decision's outcome arrives with the next read, as from another tab.
     if (visit.current === decidedDuring) {
-      startReading(conversationId, view.messages, view.messageDetails, failure?.uncertain ? proposalId : null)
+      startReading(conversationId, view.messages, view.messageDetails)
     }
     return failure
   }
@@ -340,11 +330,9 @@ export function useAgentConversation(operator: string | null): AgentConversation
     stop,
     activeDecision: decision,
     proposalActions: {
-      start: (id: string) => decide(id, 'start'),
+      execute: (id: string) => decide(id, 'execute'),
       dismiss: (id: string) => decide(id, 'dismiss'),
-      save: (id: string, values: AgentFindingValues | null) => decide(id, 'save', values),
     },
-    findingRevisions,
     open,
     startNew,
   }

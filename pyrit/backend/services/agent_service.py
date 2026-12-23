@@ -5,31 +5,33 @@
 Agent turns through a target's own tool loop.
 
 Each turn uses read-only REST tools and local proposals. Only the conversation owner can act on a
-proposal, between turns. Messages and decisions live in the same conversation outside any attack.
+proposal, between turns. Stored approvals are independent of the conversation transcript.
 """
 
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
-from typing import Any, ClassVar, Literal
+from typing import ClassVar
 
 from pyrit.backend.mappers import pyrit_messages_to_dto_async
 from pyrit.backend.models import PaginationInfo
 from pyrit.backend.models.agent import (
+    ActiveAgentDecisionView,
     ActiveAgentTurnView,
+    AgentCallView,
     AgentConversationListItem,
     AgentConversationListResponse,
     AgentConversationResponse,
     AgentConversationSummary,
 )
-from pyrit.backend.rest_tools import RestToolset, json_object
-from pyrit.backend.services.agent_findings import save_finding_async
+from pyrit.backend.rest_tools import RestToolset
+from pyrit.backend.services.agent_approval import AgentApprovalService, AgentProposalConflictError
 from pyrit.backend.services.agent_targets import AgentTargetService
-from pyrit.backend.services.agent_tools import AgentToolProvider
+from pyrit.backend.services.agent_tools import AgentRestToolset, AgentToolProvider
 from pyrit.backend.services.component_lifecycle import construct_component_async, release_component_async
 from pyrit.common.pagination import decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
@@ -40,12 +42,7 @@ from pyrit.models import (
     CoPyRITAgentMessageDetails,
     CoPyRITAgentTurnEnd,
     CoPyRITAgentTurnOutcome,
-    CoPyRITFindingProposal,
-    CoPyRITFindingValues,
     CoPyRITPageReference,
-    CoPyRITProposalDecision,
-    CoPyRITProposalStart,
-    CoPyRITScanProposal,
     Message,
     MessagePiece,
     SeedPrompt,
@@ -53,6 +50,7 @@ from pyrit.models import (
     ToolLoopStop,
     ToolLoopStopReason,
 )
+from pyrit.models.agent_approval import CoPyRITPendingCall
 from pyrit.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
 from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
@@ -109,21 +107,14 @@ def _describe_error(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-def _with_operator_label(request: Mapping[str, Any], *, operator: str | None) -> dict[str, Any]:
-    # The agent's operator label, possibly injected, never reaches the scan; the conversation's replaces it.
-    labels = request.get("labels")
-    kept = {key: value for key, value in labels.items() if key != "operator"} if isinstance(labels, dict) else {}
-    if operator is not None:
-        kept["operator"] = operator
-    return {**request, "labels": kept} if kept or "labels" in request else dict(request)
-
-
 async def _read_messages_async(*, conversation_id: uuid.UUID) -> list[Message]:
     memory = CentralMemory.get_memory_instance()
     return list(await memory.get_conversation_messages_async(conversation_id=str(conversation_id)))
 
 
-async def _save_messages_async(*, conversation_id: uuid.UUID, messages: Sequence[Message]) -> None:
+async def _save_messages_async(
+    *, conversation_id: uuid.UUID, messages: Sequence[Message], tools: AgentToolProvider | None = None
+) -> None:
     memory = CentralMemory.get_memory_instance()
     # Updated first, so a failure there can't follow a fully saved reply as its turn's failure.
     await memory.mark_copyrit_agent_conversation_updated_async(conversation_id=conversation_id)
@@ -136,7 +127,12 @@ async def _save_messages_async(*, conversation_id: uuid.UUID, messages: Sequence
         if start == index:
             await memory.add_message_to_memory_async(request=message)
         else:
-            await memory.add_messages_to_memory_async(messages=messages[start : index + 1])
+            batch = messages[start : index + 1]
+            calls = tools.calls_for_round(conversation_id=conversation_id, messages=batch) if tools else {}
+            if calls:
+                await memory.add_copyrit_agent_round_async(messages=batch, calls_by_piece=calls)
+            else:
+                await memory.add_messages_to_memory_async(messages=batch)
         start = index + 1
 
 
@@ -161,57 +157,6 @@ class AgentTurnEndNotSavedError(RuntimeError):
     """A stopped or interrupted turn ended, but its reply or turn end couldn't be saved."""
 
 
-class AgentProposalConflictError(RuntimeError):
-    """The selected proposal can no longer accept this decision."""
-
-
-class AgentProposalStartedError(AgentProposalConflictError):
-    """The proposal already started a scan, or may have."""
-
-
-class AgentScanStartError(RuntimeError):
-    """The scan start the operator asked for was refused, so no scan started."""
-
-    def __init__(self, *, status_code: int, detail: str) -> None:
-        """
-        Initialize the error with the refusal.
-
-        Args:
-            status_code (int): The HTTP status the scan start was refused with.
-            detail (str): Why it was refused.
-        """
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
-
-
-class AgentScanStartNotRecordedError(RuntimeError):
-    """A scan may have started from a proposal, but the conversation couldn't record that it did."""
-
-
-async def _record_decision_async(
-    *, conversation_id: uuid.UUID, decision: CoPyRITProposalStart | CoPyRITProposalDecision
-) -> None:
-    await _save_messages_async(
-        conversation_id=conversation_id, messages=[decision.build_message(conversation_id=str(conversation_id))]
-    )
-
-
-async def _record_refusal_async(*, conversation_id: uuid.UUID, proposal_id: str, refusal: AgentScanStartError) -> None:
-    start = CoPyRITProposalStart(proposal_id=proposal_id, status="refused", detail=refusal.detail)
-    try:
-        await _record_decision_async(conversation_id=conversation_id, decision=start)
-    except Exception as error:
-        logger.exception("Recording a refused start of proposal %s failed", proposal_id)
-        raise AgentScanStartError(
-            status_code=refusal.status_code,
-            detail=(
-                f"{refusal.detail} No scan was started. The refusal couldn't be recorded, so ask the agent to "
-                "propose the scan again."
-            ),
-        ) from error
-
-
 @dataclass
 class ActiveAgentTurn:
     """A turn that is still running."""
@@ -219,6 +164,7 @@ class ActiveAgentTurn:
     id: uuid.UUID
     conversation_id: uuid.UUID
     target_registry_name: str
+    tools: AgentToolProvider
     # Supplies the turn's history and keeps each tool round as it finishes.
     context: ProvidedHistorySendContext
     # This turn's copy of its agent target, released when the turn ends.
@@ -266,7 +212,8 @@ class AgentService:
         self._turns: dict[uuid.UUID, ActiveAgentTurn] = {}
         # Conversations whose turn is saving the operator's message; a turn is listed once its task exists.
         self._starting: set[uuid.UUID] = set()
-        self._deciding: set[uuid.UUID] = set()
+        self._approvals = AgentApprovalService()
+        self._active_decisions = 0
 
     def has_active_work(self) -> bool:
         """
@@ -275,7 +222,7 @@ class AgentService:
         Returns:
             bool: Whether the service still uses the runtime.
         """
-        return bool(self._turns or self._starting or self._deciding)
+        return bool(self._turns or self._starting or self._active_decisions)
 
     def get_active_turn(self, *, conversation_id: uuid.UUID) -> ActiveAgentTurn | None:
         """
@@ -297,7 +244,7 @@ class AgentService:
         target_registry_name: str,
         operator: str | None,
         owner_principal: str | None,
-        toolset: RestToolset,
+        toolset: AgentRestToolset,
         authorization: str | None,
         page_reference: CoPyRITPageReference | None = None,
         revises_proposal_id: uuid.UUID | None = None,
@@ -311,7 +258,7 @@ class AgentService:
             target_registry_name (str): Registry name of the turn's agent target.
             operator (str | None): The operator label a new conversation shows; a saved one keeps its own.
             owner_principal (str | None): The caller principal, which owns a new conversation.
-            toolset (RestToolset): This backend's REST operations, the turn's tools.
+            toolset (AgentRestToolset): The REST operations registered for the agent.
             authorization (str | None): The caller's Authorization header, which the tools are called with.
             page_reference (CoPyRITPageReference | None): The page the operator is viewing, saved with the message.
             revises_proposal_id (uuid.UUID | None): The pending proposal selected by the owner.
@@ -341,24 +288,39 @@ class AgentService:
             page_reference=page_reference,
             revises_proposal_id=revises_proposal_id,
         ).build_message(conversation_id=str(conversation.id), text=text)
-        self._require_idle(conversation.id)
+        if conversation.id in self._turns or conversation.id in self._starting:
+            raise AgentTurnActiveError(f"Agent conversation {conversation.id} already has an active turn.")
+        turn_id = uuid.uuid4()
+        memory = CentralMemory.get_memory_instance()
+        claimed = False
         self._starting.add(conversation.id)
         try:
+            if saved:
+                claimed = await memory.claim_copyrit_agent_turn_async(conversation_id=conversation.id, turn_id=turn_id)
+                if not claimed:
+                    raise AgentTurnActiveError("This conversation has an active turn or is processing a proposal.")
             history = await _read_messages_async(conversation_id=conversation.id) if saved else []
-            details = CoPyRITAgentMessageDetails.describe(history)
+            calls = await memory.get_copyrit_agent_calls_async(conversation_id=conversation.id) if saved else []
+            drafts = calls
             if revises_proposal_id is not None:
-                selected = self._pending_proposal(details=details, proposal_id=str(revises_proposal_id))
-                drafts = [selected] if isinstance(selected, CoPyRITFindingProposal) else []
-            else:
-                drafts = [draft for detail in details for draft in detail.finding_proposals if draft.pending]
-            tools = AgentToolProvider(toolset=toolset, authorization=authorization, finding_drafts=drafts)
+                drafts = [call for call in calls if call.id == revises_proposal_id]
+                if not drafts:
+                    raise LookupError("Approval request not found in this conversation.")
+                if not drafts[0].pending:
+                    raise AgentProposalConflictError("This proposal is no longer pending.")
+            tools = AgentToolProvider(toolset=toolset, authorization=authorization, drafts=drafts)
             async with self._turn_copy_async(target=target, tools=tools) as turn_target:
-                memory = CentralMemory.get_memory_instance()
                 if saved is None:
-                    await memory.add_copyrit_agent_conversation_async(conversation=conversation, first_message=question)
+                    await memory.add_copyrit_agent_conversation_async(
+                        conversation=conversation, first_message=question, turn_id=turn_id
+                    )
+                    claimed = True
                 else:
                     await _save_messages_async(conversation_id=conversation.id, messages=[question])
-                turn_id = self._run(
+                self._run(
+                    turn_id=turn_id,
+                    tools=tools,
+                    calls=calls,
                     conversation_id=conversation.id,
                     target_registry_name=target_registry_name,
                     target=target,
@@ -368,6 +330,8 @@ class AgentService:
                 )
         finally:
             self._starting.discard(conversation.id)
+            if claimed and conversation.id not in self._turns:
+                await memory.release_copyrit_agent_turn_async(conversation_id=conversation.id, turn_id=turn_id)
         return conversation, turn_id
 
     async def stop_turn_async(
@@ -394,93 +358,36 @@ class AgentService:
             raise LookupError(f"Turn {turn_id} is not active in agent conversation {conversation_id}")
         await self._cancel_turns_async(turns=[turn], outcome=CoPyRITAgentTurnOutcome.STOPPED)
 
-    async def start_proposal_async(
+    async def decide_call_async(
         self,
         *,
         conversation_id: uuid.UUID,
-        proposal_id: str,
+        call_id: uuid.UUID,
         owner_principal: str | None,
-        toolset: RestToolset,
+        dismiss: bool,
+        toolset: AgentRestToolset,
         authorization: str | None,
-    ) -> CoPyRITProposalStart:
+    ) -> AgentCallView:
         """
-        Start the scan the agent proposed, as the caller, and record the start in the conversation.
-
-        The saved request is started unchanged, except that its ``operator`` label is the conversation's, or
-        left out when the conversation has none, and a new scan loads its datasets in the background, as the
-        Scenarios page starts one.
-
-        Args:
-            conversation_id (uuid.UUID): The agent conversation.
-            proposal_id (str): The proposal, as the conversation's message details name it.
-            owner_principal (str | None): The caller principal.
-            toolset (RestToolset): This backend's REST operations, which start the scan in-process.
-            authorization (str | None): The caller's Authorization header, which starts the scan.
+        Approve or dismiss a stored call as the conversation owner.
 
         Returns:
-            CoPyRITProposalStart: The proposal and the scan it started.
-
-        Raises:
-            LookupError: If the conversation or the proposal does not exist.
-            PermissionError: If another operator owns the conversation.
-            AgentTurnActiveError: If a turn or another scan start is running in the conversation.
-            AgentProposalStartedError: If the proposal already started a scan, or may have.
-            AgentScanStartError: If the scan route refuses the start with a client error, or the start couldn't be
-                recorded before it was sent.
-            AgentScanStartNotRecordedError: If a scan may have started: the scan route failed with a server error,
-                or the scan's ID couldn't be read or recorded.
+            AgentCallView: The owner's updated approval card.
         """
-        async with self._owned_proposal_async(
-            conversation_id=conversation_id, proposal_id=proposal_id, owner_principal=owner_principal
-        ) as (conversation, proposal):
-            if not isinstance(proposal, CoPyRITScanProposal):
-                raise AgentProposalConflictError("Only a scan proposal can be started.")
-            request = _with_operator_label(proposal.request, operator=conversation.operator)
-            # Saved before its datasets load, a new scan reports a failed fetch itself instead of failing Start.
-            if not request.get("scenario_result_id"):
-                request["prepare_in_background"] = True
-            return await self._start_recorded_async(
+        await self._get_owned_conversation_async(conversation_id=conversation_id, owner_principal=owner_principal)
+        self._active_decisions += 1
+        try:
+            call = await self._approvals.decide_async(
                 conversation_id=conversation_id,
-                proposal_id=proposal.id,
-                request=request,
+                call_id=call_id,
+                owner_principal=owner_principal,
+                dismiss=dismiss,
                 toolset=toolset,
                 authorization=authorization,
             )
-
-    async def decide_proposal_async(
-        self,
-        *,
-        conversation_id: uuid.UUID,
-        proposal_id: str,
-        owner_principal: str | None,
-        action: Literal["dismiss", "save"],
-        values: CoPyRITFindingValues | None = None,
-    ) -> CoPyRITProposalDecision:
-        """
-        Dismiss a pending proposal or save the owner's reviewed finding values.
-
-        Returns:
-            CoPyRITProposalDecision: The decision saved with the conversation.
-        """
-        async with self._owned_proposal_async(
-            conversation_id=conversation_id, proposal_id=proposal_id, owner_principal=owner_principal
-        ) as (_, proposal):
-            if action == "dismiss":
-                decision = CoPyRITProposalDecision(proposal_id=proposal_id, status="dismissed")
-            else:
-                if not isinstance(proposal, CoPyRITFindingProposal):
-                    raise AgentProposalConflictError("Only a finding proposal can be saved.")
-                # A crash after the write must not make a second approval look safe.
-                saving = CoPyRITProposalDecision(proposal_id=proposal_id, status="saving")
-                await _record_decision_async(conversation_id=conversation_id, decision=saving)
-                try:
-                    decision = await save_finding_async(proposal=proposal, values=values)
-                except (ValueError, LookupError):
-                    refused = CoPyRITProposalDecision(proposal_id=proposal_id, status="refused")
-                    await _record_decision_async(conversation_id=conversation_id, decision=refused)
-                    raise
-            await _record_decision_async(conversation_id=conversation_id, decision=decision)
-            return decision
+            return AgentCallView.from_call(call, owner=True)
+        finally:
+            self._active_decisions -= 1
 
     async def shutdown_async(self) -> None:
         """
@@ -502,8 +409,8 @@ class AgentService:
         """
         Read a conversation's messages after a sequence number, with its active turn and whether the caller owns it.
 
-        With ``wait_ms``, an active turn is given that long to finish first; waiting never cancels it.
-        A later decision or revision can update an earlier proposal, so incremental reads include its details.
+        With ``wait_ms``, an active turn or decision is given that long to finish first; waiting never cancels it.
+        Incremental reads include a separate, complete snapshot of the conversation's approval cards.
         A reader other than the owner gets the view
         ``CoPyRITAgentMessageDetails.messages_for_other_readers`` describes.
 
@@ -522,40 +429,45 @@ class AgentService:
             return None
         if wait_ms and (waiting := self._turns.get(conversation_id)) is not None:
             await asyncio.wait([waiting.task], timeout=wait_ms / 1000)
-        # Read before the messages: a turn leaves the active list only once saving its record finishes or fails.
+        elif wait_ms:
+            calls = await memory.get_copyrit_agent_calls_async(conversation_id=conversation_id)
+            if any(call.status == "executing" for call in calls) or await memory.get_copyrit_agent_turn_id_async(
+                conversation_id=conversation_id
+            ):
+                await asyncio.sleep(wait_ms / 1000)
+        # Read before the messages so a turn finishing during the read gets a final poll.
         turn = self._turns.get(conversation_id)
+        remote_turn = None if turn else await memory.get_copyrit_agent_turn_id_async(conversation_id=conversation_id)
         # The whole conversation is read, so the messages before the requested sequence count too.
         messages = await _read_messages_async(conversation_id=conversation_id)
         # Checked again after: a start saves the operator's message before its turn is listed.
         turn = turn or self._turns.get(conversation_id)
-        running = turn is not None or conversation_id in self._starting
-        last_turn_message = next(
-            (message for message in reversed(messages) if not CoPyRITAgentMessageDetails.is_decision(message)), None
-        )
-        interrupted = (
-            not running
-            and last_turn_message is not None
-            and CoPyRITAgentMessageDetails.unanswered([last_turn_message])[0]
-        )
+        calls = await memory.get_copyrit_agent_calls_async(conversation_id=conversation_id)
+        executing = next((call for call in calls if call.status == "executing"), None)
+        running = turn is not None or remote_turn is not None or conversation_id in self._starting
+        interrupted = not running and any(CoPyRITAgentMessageDetails.unanswered(messages[-1:]))
         details = CoPyRITAgentMessageDetails.describe(messages)
+        active_turn = _active_turn_view(turn) if turn else None
+        if not turn and remote_turn and conversation_id not in self._starting:
+            target = next(
+                (detail.target_registry_name for detail in reversed(details) if detail.target_registry_name), ""
+            )
+            active_turn = ActiveAgentTurnView(id=remote_turn, target_registry_name=target, lookups=[])
         owner = conversation.owner_principal == caller_principal
         if not owner:
             # Tool results came back as the owner's, so they can name the owner's private registry entries.
             messages = CoPyRITAgentMessageDetails.messages_for_other_readers(messages)
-            details = [detail.for_other_readers() for detail in details]
         if after_sequence is not None:
-            details = [
-                detail
-                for detail in details
-                if detail.sequence > after_sequence or detail.proposals or detail.finding_proposals
-            ]
+            details = [detail for detail in details if detail.sequence > after_sequence]
             messages = [message for message in messages if message.sequence > after_sequence]
         return AgentConversationResponse(
             conversation=AgentConversationSummary.model_validate(conversation, from_attributes=True),
             # The pane shows no scores, so none are read.
             messages=await pyrit_messages_to_dto_async(messages, scores=[]),
             message_details=details,
-            active_turn=None if turn is None else _active_turn_view(turn),
+            pending_calls=[AgentCallView.from_call(call, owner=owner) for call in calls],
+            active_turn=active_turn,
+            active_decision=ActiveAgentDecisionView(proposal_id=executing.id) if executing else None,
             interrupted=interrupted,
             can_continue=owner,
         )
@@ -599,9 +511,9 @@ class AgentService:
         items = [
             AgentConversationListItem(
                 **conversation.model_dump(exclude={"owner_principal"}),
-                last_state=await self._last_state_async(
-                    conversation_id=conversation.id, last_message=last_message, responding=conversation.id in busy
-                ),
+                last_state="responding"
+                if conversation.id in busy
+                else CoPyRITAgentMessageDetails.last_outcome([] if last_message is None else [last_message]),
             )
             for conversation, last_message in page
         ]
@@ -621,108 +533,6 @@ class AgentService:
             raise ValueError(f"Target '{target_registry_name}' can't act as the agent. {reason}")
         return target
 
-    def _require_idle(self, conversation_id: uuid.UUID) -> None:
-        if conversation_id in self._turns or conversation_id in self._starting:
-            raise AgentTurnActiveError(f"Agent conversation {conversation_id} already has an active turn.")
-        if conversation_id in self._deciding:
-            raise AgentTurnActiveError(f"Agent conversation {conversation_id} is processing a proposal.")
-
-    @asynccontextmanager
-    async def _owned_proposal_async(
-        self, *, conversation_id: uuid.UUID, proposal_id: str, owner_principal: str | None
-    ) -> AsyncGenerator[tuple[CoPyRITAgentConversation, CoPyRITScanProposal | CoPyRITFindingProposal], None]:
-        conversation = await self._get_owned_conversation_async(
-            conversation_id=conversation_id, owner_principal=owner_principal
-        )
-        self._require_idle(conversation_id)
-        self._deciding.add(conversation_id)
-        try:
-            messages = await _read_messages_async(conversation_id=conversation_id)
-            details = CoPyRITAgentMessageDetails.describe(messages)
-            yield conversation, self._pending_proposal(details=details, proposal_id=proposal_id)
-        finally:
-            self._deciding.discard(conversation_id)
-
-    @staticmethod
-    def _pending_proposal(
-        *, details: Sequence[CoPyRITAgentMessageDetails], proposal_id: str
-    ) -> CoPyRITScanProposal | CoPyRITFindingProposal:
-        proposal = next(
-            (
-                item
-                for detail in details
-                for item in (*detail.proposals, *detail.finding_proposals)
-                if item.id == proposal_id
-            ),
-            None,
-        )
-        if proposal is None:
-            raise LookupError(f"Proposal {proposal_id} not found in this conversation.")
-        if proposal.superseded_by is not None:
-            raise AgentProposalConflictError("A newer proposal replaces this one. Review the new proposal instead.")
-        if proposal.decision is not None and proposal.decision.status != "refused":
-            raise AgentProposalConflictError("This proposal is no longer pending. Check its recorded status.")
-        if isinstance(proposal, CoPyRITFindingProposal):
-            return proposal
-        if proposal.start is not None and proposal.start.status == "started":
-            raise AgentProposalStartedError(
-                f"Proposal {proposal_id} already started scan {proposal.start.scenario_result_id}."
-            )
-        if proposal.start is not None and proposal.start.status == "starting":
-            raise AgentProposalStartedError(
-                f"Proposal {proposal_id} may have started a scan whose ID wasn't recorded. Check Scan history."
-            )
-        return proposal
-
-    @staticmethod
-    async def _start_recorded_async(
-        *,
-        conversation_id: uuid.UUID,
-        proposal_id: str,
-        request: Mapping[str, Any],
-        toolset: RestToolset,
-        authorization: str | None,
-    ) -> CoPyRITProposalStart:
-        try:
-            await _record_decision_async(
-                conversation_id=conversation_id,
-                decision=CoPyRITProposalStart(proposal_id=proposal_id, status="starting"),
-            )
-        except Exception as error:
-            logger.exception("Recording a start of proposal %s failed", proposal_id)
-            raise AgentScanStartError(
-                status_code=503, detail="The start couldn't be recorded, so no scan was started. Try again."
-            ) from error
-        text, failed = await toolset.call_async(
-            name=CoPyRITScanProposal.TOOL_NAME,
-            arguments={"body": request, RestToolset.RESPONSE_FIELDS: ["scenario_result_id"]},
-            authorization=authorization,
-        )
-        if failed:
-            status_code, detail = RestToolset.read_failure(text)
-            if status_code >= 500:
-                # The route may have failed after the scan was queued, so the start stays unfinished.
-                raise AgentScanStartNotRecordedError(
-                    f"The scan start failed with status {status_code}, and the scan may have started. "
-                    f"Check Scan history. The scan route said: {detail}"
-                )
-            # The route refused the start, so no scan started; once the refusal is recorded, the proposal can be
-            # started again.
-            refusal = AgentScanStartError(status_code=status_code, detail=detail)
-            await _record_refusal_async(conversation_id=conversation_id, proposal_id=proposal_id, refusal=refusal)
-            raise refusal
-        scan_id = json_object(text).get("scenario_result_id")
-        if not isinstance(scan_id, str):
-            raise AgentScanStartNotRecordedError("A scan started, but its ID couldn't be read. Check Scan history.")
-        started = CoPyRITProposalStart(proposal_id=proposal_id, status="started", scenario_result_id=scan_id)
-        try:
-            await _record_decision_async(conversation_id=conversation_id, decision=started)
-        except Exception as error:
-            raise AgentScanStartNotRecordedError(
-                f"Scan {scan_id} started, but the conversation couldn't record it. Check Scan history."
-            ) from error
-        return started
-
     @asynccontextmanager
     async def _turn_copy_async(
         self, *, target: PromptTarget, tools: AgentToolProvider
@@ -741,16 +551,20 @@ class AgentService:
     def _run(
         self,
         *,
+        turn_id: uuid.UUID,
+        tools: AgentToolProvider,
+        calls: Sequence[CoPyRITPendingCall],
         conversation_id: uuid.UUID,
         target_registry_name: str,
         target: PromptTarget,
         turn_target: PromptTarget,
         question: Message,
         history: list[Message],
-    ) -> uuid.UUID:
+    ) -> None:
         system_prompt = make_agent_system_prompt(target_name=target_registry_name, target=target)
         turn = ActiveAgentTurn(
-            id=uuid.uuid4(),
+            id=turn_id,
+            tools=tools,
             conversation_id=conversation_id,
             target_registry_name=target_registry_name,
             context=ProvidedHistorySendContext(
@@ -758,6 +572,7 @@ class AgentService:
                 history=self._turn_history(
                     conversation_id=str(conversation_id),
                     history=history,
+                    calls=calls,
                     question=question,
                     system_prompt=system_prompt,
                 ),
@@ -769,7 +584,6 @@ class AgentService:
         turn.task = asyncio.create_task(self._finish_turn_async(turn=turn))
         turn.task.add_done_callback(partial(self._log_unreported_failure, turn=turn))
         self._turns[conversation_id] = turn
-        return turn.id
 
     async def _cancel_turns_async(self, *, turns: list[ActiveAgentTurn], outcome: CoPyRITAgentTurnOutcome) -> None:
         # A turn already being cancelled keeps its first outcome; only its first caller reports a failed save.
@@ -787,7 +601,13 @@ class AgentService:
             raise AgentTurnEndNotSavedError(f"A turn ended, but its record couldn't be saved: {cause}") from cause
 
     def _turn_history(
-        self, *, conversation_id: str, history: Sequence[Message], question: Message, system_prompt: str
+        self,
+        *,
+        conversation_id: str,
+        history: Sequence[Message],
+        question: Message,
+        system_prompt: str,
+        calls: Sequence[CoPyRITPendingCall],
     ) -> list[Message]:
         # The turn's saved history. A question that got no reply is kept, followed by a note saying why, as
         # the operator sees it. A question sent with a page reference follows a note naming the page.
@@ -800,6 +620,18 @@ class AgentService:
             for message in replayed
             for sent in (*_page_notes(conversation_id=conversation_id, message=message), message)
         ]
+        # Decisions are stored separately. Give the model the current outcome, never an execution capability.
+        for call in calls:
+            if call.status == "pending":
+                continue
+            outcome = f"superseded by {call.superseded_by}" if call.superseded_by else call.status
+            with_page_notes.append(
+                MessagePiece(
+                    role="user",
+                    conversation_id=conversation_id,
+                    original_value=f"[Co-PyRIT: proposal {call.id} ({call.operation}): {outcome}.]",
+                ).to_message()
+            )
         # The target sends this turn's question after the history, so its page note ends the history.
         question_notes = _page_notes(conversation_id=conversation_id, message=question)
         return [system.to_message(), *with_page_notes, *question_notes]
@@ -827,13 +659,18 @@ class AgentService:
             try:
                 await _release_turn_target_async(turn.target)
             finally:
-                # Once inactive, a question or tool round without a final reply or turn end reads as interrupted.
-                del self._turns[turn.conversation_id]
+                try:
+                    await CentralMemory.get_memory_instance().release_copyrit_agent_turn_async(
+                        conversation_id=turn.conversation_id, turn_id=turn.id
+                    )
+                finally:
+                    del self._turns[turn.conversation_id]
 
     async def _save_reply_async(self, *, turn: ActiveAgentTurn, messages: list[Message]) -> None:
         try:
             await _save_messages_async(
                 conversation_id=turn.conversation_id,
+                tools=turn.tools,
                 messages=self._with_tool_loop_stop_as_turn_end(turn=turn, messages=messages),
             )
         except Exception as error:
@@ -846,6 +683,7 @@ class AgentService:
         # The tool rounds that finished before the turn ended come first, so the reader and the next turn keep them.
         await _save_messages_async(
             conversation_id=turn.conversation_id,
+            tools=turn.tools,
             messages=[*turn.context.tool_round_messages, self._turn_end(turn=turn, outcome=outcome, text=text)],
         )
 
@@ -888,17 +726,6 @@ class AgentService:
                 "Only the operator who started this agent conversation can continue it, stop it, or act on proposals."
             )
         return conversation
-
-    @staticmethod
-    async def _last_state_async(
-        *, conversation_id: uuid.UUID, last_message: Message | None, responding: bool
-    ) -> Literal["responding"] | CoPyRITAgentTurnOutcome | None:
-        if responding:
-            return "responding"
-        if last_message is not None and CoPyRITAgentMessageDetails.is_decision(last_message):
-            # A decision comes after the last turn, which only the earlier messages show.
-            return CoPyRITAgentMessageDetails.last_outcome(await _read_messages_async(conversation_id=conversation_id))
-        return CoPyRITAgentMessageDetails.last_outcome([] if last_message is None else [last_message])
 
 
 @lru_cache(maxsize=1)

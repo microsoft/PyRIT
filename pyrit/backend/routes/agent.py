@@ -15,32 +15,28 @@ from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from pyrit.backend.middleware.auth import caller_principal, current_user_alias
 from pyrit.backend.models import ProblemDetail
 from pyrit.backend.models.agent import (
+    AgentCallApproval,
+    AgentCallView,
     AgentConversationListResponse,
     AgentConversationResponse,
-    AgentFindingApproval,
     AgentStatusResponse,
     AgentTurnRequest,
     AgentTurnStarted,
 )
 from pyrit.backend.models.common import MAX_ITEMS, CursorStr
+from pyrit.backend.services.agent_approval import AgentProposalConflictError, AgentProposalError
 from pyrit.backend.services.agent_service import (
-    AgentProposalConflictError,
-    AgentScanStartError,
-    AgentScanStartNotRecordedError,
     AgentTurnActiveError,
     AgentTurnEndNotSavedError,
     get_agent_service,
 )
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.backend.services.agent_tools import AgentRestToolset
-from pyrit.backend.services.operation_service import FindingConflictError, StaleFindingError
-from pyrit.models import CoPyRITProposalDecision, CoPyRITProposalStart, FindingValuesError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -56,6 +52,8 @@ def _conversation_errors() -> Generator[None, None, None]:
         yield
     except (AgentTurnActiveError, AgentProposalConflictError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except AgentProposalError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except LookupError as exc:
@@ -167,7 +165,7 @@ async def get_agent_conversation_async(
     conversation_id: uuid.UUID,
     request: Request,
     after: Annotated[int | None, Query(ge=0, description="Return only messages after this sequence")] = None,
-    wait_ms: Annotated[int, Query(ge=0, le=1000, description="How long to wait for a running turn to end")] = 0,
+    wait_ms: Annotated[int, Query(ge=0, le=1000, description="How long to wait for a turn or decision to end")] = 0,
 ) -> AgentConversationResponse:
     """
     Read a conversation's messages after a sequence number and its running turn. Anyone can read.
@@ -214,108 +212,48 @@ async def stop_agent_turn_async(*, conversation_id: uuid.UUID, turn_id: uuid.UUI
 
 
 @router.post(
-    "/conversations/{conversation_id}/proposals/{proposal_id}/start",
-    response_model=CoPyRITProposalStart,
-    status_code=status.HTTP_202_ACCEPTED,
-    responses={
-        400: {"model": ProblemDetail, "description": "The scan start was refused; other refusals keep their status"},
-        403: _NOT_OWNER,
-        404: {"model": ProblemDetail, "description": "Conversation or proposal not found"},
-        409: {
-            "model": ProblemDetail,
-            "description": "The proposal started a scan or may have, or a turn or another start is running",
-        },
-        500: {
-            "model": ProblemDetail,
-            "description": "A scan may have started: the scan route failed, or the scan wasn't recorded",
-        },
-    },
+    "/conversations/{conversation_id}/calls/{call_id}/dismiss",
+    responses={403: _NOT_OWNER, 404: _NOT_FOUND, 409: {"model": ProblemDetail, "description": "Unavailable proposal"}},
 )
-async def start_agent_proposal_async(
-    *, conversation_id: uuid.UUID, proposal_id: uuid.UUID, request: Request
-) -> CoPyRITProposalStart:
-    """
-    Start the scan the agent proposed, as the caller, labeled with the conversation's operator.
-
-    Only the conversation's owner can start it, once, and not while a turn runs. The saved request is
-    started; the request body is ignored. A start recorded as starting but never confirmed may have started
-    a scan, so the proposal can't be started again.
-
-    Returns:
-        CoPyRITProposalStart: The started record, with the scan that runs in the background.
-    """
-    try:
-        with _conversation_errors():
-            return await get_agent_service().start_proposal_async(
-                conversation_id=conversation_id,
-                proposal_id=str(proposal_id),
-                owner_principal=caller_principal(request),
-                toolset=AgentRestToolset(app=request.app),
-                authorization=request.headers.get("authorization"),
-            )
-    except AgentScanStartError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    except AgentScanStartNotRecordedError as exc:
-        logger.exception("A scan may have started from proposal %s, but it wasn't recorded", proposal_id)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
-
-
-@router.post("/conversations/{conversation_id}/proposals/{proposal_id}/dismiss")
-async def dismiss_agent_proposal_async(
-    *, conversation_id: uuid.UUID, proposal_id: uuid.UUID, request: Request
-) -> CoPyRITProposalDecision:
+async def dismiss_agent_call_async(
+    *, conversation_id: uuid.UUID, call_id: uuid.UUID, request: Request
+) -> AgentCallView:
     """
     Dismiss a proposal without changing the operation.
 
     Returns:
-        CoPyRITProposalDecision: The dismissal saved in shared history.
+        AgentCallView: The dismissed call.
     """
     with _conversation_errors():
-        return await get_agent_service().decide_proposal_async(
+        return await get_agent_service().decide_call_async(
             conversation_id=conversation_id,
-            proposal_id=str(proposal_id),
+            call_id=call_id,
             owner_principal=caller_principal(request),
-            action="dismiss",
+            dismiss=True,
+            toolset=AgentRestToolset(app=request.app),
+            authorization=None,
         )
 
 
 @router.post(
-    "/conversations/{conversation_id}/proposals/{proposal_id}/save",
-    response_model=CoPyRITProposalDecision,
-    responses={403: _NOT_OWNER, 409: {"model": ProblemDetail, "description": "Stale finding or unavailable proposal"}},
+    "/conversations/{conversation_id}/calls/{call_id}/execute",
+    responses={403: _NOT_OWNER, 404: _NOT_FOUND, 409: {"model": ProblemDetail, "description": "Unavailable proposal"}},
 )
-async def save_agent_finding_async(
-    *, conversation_id: uuid.UUID, proposal_id: uuid.UUID, request: Request, body: AgentFindingApproval
-) -> CoPyRITProposalDecision | JSONResponse:
+async def execute_agent_call_async(
+    *, conversation_id: uuid.UUID, call_id: uuid.UUID, request: Request, body: AgentCallApproval | None = None
+) -> AgentCallView:
     """
-    Save the owner's reviewed values or confirm the proposed evidence link.
+    Approve the stored request as the owner without changing its arguments.
 
     Returns:
-        CoPyRITProposalDecision | JSONResponse: The saved decision or a stale finding conflict.
+        AgentCallView: The confirmed call.
     """
-    try:
-        with _conversation_errors():
-            return await get_agent_service().decide_proposal_async(
-                conversation_id=conversation_id,
-                proposal_id=str(proposal_id),
-                owner_principal=caller_principal(request),
-                action="save",
-                values=body.values,
-            )
-    except FindingValuesError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
-    except StaleFindingError:
-        problem = ProblemDetail(
-            type="/errors/stale-finding",
-            title="Finding changed",
-            status=status.HTTP_409_CONFLICT,
-            detail="The finding changed after this proposal was drafted. Nothing was saved.",
-            instance=request.url.path,
+    with _conversation_errors():
+        return await get_agent_service().decide_call_async(
+            conversation_id=conversation_id,
+            call_id=call_id,
+            owner_principal=caller_principal(request),
+            dismiss=False,
+            toolset=AgentRestToolset(app=request.app),
+            authorization=request.headers.get("authorization"),
         )
-        return JSONResponse(
-            status_code=problem.status,
-            media_type="application/problem+json",
-            content=problem.model_dump(exclude_none=True),
-        )
-    except FindingConflictError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

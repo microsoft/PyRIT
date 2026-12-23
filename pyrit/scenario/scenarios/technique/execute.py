@@ -227,7 +227,28 @@ class Execute(Scenario):
         group = AttackSeedGroup(
             seeds=[SeedObjective(value=objective, harm_categories=self.params["harm_categories"]), *history]
         )
-        return {"objective": [group]}
+        population = {"objective": [group]}
+        await asyncio.to_thread(self._check_dataset_population, population)
+        return population
+
+    def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+        """
+        Refuse a technique that can't send the separate prompt or would drop the stored conversation.
+
+        Raises:
+            IncompatibleTechniqueError: If the selected technique can't send an input this run supplies.
+        """
+        factories = self._get_readiness_factories()
+        for name in (technique.value for technique in self._scenario_techniques if technique.value in factories):
+            if self.params.get("prompt") is not None and not factories[name].supports_prompt:
+                raise IncompatibleTechniqueError(f"Technique '{name}' cannot send a separate prompt")
+            if (
+                self.params.get("prepended_conversation_id") is not None
+                and factories[name].requirements.seed_group.objective_only
+            ):
+                raise IncompatibleTechniqueError(
+                    f"Technique '{name}' accepts only an objective, so it would drop the stored conversation"
+                )
 
     async def _read_history_seeds_async(self) -> list[SeedPrompt]:
         conversation_id = self.params.get("prepended_conversation_id")
@@ -276,8 +297,6 @@ class Execute(Scenario):
                 f"Technique '{name}' is incompatible with the objective scorer:\n" + "\n".join(missing)
             )
         scoring_config = AttackScoringConfig(objective_scorer=self._objective_scorer)
-        if self.params.get("prompt") is not None and not factory.supports_prompt:
-            raise IncompatibleTechniqueError(f"Technique '{name}' cannot send a separate prompt")
         groups = await asyncio.to_thread(
             filter_seed_groups,
             seed_groups=context.seed_groups,

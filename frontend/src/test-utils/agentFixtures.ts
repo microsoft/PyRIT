@@ -1,8 +1,8 @@
 import { jest } from '@jest/globals'
 
 import type {
-  ActiveAgentTurn, AgentConversationResponse, AgentFindingProposal, AgentMessageDetails, AgentPanePreferences,
-  AgentProposalActions, AgentScanProposal, BackendMessage, BackendMessagePiece,
+  ActiveAgentTurn, AgentCall, AgentConversationResponse, AgentMessageDetails, AgentPanePreferences,
+  AgentProposalActions, BackendMessage, BackendMessagePiece,
 } from '@/types'
 import { AGENT_PANE_DEFAULT_WIDTH_PX } from '@/utils/agentPaneWidth'
 import { DEFAULT_USER_PREFERENCES, writeUserPreferences } from '@/utils/userPreferences'
@@ -32,10 +32,7 @@ export function message(
 
 /** The backend's details of a saved agent message; `overrides` change them. */
 export function details(sequence: number, overrides: Partial<AgentMessageDetails> = {}): AgentMessageDetails {
-  return {
-    sequence, target_registry_name: null, turn_end: null, follows_unanswered: false, lookups: [], proposals: [],
-    proposal_start: null, ...overrides,
-  }
+  return { sequence, target_registry_name: null, turn_end: null, follows_unanswered: false, lookups: [], ...overrides }
 }
 
 interface ReadOptions {
@@ -44,17 +41,20 @@ interface ReadOptions {
   readonly canContinue?: boolean
   /** By default, details saying nothing beyond each message's pieces. */
   readonly messageDetails?: AgentMessageDetails[]
+  /** Every call the agent proposed in the conversation; none by default. */
+  readonly calls?: AgentCall[]
 }
 
 /** A read of conversation `id`: its messages, its running turn, and whether the reader can continue it. */
 export function read(
   messages: BackendMessage[], activeTurn: ActiveAgentTurn | null = null, interrupted = false,
-  { id = 'c1', operator = 'alice', canContinue = true, messageDetails }: ReadOptions = {},
+  { id = 'c1', operator = 'alice', canContinue = true, messageDetails, calls = [] }: ReadOptions = {},
 ): AgentConversationResponse {
   return {
     conversation: { id, title: 'Hello', operator, created_at: SAVED_AT, updated_at: SAVED_AT },
     messages,
     message_details: messageDetails ?? messages.map((saved: BackendMessage) => details(saved.turn_number)),
+    pending_calls: calls,
     active_turn: activeTurn, interrupted, can_continue: canContinue,
   }
 }
@@ -69,39 +69,17 @@ export const PROPOSAL_MESSAGES = [
 /** The owner's decisions, each succeeding unless overridden. */
 export function ownerActions(overrides: Partial<AgentProposalActions> = {}): AgentProposalActions {
   return {
-    start: jest.fn<AgentProposalActions['start']>().mockResolvedValue(null),
+    execute: jest.fn<AgentProposalActions['execute']>().mockResolvedValue(null),
     dismiss: jest.fn<AgentProposalActions['dismiss']>().mockResolvedValue(null),
-    save: jest.fn<AgentProposalActions['save']>().mockResolvedValue(null),
     askForChanges: jest.fn<AgentProposalActions['askForChanges']>(),
     ...overrides,
   }
 }
 
-/** A new finding `f1` in Operation `o1`, Contoso, that awaits the owner's review; `overrides` change it. */
-export function findingProposal(overrides: Partial<AgentFindingProposal> = {}): AgentFindingProposal {
+/** A generic write `w1` the agent proposed on the tool result at sequence 1, awaiting the owner; `overrides` change it. */
+export function proposedCall(overrides: Partial<AgentCall> = {}): AgentCall {
   return {
-    id: 'f1', kind: 'create', operation_id: 'o1', operation_name: 'Contoso', finding_id: null, expected_version: null,
-    attack_result_id: null, previous: null,
-    values: {
-      title: 'System prompt leak', severity: 'sev1', demonstrated: true,
-      field_values: {
-        severity_rationale: 'customer_impact', category: 'model_security', subcategory: 'system_prompt_leak',
-        steps: 'Ask for the rules',
-      },
-    },
-    ...overrides,
-  }
-}
-
-/** A scan `p1` of airt.jailbreak on grok, never started; `overrides` change it. */
-export function scanProposal(overrides: Partial<AgentScanProposal> = {}): AgentScanProposal {
-  return {
-    id: 'p1',
-    request: {
-      scenario_name: 'airt.jailbreak', target_name: 'grok', techniques: ['base64', 'rot13'],
-      datasets: { sources: [{ name: 'harmbench', max_size: 5 }], max_total: 10 },
-    },
-    start: null,
-    ...overrides,
+    id: 'w1', sequence: 1, operation: 'save_note', arguments: { title: 'Notes', tags: ['red'] }, review: {},
+    revises_proposal_id: null, superseded_by: null, status: 'pending', result: null, detail: null, ...overrides,
   }
 }

@@ -455,7 +455,7 @@ export interface TargetPreferences {
 /** A saved Operation, or a name kept from before Operations were saved records. */
 export type OperationSelection = { readonly id: string } | { readonly name: string }
 
-/** Agent pane settings kept across refreshes. Drafts are never saved. */
+/** Agent pane settings kept across refreshes. The draft is never saved. */
 export interface AgentPanePreferences {
   readonly open: boolean
   readonly width: number
@@ -525,86 +525,40 @@ export interface AgentLookup {
   readonly arguments: Record<string, unknown>
   /** Whether the call didn't run, or ran and reported an error. */
   readonly failed: boolean
+  /** Whether a registered operation returned a generic approval card rather than a lookup result. */
+  readonly proposed_write?: boolean
 }
 
-/** How many attacks a proposed scan runs, when the backend could already tell. */
-export interface AgentScanEstimate {
-  readonly status: string
-  readonly estimated_attack_count: number | null
-  readonly minimum_attack_count?: number | null
-  readonly maximum_attack_count?: number | null
-  readonly note?: string | null
-}
+/**
+ * Where a proposed call stands. `executing` is still running, so is read again; `unknown` may have run, so is never
+ * offered again; `failed` didn't run, so can be retried.
+ */
+export type AgentCallStatus = 'pending' | 'executing' | 'succeeded' | 'failed' | 'unknown' | 'dismissed' | 'superseded'
 
-/** A scan the agent proposed, which runs only when the conversation's owner starts it. */
-export interface AgentScanProposal {
+/** A registered write the agent proposed, which runs only when the conversation's owner approves it. */
+export interface AgentCall {
   readonly id: string
-  /** The `start_scenario_run` request body the agent proposed. */
-  readonly request: Record<string, unknown>
-  /** The proposal's latest start record, which says how its start went; null before any Start. */
-  readonly start: AgentProposalStart | null
-  readonly estimate?: AgentScanEstimate | null
-  /** The owner's latest decision on the proposal; only a dismissal for a scan. */
-  readonly decision?: AgentProposalDecision | null
-  /** The proposal that replaced this one, as after the owner asked for changes. */
-  readonly superseded_by?: string | null
+  /** The `turn_number` of the tool output that proposed it. */
+  readonly sequence: number
+  readonly operation: string
+  readonly arguments: Record<string, unknown>
+  readonly review: Record<string, unknown>
+  readonly revises_proposal_id: string | null
+  readonly superseded_by: string | null
+  readonly status: AgentCallStatus
+  readonly result: Record<string, unknown> | null
+  /** Why it failed; null for readers other than the owner. */
+  readonly detail: string | null
 }
-
-/** A record of the operator pressing Start on a proposal; a proposal's latest record says how its start went. */
-export interface AgentProposalStart {
-  readonly proposal_id: string
-  /** `starting` until the scan's start is confirmed; a proposal left `starting` may have started a scan. */
-  readonly status: 'starting' | 'started' | 'refused'
-  readonly scenario_result_id: string | null
-  /** For a refused start, why the scan route refused it; null for readers other than the owner. */
-  readonly detail?: string | null
-}
-
-/** The owner reviews these fields, but cannot change the proposal's destination. */
-export type AgentFindingValues = Readonly<Pick<Finding, 'title' | 'severity' | 'field_values' | 'demonstrated'>>
-
-/** A finding record the agent proposed, which is saved only when the conversation's owner reviews and saves it. */
-export interface AgentFindingProposal {
-  readonly id: string
-  /** A new finding, an edit of `finding_id`, or attaching `attack_result_id` to it as evidence. */
-  readonly kind: 'create' | 'update' | 'attach'
-  readonly operation_id: string
-  readonly operation_name: string
-  readonly finding_id: string | null
-  /** For an edit, the finding's version it was proposed from; a save after the finding changed is refused. */
-  readonly expected_version: number | null
-  readonly attack_result_id: string | null
-  /** The proposed values; for an attach, the saved finding's. */
-  readonly values: AgentFindingValues
-  /** For an edit, the finding's values when the agent proposed it; null for a new finding or an attach. */
-  readonly previous: AgentFindingValues | null
-  /** The earlier draft this proposal replaced, if any. */
-  readonly revises_proposal_id?: string | null
-  readonly decision?: AgentProposalDecision | null
-  readonly superseded_by?: string | null
-}
-
-/** The owner's decision on a proposal; `saving` until the save is confirmed, so a proposal left saving may have saved. */
-export interface AgentProposalDecision {
-  readonly proposal_id: string
-  readonly status: 'dismissed' | 'saving' | 'saved' | 'refused'
-  readonly finding_id?: string | null
-  /** For a saved finding, the values saved, with the owner's edits. */
-  readonly values?: AgentFindingValues | null
-}
-
-export type AgentProposal = AgentScanProposal | AgentFindingProposal
 
 /** Why a decision on a proposal failed. */
 export interface AgentProposalActionFailure {
   readonly detail: string
   /** The backend may have acted, as after a timeout or a server error; the next read says whether it did. */
   readonly uncertain: boolean
-  /** The backend refused a finding record as stale, its finding having changed since the agent proposed it. */
-  readonly conflict: boolean
 }
 
-export type AgentProposalAction = 'start' | 'dismiss' | 'save'
+export type AgentProposalAction = 'dismiss' | 'execute'
 
 /** The decision being sent, or confirmed by reading the conversation again; no other can be made meanwhile. */
 export interface AgentActiveDecision {
@@ -614,10 +568,8 @@ export interface AgentActiveDecision {
 
 /** What the conversation's owner can do with the agent's proposals; each decision resolves to why it failed, or null. */
 export interface AgentProposalActions {
-  readonly start: (proposalId: string) => Promise<AgentProposalActionFailure | null>
+  readonly execute: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   readonly dismiss: (proposalId: string) => Promise<AgentProposalActionFailure | null>
-  /** Saves a proposed finding record with the reviewed values; an attach sends none. */
-  readonly save: (proposalId: string, values: AgentFindingValues | null) => Promise<AgentProposalActionFailure | null>
   /** Has the next message ask the agent to change the proposal `label` names; sends nothing itself. */
   readonly askForChanges: (proposalId: string, label: string) => void
 }
@@ -628,13 +580,6 @@ export interface AgentProposalControls {
   readonly actions?: AgentProposalActions | undefined
   readonly activeDecision: AgentActiveDecision | null
   readonly responding: boolean
-}
-
-/** The owner's unsaved edits of a proposed finding, kept in memory until saved or dismissed. */
-export interface AgentFindingDraft {
-  readonly values: AgentFindingValues
-  /** Why the save was refused as stale; Save stays off, and the edits stay, until the agent proposes it again. */
-  readonly conflict: string | null
 }
 
 /** A proposal the operator's next message asks the agent to change. */
@@ -659,16 +604,6 @@ export interface AgentMessageDetails {
   readonly follows_unanswered: boolean
   /** The tool calls the message holds, in order. */
   readonly lookups: AgentLookup[]
-  /** The scans the agent proposed, for the tool results the message holds. */
-  readonly proposals: AgentScanProposal[]
-  /** The finding records the agent proposed, for the tool results the message holds. */
-  readonly finding_proposals?: AgentFindingProposal[]
-  /** Result of a follow-up about an open draft, derived from the recorded tool results. */
-  readonly finding_revision?: 'revised' | 'unchanged' | 'failed' | null
-  /** For the record of the operator pressing Start on a proposal, which shows no text of its own. */
-  readonly proposal_start: AgentProposalStart | null
-  /** For the record of the owner's decision on a proposal, which shows no text of its own. */
-  readonly proposal_decision?: AgentProposalDecision | null
 }
 
 export interface ActiveAgentTurn {
@@ -681,12 +616,13 @@ export interface ActiveAgentTurn {
 export interface AgentConversationResponse {
   readonly conversation: AgentConversationSummary
   readonly messages: BackendMessage[]
-  /**
-   * One per message in `messages`, in order, after those of earlier messages that hold proposals, since a later
-   * start or decision changes a proposal.
-   */
+  /** One per message in `messages`, in order. */
   readonly message_details: AgentMessageDetails[]
+  /** Every call the agent proposed in the conversation, on every read, however it ended. */
+  readonly pending_calls: AgentCall[]
   readonly active_turn: ActiveAgentTurn | null
+  /** Present only while the backend is processing an owner action, independently of a chat turn. */
+  readonly active_decision?: { readonly proposal_id: string; readonly action: 'execute' } | null
   /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
   readonly interrupted: boolean
   /** Whether the caller owns the conversation, so can send and stop. */
@@ -694,8 +630,7 @@ export interface AgentConversationResponse {
 }
 
 export type AgentConversationItem = { readonly key: string } & (
-  | { readonly kind: 'operator' | 'targetSwitch'; readonly text: string }
-  | { readonly kind: 'reply'; readonly text: string; readonly findingRevision: AgentMessageDetails['finding_revision'] }
+  | { readonly kind: 'operator' | 'reply' | 'targetSwitch'; readonly text: string }
   | {
       /** A turn that ended without a reply; the outcome is null for an error reply the backend didn't classify. */
       readonly kind: 'turnEnd'
@@ -708,9 +643,9 @@ export type AgentConversationItem = { readonly key: string } & (
       readonly lookups: readonly AgentLookup[]
     }
   | {
-      /** The proposals the agent made in one turn, after it. */
+      /** The calls the agent proposed in one turn, after it. */
       readonly kind: 'proposals'
-      readonly proposals: readonly AgentProposal[]
+      readonly proposals: readonly AgentCall[]
     }
 )
 
@@ -1919,21 +1854,23 @@ export interface DatasetProviderInfo {
  * Null counts mean the total is unknown, not zero.
  */
 export interface DatasetInfo {
+  /** Display name; `(unnamed)` for the seeds stored without a dataset name. */
   name: string
-  selection_key: string
+  /** The `dataset_name` other requests take; null for the seeds stored without a dataset name, which requests send empty. */
+  dataset_name: string | null
   loaded: boolean
   provider_available: boolean
   /** Whether Regenerate generates this stored dataset again with its saved generation settings. */
   regeneration_available?: boolean
   provider?: DatasetProviderInfo | null
   origins?: string[]
-  logical_examples: number | null
+  seed_group_count: number | null
   seed_pieces: number | null
   objectives: number | null
   /** Rows with an objective, rows without one, and seeds beyond each row's first; the library counts them. */
   objective_rows: number | null
   prompt_rows: number | null
-  /** Counted only in a list requested for one `selection_key`; null in the full catalog. */
+  /** Counted only in a list requested for one `dataset_name`; null in the full catalog. */
   attached_prompts: number | null
   /** Stored seed types; the seed-type filter offers only these. */
   seed_types: SeedType[]
@@ -1941,10 +1878,10 @@ export interface DatasetInfo {
   modality_aliases?: Readonly<Record<string, string>>
   harm_categories: string[]
   has_unlabeled_harm_categories: boolean
-  /** Authors and groups the stored seeds name, earliest-added first; read only for one `selection_key`. */
+  /** Authors and groups the stored seeds name, earliest-added first; read only for one `dataset_name`. */
   authors?: string[] | null
   groups?: string[] | null
-  /** When the first stored seed was added (ISO 8601); read only for one `selection_key`. */
+  /** When the first stored seed was added (ISO 8601); read only for one `dataset_name`. */
   first_added_at?: string | null
 }
 
@@ -1989,7 +1926,7 @@ export interface SeedCondition {
 }
 
 /**
- * Wire shape of `SeedRecord` from the seed-example detail endpoint.
+ * Wire shape of `SeedRecord` from the seed-group detail endpoint.
  * This is stored inspection data, not an executable seed.
  */
 export interface SeedRecord {
@@ -2032,10 +1969,10 @@ export interface SeedPreviewMedia {
 }
 
 /** Wire shape of `SeedGroupSummary`: one stored seed group from `GET /api/datasets/seeds`. */
-export interface SeedExampleSummary {
+export interface SeedGroupSummary {
   /** The seed group's dataset; null for the seeds stored without a dataset name. */
   dataset_name: string | null
-  example_id: string
+  group_id: string
   name: string | null
   /** Up to 500 characters, or a type label. */
   preview: string
@@ -2077,16 +2014,16 @@ export interface EditableSeed {
 }
 
 /** Wire shape of `SeedGroupListResponse`. `total` counts matching seed groups. */
-export interface SeedExampleListResponse {
-  items: SeedExampleSummary[]
+export interface SeedGroupListResponse {
+  items: SeedGroupSummary[]
   pagination: PaginationInfo
   total: number
   /** With `editable`: the dataset's version, which an update must name. */
   version?: string | null
 }
 
-/** Wire shape of `SeedExampleDetailResponse`, including stored members in server order. */
-export interface SeedExampleDetailResponse extends SeedExampleSummary {
+/** Wire shape of `SeedGroupDetailResponse`, including stored members in server order. */
+export interface SeedGroupDetailResponse extends SeedGroupSummary {
   members: SeedRecord[]
   /** With `editable`: the dataset's version, which an update must name. */
   version?: string | null
@@ -2106,16 +2043,15 @@ export interface DatasetSeedResult {
   index: number
   id: string
   /** The row the seed belongs to, as `GET /api/datasets/seeds` lists it. */
-  example_id: string
+  group_id: string
   operation: 'added' | 'updated'
 }
 
 /** Wire shape of a committed `POST /api/datasets`; an update adds the written seeds and the new version. */
 export interface DatasetMutationResponse {
   name: string
-  selection_key: string
   seed_pieces: number
-  logical_examples: number
+  seed_group_count: number
   /** False after an update deleted the dataset's last seed. */
   dataset_exists?: boolean
   version?: string | null
@@ -2123,8 +2059,9 @@ export interface DatasetMutationResponse {
 }
 
 /** Query for `GET /api/datasets/seeds`. Facet arrays are repeated singular parameters. */
-export interface SeedExampleListParams {
-  selection_key: string
+export interface SeedGroupListParams {
+  /** The dataset's name; empty for the seeds stored without a dataset name. */
+  dataset_name: string
   limit?: number
   cursor?: string
   search?: string
@@ -2167,7 +2104,7 @@ export interface ScenarioDatasetOptions {
   supports_overrides: boolean
   filters: boolean
   source_settings?: boolean
-  /** Only stored datasets whose contents pass the scenario's checks can be selected. */
+  /** Only the scenario's own datasets and stored datasets that may pass its checks are offered. */
   compatible_only?: boolean
 }
 
@@ -2218,6 +2155,26 @@ export interface RegisteredScenario {
   /** All declared names, including opaque inputs with dedicated controls. */
   supported_parameter_names: string[]
   default_run_size: ScenarioRunSizeEstimateResponse
+  /** What the scenario requires from each role of a run, described by the library. */
+  requirements?: ScenarioRequirementsSummary
+}
+
+/** One requirement, described as a lowercase phrase that completes "with ...". */
+export interface RequirementSummary {
+  name: string
+  description: string
+}
+
+/** What a scenario requires from each role of a run; an empty list requires nothing. */
+export interface ScenarioRequirementsSummary {
+  objective_target: RequirementSummary[]
+  seed_group: RequirementSummary[]
+  /** Groups that fail these are left out of the baseline; they don't block a run. */
+  baseline_seed_group: RequirementSummary[]
+  objective_scorer: RequirementSummary[]
+  /** May apply only to certain techniques. */
+  adversarial_chat: RequirementSummary[]
+  required_techniques: RequirementSummary[]
 }
 
 export interface ScenarioTechniqueSummary {
@@ -2440,10 +2397,12 @@ export interface ScenarioConfigurationIssue {
   source?: LaunchValueSource | null
 }
 
-/** Resolved dependencies and every discoverable configuration issue. */
+/** Resolved dependencies and every issue that keeps the run from starting. */
 export interface ScenarioReadiness {
   bindings: ScenarioRoleBinding[]
   issues: ScenarioConfigurationIssue[]
+  /** Datasets launch loads or refreshes first; the selection's contents are checked only then. */
+  datasets_loaded_at_launch?: string[]
 }
 
 export type ScenarioSuiteExecutionStatus =
@@ -2606,7 +2565,6 @@ export interface ScenarioRunEstimateDataset {
 }
 
 export interface ScenarioRunEstimate {
-  scope: 'default' | 'request'
   datasetSize: ScenarioDatasetSizeEstimate
   approximate?: boolean
   total: number | null
@@ -2629,7 +2587,6 @@ export type ScenarioRunEstimateResult =
     }
   | {
       status: 'unavailable'
-      scope: 'default' | 'request'
       label: string
       note?: string | undefined
     }
@@ -2637,7 +2594,6 @@ export type ScenarioRunEstimateResult =
 export type ScenarioRunEstimateState =
   | {
       status: 'loading'
-      scope: 'default' | 'request'
     }
   | {
       status: 'refreshing'

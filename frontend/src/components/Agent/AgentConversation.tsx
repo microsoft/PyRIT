@@ -7,53 +7,29 @@ import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import type { FollowLatest } from '@/hooks/useFollowLatest'
 import { useProposalExpansion } from '@/hooks/useProposalExpansion'
 import type {
-  AgentActiveDecision, AgentConversationItem, AgentLookup, AgentMessageDetails, AgentProposalActions,
-  AgentProposal, AgentProposalControls, BackendMessage, TargetInstance,
+  AgentActiveDecision, AgentCall, AgentConversationItem, AgentLookup, AgentMessageDetails, AgentProposalActions,
+  AgentProposalControls, BackendMessage, TargetInstance,
 } from '@/types'
 import { agentAppLink } from '@/utils/agentAppLink'
 import { agentConversationItems, INTERRUPTED_TURN_TEXT, proposalCompleted } from '@/utils/agentConversationItems'
-import { ownValue } from '@/utils/findingFields'
 import { fluentRef } from '@/utils/fluentRef'
 
 import { useAgentConversationStyles } from './AgentConversation.styles'
 import { focusAgentMessageBox } from './agentPaneIds'
-import FindingProposalCard from './FindingProposalCard'
 import { ToggledRegion } from './ProposalCard'
-import ScanProposalCard from './ScanProposalCard'
+import WriteProposalCard from './WriteProposalCard'
 
-const FINDING_PROPOSAL_TOOL = 'propose_finding'
-const FINDING_REVISION_TOOL = 'revise_finding_proposal'
-// What each of the agent's proposal tools proposes, as one and as several.
-const PROPOSAL_TOOLS: Readonly<Record<string, readonly [string, string]>> = {
-  start_scenario_run: ['a scan', 'scans'],
-  [FINDING_PROPOSAL_TOOL]: ['a finding record', 'finding records'],
-  [FINDING_REVISION_TOOL]: ['a draft revision', 'draft revisions'],
-}
-
-function counted(count: number, [one, several]: readonly [string, string]): string {
-  return count === 1 ? one : `${count} ${several}`
-}
-
-/** The agent's proposal tools only propose, so its tool calls never send anything to a target. */
 function describeLookups(lookups: readonly AgentLookup[]): string {
-  const lookedUp = lookups.filter((lookup: AgentLookup) => ownValue(PROPOSAL_TOOLS, lookup.name) === undefined).length
-  const parts = lookedUp > 0 ? [`Looked up ${lookedUp} ${lookedUp === 1 ? 'thing' : 'things'}`] : []
-  for (const [tool, names] of Object.entries(PROPOSAL_TOOLS)) {
-    const calls = lookups.filter((lookup: AgentLookup) => lookup.name === tool)
-    const failed = calls.filter((lookup: AgentLookup) => lookup.failed).length
-    const proposed = calls.length - failed
-    if (proposed > 0) parts.push(`proposed ${counted(proposed, names)}`)
-    if (failed > 0) parts.push(`tried to propose ${counted(failed, names)}`)
-  }
-  parts.push('nothing sent')
-  const summary = parts.join(' · ')
-  return summary.charAt(0).toUpperCase() + summary.slice(1)
+  const changes = lookups.filter((lookup: AgentLookup) => lookup.proposed_write).length
+  const lookedUp = lookups.length - changes
+  const parts: string[] = []
+  if (lookedUp) parts.push(`Looked up ${lookedUp} ${lookedUp === 1 ? 'thing' : 'things'}`)
+  if (changes) parts.push(`${lookedUp ? 'proposed' : 'Proposed'} ${changes === 1 ? 'a change' : `${changes} changes`}`)
+  return [...parts, 'nothing sent'].join(' · ')
 }
 
-/** A call's arguments in one line; a proposed finding's values show on its proposal, so they aren't repeated. */
-function formatArguments(lookup: AgentLookup): string {
-  if (lookup.name === FINDING_PROPOSAL_TOOL || lookup.name === FINDING_REVISION_TOOL) return ''
-  return Object.entries(lookup.arguments)
+function formatArguments(args: Record<string, unknown>): string {
+  return Object.entries(args)
     .map(([name, value]: [string, unknown]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
     .join(', ')
 }
@@ -79,7 +55,7 @@ export function LookupSummary({ lookups }: LookupSummaryProps) {
       {expanded && (
         <ul id={listId} className={styles.lookupList}>
           {lookups.map((lookup: AgentLookup, index: number) => {
-            const args = formatArguments(lookup)
+            const args = formatArguments(lookup.arguments)
             // Lookups have no ID, and a turn's list only grows, so a position always names the same call.
             return (
               <li key={index} className={styles.lookup}>
@@ -96,7 +72,7 @@ export function LookupSummary({ lookups }: LookupSummaryProps) {
 }
 
 interface ProposalGroupProps extends AgentProposalControls {
-  readonly proposals: readonly AgentProposal[]
+  readonly proposals: readonly AgentCall[]
 }
 
 /** Open the latest turn's single proposal, or show compact rows when it offers several. */
@@ -108,9 +84,9 @@ function ProposalGroup({ proposals, current, ...controls }: ProposalGroupProps) 
   const completed = proposals.every(proposalCompleted)
   const [expanded, setExpanded] = useProposalExpansion(completed, current)
   const singleCurrent = current && proposals.length === 1
-  const cards = proposals.map((proposal: AgentProposal) => 'kind' in proposal
-    ? <FindingProposalCard key={`finding-${proposal.id}`} proposal={proposal} current={singleCurrent} {...controls} />
-    : <ScanProposalCard key={`scan-${proposal.id}`} proposal={proposal} current={singleCurrent} {...controls} />)
+  const cards = proposals.map((proposal: AgentCall) => (
+    <WriteProposalCard key={proposal.id} proposal={proposal} current={singleCurrent} {...controls} />
+  ))
   if (proposals.length === 1) return <>{cards}</>
 
   return (
@@ -129,6 +105,8 @@ function ProposalGroup({ proposals, current, ...controls }: ProposalGroupProps) 
 interface AgentConversationProps {
   readonly messages: readonly BackendMessage[]
   readonly messageDetails: readonly AgentMessageDetails[]
+  /** Every call the agent proposed, shown after the turn that proposed it. */
+  readonly calls: readonly AgentCall[]
   /** The running turn's finished lookups, until its saved messages arrive. */
   readonly activeLookups: readonly AgentLookup[]
   readonly responding: boolean
@@ -149,14 +127,14 @@ interface AgentConversationProps {
  * open in a new one.
  */
 export default function AgentConversation({
-  messages, messageDetails, activeLookups, responding, interrupted, follow, targets, emptyText, proposalActions,
+  messages, messageDetails, calls, activeLookups, responding, interrupted, follow, targets, emptyText, proposalActions,
   activeDecision,
 }: AgentConversationProps) {
   const styles = useAgentConversationStyles()
   const { ref, onScroll, following, jumpToLatest } = follow
   const items = useMemo(
-    () => agentConversationItems(messages, messageDetails, targets, activeLookups),
-    [messages, messageDetails, targets, activeLookups],
+    () => agentConversationItems(messages, messageDetails, calls, targets, activeLookups),
+    [messages, messageDetails, calls, targets, activeLookups],
   )
   const empty = items.length === 0 && !responding && !interrupted
 
@@ -166,18 +144,7 @@ export default function AgentConversation({
         return <div key={item.key} className={styles.operatorMessage}>{item.text}</div>
       case 'reply':
         return (
-          <div key={item.key}>
-            <MarkdownContent content={item.text} className={styles.reply} appLink={agentAppLink} />
-            {item.findingRevision && (
-              <Text as="p" size={200} className={mergeClasses(
-                styles.turnEnd, item.findingRevision === 'failed' && styles.turnEndFailed,
-              )}>
-                {item.findingRevision === 'revised' ? 'Draft revised. Review the replacement below.'
-                  : item.findingRevision === 'failed' ? 'Revision failed. No finding draft changed.'
-                  : 'Reply only. No finding draft changed.'}
-              </Text>
-            )}
-          </div>
+          <MarkdownContent key={item.key} content={item.text} className={styles.reply} appLink={agentAppLink} />
         )
       case 'turnEnd':
         // A stopped or interrupted turn is routine; any other ended on an error.

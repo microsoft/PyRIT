@@ -14,8 +14,10 @@ import { useAgentPane } from '@/hooks/useAgentPane'
 import type { AgentStatusRead } from '@/hooks/useAgentStatus'
 import { useFollowLatest } from '@/hooks/useFollowLatest'
 import type { useTargetRegistry } from '@/hooks/useTargetRegistry'
-import type { AgentLookup, AgentProposalActions, AgentProposalRevision, ExcludedAgentTarget, TargetInstance } from '@/types'
-import { findProposal, proposalPending } from '@/utils/agentConversationItems'
+import type {
+  AgentCall, AgentLookup, AgentProposalActions, AgentProposalRevision, ExcludedAgentTarget, TargetInstance,
+} from '@/types'
+import { proposalPending } from '@/utils/agentConversationItems'
 import { resolveTargetReference, targetReference } from '@/utils/targetIdentity'
 
 import AgentComposer from './AgentComposer'
@@ -31,7 +33,7 @@ function pendingRevision(
   revision: AgentProposalRevision | null, conversation: AgentConversationRead,
 ): AgentProposalRevision | null {
   if (revision === null || revision.conversationId !== conversation.conversationId) return null
-  const proposal = findProposal(conversation.messageDetails, revision.proposalId)
+  const proposal = conversation.calls.find((call: AgentCall) => call.id === revision.proposalId)
   return proposal && proposalPending(proposal) ? revision : null
 }
 
@@ -93,7 +95,7 @@ export default function AgentPane({ registry, onOpenTargetSetup, agent, conversa
     : null
   // The target block or a notice already says what's wrong when the agent can't be used.
   const emptyText = opening || pickerLoading || pickerError || noAgentTargets || agent.error !== null ? null
-    : chosenTarget ? 'Ask about your targets, attacks, and scans. The agent can propose a scan or draft a finding for review.'
+    : chosenTarget ? 'Ask about your targets, attacks, and scans.'
     : 'Choose an agent target, then ask about your targets, attacks, and scans.'
 
   const revision = pendingRevision(savedRevision, conversation)
@@ -218,7 +220,8 @@ export default function AgentPane({ registry, onOpenTargetSetup, agent, conversa
             </div>
           )}
           <AgentConversation messages={conversation.messages} messageDetails={conversation.messageDetails}
-            activeLookups={activeLookups} responding={responding} interrupted={conversation.interrupted} follow={follow}
+            calls={conversation.calls} activeLookups={activeLookups} responding={responding}
+            interrupted={conversation.interrupted} follow={follow}
             targets={targets} emptyText={emptyText} proposalActions={proposalActions}
             activeDecision={conversation.activeDecision} />
           {conversation.error && (

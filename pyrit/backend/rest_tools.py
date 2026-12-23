@@ -19,7 +19,8 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI
-from fastapi.routing import iter_route_contexts
+from fastapi.encoders import jsonable_encoder
+from fastapi.routing import APIRoute, iter_route_contexts
 from starlette.routing import compile_path
 
 from pyrit import _compatibility
@@ -147,8 +148,49 @@ How to work:
             return cls._LOOKUP_GUIDE
         return cls._LOOKUP_GUIDE + cls._START_GUIDE
 
+    def validate_write_arguments(self, *, operation: RestOperation, arguments: dict[str, Any]) -> dict[str, Any]:
+        """
+        Validate a proposed write with the route's fields without calling its dependencies or handler.
+
+        Returns:
+            dict[str, Any]: Normalized arguments with omitted defaults still omitted.
+
+        Raises:
+            ValueError: If the arguments do not identify or fit the registered route.
+        """
+        if operation.read_only or self._operations_by_name().get(operation.name) != operation:
+            raise ValueError("Not a registered write.")
+        if (
+            any(arguments.get(key) is None for key in operation.path_parameters)
+            or self._request_path(operation=operation, arguments=arguments) is None
+        ):
+            raise ValueError(f"Invalid path parameters for {operation.name}.")
+        route = next(
+            context.route
+            for context in iter_route_contexts(self._app.router.routes)
+            if context.path_format == operation.path and operation.method in (context.methods or ())
+        )
+        if not isinstance(route, APIRoute):
+            raise ValueError("The registered operation is not a REST route.")
+        fields = {field.alias: field for field in (*route.dependant.path_params, *route.dependant.query_params)}
+        if route.body_field is not None:
+            fields["body"] = route.body_field
+        if extra := arguments.keys() - fields.keys():
+            raise ValueError(f"Unexpected arguments: {', '.join(sorted(extra))}.")
+        checked: dict[str, Any] = {}
+        for key, field in fields.items():
+            if key not in arguments:
+                if field.field_info.is_required():
+                    raise ValueError(f"{key} is required.")
+                continue
+            value, errors = field.validate(arguments[key], checked, loc=(key,))
+            if errors:
+                raise ValueError(f"{key}: {errors[0]['msg']}")
+            checked[key] = jsonable_encoder(value, exclude_unset=True)
+        return checked
+
     async def call_async(
-        self, *, name: str, arguments: Mapping[str, Any], authorization: str | None
+        self, *, name: str, arguments: Mapping[str, Any], authorization: str | None, compact: bool = True
     ) -> tuple[str, bool]:
         """
         Call an offered operation as a REST request to the backend.
@@ -158,9 +200,10 @@ How to work:
             arguments (Mapping[str, Any]): Path and query parameters by name, plus ``body`` and
                 ``response_fields`` when given.
             authorization (str | None): The caller's Authorization header.
+            compact (bool): Limit model-facing results. Owner approvals need the unabridged receipt.
 
         Returns:
-            tuple[str, bool]: The compacted JSON result, and whether the call failed.
+            tuple[str, bool]: The response text and whether the call failed.
         """
         operation = self._operations_by_name().get(name)
         if operation is None:
@@ -176,6 +219,14 @@ How to work:
         response = await self._send_async(
             operation=operation, path=path, arguments=arguments, authorization=authorization
         )
+        if not compact:
+            if not response.is_success:
+                try:
+                    error = response.json()
+                except ValueError:
+                    error = response.reason_phrase
+                return json.dumps({"status": response.status_code, "error": error}), True
+            return response.text, False
         return self._format_response(response=response, fields=arguments.get(self.RESPONSE_FIELDS)), response.is_error
 
     def _request_path(self, *, operation: RestOperation, arguments: Mapping[str, Any]) -> str | None:
@@ -369,8 +420,7 @@ How to work:
         """
         Read the HTTP status and problem detail of a failed call's result.
 
-        A call refused before a request was sent, such as one with invalid path parameters, has no status and
-        reads as 400.
+        A result without a confirmed refusal is treated as a server error, never as safe to retry.
 
         Args:
             text (str): A failed call's result.
@@ -378,11 +428,16 @@ How to work:
         Returns:
             tuple[int, str]: The status, and the problem's ``detail`` or the call's own error, else the whole result.
         """
-        result = json_object(text)
+        try:
+            result = json.loads(text)
+        except ValueError:
+            return 500, text
+        if not isinstance(result, dict):
+            return 500, text
         status, error = result.get("status"), result.get("error")
         detail = error.get("detail") if isinstance(error, dict) else error
         return (
-            status if isinstance(status, int) and 400 <= status < 600 else 400,
+            status if isinstance(status, int) and 400 <= status < 600 else 500,
             detail if isinstance(detail, str) else text,
         )
 
@@ -391,23 +446,6 @@ How to work:
         # FastAPI's default operation ID is the route function name, then the path and method.
         suffix = re.sub(r"\W", "_", path) + f"_{method}"
         return operation_id.removesuffix(suffix).removesuffix("_async")
-
-
-def json_object(text: str) -> dict[str, Any]:
-    """
-    Parse a tool call's result as a JSON object.
-
-    Args:
-        text (str): The result.
-
-    Returns:
-        dict[str, Any]: The object, or an empty one when the result isn't a JSON object.
-    """
-    try:
-        parsed = json.loads(text)
-    except ValueError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
 
 
 def _dumps(value: Any) -> str:

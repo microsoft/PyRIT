@@ -40,16 +40,17 @@ from pyrit.models.request_limits import (
     MAX_LABEL_KEY_LENGTH,
     MAX_LABEL_VALUE_LENGTH,
 )
+from pyrit.models.requirement_summary import ScenarioRequirementsSummary
 from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
 from pyrit.models.scenario_dataset import (
     DATASET_FILTERS,
-    DatasetExampleSelection,
     DatasetLimitInputValue,
     DatasetSourceInput,
     ScenarioDatasetOptions,
     ScenarioDatasetRequest,
     ScenarioDatasetSettings,
+    SeedGroupSelection,
 )
 from pyrit.models.scenario_dataset_size_estimate import (
     DatasetLimitInput,
@@ -130,7 +131,7 @@ class _ScenarioLaunchOptions(BaseModel):
     max_retries: _RequestMaxRetries | None = Field(
         None,
         description=(
-            "Budget of unplanned failures: objectives that may end incomplete from unexpected exceptions "
+            "Budget of unplanned failures: objectives that may end incomplete "
             "(each trial counts separately) before the run fails; omit to use the run default"
         ),
     )
@@ -160,10 +161,10 @@ class _DatasetRequestModel(BaseModel):
     datasets: ScenarioDatasetRequest | None = Field(
         None, description="Dataset sources, limits, fetch policy, and filters. Omit to use scenario defaults."
     )
-    example_selection: DatasetExampleSelection | None = Field(
+    seed_group_selection: SeedGroupSelection | None = Field(
         None,
         description=(
-            "Exact seed groups: stored example references and typed seed groups. Omit for named-dataset behavior. "
+            "Exact seed groups: stored seed group references and typed seed groups. Omit for named-dataset behavior. "
             "Cannot be combined with sources, filters, limits, fetch, or deprecated dataset fields."
         ),
     )
@@ -346,13 +347,6 @@ class ScenarioRunSizeEstimate(BaseModel):
         description="Scenario parameter values used by this estimate, including implicit runtime defaults.",
     )
     note: str | None = Field(default=None, validation_alias=AliasChoices("note", "caveat"))
-    seed_group_issues: list[SeedGroupIssue] = Field(
-        default_factory=list,
-        description=(
-            "Passed seed groups that a technique or the baseline skips or adapts, or that the scenario rejects, "
-            "ordered by position. Empty for named datasets."
-        ),
-    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -553,7 +547,7 @@ class RegisteredScenario(BaseModel):
     dataset_defaults: ScenarioDatasetSettings = Field(default_factory=ScenarioDatasetSettings)
     exact_selection: ScenarioExactSelection = Field(
         default_factory=ScenarioExactSelection,
-        description="Whether the scenario runs an exact list of seed groups (example_selection), and why not",
+        description="Whether the scenario runs an exact list of seed groups (seed_group_selection), and why not",
     )
     baseline_policy: Literal["enabled", "disabled", "forbidden"] = Field(
         "enabled", description="Whether baseline execution is enabled, disabled, or forbidden"
@@ -573,6 +567,10 @@ class RegisteredScenario(BaseModel):
     default_run_size: ScenarioRunSizeEstimate = Field(
         default_factory=ScenarioRunSizeEstimate.unavailable,
         description="Scenario-owned structured estimate of the default planned execution units",
+    )
+    requirements: ScenarioRequirementsSummary = Field(
+        default_factory=ScenarioRequirementsSummary,
+        description="What the scenario requires from each role of a run, excluding technique requirements",
     )
 
 
@@ -606,14 +604,20 @@ class _ScenarioScanRequest(BaseModel):
 
 
 class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _DatasetRequestModel):
-    """Request-specific scenario run-size configuration."""
+    """
+    Request-specific scenario run-size configuration.
+
+    Unknown keys are refused, so a misspelled or renamed field doesn't estimate the default datasets.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
     """
     Find stored seed groups for an exact list for a scenario, across several datasets.
 
-    The scan settings are the estimate's, so each found row is marked with the issues an exact
+    The scan settings are the estimate's, and each found row is marked with the issues an exact
     list of the page's rows would report. Unknown keys are refused, so a misspelled filter doesn't
     run a different search.
     """
@@ -646,7 +650,13 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
 
 
 class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):
-    """Request body for starting a scenario run."""
+    """
+    Request body for starting a scenario run.
+
+    Unknown keys are refused, so a misspelled or renamed field doesn't run the default datasets.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     technique_override: TechniqueOverride | None = None
     objective_scorer: RegisteredComponentReference | None = None

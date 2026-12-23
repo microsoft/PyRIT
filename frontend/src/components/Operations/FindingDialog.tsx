@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 
 import {
   Button, Dialog, DialogBody, DialogContent, DialogSurface, DialogTitle,
@@ -6,12 +6,12 @@ import {
 } from '@fluentui/react-components'
 
 import { type FieldError, toApiError } from '@/services/errors'
-import type { FindingCreate, FindingFields, FindingListItem } from '@/types'
+import type { FindingCreate, FindingField, FindingFields, FindingListItem } from '@/types'
 import { generateClientId } from '@/utils/clientId'
-import { filledFindingValues, sameFindingValues, withFieldChanges } from '@/utils/findingFields'
+import { SEVERITY_KEY } from '@/utils/findingFields'
 
 import { useFindingDialogStyles } from './FindingDialog.styles'
-import { FindingFieldList } from './FindingFieldInput'
+import FindingFieldInput from './FindingFieldInput'
 import RetiredFieldValues from './RetiredFieldValues'
 
 const NO_KEYS: ReadonlySet<string> = new Set()
@@ -74,6 +74,30 @@ function openingState(
   }
 }
 
+/** The draft as the backend stores it, which drops blank values. */
+function filledFinding(draft: FindingCreate): FindingCreate {
+  const filled = Object.entries(draft.field_values).filter(([, value]: [string, string]) => value.trim() !== '')
+  return {
+    title: draft.title, severity: draft.severity, field_values: Object.fromEntries(filled),
+    demonstrated: draft.demonstrated ?? true,
+  }
+}
+
+function sameFinding(left: FindingCreate, right: FindingCreate): boolean {
+  const leftValues = Object.entries(filledFinding(left).field_values)
+  const rightValues = filledFinding(right).field_values
+  return left.title === right.title && left.severity === right.severity
+    && (left.demonstrated ?? true) === (right.demonstrated ?? true)
+    && leftValues.length === Object.keys(rightValues).length
+    && leftValues.every(([key, value]: [string, string]) => rightValues[key] === value)
+}
+
+/** Each field's section heading, shown where the section differs from the field before it. */
+function sectionHeading(field: FindingField, slots: FindingField[], index: number): string | null {
+  const section = field.section
+  return section !== null && section !== slots[index - 1]?.section ? section : null
+}
+
 export default function FindingDialog({
   fields, initialValues, editing = false, context, parentTitle, evidenceField = false, saveDisabled = false, onSave,
   onClose,
@@ -91,11 +115,13 @@ export default function FindingDialog({
   const [saving, setSaving] = useState(false)
   const submitting = useRef(false)
   const attempt = useRef<{ signature: string; id: string } | null>(null)
+  const slots = [openFields.severity, ...openFields.fields]
+  const values = { ...draft.field_values, [SEVERITY_KEY]: draft.severity }
   // Title and severity are part of every finding. The server checks the configured required values and names a
   // missing one; only blank Other text, which it never sees, is held here.
   const canSave = !saveDisabled && !attackResultIdError && Boolean(draft.title.trim()) && Boolean(draft.severity.trim())
     && !Object.values(blankOther).some(Boolean)
-  const changed = !sameFindingValues(draft, opening.draft) || removed.size > 0 || attackResultId !== ''
+  const changed = !sameFinding(draft, opening.draft) || removed.size > 0 || attackResultId !== ''
 
   useEffect(() => {
     if (!changed) return
@@ -103,6 +129,13 @@ export default function FindingDialog({
     window.addEventListener('beforeunload', protectDraft)
     return () => { window.removeEventListener('beforeunload', protectDraft) }
   }, [changed])
+
+  const applyChanges = (changes: Record<string, string>): void => {
+    setDraft((current: FindingCreate) => {
+      const { [SEVERITY_KEY]: severity = current.severity, ...fieldChanges } = changes
+      return { ...current, severity, field_values: { ...current.field_values, ...fieldChanges } }
+    })
+  }
 
   const save = async (): Promise<void> => {
     if (submitting.current || !canSave) return
@@ -112,7 +145,7 @@ export default function FindingDialog({
     setAttackResultIdError('')
     const trimmedAttackResultId = attackResultId.trim()
     // The server keeps a listed retired value even if a live apply has configured its field again.
-    const filled = filledFindingValues(draft)
+    const filled = filledFinding(draft)
     const finding: FindingDraft = editing
       ? {
         ...filled,
@@ -154,14 +187,20 @@ export default function FindingDialog({
               <Input className={styles.input} value={draft.title} disabled={saving} name="title" autoComplete="off"
                 onChange={(_, data) => { setDraft(value => ({ ...value, title: data.value })) }} />
             </Field>
-            <FindingFieldList fields={openFields} values={draft} disabled={saving}
-              heading={{ as: 'h3', size: 400, weight: 'semibold', className: styles.section }}
-              onChange={(changes: Record<string, string>) => {
-                setDraft((current: FindingCreate) => withFieldChanges(current, changes))
-              }}
-              onOtherBlankChange={(key: string, blank: boolean) => {
-                setBlankOther(current => ({ ...current, [key]: blank }))
-              }} />
+            {slots.map((field: FindingField, index: number) => {
+              const heading = sectionHeading(field, slots, index)
+              return (
+                <Fragment key={field.key}>
+                  {heading !== null && <Text as="h3" size={400} weight="semibold" className={styles.section}>
+                    {heading}
+                  </Text>}
+                  <FindingFieldInput field={field} values={values} disabled={saving} onChange={applyChanges}
+                    onOtherBlankChange={(blank: boolean) => {
+                      setBlankOther(current => ({ ...current, [field.key]: blank }))
+                    }} />
+                </Fragment>
+              )
+            })}
             <RetiredFieldValues values={opening.retired} removed={removed} disabled={saving}
               onRemove={(key: string) => { setRemoved(previous => new Set([...previous, key])) }}
               onUndo={() => { setRemoved(new Set()) }} />

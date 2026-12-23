@@ -1,6 +1,6 @@
 import type { BadgeProps } from '@fluentui/react-components'
 
-import type { FindingCreate, FindingField, FindingFieldOption, FindingFields, FindingSeverityColor } from '@/types'
+import type { FindingField, FindingFieldOption, FindingFields, FindingSeverityColor } from '@/types'
 
 export type BadgeColor = NonNullable<BadgeProps['color']>
 
@@ -41,33 +41,6 @@ export function filled(value: string | undefined): string | null {
 /** The value stored under a configured key, ignoring `Object.prototype` members such as `constructor`. */
 export function ownValue<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
-}
-
-/** The values a finding form edits. `demonstrated` defaults to true. */
-type FindingValues = Pick<FindingCreate, 'title' | 'severity' | 'field_values' | 'demonstrated'>
-
-/** The values with the field inputs' changes applied; the severity slot's change arrives under `severity`. */
-export function withFieldChanges<T extends Pick<FindingValues, 'severity' | 'field_values'>>(
-  values: T, changes: Record<string, string>,
-): T {
-  const { [SEVERITY_KEY]: severity = values.severity, ...fieldChanges } = changes
-  return { ...values, severity, field_values: { ...values.field_values, ...fieldChanges } }
-}
-
-/** The values as the backend stores them, which drops blank field values. */
-export function filledFindingValues<T extends FindingValues>(values: T): T {
-  const filledValues = Object.entries(values.field_values).filter(([, value]: [string, string]) => value.trim() !== '')
-  return { ...values, field_values: Object.fromEntries(filledValues) }
-}
-
-/** Whether two sets of values would save the same finding. */
-export function sameFindingValues(left: FindingValues, right: FindingValues): boolean {
-  const leftValues = Object.entries(filledFindingValues(left).field_values)
-  const rightValues = filledFindingValues(right).field_values
-  return left.title === right.title && left.severity === right.severity
-    && (left.demonstrated ?? true) === (right.demonstrated ?? true)
-    && leftValues.length === Object.keys(rightValues).length
-    && leftValues.every(([key, value]: [string, string]) => ownValue(rightValues, key) === value)
 }
 
 export function findOption(options: FindingFieldOption[], key: string | null): FindingFieldOption | undefined {

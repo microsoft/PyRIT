@@ -22,8 +22,6 @@ interface FindingEvidenceListProps {
   operationId: string
   findingId: string
   count: number
-  /** Changes when the surrounding finding tree refreshes. */
-  treeRevision?: number
   onDetached: () => void
   /** Finding-level actions, shown at the far end of the Evidence toggle's row. */
   actions?: React.ReactNode
@@ -50,7 +48,7 @@ function evidenceLabel(item: FindingEvidence, outcome?: AttackOutcome | null, ob
 }
 
 export default function FindingEvidenceList({
-  operationId, findingId, count, treeRevision, onDetached, actions,
+  operationId, findingId, count, onDetached, actions,
 }: FindingEvidenceListProps) {
   const styles = useFindingEvidenceListStyles()
   const [expanded, setExpanded] = useState(false)
@@ -65,7 +63,7 @@ export default function FindingEvidenceList({
   const busyRef = useRef(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const wasRemoving = useRef(false)
-  const requestKey = JSON.stringify([operationId, findingId, offset, revision, treeRevision])
+  const requestKey = JSON.stringify([operationId, findingId, offset, revision])
 
   useEffect(() => {
     if (!expanded) return

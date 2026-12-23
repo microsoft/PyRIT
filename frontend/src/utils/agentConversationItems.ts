@@ -1,5 +1,5 @@
 import type {
-  AgentConversationItem, AgentLookup, AgentMessageDetails, AgentProposal, BackendMessage, BackendMessagePiece, TargetInstance,
+  AgentCall, AgentConversationItem, AgentLookup, AgentMessageDetails, BackendMessage, BackendMessagePiece, TargetInstance,
 } from '@/types'
 import { backendMessageToFrontend } from '@/utils/messageMapper'
 
@@ -9,24 +9,13 @@ const HIDDEN_DATA_TYPES: ReadonlySet<string> = new Set(['reasoning', 'tool_call'
 /** Shown when a question or lookup round has no final reply or saved turn end. */
 export const INTERRUPTED_TURN_TEXT = 'The backend stopped before the reply finished.'
 
-export function proposalCompleted(proposal: AgentProposal): boolean {
-  return proposal.superseded_by != null || proposal.decision?.status === 'dismissed'
-    || ('kind' in proposal ? proposal.decision?.status === 'saved' : proposal.start?.status === 'started')
+export function proposalCompleted(call: AgentCall): boolean {
+  return call.status === 'succeeded' || call.status === 'dismissed' || call.status === 'superseded'
 }
 
-/** An unconfirmed decision stays visible, but must not be offered again. */
-export function proposalPending(proposal: AgentProposal): boolean {
-  return !proposalCompleted(proposal)
-    && ('kind' in proposal ? proposal.decision?.status !== 'saving' : proposal.start?.status !== 'starting')
-}
-
-export function findProposal(details: readonly AgentMessageDetails[], id: string): AgentProposal | undefined {
-  const matches = (proposal: AgentProposal): boolean => proposal.id === id
-  for (const detail of details) {
-    const match = detail.proposals.find(matches) ?? detail.finding_proposals?.find(matches)
-    if (match) return match
-  }
-  return undefined
+/** Whether the owner can decide on it: it never ran, or failed. A call that may have run is never offered again. */
+export function proposalPending(call: AgentCall): boolean {
+  return call.status === 'pending' || call.status === 'failed'
 }
 
 function describeSwitch(targetName: string, targets: readonly TargetInstance[]): string {
@@ -48,16 +37,17 @@ function textItem(
     return { kind: 'turnEnd', key, text: shown.error.description ?? shown.content, outcome: details?.turn_end ?? null }
   }
   if (message.role === 'user') return { kind: 'operator', key, text: shown.content }
-  return shown.content ? { kind: 'reply', key, text: shown.content, findingRevision: details?.finding_revision } : undefined
+  return shown.content ? { kind: 'reply', key, text: shown.content } : undefined
 }
 
 /**
- * Group lookups at the turn's first call and proposals after its reply. Decisions update the original
- * cards. While a turn is being saved, its saved lookups take precedence over its live ones.
+ * Group lookups at the turn's first call and the calls the agent proposed after its reply, with their latest status.
+ * While a turn is being saved, its saved lookups take precedence over its live ones.
  */
 export function agentConversationItems(
   messages: readonly BackendMessage[],
   details: readonly AgentMessageDetails[],
+  calls: readonly AgentCall[],
   targets: readonly TargetInstance[],
   activeLookups: readonly AgentLookup[],
 ): AgentConversationItem[] {
@@ -65,7 +55,7 @@ export function agentConversationItems(
   const items: AgentConversationItem[] = []
   let turnKey = 'start'
   let turnLookupsAt: number | undefined
-  let turnProposals: AgentProposal[] = []
+  let turnProposals: AgentCall[] = []
   let previousTarget: string | undefined
   const endTurn = (): void => {
     if (turnProposals.length > 0) items.push({ kind: 'proposals', key: `proposals-${turnKey}`, proposals: turnProposals })
@@ -75,8 +65,7 @@ export function agentConversationItems(
     const key = String(message.turn_number)
     const detail = detailsBySequence.get(message.turn_number)
     if (message.role === 'user') endTurn()
-    if (detail) turnProposals.push(...detail.proposals, ...(detail.finding_proposals ?? []))
-    if (detail?.proposal_start || detail?.proposal_decision) continue
+    turnProposals.push(...calls.filter((call: AgentCall) => call.sequence === message.turn_number))
     if (detail?.follows_unanswered) {
       items.push({ kind: 'turnEnd', key: `interrupted-${turnKey}`, text: INTERRUPTED_TURN_TEXT, outcome: 'interrupted' })
     }

@@ -994,11 +994,9 @@ async def test_attach_after_concurrent_finding_delete_is_not_found_async(
     operation, finding, attack = evidence_source_async
     add_evidence = sqlite_instance.add_finding_evidence_async
 
-    async def delete_then_add_async(
-        *, evidence: FindingEvidence, operation_id: UUID, expected_version: int | None
-    ) -> FindingEvidence:
+    async def delete_then_add_async(*, evidence: FindingEvidence) -> FindingEvidence:
         await sqlite_instance.delete_finding_async(operation_id=operation.id, finding_id=finding.id)
-        return await add_evidence(evidence=evidence, operation_id=operation_id, expected_version=expected_version)
+        return await add_evidence(evidence=evidence)
 
     with patch.object(sqlite_instance, "add_finding_evidence_async", side_effect=delete_then_add_async):
         with pytest.raises(FindingNotFoundError):

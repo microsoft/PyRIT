@@ -72,7 +72,7 @@ export default function FindingTreeItem({
         <time dateTime={finding.created_at}>{new Date(finding.created_at).toLocaleString()}</time>
       </div>
       <FindingCardContent finding={finding} />
-      <FindingEvidenceList operationId={operationId} findingId={finding.id} count={finding.evidence_count} treeRevision={revision}
+      <FindingEvidenceList operationId={operationId} findingId={finding.id} count={finding.evidence_count}
         onDetached={actions.onEvidenceDetached} actions={<>
           <Button className={styles.button} aria-label={`Edit finding: ${finding.title}`}
             onClick={event => { actions.onEdit(finding, parentTitle, event.currentTarget) }}>Edit</Button>

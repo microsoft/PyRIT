@@ -1,7 +1,10 @@
-import { Select, Text } from '@fluentui/react-components'
+import type { Ref } from 'react'
+
+import { type FieldProps, Select, Text } from '@fluentui/react-components'
 
 import HelpField from '@/components/HelpField'
 import type { RegisteredComponentReference, ScorerInstance } from '@/types'
+import { fluentRef } from '@/utils/fluentRef'
 import { findRegisteredScorer, isEligibleChatScorer } from '@/utils/scorerPresentation'
 
 import { useChatScorerPickerStyles } from './ChatScorerPicker.styles'
@@ -20,6 +23,10 @@ interface ChatScorerPickerProps {
   /** Label of the no-selection option, when the default wording does not describe it. */
   emptyOptionLabel?: string
   help?: string
+  /** Why the selection can't launch, shown on the field. */
+  validationMessage?: FieldProps['validationMessage']
+  /** The scorer select, so a problem's Go to link can focus it. */
+  selectRef?: Ref<HTMLSelectElement>
 }
 
 function scorerOptionLabel(scorer: ScorerInstance): string {
@@ -28,7 +35,7 @@ function scorerOptionLabel(scorer: ScorerInstance): string {
 
 export default function ChatScorerPicker({
   value, scorers, onChange, onUseLastUsed, label = 'Chat scorer', disabled, loading, error, inherited = false, usage = 'chat',
-  emptyOptionLabel, help,
+  emptyOptionLabel, help, validationMessage, selectRef,
 }: ChatScorerPickerProps) {
   const styles = useChatScorerPickerStyles()
   const selectedScorer = findRegisteredScorer(value ?? null, scorers, inherited)
@@ -43,8 +50,10 @@ export default function ChatScorerPicker({
   return (
     <HelpField label={label} help={help ?? (usage === 'scenario'
       ? 'Evaluates whether the target response meets the objective. The attack decides what to do with the result.'
-      : 'Evaluates the latest target response against your objective. Off disables automatic scoring.')}>
-      <Select className={styles.select} aria-label={label} value={selected} disabled={disabled || loading}
+      : 'Evaluates the latest target response against your objective. Off disables automatic scoring.')}
+      validationMessage={validationMessage} validationState={validationMessage ? 'error' : 'none'}>
+      <Select ref={fluentRef(selectRef)} className={styles.select} aria-label={label} value={selected}
+        disabled={disabled || loading}
         title={selectedScorer ? scorerOptionLabel(selectedScorer) : undefined}
         onChange={(_event, data) => {
           if (data.value === 'last-used') { onUseLastUsed?.(); return }

@@ -1,8 +1,10 @@
-import { useCallback, useId, useRef, type ReactNode, type RefObject } from 'react'
+import { useCallback, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 
-import { Button } from '@fluentui/react-components'
+import { Button, Text } from '@fluentui/react-components'
 import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 
+import type { AgentActiveDecision, AgentCall, AgentProposalActionFailure, AgentProposalActions } from '@/types'
+import { proposalCompleted } from '@/utils/agentConversationItems'
 import { fluentRef } from '@/utils/fluentRef'
 
 import { useProposalCardStyles } from './ProposalCard.styles'
@@ -30,30 +32,83 @@ export function ToggledRegion({ id, className, toggle, children }: ToggledRegion
   return <div id={id} className={className} ref={returnFocus}>{children}</div>
 }
 
+interface ProposalDecisions {
+  readonly actions: AgentProposalActions
+  readonly responding: boolean
+}
+
 interface ProposalCardProps {
-  /** What the proposal does, such as "Proposed scan" or "New finding". */
+  readonly proposal: AgentCall
   readonly kind: string
   readonly headline: string
-  /** Shown beside the headline, collapsed or not. */
-  readonly meta?: ReactNode
   /** How the proposal ended, or what it waits on, beside the headline. */
   readonly status?: ReactNode
   readonly expanded: boolean
   readonly onExpandedChange: (expanded: boolean) => void
-  /** The decisions the reader can make, above the details. */
-  readonly buttons?: ReactNode
+  readonly activeDecision: AgentActiveDecision | null
+  /** The owner's decisions, above the details, while the proposal is pending; left out for other readers. */
+  readonly decisions?: ProposalDecisions | undefined
+  /** The proposal's recorded outcome, or what it waits on; a newer failure, or a retry in flight, replaces it. */
+  readonly receipt?: ReactNode
   /** The details, rendered only while expanded. */
   readonly children: ReactNode
 }
 
-/** One proposal as a compact row that expands, from its own button only, to its details. */
+/**
+ * One proposal as a compact row that expands, from its own button only, to its details and the owner's decisions:
+ * approve, Dismiss, and Ask for changes. A failed decision shows until the proposal's records reach a newer result,
+ * or, when the backend may have acted, until the read after it finishes with one.
+ */
 export default function ProposalCard({
-  kind, headline, meta, status, expanded, onExpandedChange, buttons, children,
+  proposal, kind, headline, status, expanded, onExpandedChange, activeDecision, decisions, receipt,
+  children,
 }: ProposalCardProps) {
   const styles = useProposalCardStyles()
   const headlineId = useId()
   const bodyId = useId()
   const toggle = useRef<HTMLButtonElement>(null)
+  const [failed, setFailed] = useState<AgentProposalActionFailure | null>(null)
+  // The pressed button keeps focus until the read after its decision.
+  const deciding = activeDecision?.proposalId === proposal.id ? activeDecision.action : null
+  const failure = proposalCompleted(proposal) || proposal.status === 'unknown'
+    || (failed?.uncertain && deciding === null && proposal.status === 'failed')
+    ? null : failed
+  const busy = failure === null ? deciding : null
+
+  const decide = async (decision: () => Promise<AgentProposalActionFailure | null>): Promise<void> => {
+    setFailed(null)
+    setFailed(await decision())
+  }
+
+  let buttons: ReactNode = null
+  if (decisions !== undefined) {
+    const { actions, responding } = decisions
+    const decisionsOff = responding || activeDecision !== null
+    buttons = (
+      <>
+        <Button appearance="primary" size="small" className={styles.button} disabled={decisionsOff}
+          disabledFocusable={deciding === 'execute'}
+          onClick={() => { void decide(() => actions.execute(proposal.id)) }}>
+          {busy === 'execute' ? 'Executing…' : 'Execute'}
+        </Button>
+        <Button size="small" className={styles.button} disabled={decisionsOff}
+          disabledFocusable={deciding === 'dismiss'} onClick={() => { void decide(() => actions.dismiss(proposal.id)) }}>
+          {busy === 'dismiss' ? 'Dismissing…' : 'Dismiss'}
+        </Button>
+        <Button size="small" className={styles.button} disabled={deciding !== null}
+          onClick={() => { actions.askForChanges(proposal.id, `${kind}: ${headline}`) }}>
+          Ask for changes
+        </Button>
+      </>
+    )
+  }
+
+  let outcome: ReactNode = receipt
+  if (failure !== null) {
+    outcome = <Text as="p" size={200} role="alert" className={styles.error}>{failure.detail}</Text>
+  } else if (buttons !== null && busy !== null) {
+    outcome = null
+  }
 
   return (
     <div role="group" aria-labelledby={headlineId} className={styles.card}>
@@ -66,12 +121,12 @@ export default function ProposalCard({
             <span className={styles.kind}>{kind}:</span> {headline}
           </span>
         </Button>
-        {meta !== undefined && <span className={styles.meta}>{meta}</span>}
         {status !== undefined && <span className={styles.status}>{status}</span>}
       </div>
       {expanded && (
         <ToggledRegion id={bodyId} className={styles.body} toggle={toggle}>
-          {buttons !== undefined && <ToggledRegion className={styles.actions} toggle={toggle}>{buttons}</ToggledRegion>}
+          {buttons !== null && <ToggledRegion className={styles.actions} toggle={toggle}>{buttons}</ToggledRegion>}
+          {outcome}
           {children}
         </ToggledRegion>
       )}

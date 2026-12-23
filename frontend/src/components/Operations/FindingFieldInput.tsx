@@ -1,8 +1,8 @@
-import { Fragment, useState, type JSX } from 'react'
-import { Combobox, Field, Input, Option, Text, Textarea, type TextProps } from '@fluentui/react-components'
+import { useState, type JSX } from 'react'
+import { Combobox, Field, Input, Option, Textarea } from '@fluentui/react-components'
 
-import type { FindingCreate, FindingField, FindingFieldOption, FindingFields } from '@/types'
-import { choiceLevels, filled, findOption, levelOptions, ownValue, SEVERITY_KEY } from '@/utils/findingFields'
+import type { FindingField, FindingFieldOption } from '@/types'
+import { choiceLevels, filled, findOption, levelOptions, ownValue } from '@/utils/findingFields'
 
 import { useFindingFieldInputStyles } from './FindingFieldInput.styles'
 
@@ -215,37 +215,4 @@ export default function FindingFieldInput({
       onOtherBlankChange={onOtherBlankChange} />
   }
   return <TextFieldInput field={field} values={values} disabled={disabled} onChange={onChange} />
-}
-
-interface FindingFieldListProps {
-  fields: FindingFields
-  values: Pick<FindingCreate, 'severity' | 'field_values'>
-  disabled: boolean
-  /** How section headings show, to fit the form around them. */
-  heading: Pick<TextProps, 'as' | 'size' | 'weight' | 'className'>
-  onChange: (changes: Record<string, string>) => void
-  /** Reports, by field key, whether its Other text box is showing with blank text. */
-  onOtherBlankChange: (key: string, blank: boolean) => void
-}
-
-/** The severity slot's input, then each field's, with a section heading wherever the section changes. */
-export function FindingFieldList({
-  fields, values, disabled, heading, onChange, onOtherBlankChange,
-}: FindingFieldListProps): JSX.Element {
-  const slots = [fields.severity, ...fields.fields]
-  const inputValues = { ...values.field_values, [SEVERITY_KEY]: values.severity }
-  return (
-    <>
-      {slots.map((field: FindingField, index: number) => {
-        const section = field.section !== slots[index - 1]?.section ? field.section : null
-        return (
-          <Fragment key={field.key}>
-            {section !== null && <Text {...heading}>{section}</Text>}
-            <FindingFieldInput field={field} values={inputValues} disabled={disabled} onChange={onChange}
-              onOtherBlankChange={(blank: boolean) => { onOtherBlankChange(field.key, blank) }} />
-          </Fragment>
-        )
-      })}
-    </>
-  )
 }

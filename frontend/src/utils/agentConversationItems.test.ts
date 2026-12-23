@@ -1,7 +1,5 @@
-import { details, findingProposal, scanProposal } from '@/test-utils/agentFixtures'
-import type {
-  AgentConversationItem, AgentLookup, AgentProposalStart, BackendMessage, BackendMessagePiece,
-} from '@/types'
+import { details, proposedCall } from '@/test-utils/agentFixtures'
+import type { AgentConversationItem, AgentLookup, BackendMessage, BackendMessagePiece } from '@/types'
 
 import { agentConversationItems, INTERRUPTED_TURN_TEXT } from './agentConversationItems'
 
@@ -61,7 +59,7 @@ describe('agentConversationItems', () => {
       details(1, { lookups: [lookup('list_targets', { limit: 50 })] }),
       details(3, { lookups: [lookup('get_target', { name: 'grok' }), lookup('get_target', { name: 'claude' }, true)] }),
       details(8, { lookups: [lookup('list_attacks')] }),
-    ], [], [])
+    ], [], [], [])
 
     expect(shown(items)).toEqual([
       ['operator', 'Which targets do I have?'],
@@ -81,15 +79,15 @@ describe('agentConversationItems', () => {
   it('should show a turn that ended without a reply by its turn end, with the outcome the backend read', () => {
     const failed: Partial<BackendMessagePiece> = { response_error: 'processing' }
     const items = agentConversationItems([
-      message(0, 'user', text('Start a scan')),
-      message(1, 'assistant', piece('reasoning', REASONING, failed), call('c1', 'start_scenario_run', failed)),
+      message(0, 'user', text('List my scans')),
+      message(1, 'assistant', piece('reasoning', REASONING, failed), call('c1', 'list_scenario_runs', failed)),
       message(2, 'assistant', text('The model asked for tools that could not run.', failed)),
       message(3, 'user', text('Try again')),
       message(4, 'assistant', text('Stopped', failed)),
     ], [
-      details(1, { lookups: [lookup('start_scenario_run', {}, true)] }),
+      details(1, { lookups: [lookup('list_scenario_runs', {}, true)] }),
       details(4, { turn_end: 'stopped' }),
-    ], [], [])
+    ], [], [], [])
 
     expect(items.slice(1).map((item: AgentConversationItem) => item.kind === 'turnEnd' ? [item.text, item.outcome] : item.kind))
       .toEqual(['lookups', ['The model asked for tools that could not run.', null], 'operator', ['Stopped', 'stopped']])
@@ -99,7 +97,7 @@ describe('agentConversationItems', () => {
     const items = agentConversationItems([
       message(0, 'user', text('Search the web')),
       message(1, 'assistant', piece('tool_call', '{"type":"web_search_call","status":"completed"}'), text('Found it.')),
-    ], [], [], [])
+    ], [], [], [], [])
 
     expect(shown(items)).toEqual([['operator', 'Search the web'], ['reply', 'Found it.']])
   })
@@ -109,7 +107,7 @@ describe('agentConversationItems', () => {
       message(0, 'user', text('Which targets do I have?')),
       message(1, 'user', text('Are you there?')),
       message(2, 'assistant', text('Yes.')),
-    ], [details(1, { follows_unanswered: true })], [], [])
+    ], [details(1, { follows_unanswered: true })], [], [], [])
 
     expect(shown(items)).toEqual([
       ['operator', 'Which targets do I have?'],
@@ -122,36 +120,23 @@ describe('agentConversationItems', () => {
 })
 
 describe('agentConversationItems with proposals', () => {
-  it('should group proposals after the reply and omit separate decision messages', () => {
-    const started: AgentProposalStart = { proposal_id: 'p1', status: 'started', scenario_result_id: 's1' }
-    const first = scanProposal({ start: started })
-    const second = scanProposal({ id: 'p2' })
-    const finding = findingProposal()
+  it("should group each turn's calls after its reply with their latest status", () => {
+    const first = proposedCall({ sequence: 2, status: 'succeeded' })
+    const second = proposedCall({ id: 'p2', sequence: 3, status: 'dismissed' })
     const items = agentConversationItems([
-      message(0, 'user', text('Plan two scans and record the leak')),
-      message(1, 'assistant', call('c1', 'start_scenario_run'), call('c2', 'start_scenario_run'), call('c3', 'propose_finding')),
+      message(0, 'user', text('Draft two notes')),
+      message(1, 'assistant', call('c1', 'save_note'), call('c2', 'save_note')),
       message(2, 'tool', output('c1')),
       message(3, 'tool', output('c2')),
-      message(4, 'tool', output('c3')),
-      message(5, 'assistant', text('Press Start on either, and review the finding.')),
-      message(6, 'assistant', text('You pressed Start on the agent\'s proposal.')),
-      message(7, 'assistant', text('You started scan s1 from the agent\'s proposal.')),
-      message(8, 'assistant', text('You dismissed the agent\'s proposal.')),
-      message(9, 'user', text('Is it running?')),
-    ], [
-      details(2, { proposals: [first] }),
-      details(3, { proposals: [second] }),
-      details(4, { finding_proposals: [finding] }),
-      details(6, { proposal_start: { proposal_id: 'p1', status: 'starting', scenario_result_id: null } }),
-      details(7, { proposal_start: started }),
-      details(8, { proposal_decision: { proposal_id: 'p2', status: 'dismissed' } }),
-    ], [], [])
+      message(4, 'assistant', text('Review the notes.')),
+      message(5, 'user', text('Which was saved?')),
+    ], [], [second, first], [], [])
 
     expect(shown(items)).toEqual([
-      ['operator', 'Plan two scans and record the leak'],
-      ['reply', 'Press Start on either, and review the finding.'],
-      ['proposals', [first, second, finding]],
-      ['operator', 'Is it running?'],
+      ['operator', 'Draft two notes'],
+      ['reply', 'Review the notes.'],
+      ['proposals', [first, second]],
+      ['operator', 'Which was saved?'],
     ])
   })
 })

@@ -158,16 +158,19 @@ class ScenarioRequiredData:
             configurations=configurations, fetch=fetch, validate_assembly=validate_assembly
         )
 
-    async def check_preparation_async(self, *, population: DatasetConfiguration | None = None) -> None:
+    async def check_preparation_async(self, *, population: DatasetConfiguration | None = None) -> list[str]:
         """
         Run the checks ``prepare_async`` makes before fetching, without fetching or writing.
 
         Args:
             population (DatasetConfiguration | None): The scenario's population configuration that will be
                 prepared in the same batch.
+
+        Returns:
+            list[str]: The datasets ``prepare_async`` loads or refreshes, required data first.
         """
         configurations = [self._configuration, *([population] if population is not None else [])]
-        await check_configurations_async(configurations=configurations)
+        return await check_configurations_async(configurations=configurations)
 
     async def load_async(self, *, names: Sequence[str] | None = None) -> dict[str, list[Seed[Any]]]:
         """

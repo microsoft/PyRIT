@@ -145,7 +145,36 @@ def prepare_seed_group(
         validate_group (Callable | None): Prompt-binding checks on the prepared execution group.
 
     Returns:
-        PreparedSeedGroup: A separate execution group and any applied adaptation.
+        PreparedSeedGroup: An independent execution copy and any applied adaptation.
+
+    Raises:
+        IncompatibleTechniqueError: If input requirements or composition cannot be met.
+    """
+    return _prepare_seed_group(
+        seed_group=seed_group,
+        requirements=requirements,
+        seed_technique=seed_technique,
+        validate_group=validate_group,
+        for_execution=True,
+    )
+
+
+def _prepare_seed_group(
+    *,
+    seed_group: AttackSeedGroup,
+    requirements: SeedGroupRequirements,
+    seed_technique: AttackTechniqueSeedGroup | None,
+    validate_group: Callable[[AttackSeedGroup], None] | None,
+    for_execution: bool,
+) -> PreparedSeedGroup:
+    """
+    Prepare a group to send, or only to check it.
+
+    A group prepared only to check it isn't deep-copied: it is the original or shares its nested values,
+    so it must not be changed or sent.
+
+    Returns:
+        PreparedSeedGroup: The prepared group and any applied adaptation.
 
     Raises:
         IncompatibleTechniqueError: If input requirements or composition cannot be met.
@@ -153,19 +182,19 @@ def prepare_seed_group(
     errors = requirements.check(seed_group=seed_group)
     adaptation = None
     if errors and requirements.try_adapt:
-        objective = seed_group.objective.model_copy(deep=True)
+        objective = seed_group.objective.model_copy(deep=for_execution)
         objective.harm_categories = sorted(seed_group.harm_categories)
         execution_group = AttackSeedGroup(seeds=[objective])
         adaptation = "objective_only"
         errors = requirements.check(seed_group=execution_group)
     else:
-        execution_group = seed_group.model_copy(deep=True)
+        execution_group = seed_group.model_copy(deep=True) if for_execution else seed_group
     if errors:
         raise IncompatibleTechniqueError("\n".join(errors))
 
     if seed_technique is not None:
         try:
-            execution_group = execution_group.with_technique(technique=seed_technique)
+            execution_group = execution_group._merge_technique(technique=seed_technique, deep_copy=for_execution)
         except ValueError as exc:
             raise IncompatibleTechniqueError(f"Technique seeds cannot be composed with dataset input: {exc}") from exc
     if validate_group is not None:
@@ -193,6 +222,9 @@ def classify_seed_group(
     """
     Say how a technique treats one group, with the checks ``prepare_seed_group`` applies.
 
+    It makes no deep copies, so checking a large selection stays cheap: only the groups a run sends get
+    their own copies, when it prepares them.
+
     Args:
         seed_group (AttackSeedGroup): The original dataset group.
         requirements (SeedGroupRequirements): Constraints on the dataset input only.
@@ -204,11 +236,12 @@ def classify_seed_group(
             input requirements that reduce it to its objective, or ``skipped`` with why it can't run.
     """
     try:
-        prepared = prepare_seed_group(
+        prepared = _prepare_seed_group(
             seed_group=seed_group,
             requirements=requirements,
             seed_technique=seed_technique,
             validate_group=validate_group,
+            for_execution=False,
         )
     except IncompatibleTechniqueError as error:
         return SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=str(error), error=error)

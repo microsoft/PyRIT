@@ -415,36 +415,6 @@ async def test_finding_evidence_requires_an_existing_finding(sqlite_instance: SQ
         assert await session.scalar(select(func.count()).select_from(FindingEvidenceEntry)) == 0
 
 
-async def test_reviewed_evidence_requires_the_same_operation_and_version_even_on_retry(
-    sqlite_instance: SQLiteMemory,
-) -> None:
-    operation = await sqlite_instance.add_operation_async(Operation(name="Evidence"))
-    finding = await sqlite_instance.add_finding_async(
-        finding=Finding(operation_id=operation.id, title="Original", severity="low")
-    )
-    evidence = FindingEvidence(finding_id=finding.id, attack_result_id=uuid4())
-    with pytest.raises(ValueError, match="operation ID"):
-        await sqlite_instance.add_finding_evidence_async(evidence=evidence, expected_version=finding.version)
-    with pytest.raises(LookupError):
-        await sqlite_instance.add_finding_evidence_async(
-            evidence=evidence, operation_id=uuid4(), expected_version=finding.version
-        )
-    assert await sqlite_instance.get_finding_evidence_async(finding_id=finding.id, limit=1, offset=0) == []
-    await sqlite_instance.add_finding_evidence_async(
-        evidence=evidence, operation_id=operation.id, expected_version=finding.version
-    )
-    await sqlite_instance.update_finding_async(
-        operation_id=operation.id,
-        finding_id=finding.id,
-        expected_version=finding.version,
-        request=FindingCreate(title="Revised", severity="low"),
-    )
-    with pytest.raises(StaleDataError):
-        await sqlite_instance.add_finding_evidence_async(
-            evidence=evidence, operation_id=operation.id, expected_version=finding.version
-        )
-
-
 async def test_finding_evidence_foreign_key_failure_is_lookup_error(sqlite_instance: SQLiteMemory) -> None:
     evidence = FindingEvidence(finding_id=uuid4(), attack_result_id=uuid4())
     failure = IntegrityError("insert", {}, RuntimeError("foreign key"))

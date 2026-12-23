@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 from pyrit.backend.models.message_sends import MessageSendState, MessageSendStatus
 from pyrit.backend.rest_tools import RestOperation
+from pyrit.backend.services.agent_tools import AgentRestToolset
 from pyrit.backend.services.message_send_service import MessageSendService
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
@@ -51,7 +52,7 @@ def failing_saves(
         yield
 
 
-class MockRestToolset:
+class MockRestToolset(AgentRestToolset):
     """
     Stands in for ``RestToolset``: answers each offered operation with a fixed result and records every call.
 
@@ -89,8 +90,13 @@ class MockRestToolset:
             for name in self.results
         ]
 
+    def validate_write_arguments(self, *, operation: RestOperation, arguments: dict[str, Any]) -> dict[str, Any]:
+        if operation.name not in self.writes:
+            raise ValueError("Not a registered write.")
+        return arguments
+
     async def call_async(
-        self, *, name: str, arguments: Mapping[str, Any], authorization: str | None
+        self, *, name: str, arguments: Mapping[str, Any], authorization: str | None, compact: bool = True
     ) -> tuple[str, bool]:
         self.calls.append((name, dict(arguments), authorization))
         self.entered.set()

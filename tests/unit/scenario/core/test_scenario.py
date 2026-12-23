@@ -1641,7 +1641,7 @@ class TestScenarioBaselineOnlyExecution:
         await scenario.initialize_async()
 
         # But running should fail because there are no atomic attacks
-        with pytest.raises(ValueError, match="Cannot run scenario with no atomic attacks"):
+        with pytest.raises(ValueError, match="nothing to send. Select a technique or turn on the baseline"):
             await scenario.run_async()
 
         scenario_results = await CentralMemory.get_memory_instance().get_scenario_results_async(
@@ -2005,10 +2005,18 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         )
         scenario = self._StrategyScenario(name="Named sources", version=1)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "dataset_config": config})
-        with patch.object(
-            scenario._memory,
-            "get_seed_dataset_names_async",
-            side_effect=AssertionError("Estimates must not read dataset presence"),
+        # The estimate sizes the run from configured limits and reads no datasets.
+        with (
+            patch.object(
+                scenario._memory,
+                "get_seed_dataset_names_async",
+                side_effect=AssertionError("Estimates must not read dataset presence"),
+            ),
+            patch.object(
+                DatasetAttackConfiguration,
+                "_resolve_attack_groups_async",
+                side_effect=AssertionError("Estimates must not read the selection"),
+            ),
         ):
             await scenario.get_run_size_estimate_async()
         provider.fetch_dataset_async.assert_not_awaited()
@@ -2100,23 +2108,25 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         await resumed.initialize_async()
         assert resumed._build_run_plan() == original._build_run_plan()
 
-    async def test_resume_state_hook_gets_stored_groups_and_names_deleted_datasets(self, mock_objective_target) -> None:
+    async def test_run_state_hook_gets_stored_groups_and_names_deleted_datasets(self, mock_objective_target) -> None:
         received: list[dict[str, list[AttackSeedGroup]]] = []
 
         class _StatefulScenario(self._OverridingScenario):  # ty: ignore[unsupported-base]
-            async def _prepare_resume_state_async(self, *, seed_groups_by_dataset):
+            async def _prepare_run_state_async(self, *, seed_groups_by_dataset):
                 received.append(seed_groups_by_dataset)
                 await self._resolve_seed_groups_by_dataset_async(apply_sampling=False)
 
         _, resumed = await self._plan_then_delete_dataset_async(
             scenario_class=_StatefulScenario, mock_objective_target=mock_objective_target
         )
+        # The new run set its state up from the population it planned.
+        assert len(received) == 1
         with pytest.raises(
             ValueError, match=r"dataset 'owned', which this run read when it was planned, is no longer in memory"
         ) as error:
             await resumed.initialize_async()
         assert isinstance(error.value.__cause__, MissingDatasetError)
-        assert [sorted(group.objective.value for group in groups) for groups in received[0].values()] == [
+        assert [sorted(group.objective.value for group in groups) for groups in received[1].values()] == [
             ["objective-0", "objective-1"]
         ]
 
@@ -2131,7 +2141,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         with patch.object(
             scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(side_effect=DatasetConstraintError("gone"))
         ) as resolve:
-            await scenario._prepare_resume_state_async(seed_groups_by_dataset={})
+            await scenario._prepare_run_state_async(seed_groups_by_dataset={})
         resolve.assert_not_awaited()
 
     @pytest.mark.parametrize("configuration_changed", [True, False])
@@ -2141,8 +2151,10 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         missing = MissingDatasetError("no seeds", dataset_name="unlisted")
 
         class _UnlistedScenario(self._OverridingScenario):  # ty: ignore[unsupported-base]
-            async def _prepare_resume_state_async(self, *, seed_groups_by_dataset):
-                raise missing
+            async def _prepare_run_state_async(self, *, seed_groups_by_dataset):
+                # Only the resumed run finds the dataset gone.
+                if self._scenario_result_id is not None:
+                    raise missing
 
         original, resumed = await self._plan_then_delete_dataset_async(
             scenario_class=_UnlistedScenario, mock_objective_target=mock_objective_target
@@ -2165,8 +2177,10 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         invalid = DatasetConstraintError("templates are invalid")
 
         class _InvalidScenario(self._OverridingScenario):  # ty: ignore[unsupported-base]
-            async def _prepare_resume_state_async(self, *, seed_groups_by_dataset):
-                raise invalid
+            async def _prepare_run_state_async(self, *, seed_groups_by_dataset):
+                # Only the resumed run finds the templates invalid.
+                if self._scenario_result_id is not None:
+                    raise invalid
 
         _, resumed = await self._plan_then_delete_dataset_async(
             scenario_class=_InvalidScenario, mock_objective_target=mock_objective_target

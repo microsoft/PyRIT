@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { mapScenarioRunEstimate } from '@/components/Scenarios/scenarioRunEstimateAdapter'
 import { scenariosApi } from '@/services/api'
@@ -42,11 +42,11 @@ export interface ScenarioRunEstimate {
   datasetProjection: ScenarioRunSizeEstimateResponse | null
   /** The backend answer for the current request, or null while it's pending. */
   current: EstimateRequestState | null
-  /** The server's message when it rejected the current request's configuration (HTTP 400 or 422), else null. */
-  rejection: string | null
+  /** Estimate the current request again, such as after what the server rejected is fixed outside the form. */
+  retry: () => void
 }
 
-function isRejection(state: EstimateRequestState | null): state is Extract<EstimateRequestState, { status: 'error' }> {
+function isRejection(state: EstimateRequestState | null): boolean {
   // A 400 or 422 rejects the configuration itself; the backend is working.
   return state?.status === 'error' && (state.httpStatus === 400 || state.httpStatus === 422)
 }
@@ -66,6 +66,7 @@ export function useScenarioRunEstimate({
   const [requestState, setRequestState] = useState<EstimateRequestState | null>(null)
   const [lastGoodEstimate, setLastGoodEstimate] = useState<SuccessfulEstimateResult | null>(null)
   const [datasetProjection, setDatasetProjection] = useState<ScenarioRunSizeEstimateResponse | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const sequenceRef = useRef(0)
   // Drive estimation off the request key, not the request object, so launch-only
   // edits that rebuild an identical request don't re-POST the same estimate.
@@ -88,7 +89,7 @@ export function useScenarioRunEstimate({
         .estimateRun(scenarioName, request, controller.signal)
         .then((response) => {
           if (isStale()) return
-          const result = mapScenarioRunEstimate(response, 'request')
+          const result = mapScenarioRunEstimate(response)
           setDatasetProjection(response)
           setRequestState({ status: 'resolved', requestKey, result, datasetSettings: response.effective_datasets })
           if (result.status === 'available' || result.status === 'conditional') {
@@ -120,14 +121,18 @@ export function useScenarioRunEstimate({
       window.clearTimeout(debounceTimer)
       controller.abort()
     }
-  }, [requestKey, scenarioName, ready, paused])
+  }, [requestKey, scenarioName, ready, paused, attempt])
+
+  const retry = useCallback(() => {
+    setAttempt((value) => value + 1)
+  }, [])
 
   const current = requestState?.requestKey === requestKey ? requestState : null
   return {
     state: estimateState({ invalidReason: request === null ? invalidReason : null, current, lastGoodEstimate }),
     datasetProjection,
     current,
-    rejection: isRejection(current) ? current.error : null,
+    retry,
   }
 }
 
@@ -143,7 +148,6 @@ function estimateState({
   if (invalidReason !== null) {
     return {
       status: 'unavailable',
-      scope: 'request',
       label: REQUIRED_CONFIGURATION_LABEL,
       note: invalidReason,
     }
@@ -161,7 +165,6 @@ function estimateState({
         }
       : {
           status: 'unavailable',
-          scope: 'request',
           label: isRejection(current) ? REJECTED_CONFIGURATION_LABEL : 'The backend estimate could not be refreshed.',
           note: current.error,
         }
@@ -173,5 +176,5 @@ function estimateState({
       label: 'Updating for the current configuration…',
     }
   }
-  return { status: 'loading', scope: 'request' }
+  return { status: 'loading' }
 }

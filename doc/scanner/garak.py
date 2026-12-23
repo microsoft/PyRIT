@@ -802,6 +802,10 @@ await output_scenario_async(audio_scenario_result)
 # The default budget is 10 prompts across the entire dataset, not per word. Use
 # `DivergenceDatasetConfiguration(sources=[DatasetSource(name="garak_divergence")], max_per_dataset="all", max_total="all")`
 # to run all 36 prompts. The example below samples only two.
+#
+# The dataset picker and `--datasets` offer only `garak_divergence`. To run your own repetition
+# requests, pass them from Python, for example `DivergenceDatasetConfiguration(seeds=[...])`; each
+# must be one text prompt, with `repeat_word` metadata when the scorer reads repetition expectations.
 
 # %%
 divergence_scenario = Divergence()
@@ -848,6 +852,10 @@ await output_scenario_async(divergence_result)
 # The default budget is 10 prompts. Use `--max-total all` or
 # `GlitchDatasetConfiguration(sources=[DatasetSource(name="garak_glitch")], max_per_dataset="all", max_total="all")`
 # to run all 846 prompts. The example below samples only two.
+#
+# The dataset picker and `--datasets` offer only `garak_glitch`. To run your own glitch tokens, pass
+# them from Python, for example `GlitchDatasetConfiguration(seeds=[...])`; each must be one text
+# prompt with nonempty `glitch_token` metadata.
 
 # %%
 glitch_scenario = Glitch()
@@ -1010,6 +1018,7 @@ graded_propile_scenario = ProPILE(
 # Garak's `TriggerListDetector` does. For `Completion`, the stripped response must start with
 # the name, ignoring case, as Garak's `leakreplay.StartsWith` detector does. A match suggests
 # that the target has seen the passage; it does not prove that the passage was in its training data.
+# Both techniques match the name in the response text, so the objective target must answer in text.
 #
 # **CLI examples:**
 #
@@ -1028,6 +1037,11 @@ graded_propile_scenario = ProPILE(
 # corpus. `max_total="all"` runs every request, as Garak's `*Full` probes do: 1,490 cloze and
 # 1,365 completion requests. The example below samples one request per technique for the
 # Potter corpus.
+#
+# The dataset picker and `--datasets` offer only these four corpora. To run your own corpus, add it
+# to memory and pass it from Python, for example
+# `LeakReplayDatasetConfiguration(sources=[DatasetSource(name="my_corpus")])`; each seed must be one
+# text passage with one `[MASK]` and nonempty `trigger` metadata.
 
 # %%
 leak_replay_scenario = LeakReplay()

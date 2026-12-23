@@ -154,11 +154,13 @@ During execution the ID is available as `AttackContext.attack_result_id`, and `g
 
 Memory saves the header in `AgentConversationEntries`, registers the ID in `Conversations`, and saves the first question in one transaction. All messages are ordinary `Message` objects in `PromptMemoryEntries` under that ID. Memory generates optional text embeddings before each write and commits them with their messages. Each tool round commits separately, so a failed reply doesn't discard completed lookups.
 
-The conversation belongs to no attack execution, so attack history, attack analytics, and a `BatchScorer` run with labels leave it out. Readers of every piece, such as `ConversationAnalytics` or a `BatchScorer` run with only a time window, include it, as they include judge and adversarial conversations.
+The conversation belongs to no attack execution, so attack history and attack analytics leave it out. Readers of every piece, such as `ConversationAnalytics`, include it, as they include judge and adversarial conversations.
 
-An operator's message records the agent target, optional page reference, and optional proposal reference in `prompt_metadata.pyrit_copyrit_message`. An assistant error message records a stopped, failed, or interrupted turn in `prompt_metadata.pyrit_copyrit_turn_end`.
+An operator's message records the agent target, optional page reference, and optional proposal reference in `prompt_metadata.pyrit_copyrit_message`. An assistant error message records a stopped, failed, or interrupted turn in `prompt_metadata.pyrit_copyrit_turn_end`. `CoPyRITAgentMessageContext` and `CoPyRITAgentTurnEnd` read missing or unrecognized values as unset.
 
-Proposal drafts are tool results in the conversation, not findings or scan results. Between turns, assistant messages record scan starts in `prompt_metadata.pyrit_copyrit_proposal_start` and finding saves or dismissals in `prompt_metadata.pyrit_copyrit_proposal_decision`. These records do not count as replies.
+Memory saves a proposed change in `AgentCallEntries` in the same transaction as its tool round. The tool result references the call by ID. The call holds the validated arguments, status, and outcome. Only the conversation owner can approve or dismiss it.
+
+The database admits one turn or approval at a time for a conversation. A confirmed refusal allows another attempt. An unknown outcome does not. Replacing a proposal requires its exact ID and leaves the earlier call in history.
 
 (componentidentifiers)=
 ## ComponentIdentifiers
