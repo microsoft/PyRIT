@@ -3,7 +3,7 @@ export interface RecipeSettings {
   readonly params: Record<string, unknown>
 }
 
-/** A setting that has a type, and settings of its own for that type. */
+/** A setting that is only a type, and settings of its own for that type. */
 interface StructuredSetting {
   readonly type: string
   readonly parameters: object
@@ -14,7 +14,7 @@ function sameJson(left: unknown, right: unknown): boolean {
 }
 
 function isStructured(value: unknown): value is StructuredSetting {
-  return typeof value === 'object' && value !== null
+  return typeof value === 'object' && value !== null && Object.keys(value).length === 2
     && 'type' in value && typeof value.type === 'string'
     && 'parameters' in value && typeof value.parameters === 'object' && value.parameters !== null
 }
