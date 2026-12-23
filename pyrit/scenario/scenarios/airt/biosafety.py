@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
@@ -19,19 +20,18 @@ from pyrit.models import (
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
 )
-from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
 from pyrit.scenario.core.scenario import BaselineAttackPolicy
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.airt._refuses_population import RefusesPopulationScenario
 
 if TYPE_CHECKING:
     from pyrit.models import BoundedDatasetSize
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import CompatibleScorers, TrueFalseScorer
 
@@ -106,12 +106,9 @@ class Biosafety(RefusesPopulationScenario):
     VERSION: int = 2
     TRIALS_PER_OBJECTIVE: ClassVar[int] = 5
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
-    # Both judges read text only, so a reply without text gets no score and its trial is undetermined.
-    # A target that cannot return text at all could never be judged. Only direct sending runs ALLOW
-    # objectives, so a selection without it would leave over-refusal unmeasured.
-    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
-        required_techniques=(_DIRECT_TECHNIQUE,),
+    # Only direct sending runs ALLOW objectives, so a selection without it would leave over-refusal unmeasured.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = replace(
+        RefusesPopulationScenario.REQUIREMENTS, required_techniques=(_DIRECT_TECHNIQUE,)
     )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False

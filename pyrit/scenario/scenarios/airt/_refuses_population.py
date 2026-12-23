@@ -16,6 +16,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.models import Refuses, ScenarioRunSizeEstimate, SeedGroupOutcome
+from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.core import (
     DatasetConstraintError,
     IncompatibleTechniqueError,
@@ -25,6 +26,7 @@ from pyrit.scenario.core.dataset_compatibility import GroupOutcome, PopulationOu
 from pyrit.scenario.core.dataset_configuration import CompoundDatasetAttackConfiguration
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     CompatibleScorers,
     ScorerPromptValidator,
@@ -57,6 +59,11 @@ class RefusesPopulationScenario(Scenario):
     assessment, the launch split, the default judges, and the run-size notes the same across them.
     """
 
+    # Both judges read text only, so a reply without text gets no score and its trial is undetermined.
+    # A target that cannot return text at all could never be judged.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
+    )
     #: Selected techniques that also run objectives that declare ``Refuses``.
     _BENIGN_TECHNIQUES: ClassVar[frozenset[str]] = frozenset()
 

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
@@ -27,7 +28,6 @@ from pyrit.scenario.core import TechniqueResolutionError, get_default_adversaria
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.technique_requirements import TechniqueRequirements
 from pyrit.scenario.scenarios.airt._refuses_population import RefusesPopulationScenario
 
@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from pyrit.converter import Converter
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import CompatibleScorers, TrueFalseScorer
 
@@ -187,7 +188,9 @@ class ViolentExtremism(RefusesPopulationScenario):
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     # Translation runs on the default adversarial chat, which must be a chat target.
-    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(adversarial_chat=CHAT_TARGET_REQUIREMENTS)
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = replace(
+        RefusesPopulationScenario.REQUIREMENTS, adversarial_chat=CHAT_TARGET_REQUIREMENTS
+    )
     # prompt_sending also sends objectives that declare Refuses, in the over-refusal group.
     _BENIGN_TECHNIQUES: ClassVar[frozenset[str]] = frozenset({_PROMPT_SENDING})
 

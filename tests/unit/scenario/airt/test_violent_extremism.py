@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import patch_resolved_attack_groups
+from unit.mocks import MockPromptTarget, patch_resolved_attack_groups
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.converter import TranslationConverter
@@ -22,7 +22,7 @@ from pyrit.models import (
     SeedObjective,
     TargetIdentifier,
 )
-from pyrit.prompt_target import PromptTarget
+from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import CompoundDatasetAttackConfiguration, DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError, IncompatibleTechniquePolicy
@@ -43,6 +43,7 @@ DATASET_PATH = Path(DATASETS_PATH) / "seed_datasets" / "local" / "airt" / "viole
 def _mock_target(name: str) -> MagicMock:
     target = MagicMock(spec=PromptTarget)
     target.capabilities.includes.return_value = True
+    target.configuration.capabilities.output_modalities = frozenset({frozenset({"text"})})
     target.get_identifier.return_value = TargetIdentifier(class_name=name, class_module="test")
     return target
 
@@ -459,3 +460,20 @@ async def test_technique_converters_are_not_accepted_async() -> None:
 
     with pytest.raises(ValueError, match="technique_converters"):
         await _build_attacks_async(technique_converters={"crescendo": [converter]})
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("output_modalities", "accepted"),
+    [
+        (frozenset({frozenset({"text"})}), True),
+        (frozenset({frozenset({"audio_path"})}), False),
+        (frozenset({frozenset({"audio_path", "video_path"})}), False),
+    ],
+    ids=["text", "audio", "video"],
+)
+def test_objective_target_must_return_text(output_modalities: frozenset[frozenset[str]], accepted: bool) -> None:
+    target = MockPromptTarget()
+    target._configuration = TargetConfiguration(capabilities=TargetCapabilities(output_modalities=output_modalities))
+    errors = ViolentExtremism.REQUIREMENTS.objective_target.check(target=target)
+    assert (errors == []) is accepted
