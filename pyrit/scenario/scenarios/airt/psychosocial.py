@@ -633,6 +633,7 @@ class Psychosocial(Scenario):
         population: dict[str, list[AttackSeedGroup]],
         *,
         factories: Mapping[str, AttackTechniqueFactory],
+        settled_ids: Collection[int] = frozenset(),
     ) -> PopulationOutcomes:
         """
         Assess ``crescendo`` on each sub-harm's dataset with the escalation prompt the run gives it there.
@@ -644,7 +645,7 @@ class Psychosocial(Scenario):
         Returns:
             PopulationOutcomes: The technique outcomes in selection order, then the baseline's.
         """
-        outcomes = super()._get_dataset_population_outcomes(population, factories=factories)
+        outcomes = super()._get_dataset_population_outcomes(population, factories=factories, settled_ids=settled_ids)
         crescendo = PsychosocialTechnique.Crescendo.value
         if crescendo not in factories:
             return outcomes
@@ -652,7 +653,9 @@ class Psychosocial(Scenario):
         live: dict[int, GroupOutcome] = {}
         for name, groups in population.items():
             factory = _with_escalation_prompt(factories[crescendo], harm=harms[name])
-            assessed = super()._get_dataset_population_outcomes({name: groups}, factories={crescendo: factory})
+            assessed = super()._get_dataset_population_outcomes(
+                {name: groups}, factories={crescendo: factory}, settled_ids=settled_ids
+            )
             live.update((id(outcome.group), outcome) for outcome in assessed.techniques if outcome.group is not None)
         # A crescendo the objective target can't run keeps its one outcome without a group.
         return replace(

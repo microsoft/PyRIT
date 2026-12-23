@@ -1863,8 +1863,7 @@ class Scenario(ABC):
             IncompatibleTechniqueError: If no selected technique can run, or a selected technique would
                 skip groups under the RAISE policy. The message names each technique's reasons.
         """
-        outcomes = self._get_dataset_population_outcomes(population, factories=factories)
-        outcomes = self._skip_unjudged_datasets(population, outcomes=outcomes, factories=factories)
+        outcomes = self._get_launch_outcomes(population, factories=factories)
         coverage = self._get_population_coverage(outcomes)
         if coverage.failure is not None:
             raise IncompatibleTechniqueError(coverage.failure)
@@ -1875,6 +1874,33 @@ class Scenario(ABC):
                 population, outcomes=outcomes, eligible_ids=coverage.eligible_ids
             ),
         )
+
+    def _get_launch_outcomes(
+        self, population: dict[str, list[AttackSeedGroup]], *, factories: Mapping[str, "AttackTechniqueFactory"]
+    ) -> PopulationOutcomes:
+        """
+        Assess the selected techniques only as far as launch needs, to stay fast on a large selection.
+
+        Under SKIP, a group one technique can use is kept whatever the others do with it, so later techniques
+        check only the groups still without one. RAISE reports every technique's skips.
+
+        Returns:
+            PopulationOutcomes: The outcomes, complete for each group that no selected technique can use.
+        """
+        batches = [factories]
+        if factories and self._incompatible_technique_policy is IncompatibleTechniquePolicy.SKIP:
+            batches = [{name: factory} for name, factory in factories.items()]
+        techniques: list[GroupOutcome] = []
+        baseline: list[GroupOutcome] = []
+        usable_ids: set[int] = set()
+        for batch in batches:
+            outcomes = self._get_dataset_population_outcomes(population, factories=batch, settled_ids=usable_ids)
+            outcomes = self._skip_unjudged_datasets(population, outcomes=outcomes, factories=batch)
+            techniques.extend(outcomes.techniques)
+            # The last call covers every group still without a technique, so its baseline outcomes are enough.
+            baseline = outcomes.baseline
+            usable_ids |= self._get_usable_ids(outcomes)
+        return PopulationOutcomes(techniques=techniques, baseline=baseline)
 
     def _skip_unjudged_datasets(
         self,
@@ -1925,7 +1951,8 @@ class Scenario(ABC):
 
         Launch fails when no selected technique can use any group, when nothing can, or when a selected
         technique skips groups under the RAISE policy. The optional baseline only adds comparison units,
-        so groups it can't use never fail the RAISE policy. Launch and the estimate share this verdict.
+        so groups it can't use never fail the RAISE policy. A baseline that sends only the groups a technique
+        runs adds none. Launch and the estimate share this verdict.
 
         Args:
             outcomes (PopulationOutcomes): Each selected technique's and the baseline's outcomes.
@@ -1933,14 +1960,12 @@ class Scenario(ABC):
         Returns:
             PopulationCoverage: The usable and eligible groups, and the failure naming each technique's reasons.
         """
-        usable_ids = frozenset(
-            id(outcome.group)
-            for outcome in outcomes.techniques
-            if outcome.group is not None and outcome.outcome is not SeedGroupOutcome.SKIPPED
-        )
-        eligible_ids = usable_ids | {
-            id(outcome.group) for outcome in outcomes.baseline if outcome.outcome is not SeedGroupOutcome.SKIPPED
-        }
+        usable_ids = self._get_usable_ids(outcomes)
+        eligible_ids = usable_ids
+        if not (self._scenario_techniques and self._baseline_needs_technique()):
+            eligible_ids |= {
+                id(outcome.group) for outcome in outcomes.baseline if outcome.outcome is not SeedGroupOutcome.SKIPPED
+            }
         reasons = describe_skips(outcomes.techniques)
         if self._scenario_techniques and not usable_ids:
             summary = (
@@ -1956,6 +1981,27 @@ class Scenario(ABC):
             return PopulationCoverage(usable_ids=usable_ids, eligible_ids=eligible_ids)
         failure = " ".join([summary, *dict.fromkeys(reasons)])
         return PopulationCoverage(usable_ids=usable_ids, eligible_ids=eligible_ids, failure=failure)
+
+    @staticmethod
+    def _get_usable_ids(outcomes: PopulationOutcomes) -> frozenset[int]:
+        """Return the object IDs of the groups a selected technique can use."""
+        return frozenset(
+            id(outcome.group)
+            for outcome in outcomes.techniques
+            if outcome.group is not None and outcome.outcome is not SeedGroupOutcome.SKIPPED
+        )
+
+    def _baseline_needs_technique(self) -> bool:
+        """
+        Say whether the baseline sends only groups that a selected technique also runs.
+
+        With a scorer pool, the matrix builder judges each baseline with the scorers the techniques selected,
+        so it leaves out groups that no technique runs. Override this when the baseline is built another way.
+
+        Returns:
+            bool: True when the objective scorer is a pool.
+        """
+        return self._objective_scorer_pool is not None
 
     @staticmethod
     def _describe_exclusions(
@@ -1994,6 +2040,7 @@ class Scenario(ABC):
         population: dict[str, list[AttackSeedGroup]],
         *,
         factories: Mapping[str, "AttackTechniqueFactory"],
+        settled_ids: Collection[int] = frozenset(),
     ) -> PopulationOutcomes:
         """
         Find how each selected technique and the baseline treat each selected group, without raising for it.
@@ -2004,10 +2051,14 @@ class Scenario(ABC):
         Args:
             population (dict[str, list[AttackSeedGroup]]): The selected groups, keyed by dataset.
             factories (Mapping[str, AttackTechniqueFactory]): The selected techniques' factories.
+            settled_ids (Collection[int]): Object IDs of groups to leave out. Defaults to none.
 
         Returns:
             PopulationOutcomes: The technique outcomes in selection order, then the baseline's.
         """
+        population = {
+            name: [group for group in groups if id(group) not in settled_ids] for name, groups in population.items()
+        }
         techniques: list[GroupOutcome] = []
         for name, factory in factories.items():
             target_errors = self._get_technique_target_errors(factory)
