@@ -26,7 +26,7 @@ from pyrit.models.dataset_limit import DatasetLimit, ResolvedDatasetLimit
 from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource, Scenario
+from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, Scenario
 from pyrit.scenario.core import (
     get_default_adversarial_target,
     override_default_adversarial_target,
@@ -201,24 +201,6 @@ async def test_total_override_preserves_source_limits_async(
     assert original.max_per_dataset == 4
 
 
-def test_request_with_deprecated_fetch_settings_applies_without_warning(recwarn: pytest.WarningsRecorder) -> None:
-    original = DatasetAttackConfiguration(sources=[DatasetSource(name="kept")])
-    request = ScenarioDatasetRequest(
-        sources=[
-            DatasetSourceInput(name="kept", fetch=DatasetFetchPolicy.ALWAYS),
-            DatasetSourceInput(name="new", fetch=DatasetFetchPolicy.NEVER),
-        ],
-        fetch=DatasetFetchPolicy.NEVER,
-    )
-    resolved = apply_dataset_overrides(config=original, request=request, options=ScenarioDatasetOptions())
-    assert not recwarn
-    assert resolved.fetch is DatasetFetchPolicy.NEVER
-    assert [(source.name, source.fetch) for source in resolved.sources] == [
-        ("kept", DatasetFetchPolicy.ALWAYS),
-        ("new", DatasetFetchPolicy.NEVER),
-    ]
-
-
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("total", [None, 7])
 @pytest.mark.parametrize("configured_provider", [False, True], ids=["registered", "configured"])
@@ -230,7 +212,6 @@ def test_name_override_retains_source_options_and_adds_defaults_for_new_names(
     retained = DatasetSource(
         name="retained",
         max_size=2,
-        fetch=DatasetFetchPolicy.NEVER,
         provider=provider if configured_provider else None,
     )
     original = DatasetAttackConfiguration(

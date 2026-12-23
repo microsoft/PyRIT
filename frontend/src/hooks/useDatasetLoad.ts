@@ -11,10 +11,12 @@ interface DatasetLoadState {
 }
 
 /**
- * Loads one dataset from its provider on request. A result for a dataset the
- * page has left, or after it unmounts, is ignored.
+ * Loads one dataset from its provider on request, or with `reload` replaces its stored
+ * copy. A result for a dataset the page has left, or after it unmounts, is ignored.
  */
-export function useDatasetLoad(datasetName: string, onLoaded: (dataset: DatasetInfo) => void): DatasetLoadState {
+export function useDatasetLoad(
+  datasetName: string, onLoaded: (dataset: DatasetInfo) => void, reload = false,
+): DatasetLoadState {
   const [loadingKey, setLoadingKey] = useState<string | null>(null)
   const [failure, setFailure] = useState<{ readonly key: string; readonly error: ApiError } | null>(null)
   // Null once the page unmounts, so no dataset's result applies.
@@ -31,7 +33,7 @@ export function useDatasetLoad(datasetName: string, onLoaded: (dataset: DatasetI
     const requested = datasetName
     setLoadingKey(requested)
     setFailure(null)
-    datasetsApi.loadDataset(requested).then((dataset) => {
+    datasetsApi.loadDataset(requested, reload).then((dataset) => {
       if (currentKey.current !== requested) return
       setLoadingKey(null)
       onLoadedRef.current(dataset)
@@ -40,7 +42,7 @@ export function useDatasetLoad(datasetName: string, onLoaded: (dataset: DatasetI
       setLoadingKey(null)
       setFailure({ key: requested, error: toApiError(err) })
     })
-  }, [datasetName])
+  }, [datasetName, reload])
 
   return {
     loading: loadingKey === datasetName,

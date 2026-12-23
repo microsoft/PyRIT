@@ -753,7 +753,7 @@ async def test_role_bindings_read_no_datasets_and_readiness_reads_them_only_afte
     with (
         patch.object(DatasetAttackConfiguration, "_resolve_attack_groups_async", side_effect=unread),
         patch.object(DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", side_effect=unread),
-        patch.object(DatasetAttackConfiguration, "check_preparation_async", side_effect=unread),
+        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", side_effect=unread),
     ):
         with _technique(_DIRECT):
             assert "objective_target" in {binding.role for binding in scenario.get_role_bindings()}

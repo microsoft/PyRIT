@@ -1,12 +1,13 @@
-import { useCallback, useRef } from 'react'
+import { useCallback, useRef, useState } from 'react'
 
-import { Button, MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
-import { AddRegular, ArrowLeftRegular } from '@fluentui/react-icons'
+import { Button, MessageBar, MessageBarBody, MessageBarTitle, Spinner, Text } from '@fluentui/react-components'
+import { AddRegular, ArrowDownloadRegular, ArrowLeftRegular } from '@fluentui/react-icons'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
 import ConfirmDialog from '@/components/ConfirmDialog'
 import RegenerateDatasetLink from '@/components/PromptGeneration/RegenerateDatasetLink'
 import { useAppToast } from '@/hooks/useAppToast'
+import { useDatasetLoad } from '@/hooks/useDatasetLoad'
 import { useDatasetEditor, type SavedChange } from '@/hooks/useDatasetEditor'
 import { useLoadedDatasets } from '@/hooks/useLoadedDatasets'
 import type { DatasetInfo } from '@/types'
@@ -22,7 +23,7 @@ import DatasetNotLoaded from './DatasetNotLoaded'
 import { SeedGroupBrowserView } from './SeedGroupBrowser'
 import SeedEditDrawer from './SeedEditDrawer'
 import { useDatasetSelectionStyles } from './DatasetSelection.styles'
-import { toggledSeedHarmCategory } from './seedGroupQuery'
+import { seedQueryWithoutPaging, toggledSeedHarmCategory } from './seedGroupQuery'
 import { useSeedGroupBrowserState } from './useSeedGroupBrowserState'
 
 const MAX_SHOWN_DATASET_NAME_LENGTH = 80
@@ -88,6 +89,17 @@ export default function DatasetSelection() {
     headingRef.current?.focus()
   }, [replace, toast])
 
+  const handleReloaded = (reloaded: DatasetInfo): void => {
+    replace(reloaded)
+    // Every row is new, so the open row and page no longer exist, and the table reads its rows again.
+    seedBrowser.commit(seedQueryWithoutPaging(seedBrowser.query), [], true)
+    setReloads((count) => count + 1)
+    toast(`Reloaded ${reloaded.name}`)
+  }
+  const reload = useDatasetLoad(datasetName ?? '', handleReloaded, true)
+  const [reloads, setReloads] = useState(0)
+  const [confirmingReload, setConfirmingReload] = useState(false)
+
   const title = loading
     ? 'Loading dataset'
     : dataset
@@ -111,6 +123,17 @@ export default function DatasetSelection() {
             {dataset?.loaded && (
               <RegenerateDatasetLink key={datasetQueryName(dataset)} datasetName={dataset.dataset_name} />
             )}
+            {/* The button stays mounted while reloading so keyboard focus stays on it. */}
+            {dataset?.loaded && dataset.provider_available && (
+              <Button
+                className={styles.touchTarget}
+                icon={reload.loading ? <Spinner size="tiny" /> : <ArrowDownloadRegular />}
+                disabledFocusable={reload.loading}
+                onClick={() => { setConfirmingReload(true) }}
+              >
+                {reload.loading ? 'Reloading…' : 'Reload'}
+              </Button>
+            )}
             {editable && (
               <Button appearance="primary" icon={<AddRegular />} onClick={() => { editor.openAdd(seedBrowser.query.harmCategories) }}>
                 Add to dataset
@@ -119,6 +142,13 @@ export default function DatasetSelection() {
           </div>
         </div>
         {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
+        {reload.error && (
+          <MessageBar intent="error" layout="multiline" data-testid="dataset-reload-error">
+            <MessageBarBody className={styles.errorBody}>
+              <MessageBarTitle>Couldn&apos;t reload this dataset</MessageBarTitle> {reload.error.detail}
+            </MessageBarBody>
+          </MessageBar>
+        )}
         {loading ? (
           <Spinner label="Loading datasets..." />
         ) : dataset ? (
@@ -132,6 +162,7 @@ export default function DatasetSelection() {
             />
             {dataset.loaded ? (
               <SeedGroupBrowserView
+                key={reloads}
                 dataset={dataset}
                 onCatalogStale={refresh}
                 browserState={seedBrowser}
@@ -167,6 +198,19 @@ export default function DatasetSelection() {
           }}
         />
       )}
+      <ConfirmDialog
+        open={confirmingReload}
+        title={`Reload ${dataset?.name ?? ''}?`}
+        confirmLabel="Reload"
+        destructive
+        onConfirm={() => {
+          setConfirmingReload(false)
+          reload.load()
+        }}
+        onCancel={() => { setConfirmingReload(false) }}
+      >
+        Reload replaces this dataset in full, including manual edits.
+      </ConfirmDialog>
       <ConfirmDialog
         open={deletion != null}
         title={deletion?.changed ? 'Delete the changed row?' : 'Delete from dataset?'}

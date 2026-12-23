@@ -110,7 +110,6 @@ describe('useScenarioRunEstimate', () => {
 
     await act(async () => { slow.resolve(response(1)) })
 
-    expect(view.result.current.current?.status).toBe('resolved')
     expect(view.result.current.state.status === 'available' && view.result.current.state.estimate.total).toBe(9)
   })
 

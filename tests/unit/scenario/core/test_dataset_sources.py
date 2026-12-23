@@ -21,7 +21,6 @@ from pyrit.scenario import (
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     DatasetConfiguration,
-    DatasetFetchPolicy,
     DatasetSource,
 )
 from pyrit.scenario.core import (
@@ -137,12 +136,6 @@ def test_source_names_and_alias_conflicts() -> None:
 def test_duplicate_total_arguments_raise_even_when_equal(limit: DatasetLimit) -> None:
     with pytest.raises(ValueError, match="only one.*max_dataset_size.*max_total"):
         DatasetAttackConfiguration(max_total=limit, max_dataset_size=limit)
-
-
-@pytest.mark.parametrize("policy", list(DatasetFetchPolicy))
-def test_duplicate_fetch_arguments_raise_even_when_equal(policy: DatasetFetchPolicy) -> None:
-    with pytest.raises(ValueError, match="only one.*auto_fetch.*fetch"):
-        DatasetAttackConfiguration(fetch=policy, auto_fetch=policy is DatasetFetchPolicy.IF_MISSING)
 
 
 @pytest.mark.parametrize("compound", [False, True])
@@ -347,11 +340,9 @@ def test_overrides_keep_class_and_do_not_mutate_containers() -> None:
     assert original.max_total == "all"
     assert original.filters == {"harm_categories": ["first"]}
     compound = CompoundDatasetAttackConfiguration(configurations=[original])
-    copied = compound.with_overrides(fetch=DatasetFetchPolicy.NEVER, filters={"harm_categories": ["second"]})
+    copied = compound.with_overrides(filters={"harm_categories": ["second"]})
     assert copied._configurations[0] is not original
     assert copied._configurations[0].sources[0].provider is provider
-    assert original.fetch is DatasetFetchPolicy.IF_MISSING
-    assert copied._configurations[0].fetch is DatasetFetchPolicy.NEVER
     assert original.filters == {"harm_categories": ["first"]}
 
 

@@ -1,8 +1,7 @@
-import { type Ref, useEffect, useId, useMemo, useState } from 'react'
+import { type Ref, useEffect, useMemo, useState } from 'react'
 
 import {
-  Badge, Button, Combobox, Divider, mergeClasses, MessageBar, MessageBarActions, MessageBarBody, Option, Radio, RadioGroup,
-  Spinner,
+  Badge, Button, Combobox, Divider, MessageBar, MessageBarActions, MessageBarBody, Option, Spinner,
   Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, ToggleButton, Tooltip,
 } from '@fluentui/react-components'
 import { DismissRegular } from '@fluentui/react-icons'
@@ -16,8 +15,8 @@ import type {
 
 import DatasetLimitControl from './DatasetLimitControl'
 import {
-  datasetCanRefresh, datasetChoices, datasetFacts, datasetLoadingChoice, datasetNameWithOrigin, datasetRegenerates,
-  type DatasetLimitKey, type DatasetSettingProblem, datasetsNeedingImport, datasetSize, datasetTotalLimit, parseCaseLimit,
+  datasetChoices, datasetFacts, datasetNameWithOrigin, type DatasetLimitKey, type DatasetSettingProblem,
+  datasetsNeedingImport, datasetSize, datasetTotalLimit, parseCaseLimit,
 } from './datasetPresentation'
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
 import { fluentRef } from '@/utils/fluentRef'
@@ -60,7 +59,6 @@ export default function ScenarioDatasetTable({
   onReload, onChange, onValidationChange,
 }: ScenarioDatasetTableProps) {
   const styles = useScenarioDatasetTableStyles()
-  const loadingId = useId()
   const [search, setSearch] = useState('')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [emptySelections, setEmptySelections] = useState<string[]>([])
@@ -153,13 +151,6 @@ export default function ScenarioDatasetTable({
   const reportedProblems = useMemo(() => JSON.parse(problemsKey) as DatasetSettingProblem[], [problemsKey])
   useEffect(() => { onValidationChange(reportedProblems) }, [reportedProblems, onValidationChange])
 
-  const canRefresh = (name: string): boolean =>
-    datasetCanRefresh(datasets.find((item) => item.name === name), settingsFor(name))
-  const regenerates = (name: string): boolean =>
-    datasetRegenerates(datasets.find((item) => item.name === name), settingsFor(name))
-  // Compatible choices don't load automatically, but Regenerate can still fetch or generate them at launch.
-  const showLoadingChoice = options.supports_overrides && selected.some((source) => canRefresh(source.name))
-  const loadingChoice = datasetLoadingChoice(request, defaults)
   const loadingSelected = selected.some((source) => loadingNames.includes(source.name))
   // One message per distinct failure, so each Retry re-arms only the datasets that failed together. A dataset
   // stored since its load failed, such as by a later load of the whole selection, no longer needs a Retry.
@@ -246,11 +237,7 @@ export default function ScenarioDatasetTable({
                 {datasetNameWithOrigin(source.name, metadata)}
               </Text>
               {/* Row states sit under the name, the one column that stays visible on a narrow screen. */}
-              {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}
-              {showLoadingChoice && loadingChoice === 'always' && metadata?.loaded && (regenerates(source.name)
-                ? <Text block size={200} className={styles.loadingHint}>Regenerates with saved settings</Text>
-                : !canRefresh(source.name)
-                  && <Text block size={200} className={styles.loadingHint}>Uses stored copy</Text>)}</TableCell>
+              {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}</TableCell>
               <TableCell>{canLimit ? <DatasetLimitControl label={`${source.name} objective limit`}
                 limitKey={`source:${source.name}`} showLabel={false} text={limitText} value={source.max_size} defaultValue={inherited}
                 draft={drafts[`source:${source.name}`]} disabled={busy}
@@ -316,32 +303,6 @@ export default function ScenarioDatasetTable({
       {(selected.length > 0 || canSelect) && <Divider />}
       {canFilter && emptySelections.length > 0 && <Button className={styles.button} disabled={busy}
         onClick={() => setEmptySelections([])}>Restore metadata selection</Button>}
-      {showLoadingChoice && <Tooltip content="Regenerate replaces the full stored dataset for a new scan." relationship="description">
-        <div className={styles.loadingRule}>
-          <Text id={`${loadingId}-label`} className={styles.loadingLabel}>Dataset loading</Text>
-          <div className={styles.loadingControl}>
-            <RadioGroup aria-labelledby={`${loadingId}-label`} aria-describedby={`${loadingId}-hint`}
-              value={loadingChoice} layout="horizontal" className={styles.policyTrack}
-              disabled={busy} onChange={(_, data) => {
-                // Only the scan-level policy is written; stored datasets that can't refresh keep their copy.
-                if (data.value === 'if_missing' || data.value === 'always') onChange({ ...request, fetch: data.value })
-              }}>
-              <span aria-hidden className={mergeClasses(styles.policyThumb,
-                loadingChoice === 'always' && styles.policyThumbEnd)} />
-              <Radio value="if_missing" label="Cached" className={styles.policyOption}
-                indicator={{ className: styles.policyIndicator }} input={{ className: styles.policyInput }} />
-              <Radio value="always" label="Regenerate" className={styles.policyOption}
-                indicator={{ className: styles.policyIndicator }} input={{ className: styles.policyInput }} />
-            </RadioGroup>
-            <Text id={`${loadingId}-hint`} size={200} className={styles.loadingHint}>
-              {/* The row labels say which datasets are generated again rather than downloaded. */}
-              {loadingChoice === 'always' ? 'Gets a fresh copy when the scan starts.'
-                : 'Uses stored datasets and loads missing ones.'}
-            </Text>
-          </div>
-        </div>
-      </Tooltip>}
-      {showLoadingChoice && options.total_limit && <Divider />}
       {options.supports_overrides && options.total_limit && <DatasetLimitControl label="Maximum objectives" limitKey="total"
         value={request.max_total} defaultValue={defaults.max_total} draft={drafts.total} disabled={busy}
         onDraftChange={(text) => updateDraft('total', text)} onChange={updateTotal} />}

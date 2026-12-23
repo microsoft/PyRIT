@@ -107,7 +107,7 @@ def block_dataset_provider_lookup() -> Generator[AsyncMock, None, None]:
     """Block live dataset lookup and discovery unless a test explicitly supplies fake providers."""
     message = (
         "Unit tests must not resolve live dataset providers. "
-        "Use inline seeds, mock prepare_async, or patch lookup with fake providers in preparation tests."
+        "Use inline seeds, mock load_datasets_async, or patch lookup with fake providers in preparation tests."
     )
     with (
         patch.object(

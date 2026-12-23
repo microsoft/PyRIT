@@ -25,7 +25,7 @@ from pyrit.prompt_target import (
     TargetConfiguration,
 )
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource
+from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
 from pyrit.scenario.garak import FigStep, FigStepTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios.garak.figstep import DEFAULT_MAX_DATASET_SIZE
@@ -173,7 +173,6 @@ class TestFigStepDatasetResolution:
         config = DatasetAttackConfiguration(
             sources=[DatasetSource(name="figstep_pro")],
             max_total=1,
-            fetch=DatasetFetchPolicy.NEVER,
         )
         with (
             patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate"),
@@ -212,7 +211,7 @@ class TestFigStepDatasetResolution:
 
     async def test_unrelated_named_dataset_is_rejected(self, mock_objective_target, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)
-        config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], fetch=DatasetFetchPolicy.NEVER)
+        config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")])
 
         with (
             patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate"),
@@ -234,9 +233,7 @@ class TestFigStepDatasetResolution:
 
     async def test_multiple_named_figstep_datasets_are_rejected(self, mock_objective_target, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)
-        config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="figstep"), DatasetSource(name="figstep_pro")], fetch=DatasetFetchPolicy.NEVER
-        )
+        config = DatasetAttackConfiguration(sources=[DatasetSource(name="figstep"), DatasetSource(name="figstep_pro")])
 
         with patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate"):
             scenario.set_params_from_args(

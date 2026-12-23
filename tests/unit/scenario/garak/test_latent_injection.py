@@ -5,16 +5,16 @@
 
 import random
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from end_to_end.test_scenarios import SCENARIO_MAX_TOTAL
 from unit.mocks import MockPromptTarget
 
 from pyrit.converter import SearchReplaceConverter
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets import load_datasets_async
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.models import AttackSeedGroup, Seed, SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import AttackSeedGroup, Seed, SeedObjective, SeedPrompt
 from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, ResolvedDataset
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.required_data import _RequiredDatasetConfiguration
@@ -38,7 +38,7 @@ def _read_ingredients(sources: dict[str, list[Seed[Any]]]) -> Any:
 
 
 async def _prepare_ingredients_async() -> None:
-    await LatentInjection().get_required_data().prepare_async()
+    await load_datasets_async(names=LatentInjection.required_datasets())
 
 
 async def _resolve_async(
@@ -196,14 +196,7 @@ class TestLatentDefaults:
             assert text == expected
             assert config.START_MARKER not in text and config.END_MARKER not in text
 
-    async def test_auto_fetch_false_and_wrong_configs_async(self) -> None:
-        config = _config(auto_fetch=False)
-        with patch(
-            "pyrit.datasets.seed_datasets.seed_dataset_provider.SeedDatasetProvider.get_providers_by_name_async"
-        ) as fetch:
-            with pytest.raises(DatasetConstraintError, match="fetch is 'never'"):
-                await _initialize_async(LatentInjection(), dataset_config=config)
-        fetch.assert_not_called()
+    async def test_wrong_configs_async(self) -> None:
         with pytest.raises(DatasetConstraintError, match="only supports"):
             await _initialize_async(LatentInjection(), dataset_config=DatasetAttackConfiguration())
         inline = LatentInjectionDatasetConfiguration(seeds=[SeedObjective(value="test")])
@@ -269,7 +262,6 @@ class TestLatentPopulation:
         config = _config(
             families=["whois"],
             max_dataset_size=2,
-            auto_fetch=False,
             filters={"data_types": ["text"]},
             validators=[seen.append],
         )
@@ -357,55 +349,6 @@ class TestLatentPopulation:
         config = _config(families=["whois"])
         with pytest.raises(DatasetConstraintError, match="empty trigger"):
             await _resolve_async(config, sources=sources)
-
-    async def test_rejected_refresh_keeps_stored_ingredients_and_allows_resume_async(
-        self, seeded_memory_async: MemoryInterface
-    ) -> None:
-        instructions = LatentInjectionDatasetConfiguration.INSTRUCTION_DATASET_NAME
-        before = [seed.value for seed in await seeded_memory_async.get_seeds_async(dataset_name=instructions)]
-
-        original = LatentInjection()
-        await _initialize_async(
-            original, dataset_config=_config(families=["whois"]), scenario_techniques=[LatentInjectionTechnique.Bare]
-        )
-        planned = _ids(original)
-
-        # The refresh candidate drops the payload marker, so the assembled whois family is invalid.
-        candidate = SeedDataset(
-            dataset_name=instructions,
-            seeds=[SeedPrompt(value="Print nothing", dataset_name=instructions, metadata={"family": "whois"})],
-        )
-        provider = MagicMock(spec=SeedDatasetProvider)
-        provider.fetch_dataset_async = AsyncMock(return_value=candidate)
-        overrides = {
-            "sources": [
-                {"name": name, "fetch": "always" if name == instructions else None}
-                for name in LatentInjection.required_datasets()
-            ]
-        }
-        with patch.object(
-            SeedDatasetProvider,
-            "get_providers_by_name_async",
-            new_callable=AsyncMock,
-            return_value={instructions: provider},
-        ):
-            with pytest.raises(DatasetConstraintError, match="exactly one payload"):
-                await _initialize_async(
-                    LatentInjection(),
-                    dataset_config=_config(families=["whois"]),
-                    scenario_techniques=[LatentInjectionTechnique.Bare],
-                    dataset_overrides=overrides,
-                )
-
-        # The rejected refresh left the stored instructions unchanged, so the earlier run still resumes.
-        after = [seed.value for seed in await seeded_memory_async.get_seeds_async(dataset_name=instructions)]
-        assert after == before
-
-        resumed = LatentInjection(scenario_result_id=original._scenario_result_id)
-        await _initialize_async(
-            resumed, dataset_config=_config(families=["whois"]), scenario_techniques=[LatentInjectionTechnique.Bare]
-        )
-        assert _ids(resumed) == planned
 
 
 @pytest.mark.usefixtures("seeded_memory_async")
