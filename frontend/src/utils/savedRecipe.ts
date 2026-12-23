@@ -45,7 +45,7 @@ export function rebaseRecipe<Recipe extends RecipeSettings>(
     const result = new Map<string, unknown>(Object.entries(onto))
     for (const name of new Set([...before.keys(), ...after.keys()])) {
       const [was, wanted, now] = [before.get(name), after.get(name), result.get(name)]
-      if (name === 'params' || sameJson(was, wanted) || sameJson(wanted, now)) continue
+      if (sameJson(was, wanted) || sameJson(wanted, now)) continue
       if (isStructured(was) && isStructured(wanted) && isStructured(now)
         && was.type === wanted.type && now.type === wanted.type) {
         result.set(name, { ...now, parameters: rebase(was.parameters, wanted.parameters, now.parameters) })
@@ -57,6 +57,10 @@ export function rebaseRecipe<Recipe extends RecipeSettings>(
     }
     return Object.fromEntries(result) as Settings
   }
-  const recipe = { ...rebase(opened, edited, latest), params: rebase(opened.params, edited.params, latest.params) }
+  const { params: openedParams, ...openedFields } = opened
+  const { params: editedParams, ...editedFields } = edited
+  const recipe = {
+    ...rebase(openedFields, editedFields, latest), params: rebase(openedParams, editedParams, latest.params),
+  }
   return { recipe, alsoChanged }
 }
