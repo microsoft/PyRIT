@@ -6545,6 +6545,10 @@ class MemoryInterface(abc.ABC):
         When a stored seed is copied to a new group, its caller-visible ID is updated after
         successful insertion; a copy that would otherwise reuse the stored group ID is moved to a
         new group so editing it cannot alter the original group.
+        Seeds that share a prompt group ID are copied together, or as one copy per dataset when a seed
+        appears under several. Use ``add_seed_groups_to_memory_async`` when one call copies a
+        mixed-dataset group to several datasets, or copies a group and extends the original, because a
+        flat list does not say which members belong to which copy.
 
         Decomposition trees, including prompts grouped with their objectives, deduplicate as complete
         units by execution identity, group membership, parent links, and ordered path steps. Descriptive
@@ -8242,8 +8246,9 @@ class MemoryInterface(abc.ABC):
 
         Seeds are deduplicated as in ``add_seeds_to_memory_async``. Each seed group is one copy
         unit: when it copies a stored group into another dataset, every member goes to that copy,
-        including members whose dataset did not change. A seed object in several seed groups is a
-        member of each; when those groups are copies, the object takes the IDs of its first copy.
+        including members whose dataset did not change. When copied groups share a seed object, each
+        copy stores it and the object takes the IDs of its first copy; give each group its own
+        ``model_copy()`` to use the groups again.
 
         Args:
             prompt_groups (Sequence[SeedGroup]): A list of prompt groups to insert.

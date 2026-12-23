@@ -137,6 +137,20 @@ class TestSeedConditions:
         counts = [len(await sqlite_instance.get_seeds_async(dataset_name=name)) for name in ("A", "B", "C", "D")]
         assert counts == [2, 0, 3, 3]
 
+    async def test_stored_group_copied_to_several_datasets_in_a_flat_list_stays_separate_async(
+        self, sqlite_instance: MemoryInterface
+    ) -> None:
+        original = SeedGroup(seeds=[_objective(dataset="A"), SeedPrompt(value="Choose an answer.", dataset_name="A")])
+        await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[original], added_by="tester")
+        stored = await sqlite_instance.get_seeds_async()
+        copies = [seed.model_copy(update={"dataset_name": name}) for name in ("B", "C") for seed in stored]
+
+        await sqlite_instance.add_seeds_to_memory_async(seeds=copies, added_by="tester")
+
+        await sqlite_instance.remove_seed_groups_from_memory_async(dataset_name="B")
+        counts = [len(await sqlite_instance.get_seeds_async(dataset_name=name)) for name in ("A", "B", "C")]
+        assert counts == [2, 0, 2]
+
     async def test_partly_moved_mixed_dataset_group_is_copied_as_one_group_async(
         self, sqlite_instance: MemoryInterface
     ) -> None:
