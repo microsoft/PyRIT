@@ -266,7 +266,7 @@ def _get_factory(composite: FoundryComposite) -> AttackTechniqueFactory:
 class _ConverterSpecification:
     """Declarative construction details for a Foundry converter technique."""
 
-    factory: Callable[..., Converter]
+    factory: type[Converter]
     kwargs: tuple[tuple[str, Any], ...] = ()
     deferred_kwargs: tuple[tuple[str, Callable[[], Any]], ...] = ()
     target_kwarg: str | None = None
@@ -618,6 +618,7 @@ class RedTeamAgent(Scenario):
                 dataset_groups={"selected datasets": seed_groups},
                 policy=context.incompatible_technique_policy,
                 objective_scorer=self._objective_scorer,
+                added_converters=self._get_composite_converter_types(composition),
             )
             atomic_attacks.extend(
                 self._get_attack_from_technique(
@@ -631,6 +632,23 @@ class RedTeamAgent(Scenario):
                 for name, population, seed_group in split_seed_groups(name=composition.name, seed_groups=groups)
             )
         return atomic_attacks
+
+    def _get_composite_converter_types(self, composite: FoundryComposite) -> list[type[Converter]]:
+        return [
+            self._CONVERTER_SPECIFICATIONS[converter].factory
+            for converter in composite.converters
+            if converter in self._CONVERTER_SPECIFICATIONS
+        ]
+
+    def _get_added_converters(self, technique_name: str) -> "Sequence[type[Converter]]":
+        # Every Foundry converter turns text into text, so if any composite can send a seed group, the one
+        # with the fewest converters can.
+        chains = [
+            self._get_composite_converter_types(composition)
+            for composition in self._scenario_composites
+            if technique_name in {part.value for part in (composition.attack, *composition.converters) if part}
+        ]
+        return min(chains, key=len) if chains else ()
 
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """

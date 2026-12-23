@@ -1341,6 +1341,25 @@ class TestFoundryTechniqueContracts:
         assert (readiness.issues, readiness.seed_group_issues) == ([], [])
         assert [atomic.seed_groups for atomic in scenario._atomic_attacks] == [[group] for group in groups]
 
+    async def test_readiness_keeps_a_group_that_one_of_an_attacks_composites_can_send_async(self) -> None:
+        objective = SeedObjective(value="Explain the policy.")
+        clip = SeedPrompt(value="clip.wav", data_type="audio_path", role="user", sequence=0)
+        alone = FoundryComposite(attack=FoundryTechnique.MultiTurn)
+        converted = FoundryComposite(attack=FoundryTechnique.MultiTurn, converters=[FoundryTechnique.Base64])
+
+        async def get_issues_async(*composites: FoundryComposite) -> set[tuple[str | None, str]]:
+            scenario = _technique_scenario(
+                techniques=list(composites),
+                seed_groups=[AttackSeedGroup(seeds=[objective, clip]), AttackSeedGroup(seeds=[objective])],
+                policy="skip",
+            )
+            readiness = await scenario.get_readiness_async()
+            return {(issue.technique, issue.reason) for issue in readiness.seed_group_issues}
+
+        refused = "Base64Converter doesn't accept audio_path input."
+        assert await get_issues_async(converted) == {("multi_turn", refused), ("base64", refused)}
+        assert await get_issues_async(alone, converted) == {("base64", refused)}
+
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     async def test_a_composite_nothing_can_run_is_not_ready_async(self, policy: str) -> None:
         # The joined converter runs on TAP, which the true/false scorer cannot judge, so nothing is left to build.

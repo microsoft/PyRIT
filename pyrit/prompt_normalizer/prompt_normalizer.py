@@ -14,7 +14,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from contextvars import copy_context
 from functools import partial
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, ClassVar, TypeVar
 from uuid import uuid4
 
 from pyrit.common.attack_result_scope import get_current_attack_result_id
@@ -33,6 +33,7 @@ from pyrit.models import (
     Conversation,
     Message,
     MessagePiece,
+    PromptDataType,
     ProviderTraceReference,
     RequestGenerationConfig,
     RequestTraceContext,
@@ -72,6 +73,9 @@ class PromptNormalizer:
     """
     Handles normalization and processing of prompts before they are sent to targets.
     """
+
+    #: An error payload or the model's reasoning record, not content, so no converter gets it.
+    UNCONVERTED_DATA_TYPES: ClassVar[frozenset[PromptDataType]] = frozenset({"error", "reasoning"})
 
     _memory: MemoryInterface | None = None
 
@@ -374,7 +378,7 @@ class PromptNormalizer:
                     continue
                 if data_types and piece.converted_value_data_type not in data_types:
                     continue
-                if piece.has_error() or piece.converted_value_data_type in ("error", "reasoning"):
+                if piece.has_error() or piece.converted_value_data_type in self.UNCONVERTED_DATA_TYPES:
                     continue
 
                 piece.converter_identifiers.extend(

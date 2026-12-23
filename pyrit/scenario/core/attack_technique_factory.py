@@ -59,6 +59,7 @@ from pyrit.models import (
     load_simulated_target_prompt,
     resolve_prompt_source,
 )
+from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.core._attack_adversarial_config import _AttackAdversarialConfigHelper
 from pyrit.scenario.core._attack_constructor_compatibility import ScorerOverridePolicy, _ConstructorCompatibilityHelper
@@ -67,7 +68,7 @@ from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniqueError, TechniqueRequirements
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from pyrit.converter import Converter
     from pyrit.executor.attack import AttackStrategy
@@ -769,37 +770,43 @@ class AttackTechniqueFactory(Identifiable):
         """
         if "attack_converter_config" not in self._compatibility_helper.accepted_params:
             return False
+        try:
+            self._follow_request_converters(data_types={"text"}, added_converters=[converter_type])
+        except IncompatibleTechniqueError:
+            return False
+        return True
 
-        output_types: set[PromptDataType] = {"text"}
-        converter_config = self._attack_kwargs.get("attack_converter_config")
-        if converter_config is None:
-            return "text" in converter_type.SUPPORTED_INPUT_TYPES
-        if not isinstance(converter_config, AttackConverterConfig):
+    def _follow_request_converters(
+        self, *, data_types: set[PromptDataType], added_converters: Sequence[Converter | type[Converter]]
+    ) -> None:
+        """
+        Follow data types through the request converters: the baked ones, then the added ones.
+
+        Raises:
+            IncompatibleTechniqueError: If a converter doesn't accept a data type that can reach it.
+            TypeError: If the baked ``attack_converter_config`` is not an ``AttackConverterConfig``.
+        """
+        config = self._attack_kwargs.get("attack_converter_config")
+        if config is not None and not isinstance(config, AttackConverterConfig):
             raise TypeError("attack_converter_config must be an AttackConverterConfig")
 
-        for configuration in converter_config.request_converters:
-            next_output_types: set[PromptDataType] = set()
-            for output_type in output_types:
-                applies_to_type = (
-                    not configuration.prompt_data_types_to_apply
-                    or output_type in configuration.prompt_data_types_to_apply
-                )
-                if not applies_to_type:
-                    next_output_types.add(output_type)
-                    continue
+        for configuration in config.request_converters if config is not None else []:
+            converted = data_types.intersection(configuration.prompt_data_types_to_apply or data_types)
+            # Without knowing positions, a configuration limited to some may or may not convert any data type.
+            unconverted = data_types if configuration.indexes_to_apply else data_types - converted
+            data_types = unconverted | self._convert_data_types(converted, converters=configuration.converters)
+        self._convert_data_types(data_types, converters=added_converters)
 
-                converted_types: set[PromptDataType] = {output_type}
-                for built_in_converter in configuration.converters:
-                    if not all(built_in_converter.input_supported(data_type) for data_type in converted_types):
-                        return False
-                    converted_types = set(built_in_converter.supported_output_types)
-
-                next_output_types.update(converted_types)
-                if configuration.indexes_to_apply:
-                    next_output_types.add(output_type)
-            output_types = next_output_types
-
-        return bool(output_types) and output_types.issubset(converter_type.SUPPORTED_INPUT_TYPES)
+    @staticmethod
+    def _convert_data_types(
+        data_types: set[PromptDataType], *, converters: Sequence[Converter | type[Converter]]
+    ) -> set[PromptDataType]:
+        for converter in converters if data_types else ():
+            if refused := data_types.difference(converter.SUPPORTED_INPUT_TYPES):
+                name = (converter if isinstance(converter, type) else type(converter)).__name__
+                raise IncompatibleTechniqueError(f"{name} doesn't accept {' or '.join(sorted(refused))} input.")
+            data_types = set(converter.SUPPORTED_OUTPUT_TYPES)
+        return data_types
 
     @property
     def adversarial_chat(self) -> PromptTarget | None:
@@ -1346,6 +1353,39 @@ class AttackTechniqueFactory(Identifiable):
             requirements.validate_prompts(prompts=prompts, system_prompt_prefix=self._adversarial_system_prompt_prefix)
         except ValueError as exc:
             raise IncompatibleTechniqueError(f"Factory '{self._name}': {exc}") from exc
+
+    def validate_group(
+        self, seed_group: AttackSeedGroup, *, added_converters: Sequence[Converter | type[Converter]] = ()
+    ) -> None:
+        """
+        Check that this technique can send a group prepared for it, without constructing an attack.
+
+        The group's adversarial prompts must suit the technique, and its request converters must accept
+        the data type of every prompt they convert.
+
+        Args:
+            seed_group (AttackSeedGroup): The group prepared for this technique, with its own seeds merged in.
+            added_converters (Sequence[Converter | type[Converter]]): Request converters the caller
+                appends when it creates the attack.
+
+        Raises:
+            IncompatibleTechniqueError: If the technique can't send the group.
+        """
+        self.validate_group_adversarial_prompts(seed_group)
+        history = self._attack_kwargs.get("prepended_conversation_config") or PrependedConversationConfig()
+        prompts = seed_group.prompts
+        last_turn = max((prompt.sequence for prompt in prompts), default=0)
+        # Without a user prompt in the last turn, the group sends its objective, or a message written from it.
+        sent = {
+            prompt.data_type or "text" for prompt in prompts if prompt.role == "user" and prompt.sequence == last_turn
+        } or {seed_group.objective.data_type}
+        converted_history = {
+            prompt.data_type or "text" for prompt in prompts if prompt.role in history.apply_converters_to_roles
+        }
+        self._follow_request_converters(
+            data_types=(sent | converted_history) - PromptNormalizer.UNCONVERTED_DATA_TYPES,
+            added_converters=added_converters,
+        )
 
     def create(
         self,

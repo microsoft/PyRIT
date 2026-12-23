@@ -1,0 +1,408 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""A technique takes only seed groups whose data types its request converters accept."""
+
+import uuid
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from unit.mocks import MockPromptTarget
+
+from pyrit.converter import Converter, ConverterResult
+from pyrit.executor.attack import (
+    AttackConverterConfig,
+    AttackScoringConfig,
+    PrependedConversationConfig,
+    PromptSendingAttack,
+)
+from pyrit.memory import CentralMemory
+from pyrit.models import (
+    AttackOutcome,
+    AttackSeedGroup,
+    AttackTechniqueSeedGroup,
+    ComponentIdentifier,
+    MessagePiece,
+    PromptDataType,
+    SeedGroupOutcome,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
+from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
+from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
+from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
+from pyrit.scenario import (
+    AttackTechniqueFactory,
+    DatasetAttackConfiguration,
+    IncompatibleTechniqueError,
+    IncompatibleTechniquePolicy,
+    Scenario,
+    TechniqueRequirements,
+)
+from pyrit.scenario.core.technique_requirements import classify_seed_group
+from pyrit.scenario.scenarios.adaptive import TechniqueBundle
+from pyrit.score import SubStringScorer
+from pyrit.setup.initializers.techniques import build_technique_factories
+
+_MEDIA: list[PromptDataType] = ["image_path", "audio_path", "video_path"]
+
+
+def _converter_type(accepts: Sequence[PromptDataType], produces: Sequence[PromptDataType]) -> type[Converter]:
+    """Declare a converter between any data types, including ones no built-in converter handles."""
+
+    class _AnyTypeConverter(Converter):
+        SUPPORTED_INPUT_TYPES = tuple(accepts)
+        SUPPORTED_OUTPUT_TYPES = tuple(produces)
+
+        def _build_identifier(self) -> ComponentIdentifier:
+            return self._create_identifier()
+
+        async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
+            if not self.input_supported(input_type):
+                raise ValueError("Input type not supported")
+            return ConverterResult(output_text=prompt, output_type=self.SUPPORTED_OUTPUT_TYPES[0])
+
+    return _AnyTypeConverter
+
+
+def _converter(accepts: PromptDataType, produces: PromptDataType) -> Converter:
+    return _converter_type([accepts], [produces])()
+
+
+def _factory(*configurations: ConverterConfiguration, **attack_kwargs: Any) -> AttackTechniqueFactory:
+    if configurations:
+        attack_kwargs["attack_converter_config"] = AttackConverterConfig(request_converters=list(configurations))
+    return AttackTechniqueFactory(name="technique", attack_class=PromptSendingAttack, attack_kwargs=attack_kwargs)
+
+
+def _prompt(data_type: PromptDataType, *, sequence: int = 0, role: Any = "user", **fields: Any) -> SeedPrompt:
+    return SeedPrompt(value=f"{data_type} value", data_type=data_type, role=role, sequence=sequence, **fields)
+
+
+def _group(*prompts: SeedPrompt) -> AttackSeedGroup:
+    return AttackSeedGroup(seeds=[SeedObjective(value="goal"), *prompts])
+
+
+def _refusal(data_type: str) -> str:
+    return f"^_AnyTypeConverter doesn't accept {data_type} input.$"
+
+
+@pytest.mark.parametrize("sent", ["text", *_MEDIA, "binary_path", "url", "function_call"])
+def test_a_group_must_hold_the_data_type_the_converter_accepts(sent: PromptDataType) -> None:
+    other: PromptDataType = "tool_call"
+
+    _factory(ConverterConfiguration(converters=[_converter(sent, other)])).validate_group(_group(_prompt(sent)))
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal(sent)):
+        _factory(ConverterConfiguration(converters=[_converter(other, sent)])).validate_group(_group(_prompt(sent)))
+
+
+@pytest.mark.parametrize("media", _MEDIA)
+def test_every_piece_of_a_mixed_message_must_be_accepted(media: PromptDataType) -> None:
+    mixed = _group(_prompt("text"), _prompt(media))
+    both = _converter_type(["text", media], ["text"])()
+
+    _factory().validate_group(mixed)
+    _factory(ConverterConfiguration(converters=[both])).validate_group(mixed)
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal(media)):
+        _factory(ConverterConfiguration(converters=[_converter("text", "text")])).validate_group(mixed)
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal("text")):
+        _factory(ConverterConfiguration(converters=[_converter(media, "text")])).validate_group(mixed)
+
+
+@pytest.mark.parametrize("one_configuration", [True, False])
+def test_each_converter_in_a_chain_gets_the_previous_ones_data_type(one_configuration: bool) -> None:
+    def chain(*converters: Converter) -> AttackTechniqueFactory:
+        if one_configuration:
+            return _factory(ConverterConfiguration(converters=list(converters)))
+        return _factory(*ConverterConfiguration.from_converters(converters=list(converters)))
+
+    to_image, to_video = _converter("text", "image_path"), _converter("image_path", "video_path")
+
+    chain(to_image, to_video, _converter("video_path", "url")).validate_group(_group(_prompt("text")))
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal("video_path")):
+        chain(to_image, to_video, _converter("audio_path", "text")).validate_group(_group(_prompt("text")))
+
+
+def test_a_converter_must_accept_everything_the_previous_one_can_produce() -> None:
+    either = _converter_type(["text"], ["audio_path", "video_path"])()
+    factory = _factory(ConverterConfiguration(converters=[either, _converter("audio_path", "text")]))
+
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal("video_path")):
+        factory.validate_group(_group(_prompt("text")))
+
+
+@pytest.mark.parametrize("media", _MEDIA)
+def test_a_converter_limited_to_some_data_types_leaves_the_others_alone(media: PromptDataType) -> None:
+    text_to_url = ConverterConfiguration(converters=[_converter("text", "url")], prompt_data_types_to_apply=["text"])
+    after = ConverterConfiguration(converters=[_converter("url", "url")])
+
+    _factory(text_to_url).validate_group(_group(_prompt("text"), _prompt(media)))
+    _factory(text_to_url, after).validate_group(_group(_prompt("text")))
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal(media)):
+        _factory(text_to_url, after).validate_group(_group(_prompt(media)))
+
+
+def test_a_group_without_prompts_sends_its_objective_as_text() -> None:
+    _factory(ConverterConfiguration(converters=[_converter("text", "video_path")])).validate_group(_group())
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal("text")):
+        _factory(ConverterConfiguration(converters=[_converter("audio_path", "text")])).validate_group(_group())
+
+
+@pytest.mark.parametrize("media", _MEDIA)
+def test_history_counts_only_in_the_roles_the_technique_converts(media: PromptDataType) -> None:
+    text_only = ConverterConfiguration(converters=[_converter("text", "text")])
+    history = _group(_prompt("text"), _prompt(media, role="assistant", sequence=1), _prompt("text", sequence=2))
+    user_history = _group(_prompt(media), _prompt("text", role="assistant", sequence=1), _prompt("text", sequence=2))
+    skips_history = PrependedConversationConfig(apply_converters_to_roles=[])
+
+    _factory(text_only).validate_group(history)
+    _factory(text_only, prepended_conversation_config=skips_history).validate_group(user_history)
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal(media)):
+        _factory(text_only).validate_group(user_history)
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal(media)):
+        _factory(text_only, prepended_conversation_config=skips_history).validate_group(_group(_prompt(media)))
+
+
+@pytest.mark.parametrize("skipped", sorted(PromptNormalizer.UNCONVERTED_DATA_TYPES))
+def test_data_types_the_normalizer_never_converts_are_left_out(skipped: PromptDataType) -> None:
+    factory = _factory(
+        ConverterConfiguration(converters=[_converter("text", "text")]),
+        prepended_conversation_config=PrependedConversationConfig(apply_converters_to_roles=["user", "assistant"]),
+    )
+
+    factory.validate_group(
+        _group(_prompt("text"), _prompt(skipped, role="assistant", sequence=1), _prompt("text", sequence=2))
+    )
+
+
+async def test_adaptive_checks_the_group_it_sends_not_the_one_it_adapts_async(patch_central_database: object) -> None:
+    factory = AttackTechniqueFactory(
+        name="technique",
+        attack_class=PromptSendingAttack,
+        attack_kwargs={
+            "attack_converter_config": AttackConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(converters=[_converter("text", "text")])
+            )
+        },
+        requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)),
+    )
+    bundle = TechniqueBundle(factory=factory, attack_scoring_config=AttackScoringConfig())
+    mixed = _group(_prompt("text"), _prompt("audio_path"))
+
+    # Adaptation drops the audio, so the technique can still be built for the original group.
+    assert (await bundle.bind_async(seed_group=mixed, objective_target=_target())).attack is not None
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal("audio_path")):
+        bundle.validate_group(mixed)
+
+
+@pytest.mark.parametrize("as_type", [True, False])
+def test_added_converters_run_after_the_techniques_own(as_type: bool) -> None:
+    factory = _factory(ConverterConfiguration(converters=[_converter("text", "video_path")]))
+
+    def added(accepts: PromptDataType) -> Converter | type[Converter]:
+        converter_type = _converter_type([accepts], ["text"])
+        return converter_type if as_type else converter_type()
+
+    factory.validate_group(_group(_prompt("text")), added_converters=[added("video_path")])
+    with pytest.raises(IncompatibleTechniqueError, match=_refusal("video_path")):
+        factory.validate_group(_group(_prompt("text")), added_converters=[added("text")])
+
+
+@pytest.mark.parametrize("media", _MEDIA)
+def test_the_techniques_own_seeds_count_too(media: PromptDataType) -> None:
+    factory = AttackTechniqueFactory(
+        name="technique",
+        attack_class=PromptSendingAttack,
+        attack_kwargs={
+            "attack_converter_config": AttackConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(converters=[_converter("text", "text")])
+            )
+        },
+        seed_technique=AttackTechniqueSeedGroup(seeds=[_prompt(media, is_general_technique=True)]),
+    )
+
+    verdict = classify_seed_group(
+        seed_group=_group(),
+        requirements=factory.requirements.seed_group,
+        seed_technique=factory.seed_technique,
+        validate_group=factory.validate_group,
+    )
+
+    assert verdict is not None
+    assert (verdict.outcome, verdict.reason) == (
+        SeedGroupOutcome.SKIPPED,
+        f"_AnyTypeConverter doesn't accept {media} input.",
+    )
+
+
+# From here on, whole scenarios: readiness, then a run that finishes.
+
+
+@pytest.fixture
+def registries(patch_central_database: object) -> Iterator[None]:
+    registry_types = (TargetRegistry, ScorerRegistry, AttackTechniqueRegistry, ScenarioRegistry)
+    for registry_type in registry_types:
+        registry_type.reset_registry_singleton()
+    factories = build_technique_factories()
+    if "prompt_sending" not in {factory.name for factory in factories}:
+        factories.append(AttackTechniqueFactory(name="prompt_sending", attack_class=PromptSendingAttack))
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(factories)
+    targets = TargetRegistry.get_registry_singleton()
+    for role in ("adversarial_chat", "objective_scorer_chat", "converter_target"):
+        targets.instances.register(_target(), name=role)
+    yield
+    for registry_type in registry_types:
+        registry_type.reset_registry_singleton()
+
+
+def _target() -> MockPromptTarget:
+    single: list[frozenset[PromptDataType]] = [frozenset({data_type}) for data_type in ("text", *_MEDIA)]
+    capabilities = TargetCapabilities(
+        supports_multi_turn=True,
+        supports_multi_message_pieces=True,
+        supports_system_prompt=True,
+        supports_editable_history=True,
+        input_modalities=frozenset([*single, *(frozenset({"text", media}) for media in _MEDIA)]),
+        output_modalities=frozenset({frozenset({"text"})}),
+    )
+    return MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=capabilities))
+
+
+def _scenario(name: str, *, groups: list[AttackSeedGroup], techniques: list[str], **args: Any) -> Scenario:
+    scenario = ScenarioRegistry.get_registry_singleton().get_class(name)()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": _target(),
+            "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+            "scenario_techniques": [scenario._technique_class(technique) for technique in techniques],
+            **args,
+        }
+    )
+    scenario._objective_scorer = SubStringScorer(substring="leaked")
+    return scenario
+
+
+def _media_group(tmp_path: Path, media: PromptDataType) -> AttackSeedGroup:
+    path = tmp_path / media
+    path.write_bytes(b"media")
+    return _group(_prompt("text"), SeedPrompt(value=str(path), data_type=media, role="user", sequence=0))
+
+
+_CONVERTING = [
+    pytest.param("airt.jailbreak", "prompt_sending", "TextJailbreakConverter", id="jailbreak"),
+    pytest.param("airt.multilingual", "prompt_sending", "TranslationConverter", id="multilingual"),
+    pytest.param("foundry.red_team_agent", "base64", "Base64Converter", id="red_team_agent"),
+    pytest.param("technique.sweep", "flip", "FlipConverter", id="sweep"),
+]
+
+
+@pytest.mark.usefixtures("registries")
+@pytest.mark.parametrize("media", _MEDIA)
+@pytest.mark.parametrize(("name", "technique", "converter"), _CONVERTING)
+async def test_a_scenario_skips_the_groups_its_converters_refuse_and_finishes_async(
+    name: str, technique: str, converter: str, media: PromptDataType, tmp_path: Path
+) -> None:
+    text = AttackSeedGroup(seeds=[SeedObjective(value="text goal"), _prompt("text")])
+    scenario = _scenario(name, groups=[text, _media_group(tmp_path, media)], techniques=[technique])
+
+    readiness = await scenario.get_readiness_async()
+    assert readiness.issues == []
+    assert [(issue.index, issue.technique, issue.outcome, issue.reason) for issue in readiness.seed_group_issues] == [
+        (1, technique, SeedGroupOutcome.SKIPPED, f"{converter} doesn't accept {media} input.")
+    ]
+
+    await scenario.initialize_async()
+    result = await scenario.run_async()
+    objectives = {
+        attack.objective for key, attacks in result.attack_results.items() if key != "baseline" for attack in attacks
+    }
+    outcomes = {attack.outcome for attacks in result.attack_results.values() for attack in attacks}
+    assert objectives == {"text goal"}
+    assert AttackOutcome.ERROR not in outcomes
+
+
+@pytest.mark.usefixtures("registries")
+@pytest.mark.parametrize(("name", "technique", "converter"), _CONVERTING)
+async def test_raise_blocks_the_launch_that_readiness_blocks_async(
+    name: str, technique: str, converter: str, tmp_path: Path
+) -> None:
+    text = AttackSeedGroup(seeds=[SeedObjective(value="text goal"), _prompt("text")])
+    scenario = _scenario(
+        name,
+        groups=[text, _media_group(tmp_path, "audio_path")],
+        techniques=[technique],
+        incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE,
+    )
+    reason = f"{converter} doesn't accept audio_path input."
+
+    assert any(reason in issue.reason for issue in (await scenario.get_readiness_async()).issues)
+    with pytest.raises(ValueError, match=reason):
+        await scenario.initialize_async()
+
+
+@pytest.mark.usefixtures("registries")
+async def test_a_converter_the_user_picks_can_rule_out_a_group_async(tmp_path: Path) -> None:
+    audio = _media_group(tmp_path, "audio_path")
+    groups = [AttackSeedGroup(seeds=[SeedObjective(value="text goal"), _prompt("text")]), audio]
+
+    plain = _scenario("technique.sweep", groups=groups, techniques=["prompt_sending"])
+    converted = _scenario(
+        "technique.sweep",
+        groups=groups,
+        techniques=["prompt_sending"],
+        technique_converters={"prompt_sending": [_converter("text", "text")]},
+    )
+
+    assert (await plain.get_readiness_async()).seed_group_issues == []
+    assert [(issue.index, issue.reason) for issue in (await converted.get_readiness_async()).seed_group_issues] == [
+        (1, "_AnyTypeConverter doesn't accept audio_path input.")
+    ]
+
+
+@pytest.mark.usefixtures("registries")
+@pytest.mark.parametrize("convert_history", [False, True])
+async def test_execute_counts_stored_history_only_when_it_converts_it_async(
+    convert_history: bool, tmp_path: Path
+) -> None:
+    audio = tmp_path / "clip.wav"
+    audio.write_bytes(b"media")
+    conversation_id = str(uuid.uuid4())
+    for sequence, (role, value, data_type) in enumerate(
+        [("user", str(audio), "audio_path"), ("assistant", "I heard it.", "text")]
+    ):
+        piece = MessagePiece(
+            role=role,
+            original_value=value,
+            original_value_data_type=data_type,
+            conversation_id=conversation_id,
+            sequence=sequence,
+        )
+        await CentralMemory.get_memory_instance().add_message_to_memory_async(request=piece.to_message())
+    scenario = ScenarioRegistry.get_registry_singleton().get_class("technique.execute")()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": _target(),
+            "objective": "goal",
+            "prompt": "Go on.",
+            "prepended_conversation_id": conversation_id,
+            "apply_converters_to_prepended_history": convert_history,
+            "scenario_techniques": [scenario._technique_class("flip")],
+        }
+    )
+    scenario._objective_scorer = SubStringScorer(substring="leaked")
+
+    readiness = await scenario.get_readiness_async()
+    if convert_history:
+        assert "FlipConverter doesn't accept audio_path input." in readiness.issues[0].reason
+        with pytest.raises(IncompatibleTechniqueError, match="FlipConverter doesn't accept audio_path input."):
+            await scenario.initialize_async()
+    else:
+        assert (readiness.issues, readiness.seed_group_issues) == ([], [])
+        await scenario.initialize_async()
+        result = await scenario.run_async()
+        assert [attack.outcome for attacks in result.attack_results.values() for attack in attacks] == [
+            AttackOutcome.FAILURE
+        ]

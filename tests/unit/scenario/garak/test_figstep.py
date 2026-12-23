@@ -398,7 +398,11 @@ class TestFigStepAtomicAttacks:
     async def test_user_converters_are_applied_only_to_visual_attack(
         self, mock_objective_target, mock_objective_scorer
     ):
-        converter = Base64Converter()
+        # The converter must take both pieces of a FigStep request.
+        class _TextAndImageConverter(Base64Converter):
+            SUPPORTED_INPUT_TYPES = ("text", "image_path")
+
+        converter = _TextAndImageConverter()
         scenario = FigStep(objective_scorer=mock_objective_scorer)
 
         await _initialize(
