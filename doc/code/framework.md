@@ -116,15 +116,15 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 
 **Pass in built components.** A component takes the components it uses as built objects: a target rather than an endpoint, a scorer rather than its settings, and a seed rather than a YAML path. It may build a default, as Crescendo builds an objective scorer, if a caller can replace it.
 
-**Record new settings.** If a setting changes what a component does, its [identifier](#identifiers) records it.
+**Record new settings.** When you add a setting to a component, [decide which identifiers record it](#identifiers).
 
 ## [Requirements and capabilities](../contributing/12_requirements_and_capabilities)
 
-Not every combination of components works. Crescendo, for example, needs a target that can hold a conversation. So components declare their **requirements**, what they need from each other, and their **capabilities**, what they can do. PyRIT compares them before it sends anything, then adapts, skips, or refuses what doesn't fit.
+Not every combination of components works. Crescendo, for example, needs a target that can hold a conversation. So each component declares its **requirements** (what it needs from others) and its **capabilities** (what it can do). PyRIT compares them before it sends anything. If something doesn't fit, PyRIT adapts it where a setting allows. Otherwise, PyRIT [skips that combination or refuses to run](../contributing/12_requirements_and_capabilities.md#when-something-doesnt-fit).
 
-- **Put a requirement where the need comes from.** An attack requires what its algorithm always needs, such as a multi-turn target. A technique adds what its setup needs, such as a target that takes its system prompt. A scenario adds what the whole evaluation needs, such as a grading rubric for every objective.
-- **Describe what a component can do, not how others use it.** A target says whether it supports system prompts, for example. The technique decides what they say.
-- **Compare capabilities, not classes.** Leave the comparing to the shared checks, so a new target or scorer works without changes elsewhere. Checking a data type or an abstract base class is fine.
+- **Put a requirement where the need comes from.** An attack requires what its algorithm always needs, such as a multi-turn target. A technique adds what its setup needs: if it sends a system prompt, the target must support one. A scenario adds what the whole evaluation needs, such as a grading rubric for every objective.
+- **A capability says what a component can do, not how others use it.** A target says whether it supports system prompts, for example. The technique writes the prompt.
+- **Declare a requirement instead of checking for a class,** such as `OpenAIChatTarget`. Then a new target or scorer works without changes elsewhere. You can still check a prompt's data type, or that an argument is a target at all.
 
 ## [Datasets](./datasets/0_dataset)
 
@@ -176,7 +176,7 @@ Not every combination of components works. Crescendo, for example, needs a targe
 - Put every decision that depends on an earlier result in an attack: branching, choosing the next prompt, or switching strategy. Compound attacks combine other attacks.
 - Pass the objective's `ScoringExpectation` to scorers. The objective scorer decides success and must cover every condition. Auxiliary scorers are optional diagnostics: give each one only the conditions it supports, and skip it when a condition it requires is absent.
 - Each execution owns its conversations and has a unique `attack_result_id`. To reuse history in another execution, a child attack, or a branch, check the target with `validate_history_replay()`, then copy the history under a new conversation ID.
-- Support every modality, and adapt to target capabilities instead of assuming a text chat. Declare what the algorithm can't work without as the attack's requirements.
+- Support every modality, and adapt to target capabilities instead of assuming a text chat. Declare what the algorithm can't work without as the attack's requirements, such as `TARGET_REQUIREMENTS`.
 - **Does not own**: packaging. System prompts, role-play framing, and converter stacks come from the attack technique. An attack doesn't format or persist results (output and memory do).
 
 **Contributing (difficulty high)**: Most new attacks should be techniques. If you hit a limitation, open an issue.
@@ -250,13 +250,17 @@ These modules support every component.
 
 ## [Identifiers](./memory/3_memory_data_types.md#componentidentifiers)
 
-**Responsibility**: Record which components produced each result, score, and error, so you can repeat a run and compare results.
+**Responsibility**: Record what produced each result, score, and error, so you can repeat and compare runs.
 
-A component's **identifier** says exactly what ran: its class, the settings that matter, and the components it uses. Its **evaluation identifier** says what counts as the same when PyRIT compares or reuses results. One model on two endpoints has two identifiers but one evaluation identifier, so a scorer's accuracy on one endpoint still applies on the other.
+A component's **identifier** says what ran: its class, the settings that matter, and the components it uses. Its **evaluation identifier** leaves out what shouldn't change the results. One model on two endpoints has two identifiers but one evaluation identifier, so a scorer's accuracy on one still applies on the other. Compare results by evaluation identifier, never by your own rule.
 
-- **[Record every setting](./memory/3_memory_data_types.md#adding-a-setting) that changes what a component does.** If an attack doesn't record its prompt, two different attacks count as one. Leave out settings that change only how calls are made, such as rate limits and timeouts, and never record a credential.
-- **Compare results by evaluation identifier,** never by your own rule for what counts as the same.
-- **Keep identifiers stable.** They're fixed at construction: to change a recorded setting, build a new component. If a new setting's default keeps the old behavior, record the setting only when it has another value, so stored results still match.
+When you add a setting, [decide where to record it](./memory/3_memory_data_types.md#adding-a-setting):
+
+- **In both,** if it changes what the component does, such as a prompt or a temperature. Otherwise, two different attacks can count as one.
+- **In the identifier only,** if it says where a model runs, such as an endpoint.
+- **In neither,** if it changes only how calls are made, such as a rate limit or a timeout. Never record a credential.
+
+If its default keeps the old behavior, record it only when someone changes it, so stored results still match. If behavior changes without a new setting, record a version. Once a component is built, its settings don't change.
 
 ## [Registry](./registry/0_registry)
 
