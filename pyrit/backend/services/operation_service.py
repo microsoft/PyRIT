@@ -23,6 +23,7 @@ from pyrit.backend.models.operations import (
     FindingUpdateRequest,
     OperationDetail,
     OperationListItem,
+    OperationSummary,
     OperationUpdateRequest,
 )
 from pyrit.memory import CentralMemory
@@ -33,6 +34,7 @@ from pyrit.models import (
     FindingEvidence,
     FindingFields,
     Operation,
+    OperationActivity,
     OperationCreate,
     ResolvedFindingEvidence,
     is_finding_path_complete,
@@ -111,6 +113,20 @@ class OperationService:
         counts = await memory.get_finding_severity_counts_async()
         return [
             OperationListItem(**operation.model_dump(), finding_counts=counts.get(operation.id, {}))
+            for operation in operations
+        ]
+
+    async def list_summaries_async(self) -> list[OperationSummary]:
+        """
+        Read every operation in name order with its finding counts and what was run for it.
+
+        Returns:
+            list[OperationSummary]: All operations.
+        """
+        operations = await self.list_async()
+        activity = await CentralMemory.get_memory_instance().get_operation_activity_async()
+        return [
+            OperationSummary(**operation.model_dump(), activity=activity.get(operation.id, OperationActivity()))
             for operation in operations
         ]
 

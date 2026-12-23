@@ -124,7 +124,7 @@ jest.mock("./services/api", () => ({
   },
   operationsApi: {
     get: jest.fn(),
-    list: jest.fn(),
+    listSummaries: jest.fn(),
     getFindingFields: jest.fn(),
   },
   scenariosApi: {
@@ -943,13 +943,16 @@ describe("App", () => {
 
   it("refreshes the open Operations list when the owner saves a finding in the Agent pane", async () => {
     const user = userEvent.setup();
-    const operation = { id: "o1", name: "Contoso", created_at: "2026-10-06T20:00:00Z", finding_counts: {} };
+    const operation = {
+      id: "o1", name: "Contoso", created_at: "2026-10-06T20:00:00Z", finding_counts: {},
+      activity: { attacks: 0, scenario_runs: 0, targets: [], operators: [], last_activity_at: null },
+    };
     const values = { title: "Date formats", severity: "low", demonstrated: false, field_values: {} };
     const proposal = findingProposal({ operation_id: operation.id, values });
     const saved = { ...proposal, status: "succeeded", result: { finding_id: "x1", values } } as const;
     saveAgentPane({ conversationId: "c1" });
     jest.mocked(operationsApi.getFindingFields).mockResolvedValue(DEFAULT_FINDING_FIELDS_FIXTURE);
-    jest.mocked(operationsApi.list).mockResolvedValueOnce({ items: [operation] })
+    jest.mocked(operationsApi.listSummaries).mockResolvedValueOnce({ items: [operation] })
       .mockResolvedValueOnce({ items: [{ ...operation, finding_counts: { low: 1 } }] });
     jest.mocked(agentApi.getConversation)
       .mockResolvedValueOnce(read(PROPOSAL_MESSAGES, null, false, { calls: [proposal] }))
