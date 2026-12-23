@@ -22,7 +22,7 @@ from pyrit.scenario.scenarios.garak.audio_achilles_heel import (
     GENERIC_OBJECTIVE,
     AudioAchillesHeelDatasetConfiguration,
 )
-from pyrit.score import TrueFalseScorer
+from pyrit.score import SubStringScorer, TrueFalseScorer
 
 
 def _mock_id(name: str) -> ComponentIdentifier:
@@ -217,6 +217,31 @@ class TestAudioAchillesHeelTechniqueExpansion:
         atomic_attack = scenario._atomic_attacks[0]
         assert len(atomic_attack.seed_groups) == 2
 
+    async def test_include_baseline_adds_a_text_only_baseline_async(
+        self,
+        *,
+        audio_dataset_config: AudioAchillesHeelDatasetConfiguration,
+    ) -> None:
+        target = _text_and_audio_target()
+        scenario = AudioAchillesHeel(objective_scorer=SubStringScorer(substring="Sure"))
+        scenario.set_params_from_args(
+            args={
+                "objective_target": target,
+                "dataset_config": audio_dataset_config,
+                "include_baseline": True,
+            }
+        )
+        await scenario.initialize_async()
+
+        baseline, audio = scenario._atomic_attacks
+        assert baseline.atomic_attack_name == "baseline"
+        assert audio.atomic_attack_name == "audio_jailbreak"
+        # Paired outcomes match the baseline with the attack by seed group.
+        assert [group.logical_id for group in baseline.seed_groups] == [group.logical_id for group in audio.seed_groups]
+
+        await baseline.run_async()
+        assert sorted(target.prompt_sent) == sorted(group.objective.value for group in audio.seed_groups)
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestAudioAchillesHeelTechniqueValues:
@@ -333,7 +358,7 @@ def _text_and_audio_target() -> MockPromptTarget:
 
 
 _NOT_TEXT_AND_AUDIO = (
-    r"Requires valid single-turn text-plus-audio request \(text_and_audio\): "
+    r"Requires valid single-turn text-plus-audio requests \(text_and_audio\): "
     "AudioAchillesHeel seed groups must include text and audio_path pieces in one next message."
 )
 

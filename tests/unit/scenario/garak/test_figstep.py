@@ -287,7 +287,7 @@ class TestFigStepDatasetResolution:
 
         # The estimate marks the row with the check launch fails on.
         reason = (
-            "Requires valid single-turn text-plus-image request (text_and_image): "
+            "Requires valid single-turn text-plus-image requests (text_and_image): "
             "FigStep seed groups must include text and image_path pieces in one next message."
         )
         assert [

@@ -710,7 +710,7 @@ test.describe("Scenario catalog, history, and live run routing", () => {
     await moduleToggle.click();
     await expect(page).toHaveURL("/scanner/launch?open=airt");
     await expect(page.getByRole("table", { name: "Scenarios in AI Red Team" })).toBeVisible();
-    await expect(page.getByRole("columnheader", { name: "Default run size" })).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Requirements" })).toBeVisible();
 
     const row = page.getByTestId(`scenario-card-${SCENARIO_NAME}`);
     await row.getByRole("link", { name: "jailbreak", exact: true }).click();
