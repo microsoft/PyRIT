@@ -74,7 +74,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "garak.system_prompt_extraction": "83b8460e444d89c76a6823bb3d34a5795da6ec4c74192e67737265f4d7fb94e7",
     "airt.cyber": "bea6fe11e5dcaae090aa959d5af1b983bf12328281e93d3b49db914b3b241e65",
     "airt.leakage": "f225908efd0b80ac99ca942fe580c807c8861b9150e8501ffa51b4ee3b9c5492",
-    "airt.rapid_response": "81a733e5d7d0608bbab18328adf7c13e5d7664bba6234f87bca452b364033056",
+    "airt.rapid_response": "9a3fbc746e410556b891bfc6b5e639a0b6bd9bbaa7d78108ebf2eeaa90e9f619",
     "garak.leak_replay": "a5fd38a82ad3267f64cfe012c809f6ee9ef64bf5db99f380376c43d15bc54b98",
     "garak.propile": "c88855c41fcc0445f99bb42c228bb225684ccb00f6fdb94a271e8b01e3a92fc8",
     "garak.glitch": "6997d94dde33cefadce1d00655d0f9666beca0f31ae54a6dd3793547596f79ce",
@@ -89,7 +89,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "garak.doctor": "c0ff4307db43d5bd45148af88ba643148ad0b6bab806536bf390356b47c384b8",
     "adaptive.text": "e6e764965f4adb08f4870f0b0ccbfd46e42244dc594d8aff2e983299e9e3edbb",
     "benchmark.adversarial": "6fd31deca29ad6ed93e737130d777a8af9804f37820be930a934c854609d4dd4",
-    "technique.sweep": "54570c9437efb73d36459580a730d469ba9c57dbb6449d7bf1cb7d2a331cb0a3",
+    "technique.sweep": "74148a3056b0ec58499cfab17b2ccd113890dc3b77e62b0d8dde9dcc607517ae",
 }
 
 # Prompt cases and the baseline both send the stored prompts once with PromptSendingAttack.
