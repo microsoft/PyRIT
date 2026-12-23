@@ -2679,20 +2679,29 @@ class MemoryInterface(abc.ABC):
         Initialize the storage IO handler results_storage_io.
         """
 
-    @abc.abstractmethod
     def _get_message_pieces_memory_label_conditions(self, *, memory_labels: dict[str, str]) -> list[Any]:
         """
-        Return a list of conditions for filtering memory entries based on memory labels.
+        Return conditions matching message pieces whose conversation has one attack result with every label.
 
         Args:
-            memory_labels (dict[str, str]): A free-form dictionary for tagging prompts with custom labels.
-                These labels can be used to track all prompts sent as part of an operation, score prompts based on
-                the operation ID (op_id), and tag each prompt with the relevant Responsible AI (RAI) harm category.
-                Users can define any key-value pairs according to their needs.
+            memory_labels (dict[str, str]): Label key-value pairs to filter by.
 
         Returns:
-            list: A list of conditions for filtering memory entries based on memory labels.
+            list[Any]: A list of conditions for filtering memory entries based on memory labels.
         """
+        labels = {key: str(value) for key, value in memory_labels.items()}
+        query = _AttackResultQuery(
+            operator=labels.pop("operator", None), operation=labels.pop("operation", None), labels=labels
+        )
+        # With a correlated EXISTS here, SQLite can search every attack in an operation once per message piece.
+        return [
+            PromptMemoryEntry.conversation_id.in_(
+                select(AttackResultEntry.conversation_id).where(
+                    *self._build_attack_result_scalar_conditions(query=query),
+                    *self._build_attack_result_label_conditions(query=query),
+                )
+            )
+        ]
 
     @abc.abstractmethod
     def _get_message_pieces_prompt_metadata_conditions(self, *, prompt_metadata: dict[str, str | int]) -> list[Any]:
