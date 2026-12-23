@@ -32,8 +32,7 @@
 #
 # Generated tests are stored and reused: a later run with the same purpose, `num_tests`, and plugin
 # version runs the same tests, and changing any of them generates new ones. To generate a fresh batch
-# with unchanged inputs, run with `--dataset-fetch always`; `--dataset-fetch never` runs only tests
-# that are already stored.
+# with unchanged inputs, delete the stored dataset first.
 #
 # The default technique, `basic`, sends each test unchanged, like promptfoo's `basic` strategy. Any
 # registered attack technique can be selected with `--techniques`, for example `role_play_movie_script`.

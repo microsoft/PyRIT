@@ -2321,7 +2321,7 @@ export interface ScenarioConfigurationIssue {
 export interface ScenarioReadiness {
   bindings: ScenarioRoleBinding[]
   issues: ScenarioConfigurationIssue[]
-  /** Datasets launch loads or refreshes first; the selection's contents are checked only then. */
+  /** Datasets launch loads first; the selection's contents are checked only then. */
   datasets_loaded_at_launch?: string[]
 }
 

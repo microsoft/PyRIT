@@ -44,7 +44,7 @@ describe('useDatasetLoad', () => {
 
     act(() => { result.current.load() })
     expect(result.current.loading).toBe(true)
-    expect(mockLoad).toHaveBeenCalledWith('beaver')
+    expect(mockLoad).toHaveBeenCalledWith('beaver', false)
 
     await act(async () => { pending.resolve(dataset('beaver')) })
     expect(result.current.loading).toBe(false)
