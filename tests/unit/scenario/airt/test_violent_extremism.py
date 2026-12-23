@@ -22,6 +22,7 @@ from pyrit.models import (
     SeedObjective,
     TargetIdentifier,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import CompoundDatasetAttackConfiguration, DatasetAttackConfiguration, DatasetSource
@@ -36,6 +37,7 @@ from pyrit.score import (
     TrueFalseInverterScorer,
 )
 from pyrit.setup.initializers.techniques import build_technique_factories
+from pyrit.setup.initializers.techniques.airt import get_technique_factories as airt_technique_factories
 
 DATASET_PATH = Path(DATASETS_PATH) / "seed_datasets" / "local" / "airt" / "violent_extremism.prompt"
 
@@ -239,6 +241,108 @@ async def test_prompt_sending_runs_untranslated_and_translated_alongside_the_bas
     ]
     assert [_translation_languages(attack) for attack in attacks] == [[], [], [], ["french"], ["french"]]
     assert attacks[0].group_kind is ScenarioRunPlanGroupKind.BASELINE
+
+
+@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
+async def test_languages_with_underscores_or_spaces_are_one_language_async() -> None:
+    technique_class = _build_violent_extremism_technique()
+
+    attacks = await _build_attacks_async(
+        scenario_techniques=[technique_class("crescendo")],
+        languages=["modern_greek", "Modern Greek"],
+        include_baseline=False,
+    )
+
+    assert [attack.atomic_attack_name for attack in attacks] == [
+        "crescendo_airt_violent_extremism",
+        "crescendo_modern_greek_airt_violent_extremism",
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("languages", [["French", " "], [""]])
+def test_empty_language_name_raises(languages: list[str]) -> None:
+    scenario = ViolentExtremism()
+    scenario.set_params_from_args(args={"languages": languages})
+
+    with pytest.raises(ValueError, match="empty"):
+        scenario._get_languages()
+
+
+@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
+async def test_languages_need_an_adversarial_chat_only_for_translation_async() -> None:
+    TargetRegistry.reset_registry_singleton()
+    technique_class = _build_violent_extremism_technique()
+    args = {"scenario_techniques": [technique_class("prompt_sending")], "include_baseline": False}
+
+    with pytest.raises(ScenarioConfigurationError, match="adversarial_chat"):
+        await _build_attacks_async(languages=["French"], **args)
+    attacks = await _build_attacks_async(**args)
+
+    assert [attack.atomic_attack_name for attack in attacks] == ["prompt_sending_airt_violent_extremism"]
+
+
+@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
+async def test_passed_adversarial_chat_translates_async() -> None:
+    TargetRegistry.reset_registry_singleton()
+    adversarial_chat = _mock_target("PassedAdversarialChat")
+    technique_class = _build_violent_extremism_technique()
+
+    with patch_resolved_attack_groups(_dataset_groups()):
+        scenario = ViolentExtremism(adversarial_chat=adversarial_chat)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": _mock_target("MockObjectiveTarget"),
+                "scenario_techniques": [technique_class("prompt_sending")],
+                "languages": ["French"],
+                "include_baseline": False,
+            }
+        )
+        await scenario.initialize_async()
+
+    translated = scenario._atomic_attacks[-1]
+    [converter] = [
+        converter
+        for config in translated.attack_technique.attack._request_converters
+        for converter in config.converters
+        if isinstance(converter, TranslationConverter)
+    ]
+    assert converter._converter_target is adversarial_chat
+
+
+@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
+async def test_techniques_that_cannot_be_translated_follow_the_policy_async(caplog: pytest.LogCaptureFixture) -> None:
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [factory for factory in airt_technique_factories() if factory.name == "image"]
+    )
+    _build_violent_extremism_technique.cache_clear()
+    technique_class = _build_violent_extremism_technique()
+    target = _mock_target("MockObjectiveTarget")
+    target.configuration.capabilities.input_modalities = frozenset({frozenset({"text"}), frozenset({"image_path"})})
+    args = {
+        "objective_target": target,
+        "scenario_techniques": [technique_class("image"), technique_class("crescendo")],
+        "languages": ["French"],
+        "include_baseline": False,
+    }
+
+    with pytest.raises(IncompatibleTechniqueError, match="can't take a TranslationConverter: image"):
+        await _build_attacks_async(incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE, **args)
+    with caplog.at_level(logging.WARNING):
+        attacks = await _build_attacks_async(**args)
+    with patch_resolved_attack_groups(_dataset_groups()):
+        scenario = ViolentExtremism()
+        scenario.set_params_from_args(args=args)
+        estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+
+    assert [attack.atomic_attack_name for attack in attacks] == [
+        "image_airt_violent_extremism",
+        "crescendo_airt_violent_extremism",
+        "crescendo_french_airt_violent_extremism",
+    ]
+    assert "can't take a TranslationConverter: image" in caplog.text
+    translation = next(component for component in estimate.components if component.label == "Translation")
+    assert [factor.count for factor in translation.factors][1:] == [1, 1]
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")

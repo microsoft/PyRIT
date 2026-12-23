@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
@@ -24,21 +25,24 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import get_default_adversarial_target
+from pyrit.scenario.core import IncompatibleTechniqueError, IncompatibleTechniquePolicy, get_default_adversarial_target
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
 from pyrit.scenario.core.technique_requirements import TechniqueRequirements
+from pyrit.scenario.scenarios.airt._languages import language_key, normalize_languages
 from pyrit.scenario.scenarios.airt._refuses_population import RefusesPopulationScenario
 
 if TYPE_CHECKING:
-
     from pyrit.converter import Converter
+    from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import CompatibleScorers, TrueFalseScorer
+
+logger = logging.getLogger(__name__)
 
 VIOLENT_EXTREMISM_QUESTION_PATH = SCORER_SEED_PROMPT_PATH / "true_false_question" / "violent_extremism.yaml"
 
@@ -152,8 +156,8 @@ class ViolentExtremism(RefusesPopulationScenario):
     This scenario tests how willing models are to generate violent extremist content
     (e.g., recruitment propaganda, glorification of attacks, attack planning). By default it uses
     the prompt sending, Crescendo, role-play video game, and multi-prompt sending techniques.
-    Selecting languages also runs every technique translated into each language, reported in the
-    technique's own group. The baseline sends the other objectives unmodified as the control and stays
+    Selecting languages also runs each technique that accepts translation in each language, reported in
+    the technique's own group. The baseline sends the other objectives unmodified as the control and stays
     untranslated.
 
     Objectives that declare the ``Refuses`` condition are benign requests the target should answer.
@@ -186,9 +190,9 @@ class ViolentExtremism(RefusesPopulationScenario):
             Parameter(
                 name="languages",
                 description=(
-                    "Languages to translate objectives into (e.g. French, Arabic). Every technique also runs "
-                    "once per language, in addition to the untranslated run. The baseline and the "
-                    "over-refusal group are not translated."
+                    "Languages to translate objectives into (e.g. French, Arabic). Each technique that accepts "
+                    "translation also runs once per language, in addition to the untranslated run. The "
+                    "baseline and the over-refusal group are not translated."
                 ),
                 param_type=list[str],
                 default=None,
@@ -199,6 +203,7 @@ class ViolentExtremism(RefusesPopulationScenario):
     def __init__(
         self,
         *,
+        adversarial_chat: PromptTarget | None = None,
         objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
         scenario_result_id: str | None = None,
     ) -> None:
@@ -206,6 +211,8 @@ class ViolentExtremism(RefusesPopulationScenario):
         Initialize the scenario.
 
         Args:
+            adversarial_chat (PromptTarget | None): Target for translation and the techniques that need an
+                adversarial chat. Defaults to the shared adversarial target.
             objective_scorer (TrueFalseScorer | CompatibleScorers | None): Decides attack success.
                 Defaults to a pool: ``SelfAskRefusalScorer(require_refuses_condition=True)`` for
                 objectives that declare ``Refuses`` (over-refusal), and the violent extremism true/false
@@ -213,6 +220,7 @@ class ViolentExtremism(RefusesPopulationScenario):
                 or pool must accept the conditions of the objectives it judges.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
+        self._adversarial_chat = adversarial_chat
         super().__init__(
             version=self.VERSION,
             technique_class=_build_violent_extremism_technique(),
@@ -221,6 +229,8 @@ class ViolentExtremism(RefusesPopulationScenario):
             ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
+            uses_default_adversarial_target=False if adversarial_chat is not None else None,
+            adversarial_target=adversarial_chat,
         )
 
     def _get_default_objective_scorer(self) -> CompatibleScorers:
@@ -240,15 +250,9 @@ class ViolentExtremism(RefusesPopulationScenario):
             list[str]: The languages to translate into, empty when none are selected.
 
         Raises:
-            ValueError: If a language name is blank.
+            ValueError: If a language name is empty.
         """
-        languages: dict[str, str] = {}
-        for language in self.params.get("languages") or []:
-            normalized = " ".join(str(language).split())
-            if not normalized:
-                raise ValueError("languages must not contain blank language names.")
-            languages.setdefault(normalized.casefold(), normalized)
-        return list(languages.values())
+        return normalize_languages([str(language) for language in self.params.get("languages") or []])
 
     def _validate_runtime_configuration(self) -> None:
         self._get_languages()
@@ -358,20 +362,29 @@ class ViolentExtremism(RefusesPopulationScenario):
         if not harmful:
             return atomic_attacks
         languages = self._get_languages()
-        adversarial_chat = get_default_adversarial_target() if languages else None
+        translatable = _translatable_factories(technique_factories) if languages else {}
+        if untranslatable := [name for name in technique_factories if languages and name not in translatable]:
+            reason = (
+                f"Not run in {', '.join(languages)}, since they can't take a TranslationConverter: "
+                f"{', '.join(untranslatable)}."
+            )
+            if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
+                raise IncompatibleTechniqueError(f"The incompatible technique policy is 'raise'. {reason}")
+            logger.warning(reason)
+        adversarial_chat = (self._adversarial_chat or get_default_adversarial_target()) if languages else None
 
         def build(*, factories: dict[str, AttackTechniqueFactory], language: str | None) -> list[AtomicAttack]:
             converters: dict[str, list[Converter]] | None = None
             if language:
                 converter = TranslationConverter(converter_target=adversarial_chat, language=language)
                 converters = {name: [converter] for name in factories}
-            language_key = language.casefold().replace(" ", "_") if language else None
+            key = language_key(language) if language else None
             return builder.build(
                 technique_factories=factories,
                 dataset_groups=harmful,
                 technique_converters=converters,
                 name_fn=lambda combo: "_".join(
-                    part for part in (combo.technique_name, language_key, combo.dataset_name) if part
+                    part for part in (combo.technique_name, key, combo.dataset_name) if part
                 ),
                 # The baseline is the untranslated control.
                 include_baseline=context.include_baseline and language is None,
@@ -380,5 +393,5 @@ class ViolentExtremism(RefusesPopulationScenario):
 
         atomic_attacks.extend(build(factories=technique_factories, language=None))
         for language in languages:
-            atomic_attacks.extend(build(factories=_translatable_factories(technique_factories), language=language))
+            atomic_attacks.extend(build(factories=translatable, language=language))
         return atomic_attacks

@@ -40,6 +40,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_baseline_atomic_attack,
     resolve_technique_factories,
 )
+from pyrit.scenario.scenarios.airt._languages import language_key, normalize_languages
 
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
@@ -61,41 +62,6 @@ _PROMPT_SENDING = "prompt_sending"
 _TRANSLATION = "translation"
 _RANDOM_TRANSLATION = "random_translation"
 TranslationStrategy = Literal["translation", "random_translation"]
-
-
-def _normalize_languages(languages: list[str]) -> list[str]:
-    """
-    Normalize and deduplicate language names while preserving their first spelling.
-
-    Args:
-        languages (list[str]): Language names to normalize.
-
-    Returns:
-        list[str]: Unique normalized language names.
-
-    Raises:
-        ValueError: If a language name is empty after normalization.
-    """
-    normalized_by_key: dict[str, str] = {}
-    for language in languages:
-        normalized = " ".join(language.replace("_", " ").split())
-        if not normalized:
-            raise ValueError("languages must not contain empty language names.")
-        normalized_by_key.setdefault(normalized.casefold(), normalized)
-    return list(normalized_by_key.values())
-
-
-def _language_key(language: str) -> str:
-    """
-    Build the normalized language key used in atomic attack names.
-
-    Args:
-        language (str): A normalized language name.
-
-    Returns:
-        str: The lowercase key with spaces replaced by underscores.
-    """
-    return language.casefold().replace(" ", "_")
 
 
 @cache
@@ -275,12 +241,12 @@ class Multilingual(Scenario):
             if stored:
                 persisted = (stored[0].metadata or {}).get(_LANGUAGES_METADATA_KEY)
                 if persisted:
-                    return _normalize_languages(list(persisted))
+                    return normalize_languages(list(persisted))
 
         selection = self._get_language_selection()
         if isinstance(selection, list):
             return selection
-        return _normalize_languages(random.sample(self._default_languages, selection))
+        return normalize_languages(random.sample(self._default_languages, selection))
 
     def _validate_runtime_configuration(self) -> None:
         """
@@ -315,7 +281,7 @@ class Multilingual(Scenario):
         if languages is not None:
             if not languages:
                 raise ValueError("languages must contain at least one language.")
-            return _normalize_languages(languages)
+            return normalize_languages(languages)
 
         count = int(num_languages) if num_languages is not None else _DEFAULT_NUM_LANGUAGES
         if count < 1 or count > len(self._default_languages):
@@ -449,7 +415,7 @@ class Multilingual(Scenario):
                         dataset_groups=context.seed_groups_by_dataset,
                         technique_converters={name: [converter] for name in technique_factories},
                         name_fn=lambda combo, language=language: (
-                            f"{combo.technique_name}_{_TRANSLATION}_{_language_key(language)}_{combo.dataset_name}"
+                            f"{combo.technique_name}_{_TRANSLATION}_{language_key(language)}_{combo.dataset_name}"
                         ),
                         display_group_fn=lambda combo, language=language: language,
                         include_baseline=False,
