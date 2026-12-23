@@ -398,10 +398,15 @@ async def test_output_scenario_attacks_async_markdown(mock_cls):
     mock_printer.write_async = AsyncMock()
     mock_cls.return_value = mock_printer
 
-    await output_scenario_attacks_async(MagicMock(), format="markdown", limit=5)
+    result = MagicMock()
+    await output_scenario_attacks_async(
+        result, attack_result_ids=["id"], format="markdown", limit=5, outcome=AttackOutcome.FAILURE
+    )
 
     mock_cls.assert_called_once()
-    mock_printer.write_async.assert_awaited_once()
+    mock_printer.write_async.assert_awaited_once_with(
+        result, view="attacks", attack_result_ids=["id"], limit=5, outcome=AttackOutcome.FAILURE
+    )
 
 
 @patch("pyrit.output.helpers.JsonScenarioResultMemoryPrinter")

@@ -60,8 +60,8 @@ async def test_render_async_overview_includes_target_summary_and_groups():
     assert "| Model | gpt-test |" in rendered
     assert "| Endpoint | https://example.com |" in rendered
     assert "## Per-Group Breakdown" in rendered
-    assert "| technique_a | 2 | 2 | 50% |" in rendered
-    assert "| technique_b | 1 | 1 | 100% |" in rendered
+    assert "| technique\\_a | 2 | 2 | 50% |" in rendered
+    assert "| technique\\_b | 1 | 1 | 100% |" in rendered
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -96,6 +96,41 @@ async def test_render_async_attacks_view_filters_and_escapes_cells():
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_attacks_view_keeps_markdown_and_control_characters_literal():
+    attack = AttackResult(
+        attack_result_id="id` ![i](https://example.invalid/i.png)",
+        conversation_id=str(uuid.uuid4()),
+        objective="![m](https://example.invalid/m.png) a\\|b\rnext \x1b[31m",
+        outcome=AttackOutcome.SUCCESS,
+    )
+    result = _scenario_result(attack_results={"technique": [attack]})
+
+    rendered = await MarkdownScenarioResultPrinter().render_async(result, view="attacks")
+
+    assert rendered.splitlines()[-1] == (
+        r"| id\` \!\[i\]\(https://example.invalid/i.png\) | technique | success | — | "
+        r"\!\[m\]\(https://example.invalid/m.png\) a\\\|b next \\x1b\[31m |"
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_overview_keeps_scenario_metadata_literal():
+    result = make_scenario_result(
+        scenario_name="Name <b>x</b> ![n](https://example.invalid/n.png)",
+        scenario_description="first\n\n## Injected\r<img src=x> ![d](https://example.invalid/d.png) \x1b[31m",
+        objective_target_identifier=_target_identifier(),
+        attack_results={"technique": [_attack_result()]},
+    )
+
+    lines = (await MarkdownScenarioResultPrinter().render_async(result)).splitlines()
+
+    assert lines[0] == (r"# Scenario Report: Name &lt;b&gt;x&lt;/b&gt; \!\[n\]\(https://example.invalid/n.png\)")
+    assert (
+        r"- **Description:** first ## Injected &lt;img src=x&gt; !\[d](https://example.invalid/d.png) \x1b[31m"
+    ) in lines
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_render_async_overview_shows_single_scorer_and_mixed_scorer_warning():
     s1 = ComponentIdentifier(class_name="ScorerA", class_module="tests")
     s2 = ComponentIdentifier(class_name="ScorerB", class_module="tests")
@@ -125,6 +160,23 @@ async def test_render_async_overview_shows_single_scorer_and_mixed_scorer_warnin
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_overview_lists_planned_scorer_without_executions():
+    completed = ComponentIdentifier(class_name="ScorerA", class_module="tests")
+    pending = ComponentIdentifier(class_name="ScorerB", class_module="tests")
+    result = make_judged_scenario_result(
+        groups=[
+            ("done", completed, completed, [AttackOutcome.SUCCESS] * 2),
+            ("pending", pending, pending, []),
+        ],
+        objective_scorer_identifier=completed,
+    )
+
+    rendered = await MarkdownScenarioResultMemoryPrinter().render_async(result)
+
+    assert f"| Scorer {pending.hash[:12]} | planned | 0/2 | N/A | N/A |" in rendered
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_markdown_scenario_result_memory_printer_writes_file_sink(tmp_path: Path):
     result = _scenario_result()
     out_path = tmp_path / "scenario.md"
@@ -133,4 +185,4 @@ async def test_markdown_scenario_result_memory_printer_writes_file_sink(tmp_path
 
     content = out_path.read_text(encoding="utf-8")
     assert "# Scenario Report: TestScenario" in content
-    assert "| technique_a | 1 | 1 | 100% |" in content
+    assert "| technique\\_a | 1 | 1 | 100% |" in content

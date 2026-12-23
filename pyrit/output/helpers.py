@@ -136,7 +136,8 @@ async def output_scenario_async(
     Args:
         result (ScenarioResult): The scenario result to print.
         format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
-        sink (Sink | None): Output sink. Defaults to StdoutSink.
+        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty" and "json"; auto-detects
+            (IPythonMarkdownSink in notebooks, StdoutSink otherwise) for "markdown".
         sort_groups_by_success_rate (bool): When True, the Per-Group Breakdown is sorted so
             that the group with the highest success rate appears first, unless different objective
             scorers judged the groups, which then stay unsorted with a notice. Defaults to False,
@@ -190,7 +191,8 @@ async def output_scenario_attacks_async(
         outcome (AttackOutcome | None): Keep only attacks with this outcome before applying
             ``limit``. Defaults to None (all outcomes).
         format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
-        sink (Sink | None): Output sink. Defaults to StdoutSink.
+        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty" and "json"; auto-detects
+            (IPythonMarkdownSink in notebooks, StdoutSink otherwise) for "markdown".
 
     Raises:
         ValueError: If ``format`` is not a supported value.
@@ -420,7 +422,7 @@ async def output_scorer_async(
         scorer_identifier (ComponentIdentifier): The scorer identifier.
         harm_category (str | None): The harm's HarmCategory or HarmCategoryPillar name, e.g.
             "VIOLENT_CONTENT". None for objective scorers.
-        format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 
     Raises:
@@ -539,7 +541,7 @@ async def output_score_async(
 
     Args:
         scores (list[Score]): The scores to print.
-        format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 
     Raises:

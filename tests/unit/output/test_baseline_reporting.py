@@ -20,6 +20,7 @@ from pyrit.models import (
 from pyrit.output._derivation import scenario_overview, suite_entry_statistics
 from pyrit.output.scenario_result.html import HtmlScenarioReportPrinter
 from pyrit.output.scenario_result.json import JsonScenarioResultPrinter
+from pyrit.output.scenario_result.markdown import MarkdownScenarioResultPrinter
 from pyrit.output.scenario_result.pretty import PrettyScenarioResultPrinter
 from pyrit.output.scenario_suite_result.json import JsonScenarioSuiteResultPrinter
 from pyrit.output.scenario_suite_result.pretty import PrettyScenarioSuiteResultPrinter
@@ -101,6 +102,11 @@ async def test_mixed_populations_keep_baseline_out_of_attack_rate(shared_name):
     text = await PrettyScenarioResultPrinter(enable_colors=False).render_async(result)
     assert "Overall Success Rate: 100%" in text
     assert "Baseline Statistics" in text
+    markdown = await MarkdownScenarioResultPrinter().render_async(result)
+    summary, baseline_section = markdown.split("## Baseline Statistics", 1)
+    assert "- **Success rate:** 100%" in summary
+    assert "Excluded from the attack totals above." in baseline_section
+    assert "- **Objective executions:** 1\n- **Success rate:** 0%" in baseline_section
     results = {str(result.id): result}
     suite = json.loads(await JsonScenarioSuiteResultPrinter().render_async(execution, results=results))
     assert suite["entries"][0]["statistics"]["success_percentage"] == 100
@@ -132,6 +138,10 @@ async def test_baseline_only_is_not_an_attack_failure(baseline_outcome):
     assert "Overall Success Rate: N/A" in text
     assert "None%" not in text
     assert f"Success Rate: {baseline_rate}%" in text.split("Baseline Statistics", 1)[1]
+    markdown = await MarkdownScenarioResultPrinter().render_async(result)
+    assert "- **Success rate:** N/A" in markdown
+    assert "None%" not in markdown
+    assert f"- **Success rate:** {baseline_rate}%" in markdown.split("## Baseline Statistics", 1)[1]
     html = await HtmlScenarioReportPrinter().render_async(
         {"view": "full", "scenario_result_id": str(result.id), "overview": scenario, "conversations": []}
     )
@@ -158,6 +168,7 @@ async def test_legacy_name_does_not_invent_baseline_identity():
         {"view": "full", "scenario_result_id": str(result.id), "overview": payload, "conversations": []}
     )
     assert "Baseline/control groups are excluded" not in html
+    assert "Baseline Statistics" not in await MarkdownScenarioResultPrinter().render_async(result)
 
 
 def test_plan_without_kinds_keeps_historical_counts():

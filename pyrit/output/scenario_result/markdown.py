@@ -1,11 +1,12 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import html
 from typing import TYPE_CHECKING
 
+from pyrit.common.text_helper import escape_control_characters
 from pyrit.models import AttackOutcome, ScenarioResult
 from pyrit.models._json_report_types import ScenarioAttacks, ScenarioOverview
+from pyrit.output._markdown_utils import escape_markdown_table_cell, escape_markdown_text
 from pyrit.output.scenario_result.base import ScenarioResultPrinterBase, ScenarioView
 from pyrit.output.scenario_result.json import JsonScenarioResultPrinter
 from pyrit.output.sink import Sink
@@ -16,21 +17,19 @@ if TYPE_CHECKING:
 
 def _md_cell(value: object) -> str:
     """
-    Escape HTML entities, pipes, and newlines so arbitrary text stays safe inside one Markdown table cell.
+    Render one table cell: None shows as an em dash, everything else is escaped.
 
     Returns:
         str: The escaped table cell text.
     """
-    text = str(value) if value is not None else "—"
-    escaped = html.escape(text, quote=True)
-    return escaped.replace("|", "\\|").replace("\r\n", " ").replace("\n", " ")
+    return escape_markdown_table_cell(str(value)) if value is not None else "—"
 
 
 class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
     """
     Markdown printer for scenario results (``overview`` and ``attacks`` views).
 
-    Reuses ``JsonScenarioResultPrinter.build_async`` so statistics, scorer attribution,
+    Reuses ``JsonScenarioResultPrinter.build`` so statistics, scorer attribution,
     and attack selection match the JSON and HTML printers without duplicating derivation logic.
     """
 
@@ -97,15 +96,17 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
         stats = doc["stats"]
         target = doc["target"]
         lines: list[str] = [
-            f"# Scenario Report: {scenario['name']}",
+            f"# Scenario Report: {_md_cell(scenario['name'])}",
             "",
             f"- **Result ID:** `{scenario['id']}`",
             f"- **Version:** v{scenario['version']} (PyRIT {scenario['pyrit_version']})",
         ]
         if scenario.get("description"):
-            lines.append(f"- **Description:** {scenario['description']}")
+            description = escape_control_characters(" ".join(scenario["description"].split()))
+            lines.append(f"- **Description:** {escape_markdown_text(description)}")
 
         is_mixed = stats.get("objective_scorer_scope") == "mixed_scorers"
+        overall_rate = stats["overall_success_rate"]
         rate_label = "Aggregate success rate (descriptive, mixed objective scorers)" if is_mixed else "Success rate"
         lines.extend(
             [
@@ -120,7 +121,7 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
                 "",
                 "## Summary",
                 "",
-                f"- **{rate_label}:** {stats['overall_success_rate']}%",
+                f"- **{rate_label}:** {f'{overall_rate}%' if overall_rate is not None else 'N/A'}",
                 f"- **Techniques:** {stats['total_techniques']}",
                 f"- **Objective executions:** {stats['total_objective_executions']}",
                 f"- **Attempts:** {stats['total_attempts']}",
@@ -133,7 +134,7 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
                 "compare rates only within the same objective scorer."
             )
 
-        scorers = [s for s in doc.get("objective_scorers", []) if s["num_objective_executions"] > 0]
+        scorers = doc["objective_scorers"]
         if scorers:
             lines.extend(
                 [
@@ -154,6 +155,21 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
                     f"| {_md_cell(scorer['label'])} | {_md_cell(scorer['attribution'])} | "
                     f"{scorer['num_objective_executions']}{planned} | {decided} | {all_rate} |"
                 )
+
+        baseline = doc["baseline_statistics"]
+        if baseline is not None:
+            baseline_rate = baseline["success_percentage"]
+            lines.extend(
+                [
+                    "",
+                    "## Baseline Statistics",
+                    "",
+                    "Excluded from the attack totals above.",
+                    "",
+                    f"- **Objective executions:** {baseline['completed']}",
+                    f"- **Success rate:** {f'{baseline_rate}%' if baseline_rate is not None else 'N/A'}",
+                ]
+            )
 
         groups = list(doc.get("groups", []))
         if self._sort_groups_by_success_rate and stats.get("objective_scorer_scope") != "mixed_scorers":
@@ -185,7 +201,7 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
             "| :--- | :--- | :--- | :--- | :--- |",
         ]
         lines.extend(
-            f"| `{_md_cell(attack['id'])}` | {_md_cell(attack['technique'])} | "
+            f"| {_md_cell(attack['id'])} | {_md_cell(attack['technique'])} | "
             f"{_md_cell(attack['outcome'])} | {_md_cell(attack.get('score'))} | "
             f"{_md_cell(attack['objective'])} |"
             for attack in doc["attacks"]
