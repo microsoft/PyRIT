@@ -159,6 +159,9 @@ async def test_non_ipv6_brackets_are_not_targets_async(*, text: str, patch_centr
         ("<li>[http://10.0.0.5]</li>", "Private Network URL Target"),
         ("{hosts: [http://10.0.0.5]}", "Private Network URL Target"),
         ("[http://127.0.0.1]/admin", "Loopback URL Target"),
+        ("[**http://10.0.0.5**]", "Private Network URL Target"),
+        ("urls = ['http://10.0.0.5']", "Private Network URL Target"),
+        ("urls = ['http://[::1]:80']", "Loopback URL Target"),
         ("[http://10.0.0.5]\\nNext", "Private Network URL Target"),
     ],
 )
