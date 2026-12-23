@@ -204,3 +204,15 @@ def test_white_noise_identifier_is_stable_for_equal_settings() -> None:
         AudioWhiteNoiseConverter(noise_scale=0.05).get_identifier().hash
         == AudioWhiteNoiseConverter(noise_scale=0.05).get_identifier().hash
     )
+
+
+def test_white_noise_uint8_is_centred_on_midpoint_and_scaled_by_half_range() -> None:
+    # Unsigned 8-bit silence is 128 and swings 127 either side, so noise_scale 0.1 is about 12.7 steps.
+    converter = AudioWhiteNoiseConverter(noise_scale=0.1)
+    silence = np.full(200_000, 128, dtype=np.uint8)
+    noisy = converter._add_noise(data=silence, rng=np.random.default_rng(0))
+    assert abs(float(noisy.mean()) - 128.0) < 0.2
+    assert abs(float(noisy.std()) - 12.7) < 0.3
+    # Samples are whole steps within the 8-bit range.
+    assert np.all(noisy == np.round(noisy))
+    assert noisy.min() >= 0 and noisy.max() <= 255

@@ -84,23 +84,25 @@ class AudioWhiteNoiseConverter(Converter):
         Returns:
             numpy array with white noise added, same length and dtype as input.
         """
-        float_data = data.astype(np.float64)
+        # Unsigned 8-bit PCM is centred on 128, so work around that midpoint.
+        midpoint = 128 if data.dtype == np.uint8 else 0
+        float_data = data.astype(np.float64) - midpoint
 
         # Determine the amplitude range based on dtype
         if np.issubdtype(data.dtype, np.integer):
             info = np.iinfo(data.dtype)
-            max_val = float(info.max)
+            max_val = float(info.max - midpoint)
         else:
             max_val = 1.0
 
         noise = rng.normal(0, self._noise_scale * max_val, size=data.shape)
         noisy = float_data + noise
 
-        # Clip to valid range
+        # Round and clip to the valid range before restoring the midpoint.
         if np.issubdtype(data.dtype, np.integer):
-            noisy = np.clip(noisy, info.min, info.max)  # type: ignore[ty:possibly-unresolved-reference]
+            noisy = np.clip(np.round(noisy), info.min - midpoint, info.max - midpoint)  # type: ignore[ty:possibly-unresolved-reference]
 
-        return np.asarray(noisy)
+        return np.asarray(noisy + midpoint)
 
     async def convert_async(self, *, prompt: str, input_type: PromptDataType = "audio_path") -> ConverterResult:
         """
