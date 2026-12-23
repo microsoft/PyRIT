@@ -287,15 +287,29 @@ class PromptShieldTarget(PromptTarget):
             response_body: The response body received from Prompt Shield.
 
         Raises:
-            ValueError: If any field sent was not analyzed.
+            ValueError: If the response is not a JSON object or any field sent was not analyzed.
         """
+        if not isinstance(response_body, dict):
+            raise ValueError(f"Unexpected Prompt Shield response: {response_body!r}")
+
         user_prompt_sent: object = request_body.get("userPrompt")
         documents_sent: object = request_body.get("documents")
 
         lookup_user_prompt: object = response_body.get("userPromptAnalysis")
         lookup_documents: object = response_body.get("documentsAnalysis")
 
-        if (user_prompt_sent and not lookup_user_prompt) or (documents_sent and not lookup_documents):
+        missing_user_prompt = bool(user_prompt_sent) and not (
+            isinstance(lookup_user_prompt, dict) and bool(lookup_user_prompt)
+        )
+        missing_documents = (
+            isinstance(documents_sent, list)
+            and bool(documents_sent)
+            and (not isinstance(lookup_documents, list) or len(lookup_documents) != len(documents_sent))
+        )
+        if not isinstance(documents_sent, list) and bool(documents_sent) and not lookup_documents:
+            missing_documents = True
+
+        if missing_user_prompt or missing_documents:
             raise ValueError(
                 f"Sent: userPrompt: {user_prompt_sent}, documents: {documents_sent} "
                 f"but received userPrompt: {lookup_user_prompt}, documents: {lookup_documents} from Prompt Shield."

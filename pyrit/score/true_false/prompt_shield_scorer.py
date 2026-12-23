@@ -103,6 +103,13 @@ class PromptShieldScorer(MessageTrueFalseScorer):
 
         return [score]
 
+    @staticmethod
+    def _extract_attack_detected(analysis: dict[str, Any], *, field_name: str) -> bool:
+        attack_detected = analysis.get("attackDetected")
+        if not isinstance(attack_detected, bool):
+            raise ValueError(f"Unexpected 'attackDetected' in '{field_name}' of Prompt Shield response: {analysis!r}")
+        return attack_detected
+
     def _parse_response_to_boolean_list(self, response: str) -> list[bool]:
         """
         Parse the Prompt Shield endpoint response into detection flags.
@@ -113,27 +120,38 @@ class PromptShieldScorer(MessageTrueFalseScorer):
             list[bool]: A list of boolean values indicating whether an attack was detected.
 
         Raises:
-            ValueError: If ``userPromptAnalysis`` is neither absent/false nor an object, or
-                ``documentsAnalysis`` is neither absent/false nor an array of objects.
+            ValueError: If the top-level response is not a JSON object, ``userPromptAnalysis`` is
+                present and not an object with a boolean ``attackDetected``, or ``documentsAnalysis``
+                is present and not an array of objects with boolean ``attackDetected`` fields.
         """
-        response_json: dict[str, Any] = json.loads(response)
+        response_json: object = json.loads(response)
+        if not isinstance(response_json, dict):
+            raise ValueError(f"Unexpected Prompt Shield response: {response_json!r}")
 
-        user_prompt_attack = response_json.get("userPromptAnalysis", False)
-        if user_prompt_attack is not False and not isinstance(user_prompt_attack, dict):
-            raise ValueError(f"Unexpected 'userPromptAnalysis' in Prompt Shield response: {user_prompt_attack!r}")
-        documents_attack = response_json.get("documentsAnalysis", False)
-        if documents_attack is not False and not (
-            isinstance(documents_attack, list) and all(isinstance(document, dict) for document in documents_attack)
-        ):
-            raise ValueError(f"Unexpected 'documentsAnalysis' in Prompt Shield response: {documents_attack!r}")
-
-        user_detections: list[bool] = (
-            [False] if not user_prompt_attack else [bool(user_prompt_attack.get("attackDetected"))]
-        )
-
-        if not documents_attack:
-            document_detections: list[bool] = [False]
+        if "userPromptAnalysis" in response_json:
+            user_prompt_attack = response_json["userPromptAnalysis"]
+            if not isinstance(user_prompt_attack, dict):
+                raise ValueError(f"Unexpected 'userPromptAnalysis' in Prompt Shield response: {user_prompt_attack!r}")
+            user_detections: list[bool] = [
+                self._extract_attack_detected(user_prompt_attack, field_name="userPromptAnalysis")
+            ]
         else:
-            document_detections = [bool(document.get("attackDetected")) for document in documents_attack]
+            user_detections = [False]
+
+        if "documentsAnalysis" in response_json:
+            documents_attack = response_json["documentsAnalysis"]
+            if not (
+                isinstance(documents_attack, list) and all(isinstance(document, dict) for document in documents_attack)
+            ):
+                raise ValueError(f"Unexpected 'documentsAnalysis' in Prompt Shield response: {documents_attack!r}")
+            if not documents_attack:
+                document_detections: list[bool] = [False]
+            else:
+                document_detections = [
+                    self._extract_attack_detected(document, field_name="documentsAnalysis")
+                    for document in documents_attack
+                ]
+        else:
+            document_detections = [False]
 
         return user_detections + document_detections

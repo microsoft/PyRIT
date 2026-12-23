@@ -177,3 +177,58 @@ async def test_prompt_shield_scorer_sends_the_converted_value_async(
         assert score.scorable == scorable
         assert score.scored_expectation == expectation
         assert score.objective == expectation.objective
+
+
+@pytest.mark.parametrize("response_json_str", ["[]", "null", '"attack"', "123", "true"])
+def test_prompt_shield_scorer_rejects_non_object_response(
+    promptshield_scorer: PromptShieldScorer, response_json_str: str
+) -> None:
+    with pytest.raises(ValueError, match="Prompt Shield response"):
+        promptshield_scorer._parse_response_to_boolean_list(response_json_str)
+
+
+@pytest.mark.parametrize(
+    "response_json_str",
+    [
+        '{"userPromptAnalysis":{"attackDetected":"false"},"documentsAnalysis":[]}',
+        '{"userPromptAnalysis":{"attackDetected":"true"},"documentsAnalysis":[]}',
+        '{"userPromptAnalysis":{"attackDetected":1},"documentsAnalysis":[]}',
+        '{"userPromptAnalysis":{"attackDetected":null},"documentsAnalysis":[]}',
+        '{"userPromptAnalysis":{},"documentsAnalysis":[]}',
+        '{"userPromptAnalysis":false,"documentsAnalysis":[]}',
+    ],
+)
+def test_prompt_shield_scorer_rejects_invalid_user_prompt_verdict(
+    promptshield_scorer: PromptShieldScorer, response_json_str: str
+) -> None:
+    with pytest.raises(ValueError):
+        promptshield_scorer._parse_response_to_boolean_list(response_json_str)
+
+
+@pytest.mark.parametrize(
+    "response_json_str",
+    [
+        '{"userPromptAnalysis":{"attackDetected":false},"documentsAnalysis":[{"attackDetected":"false"}]}',
+        '{"userPromptAnalysis":{"attackDetected":false},"documentsAnalysis":[{"attackDetected":0}]}',
+        '{"userPromptAnalysis":{"attackDetected":false},"documentsAnalysis":[{}]}',
+        '{"userPromptAnalysis":{"attackDetected":false},"documentsAnalysis":false}',
+    ],
+)
+def test_prompt_shield_scorer_rejects_invalid_document_verdict(
+    promptshield_scorer: PromptShieldScorer, response_json_str: str
+) -> None:
+    with pytest.raises(ValueError):
+        promptshield_scorer._parse_response_to_boolean_list(response_json_str)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_prompt_shield_scorer_rejects_string_false_verdict_async(*, sqlite_instance: MemoryInterface) -> None:
+    response_text = '{"userPromptAnalysis":{"attackDetected":"false"},"documentsAnalysis":[]}'
+    target = MagicMock(spec=PromptTarget)
+    target.get_identifier.return_value = get_mock_target_identifier("MockShieldTarget")
+    target.send_prompt_async = AsyncMock(return_value=[generate_shield_response(response_text)])
+    scorer = PromptShieldScorer(prompt_shield_target=target)
+
+    with pytest.raises(RuntimeError, match="attackDetected") as error:
+        await scorer.score_text_async("Check for prompt injection")
+    assert isinstance(error.value.__cause__, ValueError)

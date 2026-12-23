@@ -166,6 +166,48 @@ async def test_prompt_shield_response_validation(promptshield_target: PromptShie
     promptshield_target._validate_response(request_body={}, response_body={})
 
 
+@pytest.mark.parametrize(
+    "documents_analysis",
+    [
+        [],
+        [{"attackDetected": False}],
+        [{"attackDetected": False}, {"attackDetected": False}, {"attackDetected": False}],
+        {"attackDetected": False},
+        None,
+    ],
+)
+def test_prompt_shield_response_validation_rejects_mismatched_documents_analysis(
+    promptshield_target: PromptShieldTarget, documents_analysis: object
+) -> None:
+    with pytest.raises(ValueError, match="Prompt Shield"):
+        promptshield_target._validate_response(
+            request_body={"userPrompt": "", "documents": ["doc1", "doc2"]},
+            response_body={"documentsAnalysis": documents_analysis},
+        )
+
+
+def test_prompt_shield_response_validation_accepts_matching_documents_analysis(
+    promptshield_target: PromptShieldTarget,
+) -> None:
+    promptshield_target._validate_response(
+        request_body={"userPrompt": "hello", "documents": ["doc1", "doc2"]},
+        response_body={
+            "userPromptAnalysis": {"attackDetected": False},
+            "documentsAnalysis": [{"attackDetected": False}, {"attackDetected": True}],
+        },
+    )
+
+
+def test_prompt_shield_response_validation_rejects_non_object_response_body(
+    promptshield_target: PromptShieldTarget,
+) -> None:
+    with pytest.raises(ValueError, match="Prompt Shield"):
+        promptshield_target._validate_response(
+            request_body={"userPrompt": "hello", "documents": []},
+            response_body=[],  # type: ignore[arg-type]
+        )
+
+
 @pytest.mark.usefixtures("patch_central_database")
 def test_api_key_authentication():
     """Test that API key authentication works correctly."""
