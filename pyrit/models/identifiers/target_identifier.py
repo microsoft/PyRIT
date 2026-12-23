@@ -69,18 +69,18 @@ class TargetIdentifier(ComponentIdentifier):
         Param.ClassAttr(attr_name="supported_auth_modes"),
     ] = None
 
-    def get_underlying_model_names(self) -> list[str]:
+    def get_model_or_class_names(self) -> list[str]:
         """
-        Name the models this target sends to, without duplicates.
+        Name what this target sends to, without duplicates.
 
-        A multi-target such as ``RoundRobinTarget`` names its inner targets' models. A target that records no model
-        is named by its class.
+        A target is named by its underlying model, or by its deployment or class where it records no model. A
+        multi-target such as ``RoundRobinTarget`` gives the names of its inner targets.
 
         Returns:
-            list[str]: The underlying model names, or the deployment or class name where none is recorded.
+            list[str]: The model, deployment, or class names.
         """
         if self.targets:
-            return list(dict.fromkeys(name for target in self.targets for name in target.get_underlying_model_names()))
+            return list(dict.fromkeys(name for target in self.targets for name in target.get_model_or_class_names()))
         return [self.underlying_model_name or self.model_name or self.class_name]
 
     @classmethod

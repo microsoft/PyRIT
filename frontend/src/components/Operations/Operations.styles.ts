@@ -75,6 +75,7 @@ export const useOperationsStyles = makeStyles({
   table: { minWidth: '960px' },
   sortButton: { minWidth: 0, ...mobileTouchTargetHeight },
   names: { maxWidth: '280px', overflowWrap: 'anywhere' },
+  name: { display: 'inline-block', maxWidth: '100%' },
   badgeGroup: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalXXS },
   muted: { color: tokens.colorNeutralForeground3 },
   button: { ...mobileTouchTargetHeight },

@@ -3177,11 +3177,10 @@ export interface OperationActivity {
   /** Every attack, including those that scenario runs made. */
   attacks: number
   scenario_runs: number
-  /** Models behind the objective targets. */
-  target_models: string[]
+  /** Models behind the objective targets, or a target's deployment or class where it records no model. */
+  targets: string[]
   operators: string[]
-  /** Both times are null when nothing was run. */
-  first_activity_at: string | null
+  /** Null when nothing was run. */
   last_activity_at: string | null
 }
 

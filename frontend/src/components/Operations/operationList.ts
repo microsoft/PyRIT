@@ -33,9 +33,9 @@ export function operationFiltersToSearchParams(filters: OperationFilters): URLSe
   return params
 }
 
-/** The times an operation spans: its activity, or its creation when nothing was run. */
-export function operationSpan({ activity, created_at }: OperationSummary): { start: string; end: string } {
-  return { start: activity.first_activity_at ?? created_at, end: activity.last_activity_at ?? created_at }
+/** When an operation was last active, or was created when nothing was run. */
+export function operationDate({ activity, created_at }: OperationSummary): string {
+  return activity.last_activity_at ?? created_at
 }
 
 function includesAny(names: string[], selected: string[]): boolean {
@@ -46,18 +46,16 @@ function includesAny(names: string[], selected: string[]): boolean {
 export function filterOperations(operations: OperationSummary[], filters: OperationFilters): OperationSummary[] {
   const query = filters.search.trim().toLowerCase()
   return operations.filter(({ name, activity }: OperationSummary) => (
-    includesAny(activity.target_models, filters.targets)
+    includesAny(activity.targets, filters.targets)
     && includesAny(activity.operators, filters.operators)
-    && [name, ...activity.target_models, ...activity.operators]
+    && [name, ...activity.targets, ...activity.operators]
       .some((text: string) => text.toLowerCase().includes(query))
   ))
 }
 
 function compareOperations(left: OperationSummary, right: OperationSummary, column: OperationSortColumn): number {
   if (column === 'name') return left.name.localeCompare(right.name, 'en', { numeric: true })
-  const a = operationSpan(left)
-  const b = operationSpan(right)
-  return Date.parse(a.end) - Date.parse(b.end) || Date.parse(a.start) - Date.parse(b.start)
+  return Date.parse(operationDate(left)) - Date.parse(operationDate(right))
 }
 
 export function sortOperations(operations: OperationSummary[], { column, direction }: OperationSort): OperationSummary[] {

@@ -14,7 +14,7 @@ jest.mock('@/services/api', () => ({
 }))
 
 const NO_ACTIVITY: OperationActivity = {
-  attacks: 0, scenario_runs: 0, target_models: [], operators: [], first_activity_at: null, last_activity_at: null,
+  attacks: 0, scenario_runs: 0, targets: [], operators: [], last_activity_at: null,
 }
 
 const OPERATION: OperationSummary = {
@@ -25,15 +25,15 @@ const ENGAGEMENTS: OperationSummary[] = [
   {
     ...OPERATION, id: 'autumn', name: 'Autumn',
     activity: {
-      attacks: 1, scenario_runs: 0, target_models: ['o3'], operators: ['alice'],
-      first_activity_at: '2026-11-02T12:00:00Z', last_activity_at: '2026-11-02T13:00:00Z',
+      attacks: 1, scenario_runs: 0, targets: ['o3'], operators: ['alice'],
+      last_activity_at: '2026-11-02T12:00:00Z',
     },
   },
   {
     ...OPERATION, id: 'winter', name: 'Winter',
     activity: {
-      attacks: 1240, scenario_runs: 2, target_models: ['gpt-4o', 'gpt-5', 'o3', 'phi-4'], operators: ['bob'],
-      first_activity_at: '2026-12-12T12:00:00Z', last_activity_at: '2026-12-16T12:00:00Z',
+      attacks: 1240, scenario_runs: 2, targets: ['gpt-4o', 'gpt-5', 'o3', 'phi-4'], operators: ['bob'],
+      last_activity_at: '2026-12-16T12:00:00Z',
     },
   },
   { ...OPERATION, id: 'idle', name: 'Idle' },
@@ -42,6 +42,10 @@ const ENGAGEMENTS: OperationSummary[] = [
 function LocationProbe() {
   const { pathname, search } = useLocation()
   return <span data-testid="location">{pathname + search}</span>
+}
+
+function localDay(timestamp: string): string {
+  return new Date(timestamp).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
 function shownNames(): (string | null)[] {
@@ -185,15 +189,15 @@ it('shows what was run for each operation, the most recently active first', asyn
   expect(screen.getAllByRole('columnheader').map(header => header.textContent))
     .toEqual(['Name', 'Targets', 'Operators', 'Findings', 'Activity', 'Date'])
   expect(shownNames()).toEqual(['Winter', 'Autumn', 'Idle'])
-  expect(within(winter).getByText(/gpt-4o, gpt-5, o3/)).toBeInTheDocument()
+  expect(within(winter).getAllByRole('cell')[1]).toHaveTextContent('gpt-4o, gpt-5, o3 +1 more')
   expect(within(winter).getByText('+1 more')).toHaveAccessibleDescription('phi-4')
   expect(within(winter).getByText('1,240 attacks')).toBeInTheDocument()
   expect(within(winter).getByText('2 scenario runs')).toBeInTheDocument()
-  expect(within(winter).getByText('12 Dec 2026–16 Dec 2026')).toBeInTheDocument()
+  expect(within(winter).getByText(localDay('2026-12-16T12:00:00Z'))).toBeInTheDocument()
   expect(screen.getByText('1 attack')).toBeInTheDocument()
-  expect(screen.getByText('2 Nov 2026')).toBeInTheDocument()
+  expect(screen.getByText(localDay('2026-11-02T12:00:00Z'))).toBeInTheDocument()
   const idle = screen.getByRole('link', { name: 'Idle' }).closest('tr') as HTMLElement
-  expect(within(idle).getByText('6 Oct 2026')).toBeInTheDocument()
+  expect(within(idle).getByText(localDay(OPERATION.created_at))).toBeInTheDocument()
 })
 
 it('sorts by the chosen column and reverses on a second click', async () => {
@@ -246,6 +250,19 @@ it('restores filters from the address and resets them when nothing matches', asy
   expect(screen.getByRole('textbox', { name: 'Search operations' })).toHaveValue('nothing')
   await user.click(screen.getByRole('button', { name: 'Reset all filters' }))
   expect(shownNames()).toEqual(['Winter', 'Autumn', 'Idle'])
+})
+
+it('keeps the list open when a badge or its tooltip is clicked', async () => {
+  const user = userEvent.setup()
+  jest.mocked(operationsApi.listSummaries).mockResolvedValue({
+    items: [{ ...ENGAGEMENTS[1], finding_counts: { sev3: 2 } }],
+  })
+  renderPage()
+  for (const [badge, hidden] of [['+1 more', 'phi-4'], ['2 Other', 'sev3: 2']] as const) {
+    await user.click(await screen.findByText(badge))
+    await user.click(await screen.findByText(hidden))
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/operations$/)
+  }
 })
 
 it('opens an operation when its row is clicked', async () => {

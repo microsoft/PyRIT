@@ -537,12 +537,12 @@ deployment's [finding fields](../code/setup/finding_fields.md), which by default
 are severity, harm type, and description. A model score does not create a
 finding automatically.
 
-The **Operations** page lists operations with the latest activity first. Filter
+The **Operations** page lists operations by **Date**, newest first. Filter
 the list by target or operator, or search names, targets, and operators.
 **Targets** are the underlying models of the objective targets. **Activity**
 counts the operation's attacks, including those inside scenario runs, and its
-scenario runs. **Date** runs from the first of these to the last, or is the
-day the operation was created if it has none.
+scenario runs. **Date** is the day of the latest of these, or the day the
+operation was created if it has none.
 
 ![Operations page listing operations by date, with their targets, operators, findings, and activity](images/operations.png)
 

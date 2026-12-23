@@ -80,9 +80,8 @@ async def test_operation_summaries_include_activity_and_finding_counts(
     assert idle_summary["activity"] == {
         "attacks": 0,
         "scenario_runs": 0,
-        "target_models": [],
+        "targets": [],
         "operators": [],
-        "first_activity_at": None,
         "last_activity_at": None,
     }
     assert (used_summary["name"], used_summary["finding_counts"]) == ("Used", {"high": 1})

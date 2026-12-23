@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react'
+import { Fragment, useState, type MouseEvent, type ReactElement } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import {
   Badge, Button, Input, MessageBar, MessageBarBody, Spinner, Table, TableBody, TableCell, TableHeader,
@@ -12,16 +12,25 @@ import { useFindingFields } from '@/hooks/useFindingFields'
 import { useOperationSummaries } from '@/hooks/useOperationSummaries'
 import type { FilterOption, FindingFields, Operation, OperationActivity, OperationSummary } from '@/types'
 import { severityCountBadges, type SeverityCountBadge } from '@/utils/findingFields'
-import { formatDateSpan } from '@/utils/formatDateSpan'
+import { formatDay } from '@/utils/formatDay'
 import { useOperationsStyles } from './Operations.styles'
 import OperationCreateDialog from './OperationCreateDialog'
 import {
-  DEFAULT_OPERATION_FILTERS, DEFAULT_OPERATION_SORT, filterOperations, operationFiltersFromSearchParams,
-  operationFiltersToSearchParams, operationSpan, sortOperations, type OperationFilters, type OperationSort,
+  DEFAULT_OPERATION_FILTERS, DEFAULT_OPERATION_SORT, filterOperations, operationDate, operationFiltersFromSearchParams,
+  operationFiltersToSearchParams, sortOperations, type OperationFilters, type OperationSort,
   type OperationSortColumn,
 } from './operationList'
 
 const SHOWN_NAMES = 3
+
+/** Keeps clicks on a badge and its tooltip from opening the row's operation, so a tap can show the tooltip. */
+function TooltipBadge({ content, children }: { content: string; children: ReactElement }) {
+  return (
+    <span role="presentation" onClick={(event: MouseEvent) => { event.stopPropagation() }}>
+      <Tooltip relationship="description" content={content}>{children}</Tooltip>
+    </span>
+  )
+}
 
 interface FindingCountsProps {
   fields: FindingFields
@@ -41,9 +50,9 @@ function FindingCounts({ fields, counts }: FindingCountsProps) {
           return <Badge key={`option-${badge.key}`} appearance="tint" color={badge.color}>{text}</Badge>
         }
         return (
-          <Tooltip key="unmatched" relationship="description" content={badge.tooltip}>
+          <TooltipBadge key="unmatched" content={badge.tooltip}>
             <Badge appearance="tint" color={badge.color} tabIndex={0}>{text}</Badge>
-          </Tooltip>
+          </TooltipBadge>
         )
       })}
     </div>
@@ -54,17 +63,19 @@ function FindingCounts({ fields, counts }: FindingCountsProps) {
 function NameList({ names }: { names: string[] }) {
   const styles = useOperationsStyles()
   if (names.length === 0) return <Text size={200} className={styles.muted}>None</Text>
+  const shown = names.slice(0, SHOWN_NAMES)
   const hidden = names.slice(SHOWN_NAMES)
   return (
     <div className={styles.names} translate="no">
-      {names.slice(0, SHOWN_NAMES).join(', ')}
+      {shown.map((name: string, index: number) => (
+        <Fragment key={name}>
+          <span className={styles.name}>{index < shown.length - 1 ? `${name},` : name}</span>{' '}
+        </Fragment>
+      ))}
       {hidden.length > 0 && (
-        <>
-          {' '}
-          <Tooltip relationship="description" content={hidden.join(', ')}>
-            <Badge appearance="tint" color="informative" tabIndex={0}>{`+${hidden.length} more`}</Badge>
-          </Tooltip>
-        </>
+        <TooltipBadge content={hidden.join(', ')}>
+          <Badge appearance="tint" color="informative" tabIndex={0}>{`+${hidden.length} more`}</Badge>
+        </TooltipBadge>
       )}
     </div>
   )
@@ -112,7 +123,7 @@ function OperationFilterBar({ operations, filters, onChange }: OperationFilterBa
         ariaLabel="Target"
         placeholder="All targets"
         selectedOptions={filters.targets}
-        options={toOptions(operations.flatMap((operation: OperationSummary) => operation.activity.target_models))}
+        options={toOptions(operations.flatMap((operation: OperationSummary) => operation.activity.targets))}
         onSelect={(targets: string[]) => { onChange({ ...filters, targets }) }}
         testId="operation-target-filter"
         className={styles.filterDropdown}
@@ -184,14 +195,13 @@ function OperationTable({ operations, fields, fieldsFailed }: OperationTableProp
       <TableBody>
         {sortOperations(operations, sort).map((operation: OperationSummary) => {
           const path = `/operations/${encodeURIComponent(operation.id)}`
-          const span = operationSpan(operation)
           return (
             <TableRow key={operation.id} className={tableStyles.clickableRow} onClick={() => { void navigate(path) }}>
               <TableCell>
                 <Link to={path} className={styles.link} translate="no"
                   onClick={(event: MouseEvent) => { event.stopPropagation() }}>{operation.name}</Link>
               </TableCell>
-              <TableCell><NameList names={operation.activity.target_models} /></TableCell>
+              <TableCell><NameList names={operation.activity.targets} /></TableCell>
               <TableCell><NameList names={operation.activity.operators} /></TableCell>
               <TableCell>
                 {fields !== null ? <FindingCounts fields={fields} counts={operation.finding_counts} />
@@ -199,7 +209,7 @@ function OperationTable({ operations, fields, fieldsFailed }: OperationTableProp
                     : <Spinner size="extra-tiny" aria-label="Loading finding counts" />}
               </TableCell>
               <TableCell><ActivityCounts activity={operation.activity} /></TableCell>
-              <TableCell className={tableStyles.nowrap}>{formatDateSpan(span.start, span.end)}</TableCell>
+              <TableCell className={tableStyles.nowrap}>{formatDay(operationDate(operation))}</TableCell>
             </TableRow>
           )
         })}

@@ -44,6 +44,35 @@ if TYPE_CHECKING:
     )
 
 
+def latest_scenario_activity() -> ColumnElement[datetime]:
+    """
+    Build the expression for when a scenario run was last active: its creation, last attack, or end.
+
+    Returns:
+        ColumnElement[datetime]: The latest activity of each ScenarioResultEntry row.
+    """
+    latest_attempt_timestamp = (
+        select(func.max(AttackResultEntry.timestamp))
+        .where(AttackResultEntry.attribution_parent_id == ScenarioResultEntry.id)
+        .correlate(ScenarioResultEntry)
+        .scalar_subquery()
+    )
+    latest_activity = case(
+        (latest_attempt_timestamp > ScenarioResultEntry.timestamp, latest_attempt_timestamp),
+        else_=ScenarioResultEntry.timestamp,
+    )
+    return case(
+        (
+            and_(
+                ScenarioResultEntry.scenario_run_state.in_(("COMPLETED", "FAILED", "CANCELLED")),
+                ScenarioResultEntry.completion_time > latest_activity,
+            ),
+            ScenarioResultEntry.completion_time,
+        ),
+        else_=latest_activity,
+    )
+
+
 class _ScenarioHistoryQueries:
     """
     Private query builder for scenario-history page retrieval.
@@ -270,28 +299,7 @@ class _ScenarioHistoryQueries:
         Returns:
             Any: The SQL timestamp expression shared by ordering and the keyset predicate.
         """
-        if sort_by == "created_at":
-            return ScenarioResultEntry.timestamp
-        latest_attempt_timestamp = (
-            select(func.max(AttackResultEntry.timestamp))
-            .where(AttackResultEntry.attribution_parent_id == ScenarioResultEntry.id)
-            .correlate(ScenarioResultEntry)
-            .scalar_subquery()
-        )
-        latest_activity = case(
-            (latest_attempt_timestamp > ScenarioResultEntry.timestamp, latest_attempt_timestamp),
-            else_=ScenarioResultEntry.timestamp,
-        )
-        return case(
-            (
-                and_(
-                    ScenarioResultEntry.scenario_run_state.in_(("COMPLETED", "FAILED", "CANCELLED")),
-                    ScenarioResultEntry.completion_time > latest_activity,
-                ),
-                ScenarioResultEntry.completion_time,
-            ),
-            else_=latest_activity,
-        )
+        return ScenarioResultEntry.timestamp if sort_by == "created_at" else latest_scenario_activity()
 
     @staticmethod
     def _recorded_conversation_match(reference_id: uuid.UUID) -> ColumnElement[bool]:

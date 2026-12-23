@@ -17,6 +17,7 @@ from pyrit.models import (
     Operation,
     OperationActivity,
     ScenarioResult,
+    ScenarioRunState,
     TargetIdentifier,
 )
 from unit.mocks import make_scenario_result
@@ -33,7 +34,6 @@ def _attack(
     target: ComponentIdentifier | None = None,
     operator: str | None = None,
     day: int = 12,
-    created_day: int | None = None,
 ) -> AttackResult:
     identifier = AtomicAttackIdentifier.build(
         technique_identifier=AttackTechniqueIdentifier(
@@ -49,7 +49,6 @@ def _attack(
         operator=operator,
         timestamp=datetime(2026, 12, day, tzinfo=UTC),
         atomic_attack_identifier=identifier if target else None,
-        metadata={"created_at": datetime(2026, 12, created_day, tzinfo=UTC).isoformat()} if created_day else {},
     )
 
 
@@ -81,6 +80,7 @@ async def test_operation_activity_combines_attacks_and_scenario_runs(sqlite_inst
         _attack(operation_id=operation.id, name="1", target=_target(underlying_model_name="o3"), operator="Alice"),
         _attack(operation_id=operation.id, name="2", target=_target(underlying_model_name="gpt-4o"), operator="bob"),
         _attack(operation_id=other.id, name="3", operator="carol", day=20),
+        _attack(operation_id=other.id, name="5", operator="carol", day=18),
         _attack(operation_id=None, name="4", operator="dave", day=30),
     )
 
@@ -88,27 +88,29 @@ async def test_operation_activity_combines_attacks_and_scenario_runs(sqlite_inst
     assert activity[operation.id] == OperationActivity(
         attacks=2,
         scenario_runs=1,
-        target_models=["gpt-4o", "o3"],
+        targets=["gpt-4o", "o3"],
         operators=["Alice", "bob"],
-        first_activity_at=datetime(2026, 12, 11, tzinfo=UTC),
         last_activity_at=datetime(2026, 12, 12, tzinfo=UTC),
     )
-    assert activity[other.id].target_models == []
+    assert activity[other.id].targets == []
+    assert activity[other.id].last_activity_at == datetime(2026, 12, 20, tzinfo=UTC)
     usage = await sqlite_instance.get_operation_usage_async(operation_id=operation.id)
     assert (usage.attacks, usage.scenario_runs) == (2, 1)
 
 
-async def test_operation_activity_starts_when_an_edited_attack_was_created(sqlite_instance: MemoryInterface) -> None:
-    operation = await sqlite_instance.add_operation_async(Operation(name="Chat"))
-
-    activity = await _activity_async(
-        sqlite_instance,
-        _attack(operation_id=operation.id, name="scripted", day=14),
-        _attack(operation_id=operation.id, name="chat", day=16, created_day=12),
+async def test_operation_activity_of_only_a_finished_scenario_run(sqlite_instance: MemoryInterface) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Cancelled scan"))
+    scenario = _scenario(
+        operation_id=operation.id, target=_target(underlying_model_name="gpt-4o"), operator="bob", day=12
     )
+    scenario.scenario_run_state = ScenarioRunState.CANCELLED
+    scenario.completion_time = datetime(2026, 12, 14, tzinfo=UTC)
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
 
-    assert activity[operation.id].first_activity_at == datetime(2026, 12, 12, tzinfo=UTC)
-    assert activity[operation.id].last_activity_at == datetime(2026, 12, 16, tzinfo=UTC)
+    activity = (await sqlite_instance.get_operation_activity_async())[operation.id]
+
+    assert (activity.scenario_runs, activity.targets, activity.operators) == (1, ["gpt-4o"], ["bob"])
+    assert activity.last_activity_at == datetime(2026, 12, 14, tzinfo=UTC)
 
 
 async def test_operation_activity_reads_targets_in_batches(sqlite_instance: MemoryInterface) -> None:
@@ -120,7 +122,7 @@ async def test_operation_activity_reads_targets_in_batches(sqlite_instance: Memo
     with patch.object(type(sqlite_instance), "_MAX_BIND_VARS", 2):
         activity = await sqlite_instance.get_operation_activity_async()
 
-    assert activity[operation.id].target_models == models
+    assert activity[operation.id].targets == models
 
 
 @pytest.mark.parametrize(
@@ -139,5 +141,5 @@ async def test_operation_activity_reads_targets_in_batches(sqlite_instance: Memo
         ),
     ],
 )
-def test_target_identifier_names_its_underlying_models(target: TargetIdentifier, expected: list[str]) -> None:
-    assert target.get_underlying_model_names() == expected
+def test_target_identifier_names_what_it_sends_to(target: TargetIdentifier, expected: list[str]) -> None:
+    assert target.get_model_or_class_names() == expected

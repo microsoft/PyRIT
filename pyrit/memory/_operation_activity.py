@@ -6,11 +6,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, literal, null, select
+from sqlalchemy import func, literal, select
 
+from pyrit.memory._scenario_history import latest_scenario_activity
 from pyrit.memory.analytics_sql import JsonScalar
 from pyrit.memory.memory_models import (
     AtomicAttackIdentifierEntry,
@@ -57,14 +57,14 @@ class _OperationActivityQueries:
                 *(await session.execute(self._attack_groups())).all(),
                 *(await session.execute(self._scenario_groups())).all(),
             ]
-            models = await self._read_target_models_async(
+            target_names = await self._read_target_names_async(
                 session=session, hashes=sorted({row.target_hash for row in rows if row.target_hash is not None})
             )
         groups: dict[uuid.UUID, list[Row[Any]]] = defaultdict(list)
         for row in rows:
             groups[row.operation_id].append(row)
         return {
-            operation_id: self._merge(rows=operation_rows, models=models)
+            operation_id: self._merge(rows=operation_rows, target_names=target_names)
             for operation_id, operation_rows in groups.items()
         }
 
@@ -73,20 +73,17 @@ class _OperationActivityQueries:
         """
         Group attacks, reaching the objective target through each attack's identifiers.
 
-        An attack's ``timestamp`` moves with each change, so an attack created in the GUI also records when it
-        started in its metadata.
-
         Returns:
             Select[Any]: One row per operation, operator, and objective target.
         """
-        # SQL Server requires a JSON property to be projected before it is grouped or aggregated.
-        attacks = (
+        return (
             select(
                 AttackResultEntry.operation_id,
                 AttackResultEntry.operator,
                 AttackIdentifierEntry.objective_target_hash.label("target_hash"),
-                JsonScalar(AttackResultEntry.attack_metadata, "$.created_at").label("created_at"),
-                AttackResultEntry.timestamp,
+                func.count().label("attacks"),
+                literal(0).label("scenario_runs"),
+                func.max(AttackResultEntry.timestamp).label("last_activity_at"),
             )
             .select_from(AttackResultEntry)
             .outerjoin(
@@ -102,33 +99,26 @@ class _OperationActivityQueries:
                 AttackIdentifierEntry.hash == AttackTechniqueIdentifierEntry.attack_identifier_hash,
             )
             .where(AttackResultEntry.operation_id.is_not(None))
-            .subquery()
+            .group_by(
+                AttackResultEntry.operation_id, AttackResultEntry.operator, AttackIdentifierEntry.objective_target_hash
+            )
         )
-        return select(
-            attacks.c.operation_id,
-            attacks.c.operator,
-            attacks.c.target_hash,
-            func.count().label("attacks"),
-            literal(0).label("scenario_runs"),
-            func.min(attacks.c.created_at).label("created_at"),
-            func.min(attacks.c.timestamp).label("first_timestamp"),
-            func.max(attacks.c.timestamp).label("last_timestamp"),
-        ).group_by(attacks.c.operation_id, attacks.c.operator, attacks.c.target_hash)
 
     @staticmethod
     def _scenario_groups() -> Select[*tuple[Any, ...]]:
         """
-        Group scenario runs by when they started. Their attacks, which are grouped separately, show how long they ran.
+        Group scenario runs. Their attacks are grouped separately.
 
         Returns:
             Select[Any]: One row per operation, operator, and objective target.
         """
+        # SQL Server requires a JSON property to be projected before it is grouped, and can't aggregate a subquery.
         runs = (
             select(
                 ScenarioResultEntry.operation_id,
                 JsonScalar(ScenarioResultEntry.labels, "$.operator").label("operator"),
                 ScenarioResultEntry.objective_target_identifier_hash.label("target_hash"),
-                ScenarioResultEntry.timestamp,
+                latest_scenario_activity().label("last_activity_at"),
             )
             .where(ScenarioResultEntry.operation_id.is_not(None))
             .subquery()
@@ -139,21 +129,19 @@ class _OperationActivityQueries:
             runs.c.target_hash,
             literal(0).label("attacks"),
             func.count().label("scenario_runs"),
-            null().label("created_at"),
-            func.min(runs.c.timestamp).label("first_timestamp"),
-            func.max(runs.c.timestamp).label("last_timestamp"),
+            func.max(runs.c.last_activity_at).label("last_activity_at"),
         ).group_by(runs.c.operation_id, runs.c.operator, runs.c.target_hash)
 
-    async def _read_target_models_async(self, *, session: AsyncSession, hashes: Sequence[str]) -> dict[str, list[str]]:
+    async def _read_target_names_async(self, *, session: AsyncSession, hashes: Sequence[str]) -> dict[str, list[str]]:
         """
-        Name the underlying models of each target identifier.
+        Name what each target identifier sends to.
 
         Args:
             session (AsyncSession): The open database session.
             hashes (Sequence[str]): Hashes of the target identifiers to read.
 
         Returns:
-            dict[str, list[str]]: Model names by hash, without targets whose legacy identifier is unreadable.
+            dict[str, list[str]]: Target names by hash, without targets whose legacy identifier is unreadable.
         """
         stored: dict[str, Any] = {}
         batch_size = self._memory._MAX_BIND_VARS
@@ -162,7 +150,7 @@ class _OperationActivityQueries:
                 TargetIdentifierEntry.hash.in_(hashes[start : start + batch_size])
             )
             stored.update((row.hash, row.identifier_json) for row in (await session.execute(statement)).all())
-        models: dict[str, list[str]] = {}
+        names: dict[str, list[str]] = {}
         for target_hash in hashes:
             identifier = _linked_identifier_json(
                 identifier_hash=target_hash,
@@ -173,37 +161,24 @@ class _OperationActivityQueries:
                 optional=True,
             )
             if identifier is not None:
-                models[target_hash] = TargetIdentifier.model_validate(identifier).get_underlying_model_names()
-        return models
+                names[target_hash] = TargetIdentifier.model_validate(identifier).get_model_or_class_names()
+        return names
 
     @staticmethod
-    def _merge(*, rows: Sequence[Row[Any]], models: dict[str, list[str]]) -> OperationActivity:
+    def _merge(*, rows: Sequence[Row[Any]], target_names: dict[str, list[str]]) -> OperationActivity:
         """
         Combine one operation's groups.
 
         Returns:
-            OperationActivity: The operation's totals, names, and time span.
+            OperationActivity: The operation's totals, names, and latest activity.
         """
         return OperationActivity(
             attacks=sum(row.attacks for row in rows),
             scenario_runs=sum(row.scenario_runs for row in rows),
-            target_models=_sorted_names(name for row in rows for name in models.get(row.target_hash, [])),
+            targets=_sorted_names(name for row in rows for name in target_names.get(row.target_hash, [])),
             operators=_sorted_names(row.operator for row in rows if row.operator),
-            first_activity_at=min(_started_at(row) for row in rows),
-            last_activity_at=max(row.last_timestamp for row in rows),
+            last_activity_at=max(row.last_activity_at for row in rows),
         )
-
-
-def _started_at(row: Row[Any]) -> datetime:
-    """
-    Read when the earliest activity of a group started.
-
-    Returns:
-        datetime: The earliest recorded creation time or timestamp.
-    """
-    if row.created_at is None:
-        return row.first_timestamp
-    return min(datetime.fromisoformat(row.created_at), row.first_timestamp)
 
 
 def _sorted_names(names: Iterable[str]) -> list[str]:
