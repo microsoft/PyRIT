@@ -84,6 +84,32 @@ def test_prompt_shield_scorer_rejects_malformed_attack_detected(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "response_text",
+    [
+        '{"userPromptAnalysis":{"attackDetected":"false"},"documentsAnalysis":[]}',
+        '{"userPromptAnalysis":{},"documentsAnalysis":[]}',
+        '{"userPromptAnalysis":{"attackDetected":false},"documentsAnalysis":[{"attackDetected":"false"}]}',
+        '{"userPromptAnalysis":{"attackDetected":false},"documentsAnalysis":[{}]}',
+        "[]",
+        "null",
+    ],
+)
+async def test_prompt_shield_scorer_rejects_malformed_response_async(
+    *, sqlite_instance: MemoryInterface, response_text: str
+) -> None:
+    target = MagicMock(spec=PromptTarget)
+    target.get_identifier.return_value = get_mock_target_identifier("MockShieldTarget")
+    target.send_prompt_async = AsyncMock(return_value=[generate_shield_response(response_text)])
+    scorer = PromptShieldScorer(prompt_shield_target=target)
+
+    with pytest.raises(RuntimeError, match="Prompt Shield response") as error:
+        await scorer.score_text_async("Check for prompt injection")
+    assert isinstance(error.value.__cause__, ValueError)
+    target.send_prompt_async.assert_awaited_once()
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("analysis_json", ['"attack"', "null", "[]"])
 async def test_prompt_shield_scorer_rejects_unexpected_user_prompt_analysis_async(
     *, sqlite_instance: MemoryInterface, analysis_json: str
