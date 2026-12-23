@@ -601,6 +601,25 @@ class TestFetchZipFromUrl:
         with pytest.raises(ValueError, match="Invalid file_type"):
             await loader._fetch_zip_from_url_async(source=self.SOURCE, inner_files=["bad.parquet"], cache=False)
 
+    async def test_zip_bomb_inner_file_raises_unsafe_archive_error_async(self, tmp_path, monkeypatch) -> None:
+        from pyrit.common.safe_extract import UnsafeArchiveError
+
+        monkeypatch.setattr(
+            "pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DB_DATA_PATH",
+            tmp_path,
+        )
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("bomb.jsonl", '{"prompt": "' + ("a" * 200_000) + '"}\n')
+
+        with patch(
+            "pyrit.datasets.seed_datasets.remote.remote_dataset_loader.requests.get",
+            return_value=self._mock_streaming_response(buf.getvalue()),
+        ):
+            loader = ConcreteRemoteLoader()
+            with pytest.raises(UnsafeArchiveError, match="compression ratio"):
+                await loader._fetch_zip_from_url_async(source=self.SOURCE, inner_files=["bomb.jsonl"], cache=False)
+
 
 class TestFetchFromHuggingFaceDownloadMode:
     """The cache flag must drive the HuggingFace download_mode so cache=False re-downloads."""

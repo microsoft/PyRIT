@@ -11,6 +11,7 @@ from pyrit.common.safe_extract import (
     DEFAULT_MAX_COMPRESSION_RATIO,
     UnsafeArchiveError,
     safe_extract_zip,
+    validate_zip_members,
 )
 
 
@@ -302,3 +303,22 @@ def test_required_root_dir_must_be_subdirectory(tmp_path, root):
     archive = _zip_with([("a.txt", b"hi", None)])
     with pytest.raises(ValueError, match="must be a subdirectory"):
         safe_extract_zip(source=archive, dest_dir=tmp_path / "out", required_root_dir=root)
+
+
+def test_validate_zip_members_accepts_safe_entries_and_rejects_bomb() -> None:
+    safe_info = zipfile.ZipInfo("safe.json")
+    safe_info.file_size = 100
+    safe_info.compress_size = 50
+    validate_zip_members(members=[safe_info])
+
+    bomb_info = zipfile.ZipInfo("bomb.json")
+    bomb_info.file_size = 100_000
+    bomb_info.compress_size = 100
+    with pytest.raises(UnsafeArchiveError, match="compression ratio"):
+        validate_zip_members(members=[bomb_info])
+
+    oversized_info = zipfile.ZipInfo("huge.json")
+    oversized_info.file_size = 1024
+    oversized_info.compress_size = 1024
+    with pytest.raises(UnsafeArchiveError, match="uncompressed size"):
+        validate_zip_members(members=[oversized_info], max_file_size=512)

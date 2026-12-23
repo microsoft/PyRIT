@@ -25,6 +25,7 @@ from pyrit.auth import clean_credential_value
 from pyrit.common.csv_helper import read_csv, write_csv
 from pyrit.common.json_helper import read_json, read_jsonl, write_json, write_jsonl
 from pyrit.common.path import DB_DATA_PATH
+from pyrit.common.safe_extract import validate_zip_members
 from pyrit.common.text_helper import read_txt, write_txt
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.seed_metadata import SeedDatasetMetadata
@@ -609,12 +610,16 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
                 results: dict[str, list[dict[str, Any]]] = {}
                 with zipfile.ZipFile(zip_path) as zf:
                     members = set(zf.namelist())
+                    selected_infos: list[zipfile.ZipInfo] = []
                     for inner in inner_files:
                         if inner not in members:
                             preview = ", ".join(sorted(members)[:10])
                             raise ValueError(
                                 f"File '{inner}' not found in zip from {source}. Archive contains (preview): {preview}"
                             )
+                        selected_infos.append(zf.getinfo(inner))
+                    validate_zip_members(members=selected_infos)
+                    for inner in inner_files:
                         file_type = self._get_file_type(source=inner)
                         with zf.open(inner) as raw:
                             text = io.TextIOWrapper(raw, encoding="utf-8")

@@ -23,7 +23,10 @@ import os
 import stat
 import zipfile
 from pathlib import Path
-from typing import IO
+from typing import IO, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +148,45 @@ def _sanitize_extracted_permissions(path: Path) -> None:
         logger.warning("safe_extract_zip could not chmod %s: %s", path, exc)
 
 
+def validate_zip_members(
+    *,
+    members: Sequence[zipfile.ZipInfo],
+    max_total_size: int = DEFAULT_MAX_TOTAL_SIZE,
+    max_file_size: int = DEFAULT_MAX_FILE_SIZE,
+    max_file_count: int = DEFAULT_MAX_FILE_COUNT,
+    max_compression_ratio: int = DEFAULT_MAX_COMPRESSION_RATIO,
+) -> None:
+    """
+    Validate ZIP archive members against entry-type, count, size, and compression-bomb limits.
+
+    Intended for callers that read selected members in memory without extracting to disk;
+    callers extracting to a directory should use ``safe_extract_zip`` which also checks
+    path containment.
+
+    Args:
+        members: ZIP archive member metadata entries to validate.
+        max_total_size: Cap on the sum of uncompressed member sizes.
+        max_file_size: Cap on any single member's uncompressed size.
+        max_file_count: Cap on the number of members.
+        max_compression_ratio: Reject members whose uncompressed/compressed ratio exceeds this.
+
+    Raises:
+        UnsafeArchiveError: If any member violates a safety limit.
+    """
+    if len(members) > max_file_count:
+        raise UnsafeArchiveError(f"archive contains {len(members)} entries (max {max_file_count})")
+
+    total = 0
+    for m in members:
+        _reject_disallowed_entry_type(m)
+        _reject_oversized_member(m, max_file_size=max_file_size)
+        _reject_compression_bomb(m, max_ratio=max_compression_ratio)
+
+        total += m.file_size
+        if total > max_total_size:
+            raise UnsafeArchiveError(f"total uncompressed size exceeds {max_total_size} bytes")
+
+
 def _validate_members(
     members: list[zipfile.ZipInfo],
     *,
@@ -155,21 +197,17 @@ def _validate_members(
     max_file_count: int,
     max_compression_ratio: int,
 ) -> None:
-    if len(members) > max_file_count:
-        raise UnsafeArchiveError(f"archive contains {len(members)} entries (max {max_file_count})")
-
-    total = 0
+    validate_zip_members(
+        members=members,
+        max_total_size=max_total_size,
+        max_file_size=max_file_size,
+        max_file_count=max_file_count,
+        max_compression_ratio=max_compression_ratio,
+    )
     for m in members:
-        _reject_disallowed_entry_type(m)
         _reject_absolute_path(m)
         _reject_path_traversal(m, dest_real=dest_real)
         _reject_outside_root(m, dest_real=dest_real, root_real=root_real)
-        _reject_oversized_member(m, max_file_size=max_file_size)
-        _reject_compression_bomb(m, max_ratio=max_compression_ratio)
-
-        total += m.file_size
-        if total > max_total_size:
-            raise UnsafeArchiveError(f"total uncompressed size exceeds {max_total_size} bytes")
 
 
 def _reject_disallowed_entry_type(m: zipfile.ZipInfo) -> None:
