@@ -205,6 +205,7 @@ class SeedPrompt(Seed[PromptDataType | None]):
             data["sequence"] = sequence
         prompt = type(self).model_validate(data)
         # The text is already resolved. Keep its provenance flag without rendering it again.
+        prompt._trusted_template_rendered = True
         prompt.is_jinja_template = self.is_jinja_template
         return prompt
 

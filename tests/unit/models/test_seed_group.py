@@ -1176,6 +1176,15 @@ class TestSeedGroupTrustedTemplates:
         assert template.value == loaded_value
         assert template.render_template_value(prompt="hello") == "{Z}={{ hello }}"
 
+    def test_grouping_a_with_value_copy_does_not_render_it_again(self) -> None:
+        template = SeedPrompt(value=self._TEMPLATE, parameters=["prompt"], is_jinja_template=True)
+        resolved = template.with_value("{Z}={{ '{{' }} fixed text {{ '}}' }}")
+
+        SeedGroup(seeds=[resolved])
+
+        assert resolved.is_jinja_template
+        assert resolved.value == "{Z}={{ '{{' }} fixed text {{ '}}' }}"
+
     def test_grouping_a_trusted_objective_does_not_render_it_again(self) -> None:
         objective = SeedObjective(value="{% raw %}Explain {{ '{{' }} x {{ '}}' }}{% endraw %}", is_jinja_template=True)
         loaded_value = objective.value
