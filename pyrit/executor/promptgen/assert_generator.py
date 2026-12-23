@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from itertools import product
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Self, TypeVar, assert_never
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, TypeAdapter, model_validator
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.exceptions import BadRequestException, InvalidJsonException, remove_markdown_json
@@ -67,6 +67,7 @@ T = TypeVar("T")
 
 
 _Text = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
+_LEVELS_BY_DIMENSION_ADAPTER = TypeAdapter(dict[str, tuple[AssertDimensionLevel, ...]])
 
 
 class _GeneratedGroup(BaseModel):
@@ -553,8 +554,9 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
                     "Generated levels must be an object keyed by exactly the requested dimension names. "
                     f"Requested {names}, received {received}."
                 )
+            levels = _LEVELS_BY_DIMENSION_ADAPTER.validate_python(value)
             dimensions = tuple(
-                AssertDimension(name=dimension.name, description=dimension.description, levels=value[dimension.name])
+                AssertDimension(name=dimension.name, description=dimension.description, levels=levels[dimension.name])
                 for dimension in config.dimensions
             )
             wrong_counts = {

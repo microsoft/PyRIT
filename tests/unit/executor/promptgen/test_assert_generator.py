@@ -503,6 +503,10 @@ class TestAssertGenerator:
                 {**_dimensions_reply(["tone"]), "channel": [{"name": "chat", "definition": "Private chat."}] * 3},
                 "Dimension 'channel' contains duplicate level names.",
             ),
+            (
+                {**_dimensions_reply(["channel"]), "tone": [{"name": "formal"}] * 3},
+                "tone.0.definition",
+            ),
         ],
     )
     async def test_invalid_dimensions_reply_is_retried_then_rejected_with_its_cause_async(
