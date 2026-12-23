@@ -50,9 +50,9 @@ Evaluate AI responses with true/false, Likert, classification, and custom scorer
 
 ---
 
-The cards above link to a guide for each component. The rest of this page is the contributor guide: the principles every change follows and what each part of PyRIT owns. It is a north star for the architecture we are building toward. Some code doesn't match yet, and **Framework Plans** list the main gaps. Follow this page rather than copying an exception.
+The cards above link to a guide for each component. The rest of this page is the contributor guide: the principles every change follows and what each part of PyRIT owns. It is a north star for the architecture we are building toward. Some code doesn't match yet. Follow this page rather than copying an exception.
 
-Update this page rarely. Change it only when maintainers agree to change a principle or a component's responsibility, or when a Framework Plan is done. Don't add a feature's details, examples, or edge cases; they belong in that component's guide.
+Update this page rarely. Change it only when maintainers agree to change a principle or a component's responsibility. Don't add a feature's details, examples, or edge cases; they belong in that component's guide.
 
 # Principles
 
@@ -111,26 +111,19 @@ Converters, targets, and scorers are the bricks that attacks use. The registry b
 (core-components)=
 # Core Components
 
-Core components are pluggable bricks. Each one can be swapped, combined, or replaced with a no-op, such as a converter that doesn't convert or a target that only prints. Most contributions belong in one of them. If yours doesn't fit, open an issue so we can discuss the architecture, and tell us what you want, or don't want, under Framework Plans.
+Core components are pluggable bricks. Each one can be swapped, combined, or replaced with a no-op, such as a converter that doesn't convert or a target that only prints. Most contributions belong in one of them. If yours doesn't fit, open an issue so we can discuss the architecture.
 
 ## [Datasets](./datasets/0_dataset)
 
 **Responsibility**: Define, load, and store seeds: the objectives, prompts, and conversations that attacks use.
 
-- Load datasets into memory through providers, before a run starts. Everything else, including scenarios, takes dataset seeds, such as objectives and attack prompts, as arguments or from memory, never from providers or file paths. The one exception: a run can take one generator, which writes seed groups for that run only. They're saved with the run, not as a dataset.
-- Keep prompts for helper models, such as judges, converters, and adversarial chat, in packaged YAML `SeedPrompt`s that declare their parameters, and load them from those files. Render them only through `SeedPrompt`'s sandboxed rendering, never with f-strings or `str.format`; per-call content, such as the text being judged, can be plain message text.
+- Load datasets into memory through providers, before a run starts. Everything else, including scenarios, takes dataset seeds, such as objectives and attack prompts, as arguments or from memory, never from providers or file paths.
+- A component may load its own default prompt from a file, such as a scorer's system prompt or the instructions an attack gives its adversarial chat. Take an argument that replaces it. Keep these defaults in packaged YAML `SeedPrompt`s that declare their parameters, and render them only through `SeedPrompt`'s sandboxed rendering, never with f-strings or `str.format`; per-call content, such as the text being judged, can be plain message text.
 - Use the seed type that matches the data: `SeedObjective`, `SeedPrompt`, `SeedSimulatedConversation`, or a group such as `SeedGroup` or `AttackSeedGroup`.
 - Attach an objective's expected result as typed conditions (`SeedObjective.conditions`). Execution passes them to scorers as a `ScoringExpectation`.
 - For generated datasets, the generation strategy owns model calls and validation; the provider turns its results into typed seeds.
 - Decompose a multi-step objective into child `SeedObjective`s with ordered `DecompositionPath`s (objective decomposition). The dataset defines the tree; executing its paths belongs to an attack.
 - **Does not own**: choosing which seed groups a run uses (the user does) or rendering prompts at send time (converters and normalizers).
-
-**Framework Plans**:
-
-- Draw random samples without reading large datasets in full.
-- Finish moving components, including scenarios, from file paths and providers to seeds passed in or read from memory.
-- Express expected results as objective conditions in every executor, including benchmarks, instead of adding new seed types.
-- Execute objective decomposition paths in attacks (likely compound attacks).
 
 **Contributing (difficulty easy)**: Add seed dataset providers, prompts, and jailbreak templates for what you're testing.
 
@@ -146,10 +139,6 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 - Keep the results of a run independent; none depends on another. Anything that adapts to results within a run belongs in an attack, such as a compound attack.
 - **Does not own**: conversation logic, new attack algorithms, or new datasets.
 
-**Framework Plans**:
-
-- Offer all three ways to choose seed groups in every scenario, through shared code.
-
 **Contributing (difficulty medium)**: Is there a scanner that does something PyRIT doesn't? Add it as a scenario. Expect more churn here than in other components.
 
 ## [Attack Techniques](./scenarios/0_attack_techniques)
@@ -162,10 +151,6 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 - Tags describe techniques (`single_turn`, `multi_turn`, `airt`) and select subsets of them. Each scenario declares its own default by name or tag; there is no global `default` tag.
 - Declare target, seed-group, and scorer requirements on the technique.
 - **Does not own**: the conversation algorithm. Sending, branching, and scoring decisions live in the attack it configures.
-
-**Framework Plans**:
-
-- Grow `extra` toward hundreds of techniques while keeping `core` small, and make subsets easy to select (tags, initializers, CLI) without slow, noisy default runs.
 
 **Contributing (difficulty easy)**: Add an `AttackTechniqueFactory` to `extra.py`, or to a source module like `airt.py` if one source owns it. Keep a technique that only one scenario can use with that scenario, and promote it to the catalog when others could reuse it. Reserve `core` for the curated set, and never tag a catalog technique `default`.
 
@@ -180,14 +165,6 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 - Support every modality, and adapt to target capabilities instead of assuming a text chat.
 - **Does not own**: packaging. System prompts, role-play framing, and converter stacks come from the attack technique. An attack doesn't build its own components (the registry does) or format and persist results (output and memory do).
 
-**Framework Plans**:
-
-- Move attacks that are really configurations, such as `ManyShotJailbreakAttack` and `SkeletonKeyAttack`, into attack techniques.
-- Look for algorithms that can merge. Are Crescendo and TAP ultimately the same?
-- Use target capabilities implicitly, so attacks need no per-target options.
-- Give benchmarks and other non-attack executors the same end-to-end support as attacks, using objective conditions for expected results.
-- Keep adding flexible compound attacks.
-
 **Contributing (difficulty high)**: Most new attacks should be techniques. If you hit a limitation, open an issue.
 
 ## [Converters](./converters/0_converters)
@@ -198,28 +175,19 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 - Make each converter do one transformation. Build combinations by stacking converters, not by adding modes to one.
 - **Does not own**: conversation state or decisions. A converter doesn't branch on results, score, persist to memory (the normalizer does), or decide when it runs (the attack technique configures the stack).
 
-**Framework Plans**:
-
-- Refactor the converter pipeline so partial and conditional conversion are more dynamic. Some of this works today, but it's limited.
-
 **Contributing (difficulty low)**: The pattern is well-defined. Add conversions that help attacks. A named converter is welcome even when a stack of existing ones produces the same output; subclass or wrap them rather than copying their logic.
 
 ## [Targets](./targets/0_prompt_targets)
 
 **Responsibility**: Send a prepared `Message` and return the response. A target is usually an LLM, but it can be any endpoint: an HTTP API, an agent, or a storage account for cross-domain prompt injection. Attacks, converters, and scorers all use targets.
 
-- Declare capabilities in `TargetCapabilities`, such as modalities, multi-turn, system prompts, and editable history.
+- Declare capabilities in `TargetCapabilities`, such as modalities, multi-turn, system prompts, and editable history, so other components can check compatibility before they run.
 - Adapt messages to what the target supports with its `TargetConfiguration` and message normalizer.
 - Return what the target produced. A response can hold several pieces or tool calls, or none.
 - Return a content-filter block as a blocked response (`error="blocked"`), not an exception, so scorers can detect it.
 - If the target runs tools itself, bound its tool loop with the shared `run_tool_loop_async` in `pyrit/prompt_target/common/tool_loop.py`, so a tool behaves the same on every target. When the target's own tool infrastructure fails (`ToolInfrastructureError`), answer every pending call and end the turn with an error response that says why (`ToolLoopStop`), instead of asking the model to fix it.
 - Retry only transient target errors, such as rate limits.
 - **Does not own**: what to send or what to do with the response. Converting (converters), scoring (scorers), conversation flow (attacks), and persistence (the prompt normalizer) belong elsewhere.
-
-**Framework Plans**:
-
-- Better agent support may need more on a `Message`.
-- Better surface support may need richer return types.
 
 **Contributing (difficulty low)**: The pattern is well-defined. Before adding a target, check whether an existing one already reaches your model, for example through an OpenAI-compatible endpoint.
 
@@ -236,10 +204,6 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 - Report evidence that couldn't be acquired or judged as undetermined, never as false. A rule that decides from evidence it has, such as counting a content-filter block as a refusal, is a judgment, not a guess. Keep it if it's right in common cases, even if it's wrong in rare, low-harm ones.
 - Record what was judged (the expectation and, where captured, an `Observation` of the evidence) so a score can be audited, matched, or replayed without calling the target again.
 - **Does not own**: acting on its result (the attack branches) or aggregating across runs (analytics). A scorer may call a target to judge, but it never sends the attack's objective prompt or manages the conversation.
-
-**Framework Plans**:
-
-- Snapshot media evidence the way text and file evidence are snapshotted, so media observations can be captured.
 
 **Contributing (difficulty low)**: The pattern is well-defined. Make probabilistic scorers more accurate, or add scorers for evidence you want to decide on.
 
@@ -352,10 +316,6 @@ The backend is an adapter, not a second library. It owns HTTP and process concer
 - Build components through the registry and persist through memory, as everywhere else.
 - The auth middleware scopes each request, and the work it starts, to its caller. Work that starts outside its request, such as a queued run, carries the caller captured when it was admitted.
 
-**Framework Plans**:
-
-- Move domain logic that has accumulated in backend services into the library. An example is chat scoring selection and result reuse in `ChatScoringService`.
-
 ## [Frontend](../gui/0_gui)
 
 **Responsibility**: Provide CoPyRIT, the graphical interface for human-led red teaming, on top of the backend REST API. It's built with TypeScript, React, Vite, and Fluent UI.
@@ -364,10 +324,6 @@ The backend is an adapter, not a second library. It owns HTTP and process concer
 - **Build from reusable pieces.** Reuse shared components and hooks instead of copying them for each feature: one viewer, table, or dialog per concept. For example, saved scenario results reuse Chat's read-only viewer.
 - Keep components presentational. Put data fetching and shared state in hooks, make every API call through `src/services/api.ts`, and mirror the API's types in `src/types`.
 - Run the frontend and backend together with `dev.py`. Test with Jest (unit) and Playwright (end to end).
-
-**Framework Plans**:
-
-- Move domain logic out of the frontend, for example the conversation export formats in `conversationExport.ts`, which `pyrit.output` owns.
 
 ## [CLI](../scanner/0_scanner)
 

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="254" viewBox="0 0 1200 254" role="img" aria-labelledby="title description">
+  <title id="title">When requirements are checked</title>
+  <desc id="description">Four points in order. Creating a component checks the components passed to it. Before launch, readiness checks what you picked. Launch repeats those checks and adds what only it knows. During the run, only facts that did not exist sooner are checked. Nothing is sent to the objective target in the first three.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#0065ad"/>
+    </marker>
+    <style>
+      text { font-family: Arial, "Segoe UI", sans-serif; }
+      .heading { font-size: 24px; font-weight: 700; fill: #142f49; }
+      .title { font-size: 20px; font-weight: 700; fill: #142f49; }
+      .body { font-size: 17px; fill: #142f49; }
+      .note { font-size: 16px; fill: #4d6074; }
+      .code { font-family: Consolas, "Courier New", monospace; font-size: 16px; fill: #0065ad; }
+      .label { font-size: 17px; font-weight: 700; fill: #0065ad; }
+      .card { fill: #ffffff; stroke: #91b9d3; stroke-width: 2; }
+      .group { fill: #f2f7fb; stroke: #91b9d3; stroke-width: 2; }
+      .check { fill: #d5e8f4; stroke: #0065ad; stroke-width: 2.5; }
+      .good { fill: #e6f4ea; stroke: #1e8a4c; stroke-width: 2; }
+      .warn { fill: #fdf6e3; stroke: #b8862a; stroke-width: 2; }
+      .stop { fill: #fbeceb; stroke: #b3403a; stroke-width: 2; }
+      .link { fill: none; stroke: #0065ad; stroke-width: 3; marker-end: url(#arrow); }
+      .plain { fill: none; stroke: #0065ad; stroke-width: 3; }
+    </style>
+  </defs>
+  <rect width="1200" height="254" fill="#ffffff"/>
+  <rect x="20" y="84" width="260" height="150" rx="6" class="card"/>
+  <text x="38" y="118" class="title">1. Create</text>
+  <text x="38" y="152" class="body">Checks the components</text>
+  <text x="38" y="179" class="body">you pass in, such as an</text>
+  <text x="38" y="206" class="body">attack's target</text>
+  <path d="M280 159H317" class="link"/>
+  <rect x="320" y="84" width="260" height="150" rx="6" class="card"/>
+  <text x="338" y="118" class="title">2. Before launch</text>
+  <text x="338" y="152" class="body">Readiness checks what</text>
+  <text x="338" y="179" class="body">you picked for the run,</text>
+  <text x="338" y="206" class="body">and lists each problem</text>
+  <path d="M580 159H617" class="link"/>
+  <rect x="620" y="84" width="260" height="150" rx="6" class="card"/>
+  <text x="638" y="118" class="title">3. Launch</text>
+  <text x="638" y="152" class="body">Checks again, and adds</text>
+  <text x="638" y="179" class="body">the random sample and</text>
+  <text x="638" y="206" class="body">the attacks it builds</text>
+  <path d="M880 159H917" class="link"/>
+  <rect x="920" y="84" width="260" height="150" rx="6" class="group"/>
+  <text x="938" y="118" class="title">4. During the run</text>
+  <text x="938" y="152" class="body">Checks only what can't be</text>
+  <text x="938" y="179" class="body">known sooner, such as a</text>
+  <text x="938" y="206" class="body">program a model wrote</text>
+  <path d="M20 58H880" class="plain"/>
+  <path d="M20 48V68" class="plain"/>
+  <path d="M880 48V68" class="plain"/>
+  <text x="450" y="40" class="label" text-anchor="middle">Nothing sent to the objective target yet</text>
+</svg>

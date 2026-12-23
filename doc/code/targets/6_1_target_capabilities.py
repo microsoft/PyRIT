@@ -14,7 +14,8 @@
 # Every `PromptTarget` carries a `TargetConfiguration` that declares what it natively supports, what to do
 # when a capability is missing, and how to adapt the conversation when adaptation is permitted. This notebook
 # walks through how to inspect, validate, and override capabilities on a real target — the same machinery
-# attacks, scorers, and converters use under the hood.
+# attacks, scorers, and converters use under the hood. For how targets fit with everything else, see
+# [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md).
 #
 # A `TargetConfiguration` composes three concerns:
 #

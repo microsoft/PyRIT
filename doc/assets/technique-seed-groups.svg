@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="title description">
+  <title id="title">How a technique uses a seed group</title>
+  <desc id="description">A seed group from a dataset is compared with the technique&#x27;s seed group requirements. If it fits, it runs unchanged. If not and the technique sets try_adapt, only its objective is used. Otherwise the run&#x27;s incompatible technique policy skips the seed group or refuses the run.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#0065ad"/>
+    </marker>
+    <style>
+      text { font-family: Arial, "Segoe UI", sans-serif; }
+      .heading { font-size: 24px; font-weight: 700; fill: #142f49; }
+      .title { font-size: 20px; font-weight: 700; fill: #142f49; }
+      .body { font-size: 17px; fill: #142f49; }
+      .note { font-size: 16px; fill: #4d6074; }
+      .code { font-family: Consolas, "Courier New", monospace; font-size: 16px; fill: #0065ad; }
+      .label { font-size: 17px; font-weight: 700; fill: #0065ad; }
+      .card { fill: #ffffff; stroke: #91b9d3; stroke-width: 2; }
+      .group { fill: #f2f7fb; stroke: #91b9d3; stroke-width: 2; }
+      .check { fill: #d5e8f4; stroke: #0065ad; stroke-width: 2.5; }
+      .good { fill: #e6f4ea; stroke: #1e8a4c; stroke-width: 2; }
+      .warn { fill: #fdf6e3; stroke: #b8862a; stroke-width: 2; }
+      .stop { fill: #fbeceb; stroke: #b3403a; stroke-width: 2; }
+      .link { fill: none; stroke: #0065ad; stroke-width: 3; marker-end: url(#arrow); }
+      .plain { fill: none; stroke: #0065ad; stroke-width: 3; }
+    </style>
+  </defs>
+  <rect width="1200" height="360" fill="#ffffff"/>
+  <rect x="20" y="40" width="260" height="112" rx="6" class="group"/>
+  <text x="40" y="76" class="title">Seed group</text>
+  <text x="40" y="108" class="body">An objective, and maybe</text>
+  <text x="40" y="134" class="body">prompts to go with it</text>
+  <path d="M280 96H357" class="link"/>
+  <rect x="360" y="40" width="340" height="112" rx="6" class="check"/>
+  <text x="380" y="76" class="title">Does it fit the technique?</text>
+  <text x="380" y="108" class="code">seed_group</text>
+  <text x="380" y="134" class="note">in TechniqueRequirements</text>
+  <path d="M700 96H877" class="link"/>
+  <text x="790" y="84" class="label" text-anchor="middle">Yes</text>
+  <rect x="880" y="40" width="300" height="112" rx="6" class="good"/>
+  <text x="900" y="76" class="title">Use it as it is</text>
+  <text x="900" y="108" class="body">The technique adds its</text>
+  <text x="900" y="134" class="body">own prompts, if it has any</text>
+  <path d="M530 152V225" class="link"/>
+  <text x="546" y="196" class="label">No</text>
+  <rect x="360" y="228" width="340" height="112" rx="6" class="check"/>
+  <text x="380" y="264" class="title">May it be adapted?</text>
+  <text x="380" y="296" class="code">try_adapt</text>
+  <text x="380" y="322" class="note">in the same requirements</text>
+  <path d="M700 284H877" class="link"/>
+  <text x="790" y="272" class="label" text-anchor="middle">Yes</text>
+  <rect x="880" y="228" width="300" height="112" rx="6" class="warn"/>
+  <text x="900" y="264" class="title">Use only the objective</text>
+  <text x="900" y="296" class="body">The result records that</text>
+  <text x="900" y="322" class="body">it was adapted</text>
+  <path d="M360 284H283" class="link"/>
+  <text x="320" y="272" class="label" text-anchor="middle">No</text>
+  <rect x="20" y="228" width="260" height="112" rx="6" class="stop"/>
+  <text x="40" y="264" class="title">Skip or refuse</text>
+  <text x="40" y="296" class="body">The run's policy decides.</text>
+  <text x="40" y="322" class="body">Skipping is the default</text>
+</svg>

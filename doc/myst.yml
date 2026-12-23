@@ -203,6 +203,7 @@ project:
             - file: code/scoring/6_file_write_scorer.ipynb
             - file: code/scoring/7_program_execution_scorer.ipynb
             - file: code/scoring/8_trace_evidence_scoring.ipynb
+            - file: code/scoring/9_scorer_capabilities.ipynb
             - file: code/scoring/float_scale_threshold_metrics.ipynb
             - file: code/scoring/scorer_stability.md
             - file: code/scoring/policy_variant_generation.md
@@ -233,6 +234,8 @@ project:
             - file: code/scenarios/3_adaptive_scenarios.ipynb
             - file: code/scenarios/4_scenario_suites.ipynb
             - file: code/scenarios/5_tool_call_priming.ipynb
+            - file: code/scenarios/6_technique_requirements.ipynb
+            - file: code/scenarios/7_scenario_requirements.ipynb
         - file: code/registry/0_registry.md
           children:
             - file: code/registry/1_class_registry.ipynb

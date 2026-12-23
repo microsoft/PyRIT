@@ -65,6 +65,8 @@
 #    - `technique_class`: Your technique enum class
 #    - Implement `_build_atomic_attacks_async(context)` — the single abstract extension point.
 #      Matrix-shaped scenarios delegate to `build_matrix_atomic_attacks(context=...)` in one line.
+#    - If the whole evaluation needs something from its target, seed groups, or scorer, declare it in
+#      `REQUIREMENTS`. See [Scenario Requirements](./7_scenario_requirements.ipynb).
 #
 # 3. **Default Dataset**: Pass `default_dataset_config=` to `super().__init__()` to specify the datasets your scenario uses out of the box.
 #    - Returns a `DatasetAttackConfiguration` with named sources (e.g., `sources=[DatasetSource(name="my_dataset")]`)
