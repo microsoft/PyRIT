@@ -229,6 +229,27 @@ async def test_newest_objective_seed_group_read_finds_its_groups_in_one_pass(sql
     assert [sum("SeedPromptEntries" in step for step in plan) for plan in plans] == [1, 1]
 
 
+async def test_looking_up_copied_seeds_does_not_read_their_whole_dataset(sqlite_instance: MemoryInterface) -> None:
+    # Enough IDs that SQLite would rather read a whole dataset by name.
+    seeds = [SeedPrompt(value=str(i), dataset_name="stored", prompt_group_id=uuid4()) for i in range(50)]
+    await sqlite_instance.add_seeds_to_memory_async(seeds=seeds, added_by="tester")
+
+    plans = await _get_query_plans_async(
+        sqlite_instance,
+        read=sqlite_instance._run_database_operation_async(
+            sqlite_instance._get_copied_group_ids,
+            seeds=seeds,
+            stored_groups={seed.id: seed.prompt_group_id for seed in seeds},
+            copy_unit=lambda member: (member.prompt_group_id, None),
+        ),
+    )
+
+    # The name index would read the dataset again for every batch of IDs.
+    assert [step for plan in plans for step in plan] == [
+        "SEARCH SeedPromptEntries USING INDEX sqlite_autoindex_SeedPromptEntries_1 (id=?)"
+    ]
+
+
 async def test_summary_lists_authors_and_groups_in_the_order_seeds_were_added(sqlite_instance: MemoryInterface) -> None:
     """The earliest-added seeds' lists come first, then names not yet listed; lists added together sort by name."""
     first = datetime(2026, 11, 1, 12, tzinfo=UTC)

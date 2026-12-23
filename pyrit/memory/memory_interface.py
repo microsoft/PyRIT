@@ -7066,12 +7066,14 @@ class MemoryInterface(abc.ABC):
                 ids_by_dataset.setdefault(seed.dataset_name, set()).add(seed.id)
         stored_in_dataset: set[tuple[str, uuid.UUID]] = set()
         for dataset_name, ids in ids_by_dataset.items():
+            # SQLite would answer a plain name comparison from the name index and read the whole dataset for every
+            # batch. The cast keeps the lookup on the IDs, and compares under the column's collation.
             # The name takes one bind of the statement's budget.
             for entry in self._execute_batched_query(
                 SeedEntry,
                 batch_column=SeedEntry.id,
                 batch_values=list(ids),
-                other_conditions=[SeedEntry.dataset_name == dataset_name],
+                other_conditions=[sql_cast(SeedEntry.dataset_name, SeedEntry.dataset_name.type) == dataset_name],
                 batch_size=self._MAX_BIND_VARS - 1,
             ):
                 stored_in_dataset.add((dataset_name, entry.id))
