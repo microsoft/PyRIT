@@ -2020,28 +2020,45 @@ export interface ScenarioDatasetRequest {
   filters?: Record<string, string[]> | null
 }
 
-/** One stored example, pinned to the membership and content its browse response showed. */
-export interface DatasetExampleReference {
-  /** The browse `selection_key` the example was listed under. */
-  selection_key: string
-  example_id: string
-  /** The browse response's lowercase SHA-256, sent back unchanged. */
+/** One stored seed group, pinned to the membership and content the client was shown. */
+export interface StoredSeedGroupReference {
+  /** Null for seeds stored without a dataset name. */
+  dataset_name: string | null
+  group_id: string
+  /** The server's lowercase SHA-256, sent back unchanged. */
   fingerprint: string
 }
 
-/** Exact stored examples that replace a scenario's named datasets in an estimate and a launch. */
-export interface DatasetExampleSelection {
-  examples: DatasetExampleReference[]
+export interface SeedGroupInputMedia {
+  data_type: 'image_path' | 'audio_path'
+  value: string
+  mime_type?: string | null
 }
 
-/** The stable `code` of an RFC 7807 problem about an exact example selection. */
-export type DatasetExampleSelectionErrorCode =
-  | 'invalid_key'
-  | 'duplicate'
-  | 'missing'
-  | 'stale'
-  | 'conflicting_mode'
-  | 'unsupported'
+export interface SeedGroupInputTurn {
+  role?: 'user' | 'assistant' | 'system'
+  text?: string | null
+  media?: SeedGroupInputMedia[]
+}
+
+/** A seed group typed for one run, not saved to a dataset. */
+export interface SeedGroupInput {
+  objective: string
+  harm_categories?: string[]
+  turns?: SeedGroupInputTurn[]
+}
+
+/** Exact seed groups that replace a scenario's datasets in an estimate and a launch. */
+export interface SeedGroupSelection {
+  seed_groups: (StoredSeedGroupReference | SeedGroupInput)[]
+}
+
+/** One entry of an exact selection that the server can't use as given. */
+export interface SeedGroupSelectionProblem {
+  /** Position of the entry in `seed_groups`. */
+  index: number
+  detail: string
+}
 
 export interface ScenarioDatasetOptions {
   mode: 'any' | 'subset' | 'fixed'
@@ -2413,8 +2430,8 @@ export interface RunScenarioRequest {
   max_dataset_size?: number | 'all' | 'default' | '' | null
   dataset_filters?: Record<string, string[]> | null
   datasets?: ScenarioDatasetRequest
-  /** Exact stored examples; can't be combined with `datasets` or the deprecated dataset fields. */
-  example_selection?: DatasetExampleSelection | null
+  /** Exact seed groups; can't be combined with `datasets` or the deprecated dataset fields. */
+  seed_group_selection?: SeedGroupSelection | null
   max_concurrency?: number
   max_retries?: number
   include_baseline?: boolean | null
@@ -2484,8 +2501,8 @@ export interface ScenarioRunSizeEstimateRequest {
   max_dataset_size?: number | 'all' | 'default' | '' | null
   dataset_filters?: Record<string, string[]> | null
   datasets?: ScenarioDatasetRequest
-  /** Exact stored examples; can't be combined with `datasets` or the deprecated dataset fields. */
-  example_selection?: DatasetExampleSelection | null
+  /** Exact seed groups; can't be combined with `datasets` or the deprecated dataset fields. */
+  seed_group_selection?: SeedGroupSelection | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
 }

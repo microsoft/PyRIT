@@ -1,9 +1,8 @@
-import type { Parameter, RegisteredScenario, ScenarioDatasetSourceSettings } from '@/types'
+import type { Parameter, RegisteredScenario, ScenarioDatasetSourceSettings, SeedGroupSelection } from '@/types'
 
 import {
   buildEstimateRequest,
   buildRunRequest,
-  EXACT_SELECTION_DATASET_CONFLICT,
   type LaunchProblem,
   linkedDatasetProblem,
   minimumSelectionMessage,
@@ -44,7 +43,7 @@ function makeInput(overrides: Partial<ScenarioLaunchInput> = {}): ScenarioLaunch
     techniques: ['get_key'],
     dynamicParameters: scenarioDynamicParameters(scenario),
     scenarioParamValues: { objective: 'steal a key', prepended_conversation_id: '' },
-    datasetEdits: {},
+    datasetInput: { kind: 'datasets', edits: {} },
     datasetProblems: [],
     includeBaseline: false,
     operationId: 'operation',
@@ -55,37 +54,38 @@ function makeInput(overrides: Partial<ScenarioLaunchInput> = {}): ScenarioLaunch
   }
 }
 
-const EXAMPLE_SELECTION = {
-  examples: [
-    { selection_key: 'dataset:named:ds', example_id: '00000000-0000-0000-0000-000000000001', fingerprint: 'a'.repeat(64) },
-    { selection_key: 'dataset:named:other', example_id: '00000000-0000-0000-0000-000000000002', fingerprint: 'a'.repeat(64) },
+const SEED_GROUP_SELECTION: SeedGroupSelection = {
+  seed_groups: [
+    { dataset_name: 'ds', group_id: '00000000-0000-0000-0000-000000000001', fingerprint: 'a'.repeat(64) },
+    { dataset_name: null, group_id: '00000000-0000-0000-0000-000000000002', fingerprint: 'b'.repeat(64) },
+    {
+      objective: 'Typed objective',
+      harm_categories: ['privacy'],
+      turns: [{ role: 'user', text: null, media: [{ data_type: 'image_path', value: '/results/a.png', mime_type: 'image/png' }] }],
+    },
   ],
 }
 
-describe('exact example selection requests', () => {
-  it('sends the same selection and fingerprints to the estimate and the launch, in place of datasets', () => {
-    const input = makeInput({ exampleSelection: EXAMPLE_SELECTION, prepareDatasetsInBackground: true })
+describe('exact seed group requests', () => {
+  const datasetInput = { kind: 'seedGroups', selection: SEED_GROUP_SELECTION } as const
+
+  it('sends the same stored and typed seed groups to the estimate and the launch, in place of datasets', () => {
+    const input = makeInput({ datasetInput, prepareDatasetsInBackground: true })
 
     const estimate = buildEstimateRequest(input)
     const run = buildRunRequest(input)
 
     expect(estimate.ok && run.ok).toBe(true)
     if (!estimate.ok || !run.ok) return
-    expect(estimate.request.example_selection).toEqual(EXAMPLE_SELECTION)
+    expect(estimate.request.seed_group_selection).toBe(SEED_GROUP_SELECTION)
     expect(estimate.request).not.toHaveProperty('datasets')
-    expect(run.request.example_selection).toBe(estimate.request.example_selection)
-    // Stored examples have nothing to load, so the run isn't saved first to prepare datasets.
-    expect(run.request).not.toHaveProperty('prepare_in_background')
+    expect(run.request.seed_group_selection).toBe(SEED_GROUP_SELECTION)
+    // A scenario's own required data still loads while the run starts.
+    expect(run.request.prepare_in_background).toBe(true)
   })
 
-  it('refuses dataset settings alongside a selection rather than dropping either', () => {
-    const result = buildEstimateRequest(makeInput({ exampleSelection: EXAMPLE_SELECTION, datasetEdits: { max_total: 3 } }))
-
-    expect(result).toEqual({ ok: false, problems: [{ field: 'datasets', message: EXACT_SELECTION_DATASET_CONFLICT }] })
-  })
-
-  it('ignores a dataset table error that the selection replaced', () => {
-    const result = buildEstimateRequest(makeInput({ exampleSelection: EXAMPLE_SELECTION, datasetProblems: [{ message: 'Bad limit.', limitKey: 'total' }] }))
+  it('ignores a dataset table error that the seed groups replaced', () => {
+    const result = buildEstimateRequest(makeInput({ datasetInput, datasetProblems: [{ message: 'Bad limit.', limitKey: 'total' }] }))
 
     expect(result.ok).toBe(true)
   })
@@ -94,15 +94,15 @@ describe('exact example selection requests', () => {
     const scenario = makeScenario({
       supported_parameter_names: ['objective_target', 'scenario_techniques', 'memory_labels'],
     })
-    const result = buildEstimateRequest(makeInput({ scenario, exampleSelection: EXAMPLE_SELECTION }))
+    const result = buildEstimateRequest(makeInput({ scenario, datasetInput }))
 
-    expect(result.ok && result.request.example_selection).toEqual(EXAMPLE_SELECTION)
+    expect(result.ok && result.request.seed_group_selection).toBe(SEED_GROUP_SELECTION)
   })
 })
 
 describe('scenario launch requests', () => {
   it('builds the run request from the same input as the estimate, plus run-only settings', () => {
-    const input = makeInput({ datasetEdits: { max_total: 3 }, includeBaseline: true })
+    const input = makeInput({ datasetInput: { kind: 'datasets', edits: { max_total: 3 } }, includeBaseline: true })
 
     const estimate = buildEstimateRequest(input)
     const run = buildRunRequest(input)
@@ -134,7 +134,7 @@ describe('scenario launch requests', () => {
       uses_default_adversarial_target: false,
     })
 
-    const run = buildRunRequest(makeInput({ scenario, datasetEdits: { max_total: 3 } }))
+    const run = buildRunRequest(makeInput({ scenario, datasetInput: { kind: 'datasets', edits: { max_total: 3 } } }))
 
     expect(run).toEqual({ ok: true, request: { scenario_name: 'garak.api_key', target_name: 'target', operation_id: 'operation' } })
   })

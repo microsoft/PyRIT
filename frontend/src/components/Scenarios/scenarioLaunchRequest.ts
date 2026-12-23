@@ -1,6 +1,5 @@
 import { buildParametersFromForm, type ParameterFormValue } from '@/components/Parameters/parameterForm'
 import type {
-  DatasetExampleSelection,
   Parameter,
   RegisteredComponentReference,
   RegisteredScenario,
@@ -9,6 +8,7 @@ import type {
   ScenarioDatasetRequest,
   ScenarioDatasetSettings,
   ScenarioRunSizeEstimateRequest,
+  SeedGroupSelection,
   TechniqueOverride,
 } from '@/types'
 
@@ -101,15 +101,11 @@ export function omittedLinkedDatasetsMessage(names: readonly string[]): string {
     : `The linked datasets ${labels} aren't stored datasets this scenario can use, so they weren't selected.`
 }
 
-/** Why exact examples and dataset settings can't launch together, as the backend's `conflicting_mode` says. */
-export const EXACT_SELECTION_DATASET_CONFLICT = 'Selected examples replace dataset sources, limits, filters, and loading. '
-  + 'Clear the dataset settings, or use datasets instead of the selected examples.'
-
-/** What the form shows instead of the dataset table while exact examples replace the datasets. */
+/** What the form shows instead of the dataset table while exact seed groups replace the datasets. */
 export function exactSelectionSummary(count: number): string {
-  const examples = count === 1 ? 'the 1 example' : `the ${count} examples`
-  return `This scan runs ${examples} selected for the saved run, exactly as shown. `
-    + "Dataset sources, limits, filters, and loading don't apply."
+  const seedGroups = count === 1 ? 'the 1 seed group' : `the ${count} seed groups`
+  return `This scan runs ${seedGroups} selected for the saved run. `
+    + "Dataset sources, limits, and filters don't apply."
 }
 
 /**
@@ -133,6 +129,14 @@ export function usesScenarioDatasets(scenario: RegisteredScenario, defaults: Sce
 }
 
 /**
+ * What a launch draws its seed groups from: edits to the scenario's datasets, or the exact seed groups a saved run
+ * used. The exact ones are sent back unchanged, and the server decides whether they can still run.
+ */
+export type ScenarioDatasetInput =
+  | { kind: 'datasets', edits: ScenarioDatasetRequest }
+  | { kind: 'seedGroups', selection: SeedGroupSelection }
+
+/**
  * The one effective launch configuration. The estimate and the run request are
  * both built from it, so the preview always describes what gets launched.
  */
@@ -149,7 +153,7 @@ export interface ScenarioLaunchInput {
    * control for, and rendered ones whose field is untouched.
    */
   presetScenarioParams?: Record<string, unknown>
-  datasetEdits: ScenarioDatasetRequest
+  datasetInput: ScenarioDatasetInput
   /** Every dataset setting the table reports it can't use. */
   datasetProblems: readonly DatasetSettingProblem[]
   /**
@@ -157,11 +161,6 @@ export interface ScenarioLaunchInput {
    * `minimumSelectionMessage`). The estimate leaves it to the server, which may reject another field first.
    */
   datasetSelectionError?: string | null
-  /**
-   * Exact stored examples, such as a saved run's. Sent as is in place of the dataset edits, so the estimate
-   * and the launch name the same examples and fingerprints; the server reports unsupported scenarios.
-   */
-  exampleSelection?: DatasetExampleSelection | null | undefined
   /** Why the linked dataset names can't launch; see `linkedDatasetProblem`. */
   linkedDatasetError?: string | null
   /** Save the run first and load its datasets while it starts, so Launch doesn't wait for providers. */
@@ -233,9 +232,8 @@ export function buildEstimateRequest({
   dynamicParameters,
   scenarioParamValues,
   presetScenarioParams = {},
-  datasetEdits,
+  datasetInput,
   datasetProblems,
-  exampleSelection,
   includeBaseline,
   techniqueOverride,
   techniqueEditError,
@@ -251,8 +249,7 @@ export function buildEstimateRequest({
   }
   const supportsDatasets = supportsParameter(scenario, 'dataset_config')
   addProblem('techniques', techniqueSelectionProblem(scenario, techniques))
-  // Exact examples replace the dataset table, so the problems it reports don't apply to them.
-  if (supportsDatasets && !exampleSelection) {
+  if (supportsDatasets && datasetInput.kind === 'datasets') {
     for (const { message, limitKey } of datasetProblems) {
       problems.push(limitKey ? { field: 'datasets', message, datasetControl: limitKey } : { field: 'datasets', message })
     }
@@ -283,9 +280,6 @@ export function buildEstimateRequest({
     if (Object.keys(built).length > 0) scenarioParams = built
   }
 
-  if (exampleSelection) {
-    if (Object.keys(datasetEdits).length > 0) problems.push({ field: 'datasets', message: EXACT_SELECTION_DATASET_CONFLICT })
-  }
   if (problems.length > 0) return { ok: false, problems: orderedProblems(problems) }
   const request: ScenarioRunSizeEstimateRequest = {}
   if (scoringTargetName) request.scoring_target_name = scoringTargetName
@@ -303,10 +297,10 @@ export function buildEstimateRequest({
   if (scenario.uses_default_adversarial_target && adversarialTargetName) {
     request.adversarial_target_name = adversarialTargetName
   }
-  if (exampleSelection) {
-    request.example_selection = exampleSelection
-  } else if (supportsDatasets && Object.keys(datasetEdits).length > 0) {
-    request.datasets = datasetEdits
+  if (datasetInput.kind === 'seedGroups') {
+    request.seed_group_selection = datasetInput.selection
+  } else if (supportsDatasets && Object.keys(datasetInput.edits).length > 0) {
+    request.datasets = datasetInput.edits
   }
   const sentPresetParams = Object.fromEntries(Object.entries(presetScenarioParams).filter(
     ([name]) => supportsPrependedConversation || !CONVERSATION_PARAMETER_NAMES.has(name),
@@ -364,8 +358,7 @@ export function buildRunRequest(input: ScenarioLaunchInput): BuildRunRequestResu
     scenario_name: input.scenario.scenario_name,
     ...estimateResult.request,
   }
-  // Exact examples are already stored, so there is nothing to load in the background.
-  if (input.prepareDatasetsInBackground && !request.example_selection) request.prepare_in_background = true
+  if (input.prepareDatasetsInBackground) request.prepare_in_background = true
   if (input.operationId) request.operation_id = input.operationId
   if (supportsParameter(input.scenario, 'max_concurrency')) {
     request.max_concurrency = input.maxConcurrency

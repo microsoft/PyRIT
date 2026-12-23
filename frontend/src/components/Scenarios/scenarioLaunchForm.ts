@@ -1,6 +1,5 @@
 import { getInitialFormValues, type ParameterFormValue } from '@/components/Parameters/parameterForm'
 import type {
-  DatasetExampleSelection,
   Parameter,
   RegisteredScenario,
   RunScenarioRequest,
@@ -12,7 +11,7 @@ import type {
 import { sameTarget } from '@/utils/targetIdentity'
 
 import { type DatasetSettingProblem, withScanLevelLoading } from './datasetPresentation'
-import { DEFAULT_MAX_CONCURRENCY, DEFAULT_MAX_RETRIES } from './scenarioLaunchRequest'
+import { DEFAULT_MAX_CONCURRENCY, DEFAULT_MAX_RETRIES, type ScenarioDatasetInput } from './scenarioLaunchRequest'
 
 export interface TechniqueOptions {
   techniques: ScenarioTechniqueSummary[]
@@ -51,10 +50,8 @@ export interface ScenarioLaunchFormState {
   adversarialTargetName: string
   selectedTechniques: string[]
   baselineChecked: boolean
-  datasetEdits: ScenarioDatasetRequest
+  datasetInput: ScenarioDatasetInput
   datasetProblems: DatasetSettingProblem[]
-  /** Exact examples a saved run launched with. They replace the datasets until cleared, never resampled. */
-  exampleSelection?: DatasetExampleSelection
   maxConcurrency: number
   maxRetries: number
   scenarioParamValues: Record<string, ParameterFormValue>
@@ -81,7 +78,7 @@ export type ScenarioLaunchFormAction =
   | { type: 'clearTechniques', includesBaseline: boolean }
   | { type: 'setDatasetEdits', edits: ScenarioDatasetRequest }
   | { type: 'setDatasetProblems', problems: DatasetSettingProblem[] }
-  | { type: 'clearExampleSelection' }
+  | { type: 'useDatasets' }
   | { type: 'setMaxConcurrency', value: number }
   | { type: 'setMaxRetries', value: number }
   | { type: 'setParam', name: string, value: ParameterFormValue }
@@ -104,7 +101,8 @@ interface InitialFormInput {
   initialRun?: RunScenarioRequest | undefined
   /**
    * Dataset names a link preselected. When given, they replace the sources from the saved run or
-   * preset; that request's other dataset settings, such as limits, still apply.
+   * preset; that request's other dataset settings, such as limits, still apply. They also replace a saved run's
+   * exact seed groups.
    */
   datasetNames?: readonly string[]
 }
@@ -144,9 +142,13 @@ export function initialScenarioLaunchForm({
     selectedTechniques: seededTechniques ?? defaultTechniques,
     baselineChecked: scenario.baseline_policy !== 'forbidden'
       && (initialRun?.include_baseline ?? preset?.preset.include_baseline ?? scenario.include_baseline_by_default),
-    datasetEdits: initialDatasetEdits(initialRun?.datasets ?? preset?.preset.datasets ?? {}, datasetNames),
+    datasetInput: initialRun?.seed_group_selection && datasetNames === undefined
+      ? { kind: 'seedGroups', selection: initialRun.seed_group_selection }
+      : {
+        kind: 'datasets',
+        edits: initialDatasetEdits(initialRun?.datasets ?? preset?.preset.datasets ?? {}, datasetNames),
+      },
     datasetProblems: [],
-    ...(initialRun?.example_selection ? { exampleSelection: initialRun.example_selection } : {}),
     maxConcurrency: initialRun?.max_concurrency ?? DEFAULT_MAX_CONCURRENCY,
     maxRetries: initialRun?.max_retries ?? DEFAULT_MAX_RETRIES,
     scenarioParamValues: getInitialFormValues(dynamicParameters, {
@@ -226,14 +228,11 @@ export function reduceScenarioLaunchForm(
         baselineChecked: action.includesBaseline ? false : state.baselineChecked,
       }
     case 'setDatasetEdits':
-      return { ...state, datasetEdits: action.edits }
+      return { ...state, datasetInput: { kind: 'datasets', edits: action.edits } }
     case 'setDatasetProblems':
       return { ...state, datasetProblems: action.problems }
-    case 'clearExampleSelection': {
-      const next = { ...state }
-      delete next.exampleSelection
-      return next
-    }
+    case 'useDatasets':
+      return { ...state, datasetInput: { kind: 'datasets', edits: {} } }
     case 'setMaxConcurrency':
       return { ...state, maxConcurrency: action.value }
     case 'setMaxRetries':

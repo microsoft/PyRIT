@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { mapScenarioRunEstimate } from '@/components/Scenarios/scenarioRunEstimateAdapter'
 import { scenariosApi } from '@/services/api'
-import { apiErrorMessage, exampleSelectionErrorCode, toApiError } from '@/services/errors'
+import { apiErrorMessage, seedGroupSelectionProblems, toApiError } from '@/services/errors'
 import type {
   ScenarioDatasetSettings,
   ScenarioRunEstimateResult,
@@ -26,7 +26,7 @@ export type EstimateRequestState =
     requestKey: string
     error: string
     httpStatus: number | null
-    /** Whether the server rejected the exact example selection, including a 409 for a changed example. */
+    /** Whether the server rejected the exact seed-group selection, including a 409 for a changed seed group. */
     selectionRejected?: boolean
   }
 
@@ -56,8 +56,8 @@ export interface ScenarioRunEstimate {
 }
 
 function isRejection(state: EstimateRequestState | null): state is Extract<EstimateRequestState, { status: 'error' }> {
-  // A 400 or 422 rejects the configuration itself; the backend is working. So does a 409 for a selected example
-  // that changed after it was shown: only choosing the examples again fixes it, so that run can't launch.
+  // A 400 or 422 rejects the configuration itself; the backend is working. So does a 409 for a selected seed group
+  // that changed after it was shown: only choosing the seed groups again fixes it, so that run can't launch.
   return state?.status === 'error'
     && (state.httpStatus === 400 || state.httpStatus === 422 || state.selectionRejected === true)
 }
@@ -115,7 +115,7 @@ export function useScenarioRunEstimate({
             requestKey,
             error: apiErrorMessage(error),
             httpStatus: error.status,
-            selectionRejected: exampleSelectionErrorCode(error) !== null,
+            selectionRejected: seedGroupSelectionProblems(error) !== null,
           })
           if (request.datasets && (error.status === 400 || error.status === 422)) {
             const defaultRequest = { ...request }
@@ -174,7 +174,7 @@ function estimateState({
     return current.result
   }
   if (current?.status === 'error') {
-    // A rejected exact selection isn't a refresh failure: the last estimate counted examples that can't run
+    // A rejected exact selection isn't a refresh failure: the last estimate counted seed groups that can't run
     // as shown, and keeping it would hide the rejection and how to recover behind "Previous estimate".
     return lastGoodEstimate && current.selectionRejected !== true
       ? {

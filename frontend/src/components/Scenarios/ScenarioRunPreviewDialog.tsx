@@ -13,9 +13,9 @@ import {
 } from '@fluentui/react-components'
 
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
-import SelectedExamplesList from '@/components/Datasets/SelectedExamplesList'
+import SelectedSeedGroupsList from '@/components/Datasets/SelectedSeedGroupsList'
 import type { ReadinessFailure } from '@/hooks/useReadinessCheck'
-import type { DatasetExampleSelection, Parameter, ScenarioRunEstimateState, TechniqueOverride } from '@/types'
+import type { Parameter, ScenarioRunEstimateState, SeedGroupSelection, TechniqueOverride } from '@/types'
 
 import ReadinessMessages from './ReadinessMessages'
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
@@ -70,8 +70,8 @@ interface ScenarioRunPreviewDialogProps {
   techniques: { baseline: boolean, names: string[] } | null
   techniqueOverride?: TechniqueOverride | undefined
   datasets: DatasetSelectionPreview | null
-  /** The exact examples that replace the datasets, or null when the run uses named datasets. */
-  selectedExamples?: DatasetExampleSelection | null
+  /** The exact seed groups that replace the datasets, or null when the run uses named datasets. */
+  selectedSeedGroups?: SeedGroupSelection | null
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
   /** Preset parameters sent verbatim that have no rendered field, already formatted. */
@@ -95,7 +95,7 @@ export default function ScenarioRunPreviewDialog({
   techniques,
   techniqueOverride,
   datasets,
-  selectedExamples = null,
+  selectedSeedGroups = null,
   dynamicParameters,
   scenarioParamValues,
   carriedParameters = [],
@@ -173,18 +173,18 @@ export default function ScenarioRunPreviewDialog({
                   <pre className={styles.techniquePreview} aria-label="Technique edit preview">{JSON.stringify(techniqueOverride.changes, null, 2)}</pre>
                 </dd>
               </div>}
-              {selectedExamples !== null && <div className={styles.previewGroup}>
+              {selectedSeedGroups !== null && <div className={styles.previewGroup}>
                 <dt>Datasets</dt>
                 <dd>
                   <div className={styles.previewStack}>
                     <Text>
-                      {selectedExamples.examples.length === 1
-                        ? '1 selected example'
-                        : `${selectedExamples.examples.length} selected examples`}
+                      {selectedSeedGroups.seed_groups.length === 1
+                        ? '1 selected seed group'
+                        : `${selectedSeedGroups.seed_groups.length} selected seed groups`}
                     </Text>
-                    <SelectedExamplesList selection={selectedExamples} />
+                    <SelectedSeedGroupsList selection={selectedSeedGroups} problems={readiness.failure?.selectionProblems} />
                     <Text size={200} className={styles.hint}>
-                      Exact selection - runs these examples as shown, without dataset limits or filters
+                      Runs these seed groups without dataset limits or filters
                     </Text>
                   </div>
                 </dd>

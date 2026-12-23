@@ -157,44 +157,47 @@ describe('useScenarioRunEstimate', () => {
     expect(view.result.current.rejection).toBe(rejection)
   })
 
-  it('treats a changed selected example as a rejection, not an unavailable backend', async () => {
+  const STALE_SEED_GROUP = {
+    type: '/errors/seed-group-selection',
+    detail: 'stale: The stored seed group changed. Refresh the dataset or choose the seed group again.',
+    code: 'stale',
+  }
+
+  it('treats a changed selected seed group as a rejection, not an unavailable backend', async () => {
     estimateRun.mockRejectedValueOnce({
       isAxiosError: true,
       response: {
         status: 409,
-        data: { detail: 'stale: The stored example changed. Refresh the dataset or choose the example again.', code: 'stale' },
+        data: STALE_SEED_GROUP,
       },
     })
-    const view = renderEstimate({ request: { techniques: ['a'], example_selection: { examples: [] } } })
+    const view = renderEstimate({ request: { techniques: ['a'], seed_group_selection: { seed_groups: [] } } })
     await settle()
 
     expect(view.result.current.state).toMatchObject({ status: 'unavailable', label: 'Fix the configuration to request an estimate.' })
-    expect(view.result.current.rejection).toContain('The stored example changed.')
+    expect(view.result.current.rejection).toContain('The stored seed group changed.')
     // Only the dataset-edit fallback re-estimates; an exact selection is never swapped for scenario defaults.
     expect(estimateRun).toHaveBeenCalledTimes(1)
   })
 
-  it('drops the previous estimate when a changed setting finds a selected example stale', async () => {
+  it('drops the previous estimate when a changed setting finds a selected seed group stale', async () => {
     estimateRun
       .mockResolvedValueOnce(response(4))
       .mockRejectedValueOnce({
         isAxiosError: true,
         response: {
           status: 409,
-          data: {
-            detail: 'stale: The stored example changed. Refresh the dataset or choose the example again.',
-            code: 'stale',
-          },
+          data: STALE_SEED_GROUP,
         },
       })
-    const example_selection = {
-      examples: [{ selection_key: 'dataset:named:harmbench', example_id: 'ex-1', fingerprint: 'a'.repeat(64) }],
+    const seed_group_selection = {
+      seed_groups: [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'a'.repeat(64) }],
     }
-    const view = renderEstimate({ request: { techniques: ['a'], example_selection } })
+    const view = renderEstimate({ request: { techniques: ['a'], seed_group_selection } })
     await settle()
     expect(view.result.current.state.status).toBe('available')
 
-    view.rerender({ request: { techniques: ['b'], example_selection } })
+    view.rerender({ request: { techniques: ['b'], seed_group_selection } })
     expect(view.result.current.state.status).toBe('refreshing')
     await settle()
 
@@ -202,9 +205,9 @@ describe('useScenarioRunEstimate', () => {
     expect(view.result.current.state).toMatchObject({
       status: 'unavailable',
       label: 'Fix the configuration to request an estimate.',
-      note: expect.stringContaining('The stored example changed.'),
+      note: expect.stringContaining('The stored seed group changed.'),
     })
-    expect(view.result.current.rejection).toContain('choose the example again')
+    expect(view.result.current.rejection).toContain('choose the seed group again')
   })
 
   it('keeps the previous estimate when a later refresh fails for another conflict', async () => {

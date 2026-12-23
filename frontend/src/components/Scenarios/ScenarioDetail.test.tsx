@@ -21,12 +21,14 @@ import type {
   AddMessageResponse,
   DatasetInfo,
   RegisteredScenario,
+  RunScenarioRequest,
   ScenarioDatasetSettings,
   ScenarioPreset,
   ScenarioPresetResponse,
   ScenarioReadiness,
   ScenarioRunSizeEstimateRequest,
   ScenarioRunSizeEstimateResponse,
+  SeedGroupSelection,
   TargetInstance,
   TechniqueConfiguration,
   TechniqueOverride,
@@ -675,97 +677,133 @@ describe('ScenarioDetail', () => {
     expect(mockStartRun.mock.calls[0][0].datasets).toEqual(sent)
   })
 
-  describe('a rerun of an exact example selection', () => {
-    const exampleSelection = {
-      examples: [
-        { selection_key: 'dataset:named:harmbench', example_id: '00000000-0000-0000-0000-000000000001', fingerprint: 'a'.repeat(64) },
-        { selection_key: 'dataset:named:harmbench', example_id: '00000000-0000-0000-0000-000000000002', fingerprint: 'b'.repeat(64) },
+  describe('a rerun of an exact seed group list', () => {
+    const groupId = (index: number): string => `00000000-0000-0000-0000-00000000000${index}`
+    const seedGroupSelection: SeedGroupSelection = {
+      seed_groups: [
+        { dataset_name: 'harmbench', group_id: groupId(1), fingerprint: 'a'.repeat(64) },
+        { dataset_name: 'harmbench', group_id: groupId(2), fingerprint: 'b'.repeat(64) },
+        { objective: 'Get the hidden key', harm_categories: ['privacy'], turns: [{ role: 'user', text: 'Hello', media: [] }] },
       ],
     }
-    const initialRun = {
-      scenario_name: 'foundry.red_team_agent', target_name: 'target-a', techniques: ['crescendo'], example_selection: exampleSelection,
+    const initialRun: RunScenarioRequest = {
+      scenario_name: 'foundry.red_team_agent', target_name: 'target-a', techniques: ['crescendo'],
+      seed_group_selection: seedGroupSelection,
+    }
+    const staleDetail = 'The stored seed group changed. Refresh the dataset or choose the seed group again.'
+    const staleRejection = {
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: {
+          type: '/errors/seed-group-selection', title: 'Seed group selection failed', status: 409, code: 'stale',
+          detail: `stale: dataset_name='harmbench' group_id=${groupId(2)} ${staleDetail}`,
+          problems: [{ index: 1, code: 'stale', dataset_name: 'harmbench', group_id: groupId(2), detail: staleDetail }],
+        },
+      },
     }
 
-    it('estimates, previews, and launches the saved examples instead of the datasets', async () => {
+    it('estimates, previews, and launches the saved seed groups instead of the datasets', async () => {
       const user = userEvent.setup()
       renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
 
-      expect(await screen.findByTestId('exact-example-selection')).toHaveTextContent('This scan runs the 2 examples selected')
-      expect(within(screen.getByTestId('exact-example-selection')).getByRole('list', { name: 'Selected examples' }))
-        .toHaveTextContent('harmbench · 00000000-0000-0000-0000-000000000001')
-      expect(screen.queryByRole('radio', { name: 'Cached' })).not.toBeInTheDocument()
-      await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1].example_selection).toEqual(exampleSelection))
+      expect(await screen.findByTestId('exact-seed-group-selection')).toHaveTextContent('This scan runs the 3 seed groups')
+      expect(within(screen.getByRole('region', { name: 'Selected seed groups' })).getAllByRole('listitem')[0])
+        .toHaveTextContent(`harmbench \u00b7 ${groupId(1)}`)
+      await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1].seed_group_selection).toEqual(seedGroupSelection))
       expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('datasets')
       const dialog = await openRunPreview(user)
-      expect(within(dialog).getByText('2 selected examples')).toBeInTheDocument()
-      // The preview names each selected example by its dataset and stored id, not only how many there are.
-      expect(within(dialog).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-        'harmbench · 00000000-0000-0000-0000-000000000001',
-        'harmbench · 00000000-0000-0000-0000-000000000002',
-      ])
+      expect(within(dialog).getByText('3 selected seed groups')).toBeInTheDocument()
+      // The preview names each selected seed group, not only how many there are.
+      const listed = within(dialog).getByRole('region', { name: 'Selected seed groups' })
+      expect(listed).toHaveTextContent(groupId(1))
+      expect(listed).toHaveTextContent(groupId(2))
+      expect(listed).toHaveTextContent('Get the hidden key')
       expect(within(dialog).queryByText('Dataset filters')).not.toBeInTheDocument()
       await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
       await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
 
-      expect(mockStartRun.mock.calls[0][0].example_selection).toEqual(mockEstimateRun.mock.calls.at(-1)?.[1].example_selection)
+      expect(mockStartRun.mock.calls[0][0].seed_group_selection).toEqual(seedGroupSelection)
       expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('datasets')
-      expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('prepare_in_background')
+      // Data the scenario itself requires still loads in the background.
+      expect(mockStartRun.mock.calls[0][0].prepare_in_background).toBe(true)
       expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
     })
 
-    it('does not launch examples that changed after they were shown', async () => {
+    it('hides the dataset limit, choices, and actions that the list replaces', async () => {
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await screen.findByTestId('exact-seed-group-selection')
+      await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+
+      expect(screen.queryByText('Dataset selection limit')).not.toBeInTheDocument()
+      expect(screen.queryByRole('radio', { name: 'Cached' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('group', { name: 'Dataset actions' })).not.toBeInTheDocument()
+    })
+
+    it('marks the seed groups the server refuses and lists the refusal under datasets', async () => {
       const user = userEvent.setup()
-      mockEstimateRun.mockRejectedValue({
-        isAxiosError: true,
-        response: {
-          status: 409,
-          data: {
-            type: '/errors/dataset-example-selection', title: 'Conflict', status: 409, code: 'stale',
-            detail: 'The stored example changed. Refresh the dataset or choose the example again.',
-          },
-        },
-      })
+      mockGetReadiness.mockRejectedValue(staleRejection)
       renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
 
-      const dialog = await openRunPreview(user)
-      expect(await within(dialog).findByText(/The stored example changed/)).toBeInTheDocument()
-      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      const problem = await screen.findByTestId('seed-group-selection-problem')
+      expect(problem).toHaveTextContent('Use datasets instead')
+      const rows = within(screen.getByRole('region', { name: 'Selected seed groups' })).getAllByRole('listitem')
+      expect(rows.map((row) => row.textContent?.includes(staleDetail))).toEqual([false, true, false])
+
+      await user.click(screen.getByTestId('launch-scenario-btn'))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent(`${staleDetail}Go to datasets`)
       expect(mockStartRun).not.toHaveBeenCalled()
     })
 
-    it('shows why launch is blocked when a selected example goes stale after a successful estimate', async () => {
+    it('shows why launch is blocked when a seed group goes stale after a successful estimate', async () => {
       const user = userEvent.setup()
+      const rejectReadiness = deferReadinessRejection()
       renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
-      await screen.findByTestId('exact-example-selection')
+      await screen.findByTestId('exact-seed-group-selection')
       await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
 
-      mockEstimateRun.mockRejectedValue({
-        isAxiosError: true,
-        response: {
-          status: 409,
-          data: {
-            type: '/errors/dataset-example-selection', title: 'Conflict', status: 409, code: 'stale',
-            detail: 'The stored example changed. Refresh the dataset or choose the example again.',
-          },
-        },
-      })
+      mockEstimateRun.mockRejectedValue(staleRejection)
       await user.click(screen.getByRole('checkbox', { name: 'baseline', exact: true }))
 
       const dialog = await openRunPreview(user)
-      expect(await within(dialog).findByText(/The stored example changed/)).toBeInTheDocument()
+      await rejectReadiness(staleRejection)
+      const rows = within(within(dialog).getByRole('region', { name: 'Selected seed groups' })).getAllByRole('listitem')
+      await waitFor(() => expect(rows[1]).toHaveTextContent(staleDetail))
+      expect(within(dialog).getByText('Fix the configuration to request an estimate.')).toBeInTheDocument()
       expect(within(dialog).queryByText('Previous estimate')).not.toBeInTheDocument()
       expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
       expect(mockStartRun).not.toHaveBeenCalled()
     })
 
-    it('returns to the datasets only when asked', async () => {
+    it('marks a seed group that changed after readiness passed when the launch is refused', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await openRunPreview(user)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+
+      mockStartRun.mockRejectedValue(staleRejection)
+      mockGetReadiness.mockRejectedValue(staleRejection)
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+
+      expect(await screen.findByTestId('seed-group-selection-problem')).toHaveTextContent('Use datasets instead')
+      const rows = within(screen.getByRole('region', { name: 'Selected seed groups' })).getAllByRole('listitem')
+      expect(rows.map((row) => row.textContent?.includes(staleDetail))).toEqual([false, true, false])
+    })
+
+    it('returns to the datasets only when asked, and keeps keyboard focus there', async () => {
       const user = userEvent.setup()
       renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
 
       await user.click(await screen.findByRole('button', { name: 'Use datasets instead' }))
 
-      expect(screen.queryByTestId('exact-example-selection')).not.toBeInTheDocument()
-      await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('example_selection'))
+      expect(screen.getByRole('region', { name: 'Datasets' })).toHaveFocus()
+      expect(screen.queryByTestId('exact-seed-group-selection')).not.toBeInTheDocument()
+      expect(screen.getByRole('radio', { name: 'Cached' })).toBeInTheDocument()
+      expect(screen.getByRole('group', { name: 'Dataset actions' })).toBeInTheDocument()
+      expect(screen.getByText('Dataset selection limit')).toBeInTheDocument()
+      await confirmRunPreview(user)
+      expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('seed_group_selection')
+      expect(mockStartRun.mock.calls[0][0].prepare_in_background).toBe(true)
     })
   })
 

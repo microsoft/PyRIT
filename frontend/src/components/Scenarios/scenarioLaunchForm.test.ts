@@ -1,4 +1,4 @@
-import type { RegisteredScenario, TargetInstance } from '@/types'
+import type { RegisteredScenario, RunScenarioRequest, SeedGroupSelection, TargetInstance } from '@/types'
 
 import {
   initialScenarioLaunchForm,
@@ -20,7 +20,7 @@ function state(overrides: Partial<ScenarioLaunchFormState> = {}): ScenarioLaunch
     adversarialTargetName: '',
     selectedTechniques: ['a'],
     baselineChecked: false,
-    datasetEdits: {},
+    datasetInput: { kind: 'datasets', edits: {} },
     datasetProblems: [],
     maxConcurrency: 10,
     maxRetries: 0,
@@ -162,27 +162,41 @@ describe('scenario launch form', () => {
     expect(next.selectedTechniques).toEqual(['a'])
   })
 
-  it('keeps the exact examples of a saved run until they are cleared', () => {
-    const exampleSelection = { examples: [{ selection_key: 'dataset:named:ds', example_id: 'example-1', fingerprint: 'a'.repeat(64) }] }
-    const initial = initialScenarioLaunchForm({
-      scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
-      targets: [],
-      defaultObjectiveTarget: null,
-      adversarialTargets: [],
-      defaultAdversarialTarget: null,
-      defaultTechniques: ['a'],
-      dynamicParameters: [],
-      initialConversationId: '',
-      initialRun: { scenario_name: 'scenario', example_selection: exampleSelection },
+  describe('a saved run with exact seed groups', () => {
+    const selection: SeedGroupSelection = {
+      seed_groups: [
+        { dataset_name: 'ds', group_id: 'group-1', fingerprint: 'a'.repeat(64) },
+        { objective: 'Typed objective' },
+      ],
+    }
+    const initialForm = (run: Partial<RunScenarioRequest>, datasetNames?: string[]): ScenarioLaunchFormState =>
+      initialScenarioLaunchForm({
+        scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
+        targets: [],
+        defaultObjectiveTarget: null,
+        adversarialTargets: [],
+        defaultAdversarialTarget: null,
+        defaultTechniques: ['a'],
+        dynamicParameters: [],
+        initialConversationId: '',
+        initialRun: { scenario_name: 'scenario', seed_group_selection: selection, ...run },
+        ...(datasetNames ? { datasetNames } : {}),
+      })
+
+    it('keeps them unchanged until the scan returns to datasets', () => {
+      const initial = initialForm({})
+
+      expect(initial.datasetInput).toEqual({ kind: 'seedGroups', selection })
+      expect(reduce(initial, [{ type: 'useDatasets' }]).datasetInput).toEqual({ kind: 'datasets', edits: {} })
     })
 
-    expect(initial.exampleSelection).toBe(exampleSelection)
-    expect(initial.datasetEdits).toEqual({})
-    expect(reduce(initial, [{ type: 'clearExampleSelection' }])).not.toHaveProperty('exampleSelection')
-  })
+    it('keeps them when an API run also saved default dataset settings, which the server allows', () => {
+      expect(initialForm({ datasets: { max_total: 'default' } }).datasetInput).toEqual({ kind: 'seedGroups', selection })
+    })
 
-  it('starts without exact examples for a fresh form', () => {
-    expect(state()).not.toHaveProperty('exampleSelection')
+    it('replaces them with datasets a link names', () => {
+      expect(initialForm({}, ['linked']).datasetInput).toMatchObject({ kind: 'datasets', edits: { sources: [{ name: 'linked' }] } })
+    })
   })
 
   it('clears a saved conversation together with its converter switch', () => {

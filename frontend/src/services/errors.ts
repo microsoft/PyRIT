@@ -1,6 +1,6 @@
 import type { AxiosError } from 'axios'
 
-import type { DatasetExampleSelectionErrorCode, Operation } from '@/types'
+import type { Operation, SeedGroupSelectionProblem } from '@/types'
 
 export function conflictingOperation(cause: unknown): Operation | null {
   if (!isAxiosError(cause) || cause.response?.status !== 409) return null
@@ -177,24 +177,23 @@ export function notSaveableReason(error: ApiError): string | null {
   return typeof data.not_saveable_reason === 'string' ? data.not_saveable_reason : null
 }
 
-const EXAMPLE_SELECTION_ERROR_CODES: ReadonlySet<string> = new Set<DatasetExampleSelectionErrorCode>([
-  'invalid_key', 'duplicate', 'missing', 'stale', 'conflicting_mode', 'unsupported',
-])
+/** Problem type the backend gives an exact seed-group selection it can't use. */
+const SEED_GROUP_SELECTION_ERROR_TYPE = '/errors/seed-group-selection'
 
-function isExampleSelectionErrorCode(code: string): code is DatasetExampleSelectionErrorCode {
-  return EXAMPLE_SELECTION_ERROR_CODES.has(code)
+function isSeedGroupSelectionProblem(value: unknown): value is SeedGroupSelectionProblem {
+  return typeof value === 'object' && value !== null
+    && 'index' in value && typeof value.index === 'number' && 'detail' in value && typeof value.detail === 'string'
 }
 
 /**
- * The stable code of a problem about an exact example selection: 409 for a changed example, 400 for the rest.
- * Null for any other error, including a 422 for an oversized list, which carries no selection code.
+ * The entries the backend named when it refused an exact seed-group selection: 409 for a changed or missing seed
+ * group, 400 for the rest. Empty when the refusal names no entry, and null for any other error.
  */
-export function exampleSelectionErrorCode(error: ApiError): DatasetExampleSelectionErrorCode | null {
-  if ((error.status !== 400 && error.status !== 409) || !isAxiosError(error.raw)) return null
+export function seedGroupSelectionProblems(error: ApiError): SeedGroupSelectionProblem[] | null {
+  if (error.type !== SEED_GROUP_SELECTION_ERROR_TYPE || !isAxiosError(error.raw)) return null
   const data: unknown = error.raw.response?.data
-  if (typeof data !== 'object' || data === null || !('code' in data)) return null
-  const code = data.code
-  return typeof code === 'string' && isExampleSelectionErrorCode(code) ? code : null
+  if (typeof data !== 'object' || data === null || !('problems' in data) || !Array.isArray(data.problems)) return []
+  return data.problems.filter(isSeedGroupSelectionProblem)
 }
 
 /** Problem type the backend gives a scenario delete it refused because presets use the scenario. */

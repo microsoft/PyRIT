@@ -1,10 +1,10 @@
 import {
   apiErrorMessage,
   decodeBlobErrorAsync,
-  exampleSelectionErrorCode,
   isNotSaveableError,
   notSaveableReason,
   retryAfterMilliseconds,
+  seedGroupSelectionProblems,
   toApiError,
 } from './errors'
 import type { ApiError } from './errors'
@@ -390,30 +390,33 @@ describe('notSaveableReason', () => {
   })
 })
 
-describe('exampleSelectionErrorCode', () => {
+describe('seedGroupSelectionProblems', () => {
+  const type = '/errors/seed-group-selection'
+
   it.each([
     [409, 'stale'],
-    [400, 'missing'],
-    [400, 'duplicate'],
-    [400, 'invalid_key'],
-    [400, 'conflicting_mode'],
-    [400, 'unsupported'],
-  ])('reads the typed code of a %i selection problem', (status, code) => {
-    const error = toApiError(makeAxiosError({
-      status,
-      data: { type: '/errors/dataset-example-selection', detail: 'The stored example changed.', code, selection_key: 'dataset:named:ds' },
-    }))
+    [400, 'media_unavailable'],
+  ])('reads the entries a %i refusal names', (status, code) => {
+    const problems = [{ index: 1, code, dataset_name: 'ds', group_id: 'group-1', detail: 'It changed.' }]
+    const error = toApiError(makeAxiosError({ status, data: { type, detail: `${code}: It changed.`, code, problems } }))
 
-    expect(exampleSelectionErrorCode(error)).toBe(code)
+    expect(seedGroupSelectionProblems(error)).toEqual(problems)
+  })
+
+  it('keeps a refusal that names no entry, or a malformed one, as a refusal', () => {
+    const unsupported = { type, detail: 'unsupported: Not here.', code: 'unsupported' }
+
+    expect(seedGroupSelectionProblems(toApiError(makeAxiosError({ status: 400, data: unsupported })))).toEqual([])
+    expect(seedGroupSelectionProblems(toApiError(makeAxiosError({
+      status: 400, data: { ...unsupported, problems: [null, { index: '0', detail: 'x' }, { index: 0 }] },
+    })))).toEqual([])
   })
 
   it.each([
-    ['an unknown code', 409, { detail: 'Conflict.', code: 'other' }],
-    ['a problem without a code', 400, { detail: 'Bad request.' }],
-    ['an oversized list, which pydantic rejects', 422, { detail: 'Request validation failed', code: 'stale' }],
-    ['a server error', 500, { detail: 'Boom.', code: 'stale' }],
-  ])('gives no code for %s', (_, status, data) => {
-    expect(exampleSelectionErrorCode(toApiError(makeAxiosError({ status, data })))).toBeNull()
+    ['another conflict', 409, { detail: 'Conflict.', code: 'stale' }],
+    ['an oversized list, which pydantic rejects', 422, { type: '/errors/validation', detail: 'Request validation failed' }],
+  ])('gives null for %s', (_, status, data) => {
+    expect(seedGroupSelectionProblems(toApiError(makeAxiosError({ status, data })))).toBeNull()
   })
 })
 
