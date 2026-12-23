@@ -486,7 +486,7 @@ async def test_file_with_an_unsupported_modification_time_keeps_its_content_asyn
 @pytest.fixture
 def deep_directory(tmp_path: Path) -> Generator[Path, None, None]:
     # Deeper than Python's default recursion limit, so it is also removed without recursion.
-    created = [tmp_path / "data"]
+    created: list[Path] = [tmp_path / "data"]
     try:
         os.mkdir(created[0])
         for _ in range(1100):
