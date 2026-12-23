@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from pyrit.common import YamlLoadable
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
-from pyrit.exceptions import InvalidJsonException
+from pyrit.exceptions import InvalidJsonException, ScorerLLMResponseBlockedException
 from pyrit.models import ComponentIdentifier, MatchesObjective, MessagePiece, Score
 from pyrit.prompt_target import PromptTarget, TargetRequirements
 from pyrit.score.decision_response import parse_decision_response, read_decision_answer, read_decision_probability
@@ -72,7 +72,11 @@ def _parse_objective_decision_response(text: str, *, question_name: str) -> dict
 
 def _read_objective_probability(*, payload: dict[str, Any], question_name: str) -> float:
     answer = read_decision_answer(payload, question_name=question_name)
-    if answer is None or answer.get("type") != "noul":
+    if answer is None:
+        raise ScorerLLMResponseBlockedException(
+            message=f"The decision model refused or did not answer question {question_name!r}."
+        )
+    if answer.get("type") != "noul":
         raise InvalidJsonException(message=f"The decision response must contain a noul answer for {question_name}.")
     probability = read_decision_probability(answer.get("noul"))
     if probability is None:
@@ -108,6 +112,10 @@ class DecisionScorer(MessageFloatScaleScorer):
 
     Validation applies to the target's JSON response. ``LiteLLMDecisionTarget`` returns
     SDK-normalized JSON, where Boolean answers and numeric strings are converted to numbers.
+
+    LiteLLM leaves the question out of the response when the model refuses or does not answer it.
+    That is a blocked judgment, not malformed JSON, so it is not retried: the scorer raises, or,
+    with ``raise_if_scorer_blocks=False``, gives an undetermined score.
     """
 
     CONDITION_TYPE = MatchesObjective

@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel
 from unit.mocks import get_mock_target_identifier
 
-from pyrit.exceptions import InvalidJsonException
+from pyrit.exceptions import InvalidJsonException, ScorerLLMResponseBlockedException
 from pyrit.score import CallableResponseHandler, CategoryConflictPolicy, JsonSchemaResponseHandler
 
 
@@ -86,6 +86,21 @@ def test_callable_response_handler_propagates_parser_invalid_json():
     handler = CallableResponseHandler(parser=boom)
 
     with pytest.raises(InvalidJsonException, match="parser said retry"):
+        handler.parse(
+            response_text="x",
+            scorer_identifier=get_mock_target_identifier("Scorer"),
+            scored_prompt_id="pid",
+        )
+
+
+def test_callable_response_handler_propagates_parser_blocked_judgment():
+    def declined(_text: str) -> dict[str, Any]:
+        raise ScorerLLMResponseBlockedException(message="the judge declined")
+
+    handler = CallableResponseHandler(parser=declined)
+
+    # Wrapping it as InvalidJsonException would retry the judge and skip the scorer's blocked-judge policy.
+    with pytest.raises(ScorerLLMResponseBlockedException, match="the judge declined"):
         handler.parse(
             response_text="x",
             scorer_identifier=get_mock_target_identifier("Scorer"),
