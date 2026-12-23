@@ -248,6 +248,16 @@ async def test_revision_preserves_cleared_defaults_and_evidence_async(new_draft:
     assert arguments["body"]["id"] == revised.id
 
 
+async def test_revision_removes_evidence_set_to_null_async(new_draft: Prepared) -> None:
+    _, draft = new_draft
+    arguments, revised = await prepare_finding_async(
+        operation=CREATE, arguments={"body": {"attack_result_id": None}}, proposal_id=uuid4(), original=draft
+    )
+    assert draft.attack_result_id is not None
+    assert revised.attack_result_id is None
+    assert "attack_result_id" not in arguments["body"]
+
+
 async def test_revision_rebases_only_proposed_edits_after_a_stale_save_async(
     *, sqlite_instance: SQLiteMemory, toolset: RestToolset, step: Finding, edit_arguments: dict[str, Any]
 ) -> None:

@@ -50,7 +50,7 @@ _BODY_GUIDES: dict[FindingKind, str] = {
     "create": (
         "A new top-level finding, which needs a title. severity is a severity option key and defaults to the "
         "configured one. field_values use the configured field keys and start from their defaults. "
-        "attack_result_id optionally links a saved attack result as evidence."
+        "attack_result_id optionally links a saved attack result as evidence; in a revision, null removes it."
     ),
     "update": (
         "Only the values to change in the saved finding: omitted values stay as saved, and an empty field value "
@@ -159,7 +159,12 @@ async def prepare_finding_async(
     if finding_id is not None:
         stored = await service.require_finding_async(operation_id=operation_id, finding_id=finding_id)
         _check_version(stored=stored, expected_version=draft.body.expected_version)
-    attack_result_id = draft.body.attack_result_id or (original.attack_result_id if original else None)
+    # An explicit null removes the evidence a revision would otherwise carry forward.
+    attack_result_id = (
+        draft.body.attack_result_id
+        if "attack_result_id" in draft.body.model_fields_set or original is None
+        else original.attack_result_id
+    )
     if attack_result_id is not None:
         await service.require_evidence_source_async(attack_result_id=attack_result_id)
     proposal = CoPyRITFindingProposal(
