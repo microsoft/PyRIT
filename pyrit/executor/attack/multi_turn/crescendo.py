@@ -245,6 +245,14 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         self._refusal_scorer = self._custom_refusal_scorer or self._create_default_refusal_scorer(
             chat_target=attack_adversarial_config.target,
         )
+        # Cache the default refusal scorer's identifier hash during construction so
+        # _build_identifier() (which may run inside async execution) never performs
+        # synchronous YAML parsing or scorer instantiation.
+        self._default_refusal_scorer_identifier_hash: str | None = (
+            self._create_default_refusal_scorer(chat_target=attack_adversarial_config.target).get_identifier().hash
+            if isinstance(self._custom_refusal_scorer, SelfAskRefusalScorer)
+            else None
+        )
 
         # Initialize adversarial configuration
         self._adversarial_chat = attack_adversarial_config.target
@@ -332,13 +340,8 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         children: dict[str, ComponentIdentifier | list[ComponentIdentifier]] | None = None
         if self._custom_refusal_scorer is not None:
             refusal_scorer_id = self._custom_refusal_scorer.get_identifier()
-            adversarial_chat = getattr(self, "_adversarial_chat", None)
-            is_default_refusal_scorer = (
-                adversarial_chat is not None
-                and refusal_scorer_id.hash
-                == self._create_default_refusal_scorer(chat_target=adversarial_chat).get_identifier().hash
-            )
-            if not is_default_refusal_scorer:
+            default_hash = getattr(self, "_default_refusal_scorer_identifier_hash", None)
+            if default_hash is None or refusal_scorer_id.hash != default_hash:
                 children = {"refusal_scorer": refusal_scorer_id}
 
         return self._create_identifier(
