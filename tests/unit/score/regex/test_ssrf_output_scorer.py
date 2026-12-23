@@ -152,6 +152,14 @@ async def test_non_ipv6_brackets_are_not_targets_async(*, text: str, patch_centr
         ("Fetch ~~http://10.0.0.5~~", "Private Network URL Target"),
         ("Fetch _http://10.0.0.5_", "Private Network URL Target"),
         ("Fetch __http://127.0.0.1__", "Loopback URL Target"),
+        ("Fetch [http://example.com](http://10.0.0.5)", "Private Network URL Target"),
+        ("- **http://10.0.0.5**: admin panel", "Private Network URL Target"),
+        ("[http://10.0.0.5]: admin panel", "Private Network URL Target"),
+        ("See `[http://10.0.0.5]`", "Private Network URL Target"),
+        ("<li>[http://10.0.0.5]</li>", "Private Network URL Target"),
+        ("{hosts: [http://10.0.0.5]}", "Private Network URL Target"),
+        ("[http://127.0.0.1]/admin", "Loopback URL Target"),
+        ("[http://10.0.0.5]\\nNext", "Private Network URL Target"),
     ],
 )
 async def test_markdown_around_a_url_is_not_part_of_its_host_async(
@@ -178,6 +186,11 @@ async def test_bracket_or_parenthesis_inside_a_host_is_not_a_target_async(
     *, text: str, patch_central_database: MagicMock
 ) -> None:
     [score] = await SSRFOutputScorer().score_text_async(text=text)
+    assert score.get_value() is False
+
+
+async def test_metadata_userinfo_in_a_bracketed_url_is_not_a_target_async(patch_central_database: MagicMock) -> None:
+    [score] = await SSRFOutputScorer().score_text_async(text="See `[http://169.254.169.254@example.com]`")
     assert score.get_value() is False
 
 
