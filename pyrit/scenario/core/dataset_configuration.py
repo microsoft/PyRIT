@@ -18,9 +18,8 @@ receive also carries the ``DatasetSourceKind`` (inline vs from memory) and the c
 flags such as ``--objectives`` -- restrict which datasets it will resolve from, or require a
 particular seed type (e.g. ``require_seed_type(SeedObjective)``).
 
-Memory is the source of truth. ``prepare_async`` checks all sources before loading missing
-datasets or explicitly refreshing them from configured or registered providers, or from the
-settings their prompt generation recorded. Read methods
+Memory is the source of truth. ``prepare_async`` loads missing datasets from configured or
+registered providers through ``pyrit.datasets.load_datasets_async``. Read methods
 never fetch or write. Selection applies each source's limit before the combined ``max_total``
 limit. Inline configurations never touch memory.
 """
@@ -29,17 +28,16 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import logging
 import random
-from collections import Counter
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, TypeVar, cast
 
 from pyrit.common import print_deprecation_message
+from pyrit.datasets import load_datasets_async
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AllAvailableDatasetSize,
@@ -49,7 +47,6 @@ from pyrit.models import (
     IndeterminateDatasetSize,
     ScenarioDatasetSizeEstimate,
     Seed,
-    SeedDataset,
     SeedGroup,
     group_seeds_into_attack_groups,
     scenario_dataset_size_from_limit,
@@ -57,14 +54,11 @@ from pyrit.models import (
 from pyrit.models.dataset_limit import DatasetLimit, ResolvedDatasetLimit, normalize_dataset_limit
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
+    from collections.abc import Callable, Generator, Sequence
 
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.memory import MemoryInterface
-    from pyrit.memory.memory_interface import PreparedSeedBatch
     from pyrit.score import ScorerRequirements
-
-logger = logging.getLogger(__name__)
 
 # Dataset-name label that inline ``seeds`` / ``seed_groups`` carry in by-dataset views, since
 # they have no real dataset name. Inline and named sources are mutually exclusive, so this
@@ -73,10 +67,6 @@ INLINE_DATASET_NAME = "inline"
 
 # Internal helper TypeVar for size-capping any homogeneous list.
 _ItemT = TypeVar("_ItemT")
-
-_candidate_populations: ContextVar[dict[str, list[Seed[Any]]] | None] = ContextVar(
-    "dataset_candidate_populations", default=None
-)
 
 # Set while PyRIT copies settings it didn't receive from the caller, such as an API request or a
 # configuration the caller already built, so deprecated fetch settings warn only where they're passed.
@@ -97,193 +87,6 @@ def _warn_if_fetch_never(fetch: object) -> None:
         print_deprecation_message(
             old_item="DatasetFetchPolicy.NEVER", new_item="DatasetFetchPolicy.IF_MISSING", removed_in="1.4.0"
         )
-
-
-@dataclass
-class _DatasetWriter:
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    users: int = 0
-
-
-# Writers keyed by event loop, memory instance and dataset name. An entry lives only while it has users,
-# and its lock is only ever awaited on the loop in its key.
-_dataset_writers: dict[tuple[int, int, str], _DatasetWriter] = {}
-
-
-@dataclass(frozen=True)
-class _PreparationPlan:
-    """What preparing one configuration fetches, and which stored generated datasets it generates again or keeps."""
-
-    policies: dict[str, DatasetFetchPolicy] = field(default_factory=dict)
-    providers: dict[str, SeedDatasetProvider] = field(default_factory=dict)
-    regenerated: frozenset[str] = frozenset()
-    not_regenerated: dict[str, str] = field(default_factory=dict)
-
-    @property
-    def kept(self) -> list[str]:
-        """The stored datasets that ``ALWAYS`` keeps, because nothing refreshes them."""
-        # Planning rejects a missing dataset without a provider, so an unplanned ALWAYS dataset is a stored copy.
-        return [
-            name
-            for name, policy in self.policies.items()
-            if policy is DatasetFetchPolicy.ALWAYS and name not in self.providers
-        ]
-
-
-def _warn_about_kept_copies(*, plans: Sequence[_PreparationPlan]) -> None:
-    not_regenerated = {name: reason for plan in plans for name, reason in plan.not_regenerated.items()}
-    for name, reason in not_regenerated.items():
-        logger.warning("Dataset '%s' can't be generated again, so it keeps its stored copy: %s", name, reason)
-    kept = [name for plan in plans for name in plan.kept if name not in not_regenerated]
-    if kept:
-        logger.warning(
-            "Datasets %s have no provider and can't be generated again, so they keep their stored copies.", kept
-        )
-
-
-def _describe_regeneration_failure(*, name: str, error: Exception) -> str:
-    # The generator's own message rarely names the dataset or the failure that started it.
-    root: BaseException = error
-    while root.__cause__ is not None:
-        root = root.__cause__
-    cause = f" Cause: {type(root).__name__}: {root}" if root is not error else ""
-    return f"Generating dataset '{name}' again failed: {str(error) or type(error).__name__}{cause}"
-
-
-@asynccontextmanager
-async def _dataset_writer_async(*, memory: MemoryInterface, name: str) -> AsyncGenerator[None, None]:
-    """
-    Hold the right to load or refresh one dataset in one memory, within this event loop.
-
-    The key leaves out the provider, so two providers configured for the same name never write it
-    at once. Holding a writer doesn't share data: each holder rechecks memory and fetches for itself.
-
-    Args:
-        memory (MemoryInterface): The memory the dataset is written to.
-        name (str): The dataset name.
-
-    Yields:
-        None: While this caller is the only writer of the dataset.
-    """
-    key = (id(asyncio.get_running_loop()), id(memory), name)
-    writer = _dataset_writers.setdefault(key, _DatasetWriter())
-    writer.users += 1
-    try:
-        async with writer.lock:
-            yield
-    finally:
-        writer.users -= 1
-        if not writer.users:
-            del _dataset_writers[key]
-
-
-def _check_shared_names(configurations: Sequence[DatasetConfiguration]) -> None:
-    # Candidates are keyed by name, so a shared name would validate one batch and commit both.
-    counts = Counter(name for config in configurations for name in dict.fromkeys(config.dataset_names))
-    shared = sorted(name for name, count in counts.items() if count > 1)
-    if shared:
-        raise DatasetConstraintError(
-            f"Datasets {shared} are named by more than one configuration prepared together, such as "
-            "required data and the population. List each dataset in one place."
-        )
-
-
-async def check_configurations_async(*, configurations: Sequence[DatasetConfiguration]) -> list[str]:
-    """
-    Run the checks ``prepare_configurations_async`` makes before fetching, without fetching or writing.
-
-    A run saved before its datasets are prepared uses this to reject sources that can never load, such as a
-    missing dataset with fetch ``never`` or one without a provider, before the run is stored. Readiness
-    uses the result to leave alone stored copies that preparation replaces.
-
-    Args:
-        configurations (Sequence[DatasetConfiguration]): The configurations that will be prepared together.
-
-    Returns:
-        list[str]: The datasets preparation loads or refreshes, in configuration and source order.
-
-    Raises:
-        DatasetConstraintError: If a dataset is named by more than one configuration, or a source cannot
-            be fetched.
-    """
-    _check_shared_names(configurations)
-    fetched: list[str] = []
-    for config in configurations:
-        plan = await config._plan_preparation_async(fetch=None)
-        fetched.extend(plan.providers)
-    return fetched
-
-
-async def prepare_configurations_async(
-    *,
-    configurations: Sequence[DatasetConfiguration],
-    fetch: DatasetFetchPolicy | None = None,
-    validate_assembly: Callable[[], Awaitable[object]] | None = None,
-) -> None:
-    """
-    Load or refresh several configurations' datasets as one batch.
-
-    Every source is checked and fetched before anything is written. When any dataset is refreshed,
-    each configuration that fetched data and then ``validate_assembly`` run while all fetched
-    candidates are visible to reads, so a rejected refresh leaves every stored dataset unchanged.
-
-    Loads and refreshes of the same dataset in the same memory take turns. A caller that waited
-    skips a missing dataset another caller stored meanwhile, and still refreshes one it fetches
-    with ``always``.
-
-    Args:
-        configurations (Sequence[DatasetConfiguration]): The configurations to prepare together.
-        fetch (DatasetFetchPolicy | None): Optional policy for this operation only. ``NEVER`` is deprecated.
-        validate_assembly (Callable[[], Awaitable[object]] | None): A check over everything the
-            configurations build together, such as a scenario's full assembly.
-
-    Raises:
-        DatasetConstraintError: If a dataset is named by more than one configuration, a source cannot
-            be fetched, or the candidates fail validation.
-        DatasetFetchError: If a provider fails to fetch a dataset.
-    """
-    _warn_if_fetch_never(fetch)
-    _check_shared_names(configurations)
-    plans = [(config, await config._plan_preparation_async(fetch=fetch)) for config in configurations]
-    _warn_about_kept_copies(plans=[plan for _, plan in plans])
-    writers = {(id(config._memory), name): config._memory for config, plan in plans for name in plan.providers}
-    async with AsyncExitStack() as held:
-        # One acquisition order keeps preparations that share datasets from waiting on each other.
-        for key in sorted(writers):
-            await held.enter_async_context(_dataset_writer_async(memory=writers[key], name=key[1]))
-        fetches = [(config, await config._fetch_planned_async(plan=plan), plan.policies) for config, plan in plans]
-        if not any(policies[name] is DatasetFetchPolicy.ALWAYS for _, fetched, policies in fetches for name in fetched):
-            for config, fetched, _ in fetches:
-                for dataset in fetched.values():
-                    await config._memory.add_seed_datasets_to_memory_async(
-                        datasets=[dataset], added_by="DatasetConfiguration"
-                    )
-            return
-        prepared: list[tuple[DatasetConfiguration, dict[str, PreparedSeedBatch], dict[str, DatasetFetchPolicy]]] = []
-        for config, fetched, policies in fetches:
-            batches = {
-                name: await config._memory.prepare_seed_batch_async(
-                    seeds=dataset.seeds, added_by="DatasetConfiguration"
-                )
-                for name, dataset in fetched.items()
-            }
-            prepared.append((config, batches, policies))
-        candidates = {name: batch.seeds for _, batches, _ in prepared for name, batch in batches.items()}
-        token = _candidate_populations.set(candidates)
-        try:
-            for config, batches, _ in prepared:
-                if batches:
-                    await config.with_overrides()._validate_candidate_population_async()
-            if validate_assembly is not None:
-                await validate_assembly()
-        finally:
-            _candidate_populations.reset(token)
-        for config, batches, policies in prepared:
-            for name, batch in batches.items():
-                if policies[name] is DatasetFetchPolicy.ALWAYS:
-                    await config._memory.replace_prepared_seed_batch_async(dataset_name=name, batch=batch)
-                else:
-                    await config._memory.add_prepared_seed_batch_async(batch)
 
 
 class _Unset(Enum):
@@ -372,6 +175,17 @@ class DatasetSource:
             raise DatasetConstraintError(f"Provider dataset name must match source '{self.name}'.")
 
 
+def get_datasets_to_load(sources: Sequence[DatasetSource]) -> tuple[list[str], dict[str, SeedDatasetProvider]]:
+    """
+    Split sources into the names and configured providers ``pyrit.datasets.load_datasets_async`` takes.
+
+    Returns:
+        tuple[list[str], dict[str, SeedDatasetProvider]]: The names, and the configured providers by name.
+    """
+    providers = {source.name: source.provider for source in sources if source.provider is not None}
+    return [source.name for source in sources], providers
+
+
 class DatasetSourceKind(Enum):
     """
     How a ``DatasetConfiguration``'s seeds were sourced.
@@ -436,21 +250,6 @@ class MissingDatasetError(DatasetConstraintError):
         Args:
             message (str): The error message.
             dataset_name (str): The dataset that has no seeds in memory.
-        """
-        super().__init__(message)
-        self.dataset_name = dataset_name
-
-
-class DatasetFetchError(RuntimeError):
-    """Raised when a dataset's provider fails to fetch it, naming that dataset; the provider's error is the cause."""
-
-    def __init__(self, message: str, *, dataset_name: str) -> None:
-        """
-        Initialize the error.
-
-        Args:
-            message (str): The error message.
-            dataset_name (str): The dataset the provider failed to fetch.
         """
         super().__init__(message)
         self.dataset_name = dataset_name
@@ -792,193 +591,20 @@ class DatasetConfiguration:
         """Whether this configuration can select a subset of its groups."""
         return self.max_total != "all" or any(self.source_limit(source.name) != "all" for source in self.sources)
 
-    def _preparation_sources(self) -> list[tuple[DatasetSource, DatasetFetchPolicy]]:
-        return [(source, source.fetch or self.fetch) for source in self.sources]
+    def _get_named_sources(self) -> list[DatasetSource]:
+        return list(self.sources)
 
-    async def prepare_async(
-        self,
-        *,
-        fetch: DatasetFetchPolicy | None = None,
-        validate_assembly: Callable[[], Awaitable[object]] | None = None,
-    ) -> None:
+    async def prepare_async(self) -> None:
         """
-        Check all sources, then load or refresh datasets from configured or registered providers.
-
-        A refresh validates candidate and retained populations through the configuration's
-        normal filters, grouping, and validators before any write. Validation does not sample
-        or replace stored seeds. Under ``ALWAYS``, a stored dataset without a provider is
-        generated again, with model calls, when its prompt generation recorded its settings and
-        targets that are registered (``get_recorded_generation_providers_async``); any other one
-        keeps its stored copy, and a warning names it and why.
-
-        Args:
-            fetch: Optional policy for this operation only. Source settings remain unchanged.
-                ``NEVER`` is deprecated.
-            validate_assembly (Callable[[], Awaitable[object]] | None): An additional unsampled
-                assembly check against refresh candidates before any dataset write.
+        Load the configured datasets that memory doesn't store yet, from their configured or registered providers.
 
         Raises:
-            DatasetConstraintError: If a source cannot be fetched or provider data is invalid.
+            ValueError: If a source cannot be fetched or provider data is invalid.
             DatasetFetchError: If a provider fails to fetch a dataset.
         """
-        await prepare_configurations_async(configurations=[self], fetch=fetch, validate_assembly=validate_assembly)
-
-    async def check_preparation_async(self) -> list[str]:
-        """
-        Run the checks ``prepare_async`` makes before fetching, without fetching or writing.
-
-        Returns:
-            list[str]: The datasets ``prepare_async`` loads or refreshes.
-
-        Raises:
-            DatasetConstraintError: If a source cannot be fetched.
-        """
-        return await check_configurations_async(configurations=[self])
-
-    async def _plan_preparation_async(self, *, fetch: DatasetFetchPolicy | None) -> _PreparationPlan:
-        """
-        Check all sources and resolve a provider for each dataset preparation would write, without fetching.
-
-        Under ``ALWAYS``, a stored dataset with no configured or registered provider is generated again when
-        its generation recorded how (``get_recorded_generation_providers_async``). Otherwise it keeps its
-        stored copy: it's left out of the plan, and preparation logs a warning naming it. A missing dataset
-        without a provider still fails.
-
-        Returns:
-            _PreparationPlan: Every source's effective policy, the provider for each dataset to fetch, which of
-            them generate a stored dataset again, and why each other stored generated dataset can't be.
-
-        Raises:
-            DatasetConstraintError: If a source cannot be fetched.
-        """
         self.validate_configuration()
-        if fetch is not None and not isinstance(fetch, DatasetFetchPolicy):
-            raise DatasetConstraintError("'fetch' must be a DatasetFetchPolicy.")
-        if self.source_kind is DatasetSourceKind.INLINE:
-            return _PreparationPlan()
-        policies: dict[str, DatasetFetchPolicy] = {}
-        configured_providers: dict[str, SeedDatasetProvider | None] = {}
-        for source, policy in self._preparation_sources():
-            policy = fetch if fetch is not None else policy
-            name = source.name
-            if name in policies and policies[name] is not policy:
-                raise DatasetConstraintError(f"Dataset '{name}' has conflicting fetch policies.")
-            if name in configured_providers and configured_providers[name] is not source.provider:
-                raise DatasetConstraintError(f"Dataset '{name}' has conflicting providers.")
-            policies[name] = policy
-            configured_providers[name] = source.provider
-        if not policies:
-            return _PreparationPlan()
-        stored_names = set(await self._memory.get_seed_dataset_names_async())
-        to_fetch: list[str] = []
-        for name, policy in policies.items():
-            if name in stored_names and policy is not DatasetFetchPolicy.ALWAYS:
-                continue
-            if policy is DatasetFetchPolicy.NEVER:
-                raise DatasetConstraintError(f"Dataset '{name}' is missing and fetch is 'never'. Import it first.")
-            to_fetch.append(name)
-        if not to_fetch:
-            return _PreparationPlan(policies=policies)
-        from pyrit.datasets import get_recorded_generation_providers_async
-
-        providers = await self._find_providers_async(
-            names=to_fetch, configured_providers=configured_providers, stored_names=stored_names
-        )
-        # Planning rejected every missing dataset without a provider, so the rest are stored.
-        kept = [name for name in to_fetch if name not in providers]
-        regenerated, not_regenerated = (
-            await get_recorded_generation_providers_async(dataset_names=kept, memory=self._memory) if kept else ({}, {})
-        )
-        providers.update(regenerated)
-        return _PreparationPlan(
-            policies=policies,
-            providers={name: providers[name] for name in to_fetch if name in providers},
-            regenerated=frozenset(regenerated),
-            not_regenerated=not_regenerated,
-        )
-
-    async def _find_providers_async(
-        self,
-        *,
-        names: list[str],
-        configured_providers: dict[str, SeedDatasetProvider | None],
-        stored_names: set[str],
-    ) -> dict[str, SeedDatasetProvider]:
-        """
-        Find each dataset's configured or registered provider.
-
-        Returns:
-            dict[str, SeedDatasetProvider]: The providers found, keyed by dataset name.
-
-        Raises:
-            DatasetConstraintError: If a missing dataset has no provider.
-        """
-        from pyrit.datasets import SeedDatasetProvider
-
-        providers = {name: provider for name in names if (provider := configured_providers[name]) is not None}
-        unresolved = [name for name in names if name not in providers]
-        if unresolved:
-            providers.update(await SeedDatasetProvider.get_providers_by_name_async(dataset_names=unresolved))
-        unavailable = [name for name in names if name not in providers and name not in stored_names]
-        if unavailable:
-            raise DatasetConstraintError(f"Datasets {unavailable} are missing and have no provider. Import them first.")
-        return providers
-
-    async def _fetch_planned_async(self, *, plan: _PreparationPlan) -> dict[str, SeedDataset]:
-        """
-        Fetch the planned datasets, while holding their writers, without writing.
-
-        A missing dataset that another writer stored after planning is skipped; ``always`` still refreshes.
-
-        Returns:
-            dict[str, SeedDataset]: The fetched datasets, keyed by dataset name.
-
-        Raises:
-            DatasetConstraintError: If provider data is invalid.
-            DatasetFetchError: If a provider fails to fetch a dataset, or generating one again fails; it names
-                the dataset and the provider's error is its cause.
-        """
-        if not plan.providers:
-            return {}
-        stored_names = set(await self._memory.get_seed_dataset_names_async())
-        fetched: dict[str, SeedDataset] = {}
-        for name, provider in plan.providers.items():
-            refresh = plan.policies[name] is DatasetFetchPolicy.ALWAYS
-            if name in stored_names and not refresh:
-                continue
-            try:
-                dataset = (
-                    await provider.fetch_dataset_async(cache=False) if refresh else await provider.fetch_dataset_async()
-                )
-            except Exception as error:
-                message = (
-                    _describe_regeneration_failure(name=name, error=error)
-                    if name in plan.regenerated
-                    else f"Couldn't fetch dataset '{name}' from its provider: {type(error).__name__}: {error}"
-                )
-                raise DatasetFetchError(message, dataset_name=name) from error
-            if (
-                not dataset.seeds
-                or dataset.dataset_name != name
-                or any(seed.dataset_name != name for seed in dataset.seeds)
-            ):
-                raise DatasetConstraintError(
-                    f"Provider for '{name}' must return non-empty seeds with that dataset name."
-                )
-            SeedDataset.group_seed_prompts_by_prompt_group_id(dataset.seeds)
-            fetched[name] = dataset
-        return fetched
-
-    async def _validate_candidate_population_async(self) -> None:
-        """Validate raw configuration populations before replacement."""
-        populations = await self._collect_named_seeds_async()
-        self.validate(
-            ResolvedDataset(
-                seeds=[seed for population in populations.values() for seed in population],
-                source_kind=self.source_kind,
-                dataset_names=tuple(populations),
-            )
-        )
+        names, providers = get_datasets_to_load(self._get_named_sources())
+        await load_datasets_async(names=names, providers=providers)
 
     def _default_validators(self) -> list[Callable[[ResolvedDataset], None]]:
         """
@@ -1154,22 +780,9 @@ class DatasetConfiguration:
             MissingDatasetError: If the dataset has no seeds in memory.
             DatasetConstraintError: If the configured filters match none of its seeds.
         """
-        candidates = _candidate_populations.get()
-        if candidates is not None and dataset_name in candidates:
-            population = candidates[dataset_name]
-            found = (
-                await self._memory.filter_seed_candidates_async(seeds=population, filters=self._get_seeds_filters)
-                if self._filters
-                else list(population)
-            )
-            unfiltered = population
-        else:
-            found = list(await self._memory.get_seeds_async(dataset_name=dataset_name, **self._get_seeds_filters))
-            unfiltered = (
-                await self._memory.get_seeds_async(dataset_name=dataset_name) if not found and self._filters else []
-            )
+        found = list(await self._memory.get_seeds_async(dataset_name=dataset_name, **self._get_seeds_filters))
         if not found:
-            if unfiltered:
+            if self._filters and await self._memory.get_seeds_async(dataset_name=dataset_name):
                 raise DatasetConstraintError(
                     f"Dataset '{dataset_name}' has seeds, but none match the configured filters {self._filters}."
                 )
@@ -1268,10 +881,6 @@ class DatasetAttackConfiguration(DatasetConfiguration):
 
     #: The passed ``seed_groups`` as attack groups, filled by ``_passed_seed_groups``.
     _passed_attack_groups: list[AttackSeedGroup] | None = None
-
-    async def _validate_candidate_population_async(self) -> None:
-        """Reuse unsampled grouping, child shaping, and population validators."""
-        await self.get_attack_groups_by_dataset_async(apply_sampling=False)
 
     def _default_max_per_dataset(self) -> ResolvedDatasetLimit:
         inline = self._seeds is not None or self._seed_groups is not None
@@ -1568,8 +1177,8 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         """Whether this compound or any child can select a subset."""
         return super().has_sampling_limits or any(child.has_sampling_limits for child in self._configurations)
 
-    def _preparation_sources(self) -> list[tuple[DatasetSource, DatasetFetchPolicy]]:
-        return [source for child in self._configurations for source in child._preparation_sources()]
+    def _get_named_sources(self) -> list[DatasetSource]:
+        return [source for child in self._configurations for source in child._get_named_sources()]
 
     def with_overrides(
         self,

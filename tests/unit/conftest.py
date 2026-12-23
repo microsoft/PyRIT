@@ -124,10 +124,10 @@ def block_dataset_provider_lookup() -> Generator[AsyncMock, None, None]:
 @pytest.fixture
 def dataset_writer_wait() -> Generator[asyncio.Event, None, None]:
     """Set when a caller waits for a dataset writer another caller holds."""
-    from pyrit.scenario.core import dataset_configuration
+    from pyrit.datasets import dataset_loading
 
     waiting = asyncio.Event()
-    writer_class = dataset_configuration._DatasetWriter
+    writer_class = dataset_loading._DatasetWriter
 
     class _ObservedLock(asyncio.Lock):
         async def acquire(self) -> Literal[True]:
@@ -135,7 +135,7 @@ def dataset_writer_wait() -> Generator[asyncio.Event, None, None]:
                 waiting.set()
             return await super().acquire()
 
-    with patch.object(dataset_configuration, "_DatasetWriter", new=lambda: writer_class(lock=_ObservedLock())):
+    with patch.object(dataset_loading, "_DatasetWriter", new=lambda: writer_class(lock=_ObservedLock())):
         yield waiting
 
 

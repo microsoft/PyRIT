@@ -27,6 +27,7 @@ from tqdm.auto import tqdm
 
 from pyrit.common import default_values, get_global_default_values, print_deprecation_message
 from pyrit.common.utils import to_sha256
+from pyrit.datasets import find_missing_datasets_async, load_datasets_async
 from pyrit.exceptions import ScenarioPartialFailureException, ScenarioRunInProgressException, TargetUnhealthyError
 from pyrit.exceptions.exceptions_helpers import summarize_exception
 from pyrit.executor.attack import AttackContext, AttackExecutor, AttackExecutorResult
@@ -45,7 +46,6 @@ from pyrit.models import (
     BoundedDatasetSize,
     ComponentIdentifier,
     ComponentType,
-    DatasetFetchPolicy,
     DatasetLimitInput,
     DatasetLimitState,
     DatasetSelectionMode,
@@ -119,7 +119,7 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSourceKind,
     MissingDatasetError,
     _without_fetch_deprecation,
-    prepare_configurations_async,
+    get_datasets_to_load,
 )
 from pyrit.scenario.core.dataset_overrides import (
     apply_dataset_overrides,
@@ -163,6 +163,7 @@ from pyrit.score import (
 
 if TYPE_CHECKING:
     from pyrit.converter import Converter
+    from pyrit.datasets import SeedDatasetProvider
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
     from pyrit.scenario.core.technique_requirements import TechniqueRequirements
@@ -1380,7 +1381,7 @@ class Scenario(ABC):
         """
         Return the datasets this scenario reads in full to build its attacks, if any.
 
-        Required data is prepared and refreshed like ``dataset_config`` sources, and every row
+        Required data is loaded like ``dataset_config`` sources, and every row
         that remains after filtering is read, without sampling or size caps. ``dataset_config``
         then only selects and limits the attack population. Override this when a scenario assembles its population from
         ingredient datasets such as templates or registries.
@@ -1752,7 +1753,7 @@ class Scenario(ABC):
         """
         Validate a selected population, then find the groups each technique and the baseline can use.
 
-        Launch, readiness and refresh validation all use this one sequence. A run that selects neither a
+        Launch and readiness both use this one sequence. A run that selects neither a
         technique nor the baseline, or a scenario that builds its attacks from techniques without registered
         factories, can't be assessed, so every group that meets the scenario's requirements counts as
         usable. ``run_async`` still fails before sending anything if such a run builds no attacks.
@@ -2132,57 +2133,33 @@ class Scenario(ABC):
         Load missing selected datasets explicitly, without creating or executing a run.
 
         Returns:
-            ScenarioDatasetSettings: Resolved settings, with the scan's policies unchanged.
+            ScenarioDatasetSettings: Resolved settings.
         """
         self._resolve_runtime_configuration(require_objective_target=False)
-        await self._prepare_datasets_async(fetch=DatasetFetchPolicy.IF_MISSING)
+        await self._prepare_datasets_async()
         return project_dataset_settings(self._dataset_config, required_data=self._required_data)
 
-    async def _prepare_datasets_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
-        """
-        Load or refresh the required data and the population together.
-
-        With required data, both halves are fetched first and the full unsampled assembly runs
-        against all candidates before any write, so a rejected refresh of either half leaves the
-        stored datasets unchanged and earlier runs can still resume. With seed group requirements,
-        the refreshed selection is checked the same way before it replaces the stored rows.
-
-        Args:
-            fetch (DatasetFetchPolicy | None): Optional policy for this operation only.
-        """
-        if self._required_data is None:
-            if not self._has_seed_group_requirements():
-                await self._dataset_config.prepare_async(fetch=fetch)
-            else:
-                await prepare_configurations_async(
-                    configurations=[self._dataset_config],
-                    fetch=fetch,
-                    validate_assembly=self._validate_prepared_population_async,
-                )
-            return
-        await self._required_data.prepare_async(
-            fetch=fetch,
-            population=self._dataset_config,
-            validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False),
-        )
+    async def _prepare_datasets_async(self) -> None:
+        """Load the required and selected datasets that memory doesn't store yet."""
+        names, providers = self._get_datasets_to_load()
+        await load_datasets_async(names=names, providers=providers)
 
     async def _check_dataset_preparation_async(self) -> list[str]:
         """
         Reject sources that preparation could never load, without fetching or writing.
 
         Returns:
-            list[str]: The datasets preparation loads or refreshes at launch.
+            list[str]: The datasets preparation loads at launch.
 
         Raises:
-            DatasetConstraintError: If a source cannot be fetched.
+            ValueError: If a missing dataset has no provider.
         """
-        if self._required_data is None:
-            return await self._dataset_config.check_preparation_async()
-        return await self._required_data.check_preparation_async(population=self._dataset_config)
+        names, providers = self._get_datasets_to_load()
+        return await find_missing_datasets_async(names=names, providers=providers)
 
-    async def _validate_prepared_population_async(self) -> None:
-        population = await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=False)
-        await asyncio.to_thread(self._check_dataset_population, population)
+    def _get_datasets_to_load(self) -> tuple[list[str], dict[str, "SeedDatasetProvider"]]:
+        required = self._required_data.sources if self._required_data is not None else ()
+        return get_datasets_to_load([*required, *self._dataset_config._get_named_sources()])
 
     def _validate_runtime_configuration(self) -> None:
         """
@@ -2526,9 +2503,8 @@ class Scenario(ABC):
         launch finds it. It checks, in launch's order, stopping after step 1 or 2 if either has an issue:
 
         1. The configured roles, techniques and scorer requirements, without reading datasets.
-        2. That preparation can load every selected source. When launch loads or refreshes a selected
-           dataset first, readiness lists it in ``datasets_loaded_at_launch`` and stops: it never judges a
-           stored copy that launch replaces.
+        2. That preparation can load every selected source. When launch loads a selected dataset first,
+           readiness lists it in ``datasets_loaded_at_launch`` and stops.
         3. For a passed seed-group list, what the scenario does with each group (``seed_group_issues``).
            These mark rows; they aren't the verdict.
         4. The selection, read by the scenario's own resolver without sampling and checked as launch checks it.

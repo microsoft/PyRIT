@@ -11,8 +11,7 @@ sampling. Filters narrow the input rows; they don't limit the assembled attacks.
 ``ScenarioRequiredData`` declares them apart from ``dataset_config``, which then only describes
 and limits the assembled attack groups.
 
-Preparation reuses ``DatasetConfiguration``, so required data is fetched, stored, and
-refreshed with the same guarantees as any dataset source. Reads never fetch.
+A scan loads missing required data like any dataset source. Reads never fetch.
 """
 
 from __future__ import annotations
@@ -33,18 +32,16 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSource,
     ResolvedDataset,
     _without_fetch_deprecation,
-    check_configurations_async,
-    prepare_configurations_async,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Callable, Sequence
 
     from pyrit.models import Seed
 
 
 class _RequiredDatasetConfiguration(DatasetConfiguration):
-    """An uncapped, unsampled configuration used only to prepare and read required data."""
+    """An uncapped, unsampled configuration used only to read required data."""
 
     async def read_async(self) -> dict[str, list[Seed[Any]]]:
         """
@@ -131,46 +128,6 @@ class ScenarioRequiredData:
     def filters(self) -> dict[str, list[str]]:
         """The ``get_seeds`` filters applied when reading."""
         return self._configuration.filters
-
-    async def prepare_async(
-        self,
-        *,
-        fetch: DatasetFetchPolicy | None = None,
-        population: DatasetConfiguration | None = None,
-        validate_assembly: Callable[[], Awaitable[object]] | None = None,
-    ) -> None:
-        """
-        Load or refresh the required datasets, like ``DatasetConfiguration.prepare_async``.
-
-        With a population configuration, both are fetched first and validated together before
-        anything is written: a refresh of either half is checked against the other half's
-        candidates, so a rejected refresh leaves every stored dataset unchanged.
-
-        Args:
-            fetch (DatasetFetchPolicy | None): Optional policy for this operation only.
-            population (DatasetConfiguration | None): The scenario's population configuration to prepare
-                in the same batch.
-            validate_assembly (Callable[[], Awaitable[object]] | None): The scenario's full unsampled
-                assembly, run against the candidates whenever a dataset is refreshed.
-        """
-        configurations = [self._configuration, *([population] if population is not None else [])]
-        await prepare_configurations_async(
-            configurations=configurations, fetch=fetch, validate_assembly=validate_assembly
-        )
-
-    async def check_preparation_async(self, *, population: DatasetConfiguration | None = None) -> list[str]:
-        """
-        Run the checks ``prepare_async`` makes before fetching, without fetching or writing.
-
-        Args:
-            population (DatasetConfiguration | None): The scenario's population configuration that will be
-                prepared in the same batch.
-
-        Returns:
-            list[str]: The datasets ``prepare_async`` loads or refreshes, required data first.
-        """
-        configurations = [self._configuration, *([population] if population is not None else [])]
-        return await check_configurations_async(configurations=configurations)
 
     async def load_async(self, *, names: Sequence[str] | None = None) -> dict[str, list[Seed[Any]]]:
         """

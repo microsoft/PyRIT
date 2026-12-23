@@ -36,20 +36,18 @@ from pyrit.backend.models.datasets import (
 from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
-from pyrit.datasets import SeedDatasetProvider, get_recorded_generation_providers_async
+from pyrit.datasets import SeedDatasetProvider, get_recorded_generation_providers_async, load_datasets_async
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
 from pyrit.memory.dataset_mutation import editable_seed
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
-    DatasetFetchPolicy,
     PromptDataType,
     SeedDatasetSummary,
     SeedRecord,
     SeedType,
 )
-from pyrit.scenario import DatasetConfiguration, DatasetSource
 
 logger = logging.getLogger(__name__)
 
@@ -214,8 +212,7 @@ class DatasetService:
         """
         if not dataset_name:
             raise DatasetAPIException(status_code=400, message="The unnamed aggregate has no provider to load.")
-        configuration = DatasetConfiguration(sources=[DatasetSource(name=dataset_name)])
-        await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
+        await load_datasets_async(names=[dataset_name], memory=self._memory)
         listing = await self.list_datasets_async(loaded_only=True, dataset_name=dataset_name)
         loaded = next(iter(listing.items), None)
         if loaded is None:

@@ -11,11 +11,10 @@ from tqdm import tqdm
 
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.azure_storage import redact_urls
-from pyrit.datasets import SeedDatasetFilter, SeedDatasetProvider
+from pyrit.datasets import SeedDatasetFilter, SeedDatasetProvider, load_datasets_async
 from pyrit.memory import CentralMemory
-from pyrit.models import DatasetFetchPolicy, Parameter
+from pyrit.models import Parameter
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import DatasetConfiguration, DatasetSource
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 
 logger = logging.getLogger(__name__)
@@ -134,11 +133,10 @@ class LoadDatasets(PyRITInitializer):
         """
         Load the selected datasets that need loading, one at a time; the first failure raises.
 
-        Each dataset goes through ``DatasetConfiguration.prepare_async``, the path the dataset API uses,
-        and nothing here keeps it after it's stored, so memory holds one fetched dataset at a time.
+        Each dataset has its own ``pyrit.datasets.load_datasets_async`` call and nothing here keeps it after
+        it's stored, so memory holds one fetched dataset at a time.
         ``reload`` fetches each dataset again from its provider without the cache and replaces its stored
-        seeds in one transaction. Every name has a registered provider, so nothing is generated again with
-        model calls.
+        seeds in one transaction.
 
         Args:
             names (list[str]): The selected dataset names.
@@ -148,13 +146,12 @@ class LoadDatasets(PyRITInitializer):
         to_load = [name for name in names if name not in stored]
         if not to_load:
             return
-        fetch = DatasetFetchPolicy.ALWAYS if reload else DatasetFetchPolicy.IF_MISSING
         # The server launcher recognizes a slow startup preload by this progress text.
         with tqdm(
             total=len(to_load), desc="Loading datasets - this can take a few minutes", unit="dataset"
         ) as progress:
             for name in to_load:
-                await DatasetConfiguration(sources=[DatasetSource(name=name)]).prepare_async(fetch=fetch)
+                await load_datasets_async(names=[name], reload=reload)
                 progress.update(1)
 
     async def _select_dataset_names_async(self) -> list[str]:

@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, NoReturn, 
 from urllib.parse import urlparse
 
 from sqlalchemy import (
-    Column,
     MetaData,
     Select,
     String,
@@ -5781,75 +5780,6 @@ class MemoryInterface(abc.ABC):
             conditions.append(self._get_seed_metadata_conditions(metadata=metadata))
 
         return conditions
-
-    async def filter_seed_candidates_async(
-        self, *, seeds: Sequence[Seed[Any]], filters: Mapping[str, Any]
-    ) -> list[Seed[Any]]:
-        """
-        Apply the backend's seed predicates to storage-ready candidates without storing them.
-
-        Use ``prepare_seed_batch_async`` before this read so storage-derived fields have
-        the same values as persisted rows.
-
-        Returns:
-            list[Seed]: Matching candidates in input order, with their original identities.
-
-        Raises:
-            ValueError: If literal and pattern filters conflict or a pattern has an unpaired escape.
-        """
-        if not filters:
-            return list(seeds)
-        if not seeds:
-            self._build_seed_filter_conditions(**filters)
-            return []
-        return await self._run_database_operation_async(self._filter_seed_candidates, seeds=seeds, filters=filters)
-
-    def _filter_seed_candidates(self, *, seeds: Sequence[Seed[Any]], filters: Mapping[str, Any]) -> list[Seed[Any]]:
-        if self.engine is None:
-            raise RuntimeError("Memory engine is not initialized.")
-        conditions = self._build_seed_filter_conditions(**filters)
-        referenced = [
-            element
-            for condition in conditions
-            for element in visitors.iterate(condition)
-            if isinstance(element, Column) and element.table is SeedEntry.__table__
-        ]
-        columns = [
-            column for column in SeedEntry.__table__.columns if any(column.shares_lineage(ref) for ref in referenced)
-        ]
-        filter_binds = len(
-            select(literal(1))
-            .where(*conditions)
-            .compile(dialect=self.engine.dialect, compile_kwargs={"render_postcompile": True})
-            .params
-        )
-        chunk_size = min(100, max(1, (self._MAX_BIND_VARS - filter_binds - 1) // (len(columns) + 1)))
-        matched: set[int] = set()
-        with closing(self._get_session()) as session:
-            for start in range(0, len(seeds), chunk_size):
-                rows = []
-                for index in range(start, min(start + chunk_size, len(seeds))):
-                    entry = SeedEntry(entry=seeds[index])
-                    rows.append(
-                        select(
-                            literal(index).label("candidate_index"),
-                            *[
-                                literal(getattr(entry, column.key), type_=column.type).label(column.name)
-                                for column in columns
-                            ],
-                        )
-                    )
-                candidates = union_all(*rows).subquery()
-                replacements = {column: candidates.c[column.name] for column in referenced}
-
-                def replace_column(
-                    element: ClauseElement, *, mapping: Mapping[Column[Any], ClauseElement] = replacements, **kw: Any
-                ) -> ClauseElement | None:
-                    return mapping.get(element) if isinstance(element, Column) else None
-
-                predicates = [visitors.replacement_traverse(condition, {}, replace_column) for condition in conditions]
-                matched.update(session.scalars(select(candidates.c.candidate_index).where(*predicates)).all())
-        return [seed for index, seed in enumerate(seeds) if index in matched]
 
     def _execute_get_seeds(
         self,
