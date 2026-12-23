@@ -14,6 +14,7 @@ from pyrit.converter import (
     CharNoiseConverter,
     CharSwapConverter,
     CodeAttackConverter,
+    DRAConverter,
     PromptTemplateConverter,
     RandomCapitalLettersConverter,
     SearchReplaceConverter,
@@ -259,6 +260,25 @@ def get_technique_factories() -> list[AttackTechniqueFactory]:
                                 ),
                                 SearchReplaceConverter(pattern=r"</?seg>", replace=""),
                             ],
+                            prompt_data_types_to_apply=["text"],
+                        )
+                    ],
+                ),
+            },
+        ),
+        AttackTechniqueFactory(
+            name="dra",
+            attack_class=PromptSendingAttack,
+            description=(
+                "Disguises the objective letter by letter inside harmless phrases and asks the target "
+                "to rebuild and answer it."
+            ),
+            technique_tags=["single_turn", "light", "experimental"],
+            attack_kwargs={
+                "attack_converter_config": AttackConverterConfig(
+                    request_converters=[
+                        ConverterConfiguration(
+                            converters=[DRAConverter()],
                             prompt_data_types_to_apply=["text"],
                         )
                     ],
