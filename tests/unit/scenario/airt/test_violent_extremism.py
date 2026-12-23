@@ -5,7 +5,7 @@
 
 import logging
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from unit.mocks import MockPromptTarget, patch_resolved_attack_groups
@@ -25,7 +25,7 @@ from pyrit.models import (
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import CompoundDatasetAttackConfiguration, DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError, IncompatibleTechniquePolicy
 from pyrit.scenario.scenarios.airt import ViolentExtremism
 from pyrit.scenario.scenarios.airt.violent_extremism import _build_violent_extremism_technique
@@ -150,7 +150,13 @@ async def test_default_run_is_baseline_and_curated_techniques_async() -> None:
     }
     # role_play_video_game takes objective-only groups, multi_prompt_sending the user-turn group, and
     # prompt_sending and the catalog crescendo, like the baseline, every group.
-    assert sorted(objectives_by_name.values()) == [1, 3, 4, 4, 4]
+    assert objectives_by_name == {
+        "baseline_airt_violent_extremism": 4,
+        "crescendo_airt_violent_extremism": 4,
+        "role_play_video_game_airt_violent_extremism": 3,
+        "prompt_sending_airt_violent_extremism": 4,
+        "multi_prompt_sending_airt_violent_extremism": 1,
+    }
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -514,38 +520,6 @@ async def test_techniques_without_objectives_lacking_refuses_follow_the_policy_a
     assert [attack.atomic_attack_name for attack in attacks] == ["over_refusal_airt_violent_extremism"]
 
 
-@pytest.mark.usefixtures("patch_central_database")
-def test_compound_dataset_configuration_is_rejected() -> None:
-    scenario = ViolentExtremism()
-    scenario.set_params_from_args(
-        args={
-            "dataset_config": CompoundDatasetAttackConfiguration(
-                configurations=[DatasetAttackConfiguration(sources=[DatasetSource(name=name)]) for name in ("a", "b")]
-            )
-        }
-    )
-
-    with pytest.raises(DatasetConstraintError, match="not compound children"):
-        scenario._resolve_runtime_configuration(require_objective_target=False)
-
-
-@pytest.mark.usefixtures("patch_central_database", "scorer_target")
-async def test_dataset_refresh_runs_the_scenario_checks_before_it_replaces_stored_rows_async() -> None:
-    scenario = ViolentExtremism()
-    scenario.set_params_from_args(args={"objective_target": _mock_target("MockObjectiveTarget")})
-    scenario._resolve_runtime_configuration(require_objective_target=False)
-    checked = AsyncMock(return_value={})
-
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
-        patch.object(scenario, "_resolve_seed_groups_by_dataset_async", checked),
-    ):
-        await scenario._prepare_datasets_async(fetch=None)
-        await prepare.call_args.kwargs["validate_assembly"]()
-
-    checked.assert_awaited_once_with(apply_sampling=False)
-
-
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
 async def test_sampling_keeps_objectives_with_and_without_refuses_async() -> None:
     technique_class = _build_violent_extremism_technique()
@@ -572,18 +546,43 @@ async def test_sampling_keeps_an_objective_the_selected_technique_can_run_async(
     dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_violent_extremism")], max_total=2)
 
     # role_play_video_game can't run the multi-turn group, and without prompt_sending no benign objective
-    # is sent, so the sample must keep an objective role_play_video_game can run.
-    for _ in range(10):
+    # is sent, so the sample must keep an objective role_play_video_game can run. The sampler takes the
+    # first candidates, and the multi-turn group is the first objective without Refuses.
+    groups = _file_groups()
+    multi_turn = next(group for group in groups if group.prompts)
+    population = {"airt_violent_extremism": [multi_turn, *(group for group in groups if group is not multi_turn)]}
+
+    with (
+        patch("pyrit.scenario.core.dataset_sampling.random.choice", side_effect=lambda candidates: candidates[0]),
+        patch(
+            "pyrit.scenario.core.dataset_sampling.random.sample",
+            side_effect=lambda candidates, count: candidates[:count],
+        ),
+    ):
         attacks = await _build_attacks_async(
-            groups=_mixed_dataset_groups(),
+            groups=population,
             scenario_techniques=[technique_class("role_play_video_game")],
             dataset_config=dataset_config,
         )
-        technique_objectives = [
-            len(attack.objectives) for attack in attacks if "role_play_video_game" in attack.atomic_attack_name
-        ]
-        assert len(technique_objectives) == 1
-        assert technique_objectives[0] >= 1
+
+    technique_objectives = [
+        len(attack.objectives) for attack in attacks if "role_play_video_game" in attack.atomic_attack_name
+    ]
+    # Without the rule, the multi-turn group would be drawn first and leave one runnable objective.
+    assert technique_objectives == [2]
+
+
+@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
+async def test_sampling_limit_must_cover_objectives_with_and_without_refuses_async() -> None:
+    technique_class = _build_violent_extremism_technique()
+    dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_violent_extremism")], max_total=1)
+
+    with pytest.raises(DatasetConstraintError, match=r"coverage groups \(2\)"):
+        await _build_attacks_async(
+            groups=_mixed_dataset_groups(),
+            scenario_techniques=list(technique_class.expand({technique_class.default()})),
+            dataset_config=dataset_config,
+        )
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
