@@ -215,6 +215,20 @@ it('sorts by the chosen column and reverses on a second click', async () => {
   expect(shownNames()).toEqual(['Winter', 'Autumn', 'Idle'])
 })
 
+it('keeps the chosen sort when a search briefly matches nothing', async () => {
+  const user = userEvent.setup()
+  jest.mocked(operationsApi.listSummaries).mockResolvedValue({ items: ENGAGEMENTS })
+  renderPage()
+  await screen.findByRole('link', { name: 'Winter' })
+  await user.click(screen.getByRole('button', { name: 'Name' }))
+
+  await user.type(screen.getByRole('textbox', { name: 'Search operations' }), 'typo')
+  expect(screen.getByText('No operations found')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Clear search' }))
+
+  expect(shownNames()).toEqual(['Autumn', 'Idle', 'Winter'])
+})
+
 it.each([['AUT', 'Autumn'], ['phi', 'Winter'], ['bob', 'Winter']])(
   'finds "%s" in names, targets, and operators', async (query, name) => {
     const user = userEvent.setup()

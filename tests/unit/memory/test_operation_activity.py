@@ -6,8 +6,10 @@ from unittest.mock import patch
 from uuid import UUID
 
 import pytest
+from sqlalchemy import update
 
 from pyrit.memory import MemoryInterface
+from pyrit.memory.memory_models import TargetIdentifierEntry
 from pyrit.models import (
     AtomicAttackIdentifier,
     AttackIdentifier,
@@ -123,6 +125,28 @@ async def test_operation_activity_reads_targets_in_batches(sqlite_instance: Memo
         activity = await sqlite_instance.get_operation_activity_async()
 
     assert activity[operation.id].targets == models
+
+
+async def test_operation_activity_leaves_out_a_target_it_cannot_read(sqlite_instance: MemoryInterface) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Damaged target"))
+    damaged = _target(underlying_model_name="o3")
+    await sqlite_instance.add_attack_results_to_memory_async(
+        attack_results=[
+            _attack(operation_id=operation.id, name="1", target=damaged, operator="alice"),
+            _attack(operation_id=operation.id, name="2", target=_target(underlying_model_name="gpt-4o")),
+        ]
+    )
+    async with await sqlite_instance.get_session_async() as session:
+        await session.execute(
+            update(TargetIdentifierEntry)
+            .where(TargetIdentifierEntry.hash == damaged.hash)
+            .values(identifier_json={**damaged.model_dump(), "temperature": "hot"})
+        )
+        await session.commit()
+
+    activity = (await sqlite_instance.get_operation_activity_async())[operation.id]
+
+    assert (activity.attacks, activity.targets, activity.operators) == (2, ["gpt-4o"], ["alice"])
 
 
 @pytest.mark.parametrize(

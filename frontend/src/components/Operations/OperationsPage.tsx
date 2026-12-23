@@ -161,19 +161,19 @@ interface OperationTableProps {
   operations: OperationSummary[]
   fields: FindingFields | null
   fieldsFailed: boolean
+  sort: OperationSort
+  onSortChange: (sort: OperationSort) => void
 }
 
-function OperationTable({ operations, fields, fieldsFailed }: OperationTableProps) {
+function OperationTable({ operations, fields, fieldsFailed, sort, onSortChange }: OperationTableProps) {
   const styles = useOperationsStyles()
   const tableStyles = useScenarioHistoryStyles()
   const navigate = useNavigate()
-  const [sort, setSort] = useState<OperationSort>(DEFAULT_OPERATION_SORT)
 
   const toggleSort = (column: OperationSortColumn): void => {
-    setSort((current: OperationSort) => {
-      if (current.column !== column) return { column, direction: column === 'name' ? 'ascending' : 'descending' }
-      return { column, direction: current.direction === 'ascending' ? 'descending' : 'ascending' }
-    })
+    const initial = column === 'name' ? 'ascending' : 'descending'
+    const reversed = sort.direction === 'ascending' ? 'descending' : 'ascending'
+    onSortChange({ column, direction: sort.column === column ? reversed : initial })
   }
   const sortableHeader = (column: OperationSortColumn, label: string) => (
     <TableHeaderCell sortable {...(sort.column === column ? { sortDirection: sort.direction } : {})}
@@ -225,6 +225,8 @@ export default function OperationsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { fields, error: fieldsError, retry: retryFields } = useFindingFields()
   const { operations, error, retry } = useOperationSummaries()
+  // Kept here because the table unmounts while no operation matches the filters.
+  const [sort, setSort] = useState<OperationSort>(DEFAULT_OPERATION_SORT)
   const filters = operationFiltersFromSearchParams(searchParams)
   const shown = filterOperations(operations ?? [], filters)
 
@@ -267,7 +269,10 @@ export default function OperationsPage() {
             <Text size={400}>No operations found</Text>
             <Text>Try adjusting your filters.</Text>
           </div>
-        ) : <OperationTable operations={shown} fields={fields} fieldsFailed={fieldsError !== ''} />}
+        ) : (
+          <OperationTable operations={shown} fields={fields} fieldsFailed={fieldsError !== ''}
+            sort={sort} onSortChange={setSort} />
+        )}
       </div>
     </section>
   )

@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
+from pydantic import ValidationError
 from sqlalchemy import func, literal, select
 
 from pyrit.memory._scenario_history import latest_scenario_activity
@@ -31,6 +33,8 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pyrit.memory.memory_interface import MemoryInterface
+
+logger = logging.getLogger(__name__)
 
 
 class _OperationActivityQueries:
@@ -141,7 +145,8 @@ class _OperationActivityQueries:
             hashes (Sequence[str]): Hashes of the target identifiers to read.
 
         Returns:
-            dict[str, list[str]]: Target names by hash, without targets whose legacy identifier is unreadable.
+            dict[str, list[str]]: Target names by hash. As in scan history, a target whose identifier is unreadable
+                is left out.
         """
         stored: dict[str, Any] = {}
         batch_size = self._memory._MAX_BIND_VARS
@@ -160,8 +165,12 @@ class _OperationActivityQueries:
                 table="TargetIdentifiers",
                 optional=True,
             )
-            if identifier is not None:
+            if identifier is None:
+                continue
+            try:
                 names[target_hash] = TargetIdentifier.model_validate(identifier).get_model_or_class_names()
+            except ValidationError:
+                logger.warning("Objective target %s has invalid persisted metadata; omitting its name.", target_hash)
         return names
 
     @staticmethod
