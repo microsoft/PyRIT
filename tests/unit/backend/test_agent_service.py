@@ -1329,6 +1329,23 @@ async def test_the_next_turn_tells_the_agent_which_scan_the_operator_started(
     ]
 
 
+async def test_a_later_turn_keeps_a_decision_note_where_the_decision_happened(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    conversation, proposal_id, start = await _propose_scan_async(service, agent_target, scan_tools)
+    await start()
+    await _send_async(service, "Is it running?", conversation_id=conversation.id)
+
+    await _send_async(service, "Thanks", conversation_id=conversation.id)
+
+    sent = [message.get_value() for message in agent_target.received[-1]]
+    note = f"[Co-PyRIT: proposal {proposal_id} (start_scenario_run): succeeded scan s1.]"
+    assert sent.count(note) == 1
+    assert sent[sent.index(note) + 1] == "Is it running?"
+    assert sent[-1] == "Thanks"
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
