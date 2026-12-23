@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from pyrit.backend.models.attacks import MessageView
 from pyrit.backend.models.common import IdentifierStr, PaginationInfo
@@ -53,12 +53,6 @@ class AgentTurnRequest(BaseModel):
         None, description="The attack, scan, or other page the operator is viewing, to tell the agent"
     )
     revises_proposal_id: UUID | None = Field(None, description="The pending proposal selected for revision")
-
-
-class AgentCallApproval(BaseModel):
-    """Approval takes no overrides. Only the saved request can run."""
-
-    model_config = ConfigDict(extra="forbid")
 
 
 class AgentCallView(BaseModel):

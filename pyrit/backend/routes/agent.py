@@ -20,7 +20,6 @@ from pydantic import Field
 from pyrit.backend.middleware.auth import caller_principal, current_user_alias
 from pyrit.backend.models import ProblemDetail
 from pyrit.backend.models.agent import (
-    AgentCallApproval,
     AgentCallView,
     AgentConversationListResponse,
     AgentConversationResponse,
@@ -240,10 +239,10 @@ async def dismiss_agent_call_async(
     responses={403: _NOT_OWNER, 404: _NOT_FOUND, 409: {"model": ProblemDetail, "description": "Unavailable proposal"}},
 )
 async def execute_agent_call_async(
-    *, conversation_id: uuid.UUID, call_id: uuid.UUID, request: Request, body: AgentCallApproval | None = None
+    *, conversation_id: uuid.UUID, call_id: uuid.UUID, request: Request
 ) -> AgentCallView:
     """
-    Approve the stored request as the owner without changing its arguments.
+    Approve the stored request as the owner. The route reads no body, so only the saved arguments can run.
 
     Returns:
         AgentCallView: The confirmed call.

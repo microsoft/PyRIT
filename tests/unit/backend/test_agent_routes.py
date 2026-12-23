@@ -323,12 +323,13 @@ async def test_registered_write_requires_owner_approval_of_the_saved_arguments(a
             path = f"/api/agent/conversations/{conversation_id}/calls/{proposal['id']}"
             assert (await reader.post(f"{path}/execute")).status_code == 403
             assert (await reader.post(f"{path}/dismiss")).status_code == 403
-            assert (await owner.post(f"{path}/execute", json={"arguments": {"other": 1}})).status_code == 422
             toolset.writes.clear()
             assert (await owner.post(f"{path}/execute")).status_code == 409
             assert not toolset.calls
             toolset.writes.add("save_note")
-            decision = await owner.post(f"{path}/execute", json={}, headers={"Authorization": "Bearer owner"})
+            decision = await owner.post(
+                f"{path}/execute", json={"arguments": {"other": 1}}, headers={"Authorization": "Bearer owner"}
+            )
             assert decision.json()["status"] == "succeeded"
             assert (await owner.post(f"{path}/execute")).status_code == 409
             assert (await owner.post(f"{path}/dismiss")).status_code == 409
