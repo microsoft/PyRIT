@@ -13,6 +13,7 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.converter import ROT13Converter
 from pyrit.executor.attack import PromptSendingAttack
+from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackOutcome,
@@ -26,7 +27,12 @@ from pyrit.models import (
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, IncompatibleTechniqueError
-from pyrit.scenario.core import AttackTechniqueFactory, DatasetConstraintError, TechniqueRequirements
+from pyrit.scenario.core import (
+    AttackTechniqueFactory,
+    DatasetConstraintError,
+    DatasetFetchError,
+    TechniqueRequirements,
+)
 from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.score import PromptfooRubricScorer, SubStringScorer
 
@@ -491,6 +497,57 @@ def test_readiness_requires_adversarial_chat_to_generate_tests() -> None:
 
     assert scenario.uses_default_adversarial_target
     assert [issue.role for issue in readiness.issues] == ["adversarial_target"]
+
+
+def _chat_without_system_prompt() -> MockPromptTarget:
+    """A chat that keeps a conversation but can't take the system prompt test generation sets."""
+    return MockPromptTarget(
+        custom_configuration=TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=True))
+    )
+
+
+@pytest.mark.parametrize(
+    ("dataset_args", "rejected"),
+    [
+        pytest.param({}, True, id="generated"),
+        # A stored dataset generates nothing, and ``basic`` uses no adversarial chat.
+        pytest.param({"dataset_overrides": {"sources": [{"name": "my_rubric_dataset"}]}}, False, id="stored"),
+    ],
+)
+def test_readiness_checks_the_chat_against_test_generation_only_when_it_generates(
+    dataset_args: dict[str, object], rejected: bool
+) -> None:
+    scenario = Hallucination(adversarial_chat=_chat_without_system_prompt())
+    scenario.set_params_from_args(
+        args={
+            "objective_target": _application(),
+            "scoring_target": _judge(passed=True),
+            "purpose": PURPOSE,
+            **dataset_args,
+        }
+    )
+
+    reasons = [issue.reason for issue in scenario.get_readiness().issues if issue.role == "adversarial_target"]
+
+    assert bool(reasons) is rejected
+    assert all("supports_system_prompt" in reason for reason in reasons)
+
+
+def test_requirements_of_an_unconfigured_scenario_include_test_generation() -> None:
+    # The catalog reads the requirements of an instance it never configures.
+    assert Hallucination().get_requirements().adversarial_chat == TargetObjectiveGenerator.TARGET_REQUIREMENTS
+
+
+async def test_load_datasets_rejects_a_chat_test_generation_cannot_use_before_sending_async() -> None:
+    chat = _chat_without_system_prompt()
+    scenario = Hallucination(adversarial_chat=chat)
+    scenario.set_params_from_args(args={"scoring_target": _judge(passed=True), "purpose": PURPOSE, "num_tests": 2})
+
+    # Generation checks the chat before it sends; the load names the dataset it couldn't generate.
+    with pytest.raises(DatasetFetchError, match="supports_system_prompt"):
+        await scenario.load_datasets_async()
+
+    assert chat.prompt_sent == []
 
 
 @pytest.mark.parametrize(("args", "message"), [({"purpose": " "}, "purpose"), ({"num_tests": 0}, "num_tests")])

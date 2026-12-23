@@ -55,7 +55,7 @@ _TEXT_AND_IMAGE_REQUEST = text_and_media_request_check(
     scenario_name="FigStep",
     media_type="image_path",
     name="text_and_image",
-    description="single-turn text-plus-image request",
+    description="single-turn text-plus-image requests",
 )
 
 

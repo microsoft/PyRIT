@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from pyrit.models import SeedGroupRequirements
+from pyrit.models import RequirementSummary, ScenarioRequirementsSummary, SeedGroupRequirements
 from pyrit.prompt_target import TargetRequirements
 from pyrit.score import ScorerRequirements
 
@@ -91,9 +91,30 @@ class ScenarioRequirements:
             )
         if self.baseline_seed_group.try_adapt:
             raise ValueError(
-                "The baseline sends each group as stored and never adapts it; "
-                "remove try_adapt from baseline_seed_group."
+                "baseline_seed_group only chooses which groups join the baseline and never adapts them; "
+                "remove try_adapt from it."
             )
+
+    def describe(self) -> ScenarioRequirementsSummary:
+        """
+        Describe every role's requirements, for the catalog to show before a run.
+
+        Each requirement type describes itself. Technique requirements are not included.
+
+        Returns:
+            ScenarioRequirementsSummary: One list of named requirements per role.
+        """
+        return ScenarioRequirementsSummary(
+            objective_target=self.objective_target.describe(),
+            seed_group=self.seed_group.describe(),
+            baseline_seed_group=self.baseline_seed_group.describe(),
+            objective_scorer=self.objective_scorer.describe(),
+            adversarial_chat=self.adversarial_chat.describe(),
+            required_techniques=[
+                RequirementSummary(name=name, description=f"the '{name}' technique")
+                for name in self.required_techniques
+            ],
+        )
 
     def check_techniques(self, *, selected: Collection[str]) -> list[str]:
         """

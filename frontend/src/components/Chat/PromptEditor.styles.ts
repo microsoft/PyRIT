@@ -133,7 +133,12 @@ export const usePromptEditorStyles = makeStyles({
     backgroundColor: tokens.colorNeutralBackground3,
     borderRadius: '28px',
     border: `1px solid ${tokens.colorNeutralStroke1}`,
-    overflow: 'hidden',
+    // Matches EDITOR_WINDOW_SHARE in PromptEditor.tsx: past half the window the editor scrolls,
+    // so even when the prompt box is at its minimum the editor cannot push the rows below it
+    // (for example "Browse seed prompts") out of the window.
+    maxHeight: '50vh',
+    overflowX: 'hidden',
+    overflowY: 'auto',
     transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
     ':focus-within': {
       borderTopColor: tokens.colorBrandStroke1,

@@ -139,7 +139,7 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   `adversarial_chat` (the default adversarial target) and `required_techniques`. Each defaults to empty,
   which requires nothing, and applies only when its role is part of the run. Techniques declare their own
   needs in `TechniqueRequirements`; `seed_group` rejects their `objective_only` and `try_adapt` adaptations, and
-  `baseline_seed_group` rejects `try_adapt` because the baseline never adapts a group.
+  `baseline_seed_group` rejects `try_adapt` because the matrix baseline never adapts a group.
 - `required_techniques` names the techniques every selection must include, because the scenario can't run
   without them (Biosafety requires `prompt_sending`). It reads no datasets, so readiness reports a missing one,
   and the run-size estimate and launch reject it with the same wording. A rule about which groups a selected
@@ -150,7 +150,11 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker offer
   only compatible datasets.
 - Override `get_requirements()` only when a need depends on the run, such as the selected datasets
-  (see `DeletionResidue`); it may read the resolved run configuration. Builders get the scorer and baseline
+  (see `DeletionResidue`), techniques (see `RedTeamAgent`) or parameters (see `AssertPolicy`); it may read
+  the resolved run configuration. The registry calls it on an instance it never configures, so an override
+  must not raise there and returns the class `REQUIREMENTS` until the configuration it reads resolves: the
+  catalog and the dataset picker describe default settings. Take each need from the constant of the component
+  that has it, such as a converter's or generator's `TARGET_REQUIREMENTS`. Builders get the scorer and baseline
   requirements from the context: pass `context.objective_scorer_requirements` and
   `context.baseline_seed_group_requirements` to every `MatrixAtomicAttackBuilder`. Omitting either is
   deprecated and means no requirement. A scenario that builds its own baseline applies `baseline_seed_group`
@@ -170,6 +174,9 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   doesn't change the population, so it needs no bump. Requirements stay out of run identity. A
   scenario-level `TARGET_REQUIREMENTS` is deprecated: a definition is moved into `REQUIREMENTS.objective_target`,
   and a read returns that requirement with a warning.
+- The catalog shows what a scenario needs before launch, from `get_requirements()` on an unconfigured scenario
+  (see above), and each requirement type's `describe()` names and words its own requirements. Technique
+  requirements stay out of the catalog.
 
 ## Dataset Loading
 
@@ -474,7 +481,9 @@ baseline from within `_build_atomic_attacks_async`, gated on `context.include_ba
 `include_baseline` flag). Matrix scenarios get it for free — `build_matrix_atomic_attacks` prepends
 it when `context.include_baseline` is set. Hand-built scenarios prepend it themselves via the
 `build_baseline_atomic_attacks` helper (at index 0), reusing `context.seed_groups` so the baseline
-samples the same seeds as the techniques; it runs repeated objectives as separate units. Emit
+samples the same seeds as the techniques; it runs repeated objectives as separate units. When the
+stored prompts carry the attack, pass `objective_only=True` instead of building new groups: results
+pair by seed group, so new groups can't be compared with the attack's. Emit
 **one baseline per independently scored population** and only when `context.include_baseline` is
 set: most scenarios score a single population and emit exactly one, while a scenario with several
 separately-scored populations (e.g. Psychosocial's per-sub-harm scorers) emits one per population. Never double-emit a baseline for the *same*

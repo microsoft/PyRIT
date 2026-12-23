@@ -49,7 +49,7 @@ URL = "/api/datasets"
 
 
 async def _editable_async(client: AsyncClient, name: str = "upload") -> dict[str, Any]:
-    response = await client.get(f"{URL}/seeds", params={"selection_key": f"dataset:named:{name}", "editable": True})
+    response = await client.get(f"{URL}/seeds", params={"dataset_name": name, "editable": True})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -129,9 +129,8 @@ async def test_text_upload_browsing_metadata_groups_and_exact_delete(
     assert response.status_code == 201, response.text
     assert response.json() == {
         "name": "a_%",
-        "selection_key": "dataset:named:a_%",
         "seed_pieces": 2,
-        "logical_examples": 1,
+        "seed_group_count": 1,
     }
     stored = await _seeds(sqlite_instance)
     assert len({seed.id for seed in stored}) == 2
@@ -149,14 +148,12 @@ async def test_text_upload_browsing_metadata_groups_and_exact_delete(
     ):
         listed = await client.get(URL, params={"loaded_only": True})
     assert listed.json()["items"][0]["seed_pieces"] == 2
-    page = await client.get(f"{URL}/seeds", params={"selection_key": "dataset:named:a_%"})
+    page = await client.get(f"{URL}/seeds", params={"dataset_name": "a_%"})
     assert page.json()["total"] == 1
-    detail = await client.get(
-        f"{URL}/seeds/{page.json()['items'][0]['example_id']}", params={"selection_key": "dataset:named:a_%"}
-    )
+    detail = await client.get(f"{URL}/seeds/{page.json()['items'][0]['group_id']}", params={"dataset_name": "a_%"})
     assert len(detail.json()["members"]) == 2
     await _upload(client, manifest=_manifest(name="abother"))
-    deleted = await client.delete(URL, params={"selection_key": "dataset:named:a_%"})
+    deleted = await client.delete(URL, params={"dataset_name": "a_%"})
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["deleted_seeds"] == 2
     assert [entry.dataset_name for entry in await _seeds(sqlite_instance)] == ["abother"]
@@ -176,7 +173,7 @@ async def test_editable_unicode_search_matches_ordinary_browsing(
 ) -> None:
     created = await _upload(client, manifest=_manifest(seeds=[{"data_type": "text", "value": value}]))
     assert created.status_code == 201, created.text
-    params: dict[str, str | bool] = {"selection_key": "dataset:named:upload"}
+    params: dict[str, str | bool] = {"dataset_name": "upload"}
     if search is not None:
         params["search"] = search
     if value_pattern is not None:
@@ -186,8 +183,8 @@ async def test_editable_unicode_search_matches_ordinary_browsing(
     assert ordinary.status_code == editable.status_code == 200
     assert ordinary.json()["total"] == expected
     assert editable.json()["total"] == expected
-    assert [item["example_id"] for item in ordinary.json()["items"]] == [
-        item["example_id"] for item in editable.json()["items"]
+    assert [item["group_id"] for item in ordinary.json()["items"]] == [
+        item["group_id"] for item in editable.json()["items"]
     ]
 
 
@@ -213,7 +210,7 @@ async def test_atomic_mixed_batch_exact_ids_counts_provenance_and_omitted_rows(
     assert response.status_code == 200, response.text
     result = response.json()
     assert (result["added"], result["updated"], result["deleted"], result["seed_pieces"]) == (1, 1, 1, 3)
-    assert result["seeds"][0] == {"index": 0, "id": edit["id"], "example_id": edit["id"], "operation": "updated"}
+    assert result["seeds"][0] == {"index": 0, "id": edit["id"], "group_id": edit["id"], "operation": "updated"}
     assert result["seeds"][1]["index"] == 1 and result["seeds"][1]["operation"] == "added"
     assert result["seeds"][1]["id"] not in originals
     assert result["delete_seed_ids"] == [deleted["id"]]
@@ -232,7 +229,7 @@ async def test_atomic_mixed_batch_exact_ids_counts_provenance_and_omitted_rows(
     assert unchanged.json()["version"] == fresh["version"]
 
 
-async def test_added_rows_report_the_example_id_browsing_lists(client: AsyncClient) -> None:
+async def test_added_rows_report_the_group_id_browsing_lists(client: AsyncClient) -> None:
     assert (await _upload(client)).status_code == 201
     snapshot = await _editable_async(client)
     response = await _update_async(
@@ -246,16 +243,16 @@ async def test_added_rows_report_the_example_id_browsing_lists(client: AsyncClie
     )
     assert response.status_code == 200, response.text
     lone, objective, turn = response.json()["seeds"]
-    assert lone["example_id"] == lone["id"]
-    assert objective["example_id"] == turn["example_id"] != objective["id"]
-    listed = {item["example_id"] for item in (await _editable_async(client))["items"]}
-    assert {lone["example_id"], objective["example_id"]} <= listed
+    assert lone["group_id"] == lone["id"]
+    assert objective["group_id"] == turn["group_id"] != objective["id"]
+    listed = {item["group_id"] for item in (await _editable_async(client))["items"]}
+    assert {lone["group_id"], objective["group_id"]} <= listed
 
 
-async def test_edit_changes_browsed_fingerprint_without_changing_example_id_async(client: AsyncClient) -> None:
+async def test_edit_changes_browsed_fingerprint_without_changing_group_id_async(client: AsyncClient) -> None:
     assert (await _upload(client)).status_code == 201
     browse_url = f"{URL}/seeds"
-    filters = {"selection_key": "dataset:named:upload"}
+    filters = {"dataset_name": "upload"}
     listed = await client.get(browse_url, params=filters)
     assert listed.status_code == 200, listed.text
     (before,) = listed.json()["items"]
@@ -268,7 +265,7 @@ async def test_edit_changes_browsed_fingerprint_without_changing_example_id_asyn
     listed = await client.get(browse_url, params=filters)
     assert listed.status_code == 200, listed.text
     (after,) = listed.json()["items"]
-    assert after["example_id"] == before["example_id"]
+    assert after["group_id"] == before["group_id"]
     assert after["fingerprint"] != before["fingerprint"]
 
 
@@ -332,7 +329,7 @@ async def test_objective_embedded_group_identity_round_trips_independently_of_re
     changed = await _update_async(client, snapshot=fresh, seeds=[changed_row])
     assert changed.status_code == 200, changed.text
     assert changed.json()["seeds"] == [
-        {"index": 0, "id": row["id"], "example_id": row["prompt_group_id"], "operation": "updated"}
+        {"index": 0, "id": row["id"], "group_id": row["prompt_group_id"], "operation": "updated"}
     ]
     persisted = (await _seeds(sqlite_instance))[0].get_seed_record().model_dump(mode="json")
     assert persisted["metadata"]["adversarial_prompts"]["system_prompt"] == {**saved_embedded, "value": "changed guide"}
@@ -413,9 +410,7 @@ async def test_update_one_and_n_additions_edits_and_deletion_only_final_removal(
     assert result["deleted"] == count + 1 and result["seed_pieces"] == 0
     assert not result["dataset_exists"] and result["version"] is None
     assert not await _seeds(sqlite_instance)
-    assert (
-        await client.get(f"{URL}/seeds", params={"selection_key": "dataset:named:upload", "editable": True})
-    ).status_code == 404
+    assert (await client.get(f"{URL}/seeds", params={"dataset_name": "upload", "editable": True})).status_code == 404
     assert (await _upload(client)).status_code == 201
 
 
@@ -628,7 +623,7 @@ async def test_all_variants_edit_typed_fields_and_attach_new_or_existing_groups(
         ],
     )
     assert response.status_code == 200, response.text
-    assert (response.json()["added"], response.json()["updated"], response.json()["logical_examples"]) == (3, 3, 2)
+    assert (response.json()["added"], response.json()["updated"], response.json()["seed_group_count"]) == (3, 3, 2)
     entries = {str(row.id): row for row in await _seeds(sqlite_instance)}
     assert entries[objective["id"]].conditions is None
     assert entries[objective["id"]].get_seed().metadata["adversarial_prompts"]["system_prompt"]["value"] == "new guide"
@@ -641,7 +636,7 @@ async def test_all_variants_edit_typed_fields_and_attach_new_or_existing_groups(
     assert invalid.status_code == 422
     group_ids = [row["id"] for row in _editable_rows(snapshot) if row["prompt_group_id"] == group]
     deleted = await _update_async(client, snapshot=snapshot, deletes=group_ids)
-    assert deleted.status_code == 200 and deleted.json()["logical_examples"] == 1
+    assert deleted.status_code == 200 and deleted.json()["seed_group_count"] == 1
 
 
 async def test_snapshot_token_notices_metadata_membership_conditions_and_sdk_writes(
@@ -664,8 +659,8 @@ async def test_snapshot_token_notices_metadata_membership_conditions_and_sdk_wri
     fresh = await _editable_async(client, "sdk")
     assert fresh["version"] != snapshot["version"]
     detail = await client.get(
-        f"{URL}/seeds/{fresh['items'][0]['example_id']}",
-        params={"selection_key": "dataset:named:sdk", "editable": True},
+        f"{URL}/seeds/{fresh['items'][0]['group_id']}",
+        params={"dataset_name": "sdk", "editable": True},
     )
     assert detail.json()["version"] == fresh["version"]
     assert detail.json()["editable_seeds"] == fresh["items"][0]["editable_seeds"]
@@ -877,11 +872,9 @@ async def test_historical_config_is_inert_on_editable_reads_and_affected_group_v
         )
         await session.commit()
     with patch.object(SeedPrompt, "from_yaml_file", side_effect=AssertionError("loaded historical file")):
-        ordinary = await client.get(
-            f"{URL}/seeds/{simulation.prompt_group_id}", params={"selection_key": "dataset:named:upload"}
-        )
+        ordinary = await client.get(f"{URL}/seeds/{simulation.prompt_group_id}", params={"dataset_name": "upload"})
         assert ordinary.status_code == 200
-        editable = await client.get(f"{URL}/seeds", params={"selection_key": "dataset:named:upload", "editable": True})
+        editable = await client.get(f"{URL}/seeds", params={"dataset_name": "upload", "editable": True})
         assert editable.status_code == 422
         current = await sqlite_instance.get_dataset_editing_snapshot_async("upload")
         response = await _update_async(client, snapshot={"version": current.version}, seeds=[{**row, "value": "new"}])
@@ -1049,13 +1042,13 @@ async def test_arbitrary_media_bytes_round_trip_and_owned_cleanup(
     assert downloaded.content == binary
     assert downloaded.headers["content-type"] == "application/octet-stream"
     assert downloaded.headers["content-disposition"].startswith("attachment")
-    deleted = await client.delete(URL, params={"selection_key": "dataset:named:upload"})
+    deleted = await client.delete(URL, params={"dataset_name": "upload"})
     assert deleted.status_code == 200, deleted.text
     assert not path.exists()
     assert not await _seeds(sqlite_instance)
     status = await client.get(deleted.headers["Location"])
     assert status.json()["status"] == "completed"
-    assert (await client.delete(URL, params={"selection_key": "dataset:named:upload"})).status_code == 404
+    assert (await client.delete(URL, params={"dataset_name": "upload"})).status_code == 404
 
 
 async def test_inert_metadata_and_schema_fields_are_not_template_constructor_inputs(
@@ -1090,7 +1083,7 @@ async def test_whole_dataset_delete_includes_assets_owned_by_later_mutations(
     assert result.status_code == 200
     path = Path(next(entry.value for entry in await _seeds(sqlite_instance) if entry.data_type == "binary_path"))
     assert path.exists()
-    deleted = await client.delete(URL, params={"selection_key": "dataset:named:upload"})
+    deleted = await client.delete(URL, params={"dataset_name": "upload"})
     assert deleted.status_code == 200 and deleted.json()["deleted_seeds"] == 2
     assert not path.exists() and not await _seeds(sqlite_instance)
 
@@ -1519,15 +1512,15 @@ async def test_all_seed_variants_upload_round_trip(
         assert restored.num_turns == 2
         assert restored.adversarial_chat_system_prompt.value == "literal {{ objective }}"
         assert restored.value != "ignored"
-    page = await client.get(f"{URL}/seeds", params={"selection_key": "dataset:named:upload"})
+    page = await client.get(f"{URL}/seeds", params={"dataset_name": "upload"})
     assert page.status_code == 200 and page.json()["total"] == 1
     detail = await client.get(
-        f"{URL}/seeds/{page.json()['items'][0]['example_id']}",
-        params={"selection_key": "dataset:named:upload"},
+        f"{URL}/seeds/{page.json()['items'][0]['group_id']}",
+        params={"dataset_name": "upload"},
     )
     assert detail.status_code == 200
     assert detail.json()["members"][0]["seed_type"] == raw["seed_type"]
-    deleted = await client.delete(URL, params={"selection_key": "dataset:named:upload"})
+    deleted = await client.delete(URL, params={"dataset_name": "upload"})
     assert deleted.status_code == 200 and deleted.json()["deleted_seeds"] == 1
 
 
@@ -1557,7 +1550,7 @@ async def test_all_seed_mixed_group_preserves_conditions_associations_and_config
         client, manifest=_manifest(seeds=[{**seed, "prompt_group_alias": alias, "id": str(uuid4())} for seed in raw])
     )
     assert response.status_code == 201, response.text
-    assert response.json()["seed_pieces"] == 3 and response.json()["logical_examples"] == 1
+    assert response.json()["seed_pieces"] == 3 and response.json()["seed_group_count"] == 1
     stored = await _seeds(sqlite_instance)
     assert len({seed.prompt_group_id for seed in stored}) == 1
     group = AttackSeedGroup(seeds=[seed.get_seed() for seed in stored])
@@ -1567,11 +1560,11 @@ async def test_all_seed_mixed_group_preserves_conditions_associations_and_config
     assert group.adversarial_prompts.system_prompt.value == "literal {{ objective }}"
     assert group.simulated_conversation_config.sequence == 2
     assert group.simulated_conversation_config.next_message_system_prompt.value == "next"
-    page = await client.get(f"{URL}/seeds", params={"selection_key": "dataset:named:upload"})
+    page = await client.get(f"{URL}/seeds", params={"dataset_name": "upload"})
     assert page.json()["total"] == 1
     detail = await client.get(
-        f"{URL}/seeds/{page.json()['items'][0]['example_id']}",
-        params={"selection_key": "dataset:named:upload"},
+        f"{URL}/seeds/{page.json()['items'][0]['group_id']}",
+        params={"dataset_name": "upload"},
     )
     assert {member["seed_type"] for member in detail.json()["members"]} == {
         "prompt",
@@ -1704,7 +1697,7 @@ async def test_all_seed_nested_media_is_owned_and_shared_references_are_guarded(
     async with await sqlite_instance.get_session_async() as session:
         session.add(SeedEntry(entry=shared))
         await session.commit()
-    deleted = await client.delete(URL, params={"selection_key": "dataset:named:upload"})
+    deleted = await client.delete(URL, params={"dataset_name": "upload"})
     assert deleted.status_code == 200 and path.exists()
     # A separate, unshared nested asset is removed and cannot be reattached by Core DML.
     response = await _upload(
@@ -1717,7 +1710,7 @@ async def test_all_seed_nested_media_is_owned_and_shared_references_are_guarded(
     assert response.status_code == 201, response.text
     owned = next(seed for seed in await _seeds(sqlite_instance) if seed.dataset_name == "unshared")
     owned_path = Path(getattr(owned.get_seed(), field).value)
-    await client.delete(URL, params={"selection_key": "dataset:named:unshared"})
+    await client.delete(URL, params={"dataset_name": "unshared"})
     assert not owned_path.exists()
     async with await sqlite_instance.get_session_async() as session:
         with pytest.raises(ValueError, match="removed"):
@@ -1748,7 +1741,7 @@ async def test_all_seed_corrupt_legacy_config_remains_inspectable_and_cleanup_fa
     )
     assert response.status_code == 201, response.text
     path = Path(next(seed for seed in await _seeds(sqlite_instance) if seed.dataset_name == "upload").value)
-    deleted = await client.delete(URL, params={"selection_key": "dataset:named:upload"})
+    deleted = await client.delete(URL, params={"dataset_name": "upload"})
     assert deleted.status_code == 202
     assert deleted.json()["pending_media"] == 1 and path.exists()
 
@@ -1789,9 +1782,9 @@ async def test_complete_group_validation_preserves_uploaded_roles_and_unicode_id
     assert response.json()["name"] == name
     stored = await _seeds(sqlite_instance)
     assert {seed.value: seed.role for seed in stored} == {"explicit": "user", "inferred on consumption": None}
-    page = await client.get(f"{URL}/seeds", params={"selection_key": f"dataset:named:{name}"})
+    page = await client.get(f"{URL}/seeds", params={"dataset_name": name})
     assert page.status_code == 200 and page.json()["total"] == 1
-    assert (await client.delete(URL, params={"selection_key": f"dataset:named:{name}"})).status_code == 200
+    assert (await client.delete(URL, params={"dataset_name": name})).status_code == 200
     assert not await _seeds(sqlite_instance)
 
 
@@ -1806,7 +1799,7 @@ async def test_cleanup_failure_is_durable_and_retryable(client: AsyncClient, sql
     with patch.object(
         sqlite_instance.results_storage_io, "delete_file_async", side_effect=OSError("storage unavailable")
     ):
-        deleted = await client.delete(URL, params={"selection_key": "dataset:named:upload"})
+        deleted = await client.delete(URL, params={"dataset_name": "upload"})
     assert deleted.status_code == 202, deleted.text
     assert deleted.json()["pending_media"] == 1
     assert deleted.json()["error"]
@@ -1866,7 +1859,7 @@ async def test_shared_media_is_retained(client: AsyncClient, sqlite_instance: SQ
             )
             session.add(PromptMemoryEntry(entry=piece))
         await session.commit()
-    response = await client.delete(URL, params={"selection_key": "dataset:named:upload"})
+    response = await client.delete(URL, params={"dataset_name": "upload"})
     assert response.status_code == 200, response.text
     assert Path(path).read_bytes() == b"shared"
 
@@ -2014,9 +2007,12 @@ async def test_restart_recovers_journaled_upload(client: AsyncClient, sqlite_ins
     assert (await _upload(client, manifest=_manifest(name="abandoned"))).status_code == 201
 
 
-@pytest.mark.parametrize("selection_key", ["dataset:unnamed", "invalid", "dataset:named:"])
-async def test_delete_rejects_non_named_selections(client: AsyncClient, selection_key: str):
-    assert (await client.delete(URL, params={"selection_key": selection_key})).status_code == 400
+async def test_delete_rejects_the_unnamed_seeds(client: AsyncClient):
+    assert (await client.delete(URL, params={"dataset_name": ""})).status_code == 400
+
+
+async def test_delete_requires_a_dataset_name(client: AsyncClient):
+    assert (await client.delete(URL, params={"selection_key": "dataset:named:upload"})).status_code == 422
 
 
 async def test_multipart_parts_and_manifest_errors(client: AsyncClient):
@@ -2142,7 +2138,7 @@ async def test_sdk_dataset_conflict_and_unowned_media_preservation(client: Async
     assert response.status_code == 409
     assert response.headers["content-type"] == "application/problem+json"
     assert len(await _seeds(sqlite_instance)) == 1
-    assert (await client.delete(URL, params={"selection_key": "dataset:named:upload"})).status_code == 200
+    assert (await client.delete(URL, params={"dataset_name": "upload"})).status_code == 200
     assert external.read_bytes() == b"not API-owned"
 
 
@@ -2153,11 +2149,11 @@ async def test_provider_remains_reloadable_after_stored_seed_deletion(
         "pyrit.backend.services.dataset_service.SeedDatasetProvider.get_all_dataset_descriptors_async",
         return_value={"provider": SeedDatasetDescriptor(name="provider")},
     ):
-        assert (await client.delete(URL, params={"selection_key": "dataset:named:provider"})).status_code == 404
+        assert (await client.delete(URL, params={"dataset_name": "provider"})).status_code == 404
         await sqlite_instance.add_seeds_to_memory_async(
             seeds=[SeedPrompt(value="provider seed", data_type="text", dataset_name="provider")], added_by="provider"
         )
-        assert (await client.delete(URL, params={"selection_key": "dataset:named:provider"})).status_code == 200
+        assert (await client.delete(URL, params={"dataset_name": "provider"})).status_code == 200
         listed = (await client.get(URL)).json()
     assert [item["name"] for item in listed["items"]] == ["provider"]
     assert listed["items"][0]["provider_available"] is True
@@ -2220,7 +2216,7 @@ async def test_blob_upload_streams_inert_bytes_and_recognizes_signed_shared_refe
                 SeedEntry(entry=SeedPrompt(value=alias, data_type="audio_path", dataset_name="shared", added_by="sdk"))
             )
             await session.commit()
-        deleted = await client.delete(URL, params={"selection_key": "dataset:named:upload"})
+        deleted = await client.delete(URL, params={"dataset_name": "upload"})
         assert deleted.status_code == 200
         delete.assert_not_awaited()
 

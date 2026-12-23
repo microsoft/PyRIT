@@ -2176,7 +2176,7 @@ export default function ChatWindow({
         {editorError && <MessageBar intent="error"><MessageBarBody>{editorError}</MessageBarBody></MessageBar>}
         {pending && importSystemConflict === pending.id && <MessageBar intent="warning">
           <MessageBarBody>
-            The destination and imported example have different system or developer instructions. Choose which setup to keep.
+            The destination and imported seed group have different system or developer instructions. Choose which setup to keep.
             <Button onClick={() => setImportSystemChoice({ id: pending.id, choice: 'destination' })}>Keep destination setup</Button>
             <Button onClick={() => setImportSystemChoice({ id: pending.id, choice: 'imported' })}>Use imported setup</Button>
             <Button onClick={() => draftHandoff.dismissPendingImport(pending.id)}>Cancel import</Button>

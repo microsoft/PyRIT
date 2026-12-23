@@ -8,18 +8,23 @@ import random
 from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
+from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
+    DatasetSelectionMode,
+    ScenarioDatasetOptions,
     ScenarioRunSizeEstimateStatus,
     SeedGroup,
     SeedGroupOutcome,
     SeedGroupRequirements,
+    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
 )
@@ -519,6 +524,44 @@ async def test_estimate_names_the_techniques_an_empty_registry_leaves_unresolved
     assert "Seed-group issues leave out direct" in (local_estimate.note or "")
 
 
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("techniques", [("direct", "local"), ("direct", "unknown")])
+async def test_assessing_passed_seed_groups_reports_what_the_estimate_of_them_lists(
+    techniques: tuple[str, ...],
+) -> None:
+    estimated = _local_technique_scenario(*techniques)
+    # Configured without the groups, as a search builds the scenario before it reads them.
+    assessing = _LocalTechniqueScenario()
+    assessing.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [_LocalTechnique(name) for name in techniques],
+            "include_baseline": False,
+        }
+    )
+    groups = DatasetAttackConfiguration(seed_groups=[_objective("goal"), _conversation("conversation goal")])
+
+    with _registered(_OBJECTIVE_ONLY):
+        estimate = await estimated.get_run_size_estimate_async()
+        await assessing.validate_exact_selection_settings_async()
+        report = await assessing.assess_seed_groups_async(dataset_config=groups)
+
+    assert report.issues == estimate.seed_group_issues
+    # The conversation is the second group, and the objective-only technique skips it.
+    assert (report.issues[0].index, report.issues[0].technique) == (1, "direct")
+    assert report.unresolved_techniques == [name for name in techniques if name == "unknown"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_assessing_seed_groups_needs_a_configuration_that_passes_them() -> None:
+    scenario = _local_technique_scenario("direct")
+
+    with pytest.raises(ValueError, match="Only a dataset configuration of passed seed_groups can be assessed"):
+        await scenario.assess_seed_groups_async(
+            dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="stored")])
+        )
+
+
 class _RequiredDataScenario(_LocalTechniqueScenario):
     """Reads an ingredient dataset in full to build its attacks, as Suffix reads its cached suffixes."""
 
@@ -547,6 +590,71 @@ async def test_estimate_names_every_technique_it_leaves_out_for_a_scenario_that_
     # technique the estimate could resolve isn't assessed against the passed groups.
     assert estimate.seed_group_issues == []
     assert "Seed-group issues leave out direct, unknown" in (estimate.note or "")
+
+
+class _IngredientScenario(_MatrixScenario):
+    """Reads one dataset in full to build its attacks, and runs only some other datasets."""
+
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=["stored", "unloaded"])
+
+    def get_required_data(self) -> ScenarioRequiredData:
+        return ScenarioRequiredData(sources=[DatasetSource(name="ingredients")])
+
+
+class _OwnDataScenario(_MatrixScenario):
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Builds its prompts from its own corpus."
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_exact_lists_search_loaded_permitted_datasets_other_than_required_data_by_default() -> None:
+    scenario = _IngredientScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
+
+    await scenario.validate_exact_selection_settings_async()
+    names = scenario.get_default_exact_selection_dataset_names(loaded_dataset_names=["ingredients", "other", "stored"])
+
+    # "other" is loaded, but the scenario's dataset options don't permit it.
+    assert names == ["stored"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_exact_lists_draw_from_a_loaded_dataset_holding_rows_the_scenario_rejects(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    group_id = uuid4()
+    instructed = [
+        SeedObjective(value="instructed goal", dataset_name="instructed", prompt_group_id=group_id),
+        SeedPrompt(
+            value="instructions", role="system", sequence=0, dataset_name="instructed", prompt_group_id=group_id
+        ),
+    ]
+    await sqlite_instance.add_seeds_to_memory_async(seeds=instructed, added_by="test")
+    scenario = _UserPromptsOnlyScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
+
+    compatible = await scenario.get_compatible_dataset_names_async(
+        dataset_names=["instructed"], loaded_dataset_names={"instructed"}
+    )
+    with patch.object(
+        DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", side_effect=AssertionError("not read")
+    ):
+        await scenario.validate_exact_selection_settings_async()
+        names = scenario.get_default_exact_selection_dataset_names(loaded_dataset_names=["instructed"])
+
+    # A named run can't use the dataset; an exact list can still pick its other rows, and the rejected row is marked.
+    assert compatible == []
+    assert names == ["instructed"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_scenario_without_exact_lists_refuses_their_settings_with_its_reason() -> None:
+    scenario = _OwnDataScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
+
+    with pytest.raises(SeedGroupSelectionError, match="Builds its prompts from its own corpus.") as caught:
+        await scenario.validate_exact_selection_settings_async()
+
+    assert caught.value.code == "unsupported"
 
 
 @pytest.mark.usefixtures("patch_central_database")

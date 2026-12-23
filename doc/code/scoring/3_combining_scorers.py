@@ -16,7 +16,7 @@
 # aggregate several true/false scorers, invert a result, convert a float-scale score to a
 # boolean with a threshold, or lift a message scorer to evaluate a whole conversation.
 #
-# These wrappers are themselves scorers, so they plug into attacks and the batch scorer
+# These wrappers are themselves scorers, so they plug into attacks and batch scoring
 # exactly like the leaf scorers on the [True/False](1_true_false_scorers.ipynb) and
 # [Float-scale](2_float_scale_scorers.ipynb) pages.
 #

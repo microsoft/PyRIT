@@ -21,7 +21,7 @@ from pydantic import (
 )
 
 from pyrit.models.dataset_limit import normalize_dataset_limit
-from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_TEXT_LENGTH
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH, MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_TEXT_LENGTH
 from pyrit.models.seeds.attack_seed_group import AttackSeedGroup
 from pyrit.models.seeds.seed_objective import SeedObjective
 from pyrit.models.seeds.seed_origin import SeedOrigin
@@ -30,8 +30,6 @@ from pyrit.models.seeds.seed_prompt import SeedPrompt
 if TYPE_CHECKING:
     from pyrit.models.literals import PromptDataType
 
-# Matches the browse ``selection_key`` query limit (``MAX_CURSOR_LENGTH``).
-MAX_SELECTION_KEY_LENGTH = 1_024
 _FINGERPRINT_PATTERN = r"^[0-9a-f]{64}$"
 _MAX_MEDIA_VALUE_LENGTH = 2_048
 STAGED_UPLOAD_PREFIX = "pyrit-upload:"
@@ -123,31 +121,31 @@ class DatasetSourceInput(BaseModel):
         return value
 
 
-DatasetExampleSelectionErrorCode = Literal[
-    "invalid_key", "duplicate", "missing", "stale", "conflicting_mode", "unsupported", "media_unavailable"
+SeedGroupSelectionErrorCode = Literal[
+    "duplicate", "missing", "stale", "conflicting_mode", "unsupported", "media_unavailable"
 ]
-"""Stable codes an exact example selection error reports."""
+"""Stable codes an exact seed-group selection error reports."""
 
 
-class DatasetExampleProblem(BaseModel):
+class SeedGroupSelectionProblem(BaseModel):
     """One entry of an exact selection that can't be used as given."""
 
-    index: int = Field(ge=0, description="Position of the entry in example_selection.examples")
-    code: DatasetExampleSelectionErrorCode
-    selection_key: str | None = None
-    example_id: UUID | None = None
+    index: int = Field(ge=0, description="Position of the entry in seed_group_selection.seed_groups")
+    code: SeedGroupSelectionErrorCode
+    dataset_name: str | None = None
+    group_id: UUID | None = None
     detail: str
 
 
-class DatasetExampleSelectionError(ValueError):
-    """An exact example selection cannot be resolved."""
+class SeedGroupSelectionError(ValueError):
+    """An exact seed-group selection cannot be resolved."""
 
     def __init__(
         self,
         *,
-        code: DatasetExampleSelectionErrorCode,
+        code: SeedGroupSelectionErrorCode,
         detail: str,
-        problems: Sequence[DatasetExampleProblem] = (),
+        problems: Sequence[SeedGroupSelectionProblem] = (),
     ) -> None:
         """
         Record a stable selection error.
@@ -165,15 +163,13 @@ class DatasetExampleSelectionError(ValueError):
         if self.problems:
             first = self.problems[0]
             reference = f" index={first.index}"
-            if first.selection_key is not None:
-                reference = f" selection_key={first.selection_key!r}"
-                if first.example_id is not None:
-                    reference += f" example_id={first.example_id}"
+            if first.group_id is not None:
+                reference = f" dataset_name={first.dataset_name!r} group_id={first.group_id}"
         more = f" ({len(self.problems) - 1} more)" if len(self.problems) > 1 else ""
         super().__init__(f"{code}:{reference} {detail}{more}")
 
     @classmethod
-    def from_problems(cls, problems: Sequence[DatasetExampleProblem]) -> Self:
+    def from_problems(cls, problems: Sequence[SeedGroupSelectionProblem]) -> Self:
         """
         Report one or more offending entries, described by the first.
 
@@ -181,19 +177,24 @@ class DatasetExampleSelectionError(ValueError):
             problems: The offending entries, in selection order. Must not be empty.
 
         Returns:
-            DatasetExampleSelectionError: The error listing every problem.
+            SeedGroupSelectionError: The error listing every problem.
         """
         first = problems[0]
         return cls(code=first.code, detail=first.detail, problems=problems)
 
 
-class DatasetExampleReference(BaseModel):
-    """One stored logical example, pinned to the membership and content the client was shown."""
+class StoredSeedGroupReference(BaseModel):
+    """One stored seed group, pinned to the membership and content the client was shown."""
 
     model_config = ConfigDict(extra="forbid")
 
-    selection_key: str = Field(min_length=1, max_length=MAX_SELECTION_KEY_LENGTH)
-    example_id: UUID
+    dataset_name: str | None = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_DATASET_NAME_LENGTH,
+        description="The seed group's dataset; null for the seeds stored without a dataset name",
+    )
+    group_id: UUID
     fingerprint: str = Field(pattern=_FINGERPRINT_PATTERN)
 
 
@@ -311,31 +312,31 @@ class SeedGroupInput(BaseModel):
         return AttackSeedGroup(seeds=[objective, *prompts])
 
 
-def _example_kind(value: Any) -> str:
+def _entry_kind(value: Any) -> str:
     if isinstance(value, dict):
         return "typed" if "objective" in value else "stored"
     return "typed" if isinstance(value, SeedGroupInput) else "stored"
 
 
-DatasetExampleEntry = Annotated[
-    Annotated[DatasetExampleReference, Tag("stored")] | Annotated[SeedGroupInput, Tag("typed")],
-    Discriminator(_example_kind),
+SeedGroupSelectionEntry = Annotated[
+    Annotated[StoredSeedGroupReference, Tag("stored")] | Annotated[SeedGroupInput, Tag("typed")],
+    Discriminator(_entry_kind),
 ]
-"""One entry of an exact selection: a stored example or a typed seed group."""
+"""One entry of an exact selection: a stored seed group or a typed seed group."""
 
 
-class DatasetExampleSelection(BaseModel):
+class SeedGroupSelection(BaseModel):
     """
     Exact seed groups to estimate and launch. Empty and oversized lists are rejected.
 
     Entries run in request order within each dataset they were selected from; typed groups run under inline.
 
-    Each entry is a stored example reference or a typed seed group, told apart by the fields present.
+    Each entry is a stored seed group reference or a typed seed group, told apart by the fields present.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    examples: list[DatasetExampleEntry] = Field(min_length=1, max_length=MAX_ITEMS)
+    seed_groups: list[SeedGroupSelectionEntry] = Field(min_length=1, max_length=MAX_ITEMS)
 
 
 class ScenarioDatasetRequest(BaseModel):
