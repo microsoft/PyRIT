@@ -517,18 +517,12 @@ describe('FindingPublishDialog', () => {
     ['Publish', 'publishFindings' as const],
   ])('reloads the findings and drops the Check after a %s finds a selected finding gone', async (button, call) => {
     const user = userEvent.setup()
-    const leftOut = finding(5, { title: 'Left out on purpose' })
-    jest.mocked(operationsApi.listFindings).mockResolvedValue({
-      items: [PARENT, OTHER, leftOut, CHILD], has_more: false, next_offset: null,
-    })
     renderDialog()
-    const opened = await openDialog(user)
-    await user.click(within(opened).getByRole('checkbox', { name: leftOut.title }))
-    const dialog = await checkFindings(user, PREVIEW, opened)
+    const dialog = await checkFindings(user)
     // A teammate deleted a selected finding after the dialog loaded it, and added another.
     const added = finding(4, { title: 'Added meanwhile' })
     jest.mocked(operationsApi.listFindings).mockResolvedValue({
-      items: [PARENT, added, leftOut, CHILD], has_more: false, next_offset: null,
+      items: [PARENT, added, CHILD], has_more: false, next_offset: null,
     })
     jest.mocked(operationsApi[call]).mockRejectedValue(
       apiError(404, '/errors/not-found', `Finding ${OTHER.id} not found in operation ${OPERATION.id}.`),
@@ -543,8 +537,7 @@ describe('FindingPublishDialog', () => {
     expect(within(dialog).queryByText(/^Could not/)).not.toBeInTheDocument()
     expect(operationsApi.listFindings).toHaveBeenCalledTimes(2)
     expect(within(dialog).queryByRole('checkbox', { name: 'Writes the payload' })).not.toBeInTheDocument()
-    // The selection stays as the user left it: what they left out stays out, and a finding added meanwhile isn't selected.
-    expect(within(dialog).getByRole('checkbox', { name: leftOut.title })).not.toBeChecked()
+    // The selection stays as the user left it, so a finding added meanwhile isn't selected.
     expect(within(dialog).getByRole('checkbox', { name: 'Added meanwhile' })).not.toBeChecked()
     expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
     const publish = within(dialog).getByRole('button', { name: 'Publish' })
@@ -553,7 +546,7 @@ describe('FindingPublishDialog', () => {
     else expectUnavailableButFocusable(publish)
     expect(within(dialog).queryByText(/might have been created/)).not.toBeInTheDocument()
 
-    // The next Check sends only what is still there and still selected.
+    // The next Check sends only what is still there.
     jest.mocked(operationsApi.previewFindingPublish).mockResolvedValue(PREVIEW)
     await user.click(within(dialog).getByRole('button', { name: 'Check' }))
     await within(dialog).findByRole('region', { name: 'Check' })
@@ -561,6 +554,36 @@ describe('FindingPublishDialog', () => {
       finding_ids: [PARENT.id], publisher_name: 'azure_devops', destination: '12345',
     }, expect.any(AbortSignal))
     expect(within(dialog).queryByText(/no longer exists/)).not.toBeInTheDocument()
+  })
+
+  it('keeps a finding the user left out unchecked and unsent after a 404 from Publish reloads the findings', async () => {
+    const user = userEvent.setup()
+    const leftOut = finding(5, { title: 'Left out on purpose' })
+    jest.mocked(operationsApi.listFindings).mockResolvedValue({
+      items: [PARENT, OTHER, leftOut, CHILD], has_more: false, next_offset: null,
+    })
+    renderDialog()
+    const opened = await openDialog(user)
+    await user.click(within(opened).getByRole('checkbox', { name: leftOut.title }))
+    const dialog = await checkFindings(user, PREVIEW, opened)
+    // A teammate deleted a selected finding after the dialog loaded it.
+    jest.mocked(operationsApi.listFindings).mockResolvedValue({
+      items: [PARENT, leftOut, CHILD], has_more: false, next_offset: null,
+    })
+    jest.mocked(operationsApi.publishFindings).mockRejectedValue(
+      apiError(404, '/errors/not-found', `Finding ${OTHER.id} not found in operation ${OPERATION.id}.`),
+    )
+
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+
+    expect(await within(dialog).findByText(/"Writes the payload" no longer exists/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('checkbox', { name: leftOut.title })).not.toBeChecked()
+    jest.mocked(operationsApi.previewFindingPublish).mockResolvedValue(PREVIEW)
+    await user.click(within(dialog).getByRole('button', { name: 'Check' }))
+    await within(dialog).findByRole('region', { name: 'Check' })
+    expect(operationsApi.previewFindingPublish).toHaveBeenLastCalledWith(OPERATION.id, {
+      finding_ids: [PARENT.id], publisher_name: 'azure_devops', destination: '12345',
+    }, expect.any(AbortSignal))
   })
 
   it('keeps a clicked Check focusable while a 404 reloads the findings', async () => {
