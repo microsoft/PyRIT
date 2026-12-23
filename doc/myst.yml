@@ -119,6 +119,7 @@ project:
         - file: contributing/9_exception.md
         - file: contributing/10_release_process.md
         - file: contributing/11_memory_models.md
+        - file: contributing/12_requirements_and_capabilities.md
     - file: gui/0_gui.md
     - file: scanner/0_scanner.md
       children:

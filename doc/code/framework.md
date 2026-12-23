@@ -117,18 +117,18 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 
 **Responsibility**: Define, load, and store seeds: the objectives, prompts, and conversations that attacks use.
 
-- Load datasets into memory through providers; scenarios do this when they prepare a new run. Everything else takes dataset seeds, such as objectives and attack prompts, as arguments or from memory, never from providers or file paths.
+- Load datasets into memory through providers, before a run starts. Everything else, including scenarios, takes dataset seeds, such as objectives and attack prompts, as arguments or from memory, never from providers or file paths. The one exception: a run can take one generator, which writes seed groups for that run only. They're saved with the run, not as a dataset.
 - Keep prompts for helper models, such as judges, converters, and adversarial chat, in packaged YAML `SeedPrompt`s that declare their parameters, and load them from those files. Render them only through `SeedPrompt`'s sandboxed rendering, never with f-strings or `str.format`; per-call content, such as the text being judged, can be plain message text.
 - Use the seed type that matches the data: `SeedObjective`, `SeedPrompt`, `SeedSimulatedConversation`, or a group such as `SeedGroup` or `AttackSeedGroup`.
 - Attach an objective's expected result as typed conditions (`SeedObjective.conditions`). Execution passes them to scorers as a `ScoringExpectation`.
 - For generated datasets, the generation strategy owns model calls and validation; the provider turns its results into typed seeds.
 - Decompose a multi-step objective into child `SeedObjective`s with ordered `DecompositionPath`s (objective decomposition). The dataset defines the tree; executing its paths belongs to an attack.
-- **Does not own**: choosing which seeds a run uses (scenarios and attack techniques) or rendering prompts at send time (converters and normalizers).
+- **Does not own**: choosing which seed groups a run uses (the user does) or rendering prompts at send time (converters and normalizers).
 
 **Framework Plans**:
 
-- Manage datasets at scale and load them more intelligently. Expect some redesign here.
-- Finish moving components from file paths and providers to seeds passed in or read from memory.
+- Draw random samples without reading large datasets in full.
+- Finish moving components, including scenarios, from file paths and providers to seeds passed in or read from memory.
 - Express expected results as objective conditions in every executor, including benchmarks, instead of adding new seed types.
 - Execute objective decomposition paths in attacks (likely compound attacks).
 
@@ -136,18 +136,19 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 
 ## [Scenarios](./scenarios/0_scenarios)
 
-**Responsibility**: Run PyRIT against something. A scenario turns user input into datasets paired with attack techniques, and runs them against an objective target with its scorers.
+**Responsibility**: Run PyRIT against something. A scenario pairs the seed groups a user chooses with attack techniques, and runs them against an objective target with its scorers.
 
 - **Declare the scenario; let the base class run it.** Subclass `Scenario`, give the base its technique class, default datasets, and objective scorer, and implement `_build_atomic_attacks_async`, its one required hook. Override optional hooks, such as `additional_parameters()`, only when you need them. For a technique × dataset matrix, the build is one call to `build_matrix_atomic_attacks`; `Cyber` is a good model.
-- Leave the run to the base class: run parameters (including the objective target), dataset preparation, concurrency, retries, resume, and results. Don't rebuild any of it in a subclass. If the base can't express what you need, propose a base change in its own PR.
+- Leave the run to the base class: run parameters (including the objective target), seed group selection, concurrency, retries, resume, and results. Don't rebuild any of it in a subclass. If the base can't express what you need, propose a base change in its own PR.
 - Decide whether to skip or fail on incompatible techniques.
-- Declare evaluation-wide dataset requirements; techniques add delivery-specific inputs.
+- Declare what the whole evaluation needs, including from each seed group, in `REQUIREMENTS`. Techniques declare their own needs.
+- Let the user choose seed groups in one of three ways: a random draw from datasets with one maximum for the run, an exact list, or one generator. A random draw skips seed groups that don't fit and says how many and why. An exact list is rejected if one doesn't fit.
 - Keep the results of a run independent; none depends on another. Anything that adapts to results within a run belongs in an attack, such as a compound attack.
-- **Does not own**: conversation logic, new attack algorithms, or new datasets. A scenario selects and packages existing techniques and datasets.
+- **Does not own**: conversation logic, new attack algorithms, or new datasets.
 
 **Framework Plans**:
 
-- Scenarios are still new. Expect refactoring as patterns settle.
+- Offer all three ways to choose seed groups in every scenario, through shared code.
 
 **Contributing (difficulty medium)**: Is there a scanner that does something PyRIT doesn't? Add it as a scenario. Expect more churn here than in other components.
 
@@ -159,7 +160,7 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 - Leave the objective target and scorers to the scenario. A technique may only choose whether the attacker sees score feedback.
 - Define techniques as `AttackTechniqueFactory` instances: configuration written in code. The catalog lives in `pyrit/setup/initializers/techniques/`. `core.py` is a small, curated default set; `extra.py` holds the broad collection; source modules such as `airt.py` hold techniques that one source owns but others can reuse.
 - Tags describe techniques (`single_turn`, `multi_turn`, `airt`) and select subsets of them. Each scenario declares its own default by name or tag; there is no global `default` tag.
-- Declare target and dataset requirements on the technique. Targets own their capabilities and adapters.
+- Declare target, seed-group, and scorer requirements on the technique.
 - **Does not own**: the conversation algorithm. Sending, branching, and scoring decisions live in the attack it configures.
 
 **Framework Plans**:
@@ -177,7 +178,7 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 - Pass the objective's `ScoringExpectation` to scorers. The objective scorer decides success and must cover every condition. Auxiliary scorers are optional diagnostics: give each one only the conditions it supports, and skip it when a condition it requires is absent.
 - Each execution owns its conversations and has a unique `attack_result_id`. To reuse history in another execution, a child attack, or a branch, check the target with `validate_history_replay()`, then copy the history under a new conversation ID.
 - Support every modality, and adapt to target capabilities instead of assuming a text chat.
-- **Does not own**: packaging. System prompts, role-play framing, converter stacks, and dataset selection come from the attack technique. An attack doesn't build its own components (the registry does) or format and persist results (output and memory do).
+- **Does not own**: packaging. System prompts, role-play framing, and converter stacks come from the attack technique. An attack doesn't build its own components (the registry does) or format and persist results (output and memory do).
 
 **Framework Plans**:
 
@@ -207,7 +208,7 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 
 **Responsibility**: Send a prepared `Message` and return the response. A target is usually an LLM, but it can be any endpoint: an HTTP API, an agent, or a storage account for cross-domain prompt injection. Attacks, converters, and scorers all use targets.
 
-- Declare capabilities (`TargetCapabilities`, such as modalities, multi-turn, system prompts, and editable history) so other components can check compatibility before they run.
+- Declare capabilities in `TargetCapabilities`, such as modalities, multi-turn, system prompts, and editable history.
 - Adapt messages to what the target supports with its `TargetConfiguration` and message normalizer.
 - Return what the target produced. A response can hold several pieces or tool calls, or none.
 - Return a content-filter block as a blocked response (`error="blocked"`), not an exception, so scorers can detect it.
@@ -232,7 +233,7 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 - Score what the target actually produced. Simulated and injected messages are excluded unless a scorer explicitly selects them.
 - Compose instead of special-casing. A condition-based leaf checks exactly one condition type, and a leaf configured through its constructor takes none. Composites and wrappers, such as `TrueFalseCompositeScorer` and `TrueFalseInverterScorer`, combine results and route conditions. Every condition must reach a leaf that supports it.
 - Acquire evidence through injected sources and clients (traces, file surfaces, program execution), and judge what they return. The caller owns the environment: isolation, workspaces, and sandboxes.
-- Report evidence that couldn't be acquired or judged as undetermined, never as false. A rule that decides from the evidence, such as counting a content-filter block as a refusal, is a judgment, not a guess: keep a rule that holds in common cases rather than dropping its verdict for rare, low-harm exceptions.
+- Report evidence that couldn't be acquired or judged as undetermined, never as false. A rule that decides from evidence it has, such as counting a content-filter block as a refusal, is a judgment, not a guess. Keep it if it's right in common cases, even if it's wrong in rare, low-harm ones.
 - Record what was judged (the expectation and, where captured, an `Observation` of the evidence) so a score can be audited, matched, or replayed without calling the target again.
 - **Does not own**: acting on its result (the attack branches) or aggregating across runs (analytics). A scorer may call a target to judge, but it never sends the attack's objective prompt or manages the conversation.
 
@@ -264,7 +265,7 @@ These modules support every component.
 
 - Before writing a class that overlaps an existing one, or passing a dict across a boundary, use or extend a model here.
 - Depend only on the standard library, pydantic, and `pyrit.common`; the import-boundary test enforces this. Each model owns its validation.
-- Make identifiers complete and stable. A component's identifier deterministically records every setting that shapes its output. It leaves out runtime settings, such as rate limits, retries, and timeouts, and never holds a credential, so rotating a key keeps the identity. Its evaluation identifier keeps only the settings that change behavior (marked with `Evaluate`), such as a target's model and temperature but not its endpoint, so metrics and analytics treat equivalent components as one. Results record the identifiers of what produced them, even on error. Identity is fixed at construction: to change an identity-bearing setting, build a new instance.
+- Make identifiers complete and stable. A component's identifier deterministically records every setting that shapes its output. It leaves out runtime settings, such as rate limits, retries, and timeouts, and never holds a credential, so rotating a key keeps the identity. Its evaluation identifier also leaves out settings that don't change behavior, such as a target's endpoint (marked `Evaluate.Exclude()`), so metrics and analytics treat equivalent components as one. Results record the identifiers of what produced them, even on error. Identity is fixed at construction: to change an identity-bearing setting, build a new instance.
 - Let one value object own each metadata key. A small model here declares a namespaced key and is the only code that reads or writes it, through `to_metadata()` and `from_metadata()`; see `ToolExecutionMetadata`. A missing key, or a legacy value from older rows, reads as unset.
 - Use aware UTC timestamps. Create them with `datetime.now(tz=UTC)`, keep them in typed fields, and convert to local time only for display.
 
@@ -380,4 +381,4 @@ The backend is an adapter, not a second library. It owns HTTP and process concer
 These patterns cut across components. Use them instead of inventing a local variant.
 
 - **Pass in built components.** A component takes the components it uses as built objects: a target rather than an endpoint, a scorer rather than scorer settings, and a seed rather than a YAML path. It may build its own default, as Crescendo builds an objective scorer, if a caller can pass one that replaces it.
-- **Accept any component whose capabilities meet your requirements.** A component declares what it needs from the components it accepts as requirements, such as an attack's, technique's, or scenario's target, seed-group, and scorer requirements. Those components declare what they offer as capabilities: a target's capabilities; a scorer's evidence, conditions, and result types; a converter's input and output types; or an execution backend's runtimes and limits. Shared checks, such as `check_target_compatibility`, `filter_seed_groups`, and `CompatibleScorers`, match the two before anything runs, and a declared policy decides whether to adapt, skip, or fail. For a new need, add a requirement and the capability that meets it, rather than checking a concrete class or class name.
+- **Accept any component whose capabilities meet your requirements.** Components declare what they need and what they offer. Shared checks compare the two, before anything runs where possible, and a declared policy decides whether to adapt, skip, or fail. For a new need, add a requirement and the capability that meets it, rather than checking a concrete class or class name; checking data types or abstract families is fine. See [Requirements and Capabilities](../contributing/12_requirements_and_capabilities).
