@@ -2031,7 +2031,7 @@ export interface ScenarioDatasetOptions {
   supports_overrides: boolean
   filters: boolean
   source_settings?: boolean
-  /** Only stored datasets whose contents pass the scenario's checks can be selected. */
+  /** Only the scenario's own datasets and stored datasets that may pass its checks are offered. */
   compatible_only?: boolean
 }
 
@@ -2324,10 +2324,12 @@ export interface ScenarioConfigurationIssue {
   source?: LaunchValueSource | null
 }
 
-/** Resolved dependencies and every discoverable configuration issue. */
+/** Resolved dependencies and every issue that keeps the run from starting. */
 export interface ScenarioReadiness {
   bindings: ScenarioRoleBinding[]
   issues: ScenarioConfigurationIssue[]
+  /** Datasets launch loads or refreshes first; the selection's contents are checked only then. */
+  datasets_loaded_at_launch?: string[]
 }
 
 export type ScenarioSuiteExecutionStatus =

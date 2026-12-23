@@ -22,6 +22,8 @@ interface ScenarioTechniqueSectionProps {
   maxConcreteTechniques: number | null
   selectionOverLimit: boolean
   selectionError: string | null
+  /** What a listed Launch scan found about the selected techniques, beyond the selection error; the list announces it. */
+  issues?: readonly string[]
   /** The section Go to techniques scrolls to. */
   sectionRef?: Ref<HTMLElement>
   /** The first technique that can be selected; Go to techniques focuses it. */
@@ -46,6 +48,7 @@ export default function ScenarioTechniqueSection({
   maxConcreteTechniques,
   selectionOverLimit,
   selectionError,
+  issues = [],
   sectionRef,
   focusRef,
   disabled,
@@ -113,6 +116,9 @@ export default function ScenarioTechniqueSection({
           {selectionError}
         </Text>
       )}
+      {issues.map((issue) => (
+        <Text key={issue} block className={styles.errorText} data-testid="technique-launch-issue">{issue}</Text>
+      ))}
       {supportsTechniques && tokensWithoutCheckbox.length > 0 && (
         <div className={styles.pinnedTokens}>
           <Text size={200} className={styles.hint}>

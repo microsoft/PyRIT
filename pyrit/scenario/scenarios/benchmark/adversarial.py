@@ -295,7 +295,7 @@ class AdversarialBenchmark(Scenario):
         if not apply_sampling:
             return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
 
-        groups_by_dataset = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+        groups_by_dataset = (await self._read_checked_selection_async(warn_exclusions=True)).eligible
         if self._dataset_config.sources:
             for name, groups in groups_by_dataset.items():
                 limit = self._dataset_config.source_limit(name)
@@ -566,14 +566,14 @@ class AdversarialBenchmark(Scenario):
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         return {**super()._get_readiness_factories(), **(self._get_technique_factory_overrides() or {})}
 
-    def get_readiness(self) -> ScenarioReadiness:
+    def _get_configuration_readiness(self) -> ScenarioReadiness:
         """
         Resolve the benchmark-owned target axis before any dataset work.
 
         Returns:
             ScenarioReadiness: Common dependencies and each named benchmark generator.
         """
-        result = super().get_readiness()
+        result = super()._get_configuration_readiness()
         try:
             targets = self._resolve_configured_adversarial_targets()
         except ValueError as exc:

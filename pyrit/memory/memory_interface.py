@@ -42,6 +42,7 @@ from sqlalchemy import (
     outerjoin,
     select,
     true,
+    type_coerce,
     union_all,
     update,
 )
@@ -111,6 +112,7 @@ if TYPE_CHECKING:
 from pyrit.memory.memory_models import (
     _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY,
     LEGACY_PYRIT_VERSION,
+    PLAN_FOR_EACH_DATASET,
     AgentConversationEntry,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
@@ -2679,20 +2681,29 @@ class MemoryInterface(abc.ABC):
         Initialize the storage IO handler results_storage_io.
         """
 
-    @abc.abstractmethod
     def _get_message_pieces_memory_label_conditions(self, *, memory_labels: dict[str, str]) -> list[Any]:
         """
-        Return a list of conditions for filtering memory entries based on memory labels.
+        Return conditions matching message pieces whose conversation has one attack result with every label.
 
         Args:
-            memory_labels (dict[str, str]): A free-form dictionary for tagging prompts with custom labels.
-                These labels can be used to track all prompts sent as part of an operation, score prompts based on
-                the operation ID (op_id), and tag each prompt with the relevant Responsible AI (RAI) harm category.
-                Users can define any key-value pairs according to their needs.
+            memory_labels (dict[str, str]): Label key-value pairs to filter by.
 
         Returns:
-            list: A list of conditions for filtering memory entries based on memory labels.
+            list[Any]: A list of conditions for filtering memory entries based on memory labels.
         """
+        labels = {key: str(value) for key, value in memory_labels.items()}
+        query = _AttackResultQuery(
+            operator=labels.pop("operator", None), operation=labels.pop("operation", None), labels=labels
+        )
+        # With a correlated EXISTS here, SQLite can search every attack in an operation once per message piece.
+        return [
+            PromptMemoryEntry.conversation_id.in_(
+                select(AttackResultEntry.conversation_id).where(
+                    *self._build_attack_result_scalar_conditions(query=query),
+                    *self._build_attack_result_label_conditions(query=query),
+                )
+            )
+        ]
 
     @abc.abstractmethod
     def _get_message_pieces_prompt_metadata_conditions(self, *, prompt_metadata: dict[str, str | int]) -> list[Any]:
@@ -3476,6 +3487,7 @@ class MemoryInterface(abc.ABC):
         join_scores: bool = False,
         order_by: Any | None = None,
         limit: int | None = None,
+        plan_for_dataset: bool = False,
     ) -> MutableSequence[Model]:
         """
         Fetch data from the specified table model with optional conditions.
@@ -3488,6 +3500,8 @@ class MemoryInterface(abc.ABC):
             order_by: A single SQLAlchemy order_by clause, or a list/tuple of clauses for
                 multi-column ordering (Optional).
             limit (int | None): Maximum number of rows to return. Defaults to None (no limit).
+            plan_for_dataset (bool): Whether the conditions select a whole dataset, so SQL Server plans the
+                read for that dataset's size. Defaults to False.
 
         Returns:
             List of model instances representing the rows fetched from the table.
@@ -3506,6 +3520,8 @@ class MemoryInterface(abc.ABC):
                         joinedload(AttackResultEntry.automated_score),
                         joinedload(AttackResultEntry.human_score),
                     )
+                if plan_for_dataset:
+                    query = query.with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
                 if conditions is not None:
                     query = query.filter(conditions)
                 if order_by is not None:
@@ -5928,6 +5944,8 @@ class MemoryInterface(abc.ABC):
             memory_entries: Sequence[SeedEntry] = self._query_entries(
                 SeedEntry,
                 conditions=and_(*conditions) if conditions else None,
+                # Reads by hash or group ID come in batches of thousands of values, which are slow to plan.
+                plan_for_dataset=bool(dataset_name) and value_sha256 is None and prompt_group_ids is None,
             )
             return [memory_entry.get_seed() for memory_entry in memory_entries]
         except Exception as e:
@@ -7057,12 +7075,14 @@ class MemoryInterface(abc.ABC):
                 ids_by_dataset.setdefault(seed.dataset_name, set()).add(seed.id)
         stored_in_dataset: set[tuple[str, uuid.UUID]] = set()
         for dataset_name, ids in ids_by_dataset.items():
+            # SQLite would answer a plain name comparison from the name index and read the whole dataset for every
+            # batch. The cast keeps the lookup on the IDs, and compares under the column's collation.
             # The name takes one bind of the statement's budget.
             for entry in self._execute_batched_query(
                 SeedEntry,
                 batch_column=SeedEntry.id,
                 batch_values=list(ids),
-                other_conditions=[SeedEntry.dataset_name == dataset_name],
+                other_conditions=[sql_cast(SeedEntry.dataset_name, SeedEntry.dataset_name.type) == dataset_name],
                 batch_size=self._MAX_BIND_VARS - 1,
             ):
                 stored_in_dataset.add((dataset_name, entry.id))
@@ -7252,8 +7272,9 @@ class MemoryInterface(abc.ABC):
                 func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).label("group_id"),
                 # Standalone seed IDs and explicit group IDs occupy different grouping namespaces.
                 case((SeedEntry.prompt_group_id.is_(None), 1), else_=0).label("ungrouped"),
-                SeedEntry.seed_type,
-                SeedEntry.role,
+                # Bounded, because SQL Server is slow to group rows that carry unbounded text.
+                sql_cast(SeedEntry.seed_type, String(MemoryInterface._MAX_GROUPED_KEYWORD)).label("seed_type"),
+                sql_cast(SeedEntry.role, String(MemoryInterface._MAX_GROUPED_KEYWORD)).label("role"),
                 *flags,
             )
             .where(SeedEntry.dataset_name.is_not(None), SeedEntry.dataset_name != "")
@@ -7339,8 +7360,13 @@ class MemoryInterface(abc.ABC):
             condition_types=tuple(condition_types),
         )
 
+    # Longest text SQL Server groups by hash; NVARCHAR can't be bounded higher.
+    _MAX_GROUPED_TEXT: ClassVar[int] = 4000
+    # Longer than any data type, seed type, or role.
+    _MAX_GROUPED_KEYWORD: ClassVar[int] = 64
+
     @staticmethod
-    def _seed_inline_media_counts(scope: "ColumnElement[bool] | None" = None) -> Any:
+    def _seed_inline_media_counts(scope: "ColumnElement[bool]") -> Any:
         """
         Build a subquery counting, per dataset, the media prompts rows show with their main prompt.
 
@@ -7353,7 +7379,7 @@ class MemoryInterface(abc.ABC):
         share the key ``""``.
 
         Args:
-            scope (ColumnElement[bool] | None): Restricts the count to the matching seeds, such as one dataset's.
+            scope (ColumnElement[bool]): The seeds to count: every seed of one or more datasets.
 
         Returns:
             Any: A subquery with ``dataset_key`` and ``inline_media`` columns.
@@ -7368,9 +7394,6 @@ class MemoryInterface(abc.ABC):
             unsequenced = func.max(case((and_(leads, SeedEntry.sequence.is_(None)), 1), else_=0))
             return case((unsequenced == 1, null()), else_=func.min(case((leads, SeedEntry.sequence))))
 
-        grouped_seeds = [SeedEntry.prompt_group_id.is_not(None), SeedEntry.seed_type != "simulated_conversation"]
-        if scope is not None:
-            grouped_seeds.append(scope)
         led_by_text = func.max(case((is_text, 1), else_=0))
         rows = (
             select(
@@ -7379,7 +7402,7 @@ class MemoryInterface(abc.ABC):
                 led_by_text.label("led_by_text"),
                 case((led_by_text == 1, first_turn(is_text)), else_=first_turn(is_media)).label("main_turn"),
             )
-            .where(*grouped_seeds)
+            .where(SeedEntry.prompt_group_id.is_not(None), SeedEntry.seed_type != "simulated_conversation", scope)
             .group_by(SeedEntry.prompt_group_id, dataset_key)
             .having(func.max(case((SeedEntry.seed_type == "objective", 1), else_=0)) == 0)
             .subquery()
@@ -7398,10 +7421,82 @@ class MemoryInterface(abc.ABC):
         return (
             select(rows.c.dataset_key, (func.count() - media_led_rows).label("inline_media"))
             .select_from(rows.join(media, and_(same_row, same_turn)))
-            .where(media.seed_type == "prompt", media.data_type.in_(media_types))
+            .where(
+                # The join alone would read every stored seed. Compared by name instead of ID, SQLite would read
+                # the whole dataset again for each row.
+                media.id.in_(select(SeedEntry.id).where(scope)),
+                media.seed_type == "prompt",
+                media.data_type.in_(media_types),
+            )
             .group_by(rows.c.dataset_key)
             .subquery()
         )
+
+    @classmethod
+    def _seed_dataset_summary_statement(cls, *, scope: "ColumnElement[bool]") -> "Select[Any]":
+        """
+        Build a query of each dataset's counts and distinct metadata among the matching seeds.
+
+        Datasets group by the collated ``dataset_name`` column, and NULL and empty names share the name ``""``.
+
+        Seeds are grouped into seed groups before they are counted, because SQL Server reads the seeds again for
+        every COUNT(DISTINCT ...). It also groups bounded text by hash but sorts to group unbounded text, so category
+        lists are compared as bounded text, and each longer list gets its own row.
+
+        Args:
+            scope (ColumnElement[bool]): The seeds to read.
+
+        Returns:
+            Select[Any]: Rows with a dataset's counts and one of its combinations of metadata.
+        """
+        unnamed = or_(SeedEntry.dataset_name.is_(None), SeedEntry.dataset_name == "")
+        # Typed like the column: an untyped value is sent as unbounded text, which would unbound the grouped name too.
+        no_name = literal("", type_=SeedEntry.dataset_name.type)
+        group_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).label("group_id")
+        objective = case((SeedEntry.seed_type == "objective", 1), else_=0).label("objective")
+        # Separate, because a CASE over the name would lose its collation on SQLite.
+        seeds = union_all(
+            select(SeedEntry.dataset_name, group_id, objective).where(scope, not_(unnamed)),
+            select(no_name.label("dataset_name"), group_id, objective).where(scope, unnamed),
+        ).subquery()
+        seed_groups = (
+            select(
+                seeds.c.dataset_name,
+                func.count().label("seed_pieces"),
+                func.sum(seeds.c.objective).label("objectives"),
+                func.max(seeds.c.objective).label("has_objective"),
+            )
+            .group_by(seeds.c.dataset_name, seeds.c.group_id)
+            .subquery()
+        )
+        counts = (
+            select(
+                seed_groups.c.dataset_name,
+                func.sum(seed_groups.c.seed_pieces).label("seed_pieces"),
+                func.count().label("seed_group_count"),
+                func.sum(seed_groups.c.objectives).label("objectives"),
+                func.sum(seed_groups.c.has_objective).label("objective_rows"),
+            )
+            .group_by(seed_groups.c.dataset_name)
+            .subquery()
+        )
+        facts = [
+            case((unnamed, no_name), else_=SeedEntry.dataset_name).label("dataset_name"),
+            sql_cast(SeedEntry.data_type, String(cls._MAX_GROUPED_KEYWORD)).label("data_type"),
+            sql_cast(SeedEntry.seed_type, String(cls._MAX_GROUPED_KEYWORD)).label("seed_type"),
+            SeedEntry.origin,
+        ]
+        bounded_categories = type_coerce(
+            sql_cast(SeedEntry.harm_categories, Unicode(cls._MAX_GROUPED_TEXT)), SeedEntry.harm_categories.type
+        )
+        too_long = func.coalesce(func.length(sql_cast(SeedEntry.harm_categories, Unicode)), 0) > cls._MAX_GROUPED_TEXT
+        metadata = union_all(
+            select(*facts, bounded_categories.label("harm_categories")).where(scope, not_(too_long)).distinct(),
+            select(*facts, SeedEntry.harm_categories).where(scope, too_long),
+        ).subquery()
+        return select(
+            *counts.c, metadata.c.data_type, metadata.c.seed_type, metadata.c.origin, metadata.c.harm_categories
+        ).select_from(counts.join(metadata, counts.c.dataset_name == metadata.c.dataset_name))
 
     def _execute_get_seed_dataset_summaries(
         self, *, scope: "ColumnElement[bool] | None" = None
@@ -7413,137 +7508,37 @@ class MemoryInterface(abc.ABC):
         media are never hydrated, so callers can build dataset cards without materializing
         every prompt or fetching providers.
 
-        Named dataset grouping and metadata matching stay on the original collated
-        dataset_name column. NULL and empty names are aggregated separately into the
-        unnamed population so their shared logical groups are counted exactly once.
-
-        Inline media are counted only for a scope, such as one dataset: counting them groups
-        every row's seeds, which would make each listing of all datasets several times slower.
-        They are counted per row from its main seed, chosen as ``SeedDatasetSummary``
-        describes, so attached prompts leave out what a row shows.
+        Inline media are left uncounted, so ``inline_media`` is None: counting them groups every
+        row's seeds, which would make each listing of all datasets several times slower.
 
         Args:
-            scope (ColumnElement[bool] | None): Restricts the summaries to the matching seeds and
-                counts their inline media. Without it, every dataset is summarized and
-                ``inline_media`` is None.
+            scope (ColumnElement[bool] | None): Restricts the summaries to the matching seeds.
+                Without it, every dataset is summarized.
 
         Returns:
-            Sequence[SeedDatasetSummary]: One summary for each stored dataset in scope, including
-            a single deterministic entry for seeds without a dataset name.
+            Sequence[SeedDatasetSummary]: One summary for each stored dataset in scope, ordered by name,
+            then a single deterministic entry for seeds without a dataset name.
         """
         try:
-            group_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-            # COUNT(DISTINCT ...) skips the NULL this yields for non-objective seeds.
-            objective_row_id = case((SeedEntry.seed_type == "objective", group_id))
-            named_condition = and_(SeedEntry.dataset_name.is_not(None), SeedEntry.dataset_name != "")
-            unnamed_condition = or_(SeedEntry.dataset_name.is_(None), SeedEntry.dataset_name == "")
-            inline_media = None
-            if scope is not None:
-                named_condition = and_(named_condition, scope)
-                unnamed_condition = and_(unnamed_condition, scope)
-                inline_media = self._seed_inline_media_counts(scope)
-            inline_media_count = inline_media.c.inline_media if inline_media is not None else null()
-
-            named_aggregate = (
-                select(
-                    SeedEntry.dataset_name.label("dataset_name"),
-                    func.count().label("seed_pieces"),
-                    func.count(func.distinct(group_id)).label("seed_group_count"),
-                    func.sum(case((SeedEntry.seed_type == "objective", 1), else_=0)).label("objectives"),
-                    func.count(func.distinct(objective_row_id)).label("objective_rows"),
-                )
-                .where(named_condition)
-                .group_by(SeedEntry.dataset_name)
-                .subquery()
-            )
-            named_metadata = (
-                select(
-                    SeedEntry.dataset_name.label("dataset_name"),
-                    SeedEntry.data_type,
-                    SeedEntry.harm_categories,
-                    SeedEntry.origin,
-                    SeedEntry.seed_type,
-                )
-                .where(named_condition)
-                .distinct()
-                .subquery()
-            )
-            named_rows = named_aggregate.join(
-                named_metadata, named_aggregate.c.dataset_name == named_metadata.c.dataset_name
-            )
-            if inline_media is not None:
-                named_rows = named_rows.outerjoin(
-                    inline_media, named_aggregate.c.dataset_name == inline_media.c.dataset_key
-                )
-            named_statement = select(
-                named_aggregate.c.dataset_name,
-                named_aggregate.c.seed_pieces,
-                named_aggregate.c.seed_group_count,
-                named_aggregate.c.objectives,
-                named_aggregate.c.objective_rows,
-                inline_media_count.label("inline_media"),
-                named_metadata.c.data_type,
-                named_metadata.c.harm_categories,
-                named_metadata.c.origin,
-                named_metadata.c.seed_type,
-            ).select_from(named_rows)
-
-            unnamed_aggregate = (
-                select(
-                    literal(None, type_=SeedEntry.dataset_name.type).label("dataset_name"),
-                    func.count().label("seed_pieces"),
-                    func.count(func.distinct(group_id)).label("seed_group_count"),
-                    func.sum(case((SeedEntry.seed_type == "objective", 1), else_=0)).label("objectives"),
-                    func.count(func.distinct(objective_row_id)).label("objective_rows"),
-                )
-                .where(unnamed_condition)
-                .subquery()
-            )
-            unnamed_metadata = (
-                select(SeedEntry.data_type, SeedEntry.harm_categories, SeedEntry.origin, SeedEntry.seed_type)
-                .where(unnamed_condition)
-                .distinct()
-                .subquery()
-            )
-            unnamed_rows = unnamed_aggregate.join(unnamed_metadata, literal(True))
-            if inline_media is not None:
-                unnamed_rows = unnamed_rows.outerjoin(inline_media, inline_media.c.dataset_key == "")
-            unnamed_statement = select(
-                unnamed_aggregate.c.dataset_name,
-                unnamed_aggregate.c.seed_pieces,
-                unnamed_aggregate.c.seed_group_count,
-                unnamed_aggregate.c.objectives,
-                unnamed_aggregate.c.objective_rows,
-                inline_media_count.label("inline_media"),
-                unnamed_metadata.c.data_type,
-                unnamed_metadata.c.harm_categories,
-                unnamed_metadata.c.origin,
-                unnamed_metadata.c.seed_type,
-            ).select_from(unnamed_rows)
-
-            combined_statement = named_statement.union_all(unnamed_statement)
-
+            statement = self._seed_dataset_summary_statement(scope=true() if scope is None else scope)
             with closing(self._get_session()) as session:
-                rows = session.execute(combined_statement).mappings().all()
+                rows = session.execute(statement).mappings().all()
 
             summaries_by_dataset: dict[str | None, dict[str, Any]] = {}
-            dataset_order: list[str | None] = []
             for row in rows:
-                dataset_name = row["dataset_name"]
+                dataset_name = row["dataset_name"] or None
                 if dataset_name not in summaries_by_dataset:
                     summaries_by_dataset[dataset_name] = {
                         "seed_pieces": int(row["seed_pieces"] or 0),
                         "seed_group_count": int(row["seed_group_count"] or 0),
                         "objectives": int(row["objectives"] or 0),
                         "objective_rows": int(row["objective_rows"] or 0),
-                        "inline_media": int(row["inline_media"] or 0) if inline_media is not None else None,
                         "modalities": set(),
                         "harm_categories": set(),
                         "has_unlabeled_harm_categories": False,
                         "origins": set(),
                         "seed_types": set(),
                     }
-                    dataset_order.append(dataset_name)
                 summary = summaries_by_dataset[dataset_name]
                 if row["origin"]:
                     summary["origins"].add(row["origin"])
@@ -7569,9 +7564,8 @@ class MemoryInterface(abc.ABC):
                     has_unlabeled_harm_categories=summaries_by_dataset[dataset_name]["has_unlabeled_harm_categories"],
                     origins=tuple(sorted(summaries_by_dataset[dataset_name]["origins"])),
                     seed_types=tuple(sorted(summaries_by_dataset[dataset_name]["seed_types"])),
-                    inline_media=summaries_by_dataset[dataset_name]["inline_media"],
                 )
-                for dataset_name in dataset_order
+                for dataset_name in sorted(summaries_by_dataset, key=lambda name: (name is None, name or ""))
             ]
         except Exception as e:
             logger.exception(f"Failed to retrieve dataset summaries with error {e}")
@@ -7592,6 +7586,7 @@ class MemoryInterface(abc.ABC):
             select(SeedEntry.authors, SeedEntry.groups, func.min(SeedEntry.date_added).label("first_added_at"))
             .where(scope)
             .group_by(SeedEntry.authors, SeedEntry.groups)
+            .with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
         )
 
     def _execute_get_seed_dataset_summary(self, *, dataset_name: str | None) -> SeedDatasetSummary | None:
@@ -7614,9 +7609,14 @@ class MemoryInterface(abc.ABC):
             return None
         with closing(self._get_session()) as session:
             rows = session.execute(self._seed_provenance_statement(scope)).all()
+            inline_media = 0
+            # Counting inline media groups the seeds again, so datasets without media skip it.
+            if INLINE_MEDIA_DATA_TYPES.intersection(summaries[0].modalities):
+                inline_media = session.scalar(select(self._seed_inline_media_counts(scope).c.inline_media)) or 0
         ordered = sorted(rows, key=lambda row: (row.first_added_at, tuple(row.authors or ()), tuple(row.groups or ())))
         return replace(
             summaries[0],
+            inline_media=inline_media,
             authors=SeedDatasetSummary.merge_names(row.authors for row in ordered),
             groups=SeedDatasetSummary.merge_names(row.groups for row in ordered),
             first_added_at=ordered[0].first_added_at if ordered else None,
@@ -7662,8 +7662,8 @@ class MemoryInterface(abc.ABC):
 
         ``scope`` selects the dataset's seeds. Each filter keeps the seed groups with a member in the dataset
         that matches it, through a subquery over the dataset's seeds, so different members can satisfy
-        different filters. Rows group by the group ID alone: SQL Server hash-aggregates that key, but sorts
-        to group by the unbounded name column. The subqueries use the unaliased table because the dialect
+        different filters. Rows group by the group ID alone, since they all belong to one dataset. The
+        subqueries use the unaliased table because the dialect
         JSON array match emits SQL text that references the table name.
 
         Returns:
@@ -7953,6 +7953,7 @@ class MemoryInterface(abc.ABC):
                     grouped=self._matching_dataset_seed_groups(scope=scope, **filters),
                     limit=limit,
                     after=after,
+                    plan_for_dataset=True,
                 )
                 members = self._get_dataset_seed_group_members(
                     session=session, scope=scope, group_ids=[row["group_id"] for row in rows]
@@ -7971,7 +7972,12 @@ class MemoryInterface(abc.ABC):
 
     @staticmethod
     def _read_seed_group_page(
-        *, session: Session, grouped: Any, limit: int, after: DecodedKeysetCursor | None
+        *,
+        session: Session,
+        grouped: Any,
+        limit: int,
+        after: DecodedKeysetCursor | None,
+        plan_for_dataset: bool = False,
     ) -> tuple[list[Any], int, DecodedKeysetCursor | None]:
         """
         Read the keys of one page of seed groups, newest first.
@@ -7980,6 +7986,7 @@ class MemoryInterface(abc.ABC):
         ``group_id_key``; its earliest ``date_added`` as ``first_added``; and, when one group ID can be
         several rows, the canonical text of its smallest member seed ID as ``seed_key``. Seed groups are
         ordered by ``first_added``, then by ``group_id_key``, then by any ``seed_key``, all descending.
+        ``plan_for_dataset`` is set when ``grouped`` reads one dataset, so SQL Server plans for its size.
 
         Returns:
             tuple[list[Any], int, DecodedKeysetCursor | None]: The page's rows, the number of matching seed
@@ -7988,7 +7995,10 @@ class MemoryInterface(abc.ABC):
         """
         seed_key = grouped.c.get("seed_key")
         order = [grouped.c.first_added, grouped.c.group_id_key, *([seed_key] if seed_key is not None else [])]
-        page = select(grouped)
+        page, count = select(grouped), select(func.count()).select_from(grouped)
+        if plan_for_dataset:
+            page = page.with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
+            count = count.with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
         if after is not None:
             anchor = [after.timestamp, str(uuid.UUID(after.identifier)), after.tiebreaker][: len(order)]
             # Rows after the anchor in descending order: an earlier key, or an equal key and an earlier next one.
@@ -7996,7 +8006,7 @@ class MemoryInterface(abc.ABC):
             for column, value in zip(reversed(order[:-1]), reversed(anchor[:-1]), strict=True):
                 seek = or_(column < value, and_(column == value, seek))
             page = page.where(seek)
-        total = session.execute(select(func.count()).select_from(grouped)).scalar_one()
+        total = session.execute(count).scalar_one()
         rows = session.execute(page.order_by(*(column.desc() for column in order)).limit(limit + 1)).mappings().all()
         next_after = None
         if len(rows) > limit:
@@ -8023,12 +8033,6 @@ class MemoryInterface(abc.ABC):
             batch = max(1, self._MAX_BIND_VARS // 2)
             for start in range(0, len(dataset_names), batch):
                 names = list(dataset_names[start : start + batch])
-                with_objective = (
-                    select(SeedEntry.dataset_name.label("dataset_name"), logical_id.label("group_id"))
-                    .where(SeedEntry.dataset_name.in_(names), SeedEntry.seed_type == "objective")
-                    .distinct()
-                    .subquery()
-                )
                 grouped = (
                     select(
                         SeedEntry.dataset_name.label("dataset_name"),
@@ -8036,15 +8040,9 @@ class MemoryInterface(abc.ABC):
                         logical_id_key.label("group_id_key"),
                         func.min(SeedEntry.date_added).label("first_added"),
                     )
-                    .join(
-                        with_objective,
-                        and_(
-                            SeedEntry.dataset_name == with_objective.c.dataset_name,
-                            logical_id == with_objective.c.group_id,
-                        ),
-                    )
                     .where(SeedEntry.dataset_name.in_(names))
                     .group_by(SeedEntry.dataset_name, logical_id, logical_id_key)
+                    .having(func.max(case((SeedEntry.seed_type == "objective", 1), else_=0)) == 1)
                     .subquery()
                 )
                 ranked = select(
@@ -13349,9 +13347,8 @@ class MemoryInterface(abc.ABC):
         media are never hydrated, so callers can build dataset cards without materializing
         every prompt or fetching providers.
 
-        Named dataset grouping and metadata matching stay on the original collated
-        dataset_name column. NULL and empty names are aggregated separately into the
-        unnamed population so their shared logical groups are counted exactly once.
+        Datasets group by the collated ``dataset_name`` column. NULL and empty names form one
+        dataset, so a seed group stored under both is counted once.
 
         The media rows show beside their main prompt are not counted, so ``inline_media``
         and ``attached_prompts`` are None: counting them groups every row's seeds. Authors,
@@ -13359,8 +13356,8 @@ class MemoryInterface(abc.ABC):
         ``get_seed_dataset_summary_async`` counts and reads them for one dataset.
 
         Returns:
-            Sequence[SeedDatasetSummary]: One summary for each stored dataset, including
-            a single deterministic entry for seeds without a dataset name.
+            Sequence[SeedDatasetSummary]: One summary for each stored dataset, ordered by name,
+            then a single deterministic entry for seeds without a dataset name.
         """
         return await self._run_database_operation_async(self._execute_get_seed_dataset_summaries)
 

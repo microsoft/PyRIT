@@ -50,7 +50,7 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
 
     from pyrit.models import BoundedDatasetSize, DatasetFetchPolicy
     from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -125,7 +125,7 @@ def _describe_nothing_to_run(technique_name: str) -> str:
     Say why a technique other than direct sending runs nothing on the selected objectives.
 
     Returns:
-        str: The reason, shared by the estimate and launch.
+        str: The reason, shared by readiness and launch.
     """
     return (
         f"Technique '{technique_name}' has nothing to run: Biosafety gives it only objectives without "
@@ -260,6 +260,7 @@ class Biosafety(Scenario):
         population: dict[str, list[AttackSeedGroup]],
         *,
         factories: Mapping[str, AttackTechniqueFactory],
+        settled_ids: Collection[int] = frozenset(),
     ) -> PopulationOutcomes:
         """
         Assess direct sending on every objective, and other techniques only on objectives without ``Refuses``.
@@ -283,7 +284,10 @@ class Biosafety(Scenario):
                 )
                 continue
             groups = population if name == _DIRECT_TECHNIQUE else refuse
-            for outcome in super()._get_dataset_population_outcomes(groups, factories={name: factory}).techniques:
+            outcomes = super()._get_dataset_population_outcomes(
+                groups, factories={name: factory}, settled_ids=settled_ids
+            )
+            for outcome in outcomes.techniques:
                 if outcome.group is None:
                     techniques.extend(replace(outcome, group=group) for rows in groups.values() for group in rows)
                 else:
@@ -305,7 +309,7 @@ class Biosafety(Scenario):
         Raises:
             DatasetConstraintError: If a sample limit is smaller than the kinds of objective it must keep.
         """
-        populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+        populations = (await self._read_checked_selection_async(warn_exclusions=apply_sampling)).eligible
         selected: dict[str, list[AttackSeedGroup]] = {}
         for name, groups in populations.items():
             kinds = sorted({_declares_refuses(group) for group in groups})

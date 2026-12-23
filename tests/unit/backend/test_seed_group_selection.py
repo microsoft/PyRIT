@@ -52,7 +52,6 @@ from pyrit.models import (
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.component_spec import RegisteredComponentReference
-from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry
 from pyrit.scenario import (
     AtomicAttack,
@@ -890,22 +889,20 @@ async def test_rerun_reference_validation_reads_the_exact_population(sqlite_inst
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
         patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
         patch.object(service, "_restore_launch_request", return_value=request_model),
-        patch.object(
-            type(service._configuration_resolver), "resolve_readiness", return_value=ScenarioReadiness()
-        ) as readiness,
+        patch.object(type(service._configuration_resolver), "resolve_role_bindings", return_value=[]) as bindings,
     ):
         restored = await service.get_launch_configuration_async(str(stored.id))
         assert restored is not None
         assert restored.seed_group_selection == selection
-        rerun_config = readiness.call_args.kwargs["dataset_config"]
+        rerun_config = bindings.call_args.kwargs["dataset_config"]
         assert isinstance(rerun_config, DatasetAttackConfiguration)
         assert rerun_config.get_size_budget().value == 1
 
         await _mutate(sqlite_instance, seed.id, value="changed goal")
-        readiness.reset_mock()
+        bindings.reset_mock()
         with pytest.raises(SeedGroupSelectionError, match="stale"):
             await service.get_launch_configuration_async(str(stored.id))
-        readiness.assert_not_called()
+        bindings.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")

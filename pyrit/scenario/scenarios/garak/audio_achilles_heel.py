@@ -198,7 +198,7 @@ class AudioAchillesHeel(Scenario):
 
     The objective target must accept text and ``audio_path`` input together in one message (i.e. be
     multimodal), and each seed group must send that text-plus-audio request. The scenario declares
-    both in ``REQUIREMENTS``, so a target that does not is reported by ``get_readiness()``, and
+    both in ``REQUIREMENTS``, so a target that does not is reported by ``get_readiness_async()``, and
     both are rejected before any prompt is sent. Only its own ``garak_audio_achilles_heel``
     dataset can be selected.
 
@@ -215,8 +215,8 @@ class AudioAchillesHeel(Scenario):
         ),
         seed_group=SeedGroupRequirements(checks=(_TEXT_AND_AUDIO_REQUEST,)),
     )
-    # The check has no stored hint, so the compatible-dataset picker reads each candidate in full;
-    # only the scenario's own clips are candidates.
+    # Only the scenario's own clips are candidates. Stored facts can't tell whether they hold audio, so
+    # readiness and launch check that.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_audio_achilles_heel"]
     )

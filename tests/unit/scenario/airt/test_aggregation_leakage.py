@@ -334,7 +334,7 @@ class TestAggregationLeakageTechniqueContracts:
             patch.object(PromptSendingAttack, "TARGET_REQUIREMENTS", multi_turn),
             patch.object(RedTeamingAttack, "TARGET_REQUIREMENTS", multi_turn),
         ):
-            issues = [(issue.role, issue.component) for issue in scenario.get_readiness().issues]
+            issues = [(issue.role, issue.component) for issue in scenario._get_configuration_readiness().issues]
 
         summary = ("objective_target", "AggregationLeakage")
         if policy == "raise":

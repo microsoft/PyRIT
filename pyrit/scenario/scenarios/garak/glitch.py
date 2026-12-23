@@ -139,9 +139,7 @@ class Glitch(Scenario):
         objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})})),
         seed_group=SeedGroupRequirements(checks=(_GLITCH_TOKEN_REQUEST,)),
     )
-    # The dataset configuration builds the condition the check needs, so stored facts can't rule a dataset
-    # out and the compatible-dataset picker reads each candidate in full; only the scenario's own prompts
-    # are candidates.
+    # Only the scenario's own prompts are candidates. Stored facts can't check them, so readiness and launch do.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_glitch"]
     )

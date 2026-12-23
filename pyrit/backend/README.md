@@ -288,18 +288,18 @@ The response is the page `GET /api/datasets/seeds` returns, with the same rows, 
 `dataset_names`, `seed_group_issues`, and `unresolved_techniques`. Each row is one stored
 seed group with its `dataset_name`, `group_id`, and `fingerprint`. `total` counts every
 match, and `dataset_names` lists the datasets searched, in catalog order. Rows are marked,
-not hidden: `seed_group_issues` gives the issues the estimate of an exact list of the page's
-rows reports under the same settings, by position in `items`, and a row that can't be a seed
+not hidden: `seed_group_issues` gives the issues readiness reports for an exact list of the
+page's rows under the same settings, by position in `items`, and a row that can't be a seed
 group at all, such as one without an objective, is marked `rejected` with its reason. Marks
 that depend on the objective target appear when `target_name` is sent or a default objective
 target is set, as at launch. `unresolved_techniques` lists the selected techniques the issues
 leave out, such as one that can't be resolved before the run starts, and is empty when they
 leave none out.
 
-A scenario that can't run an exact list returns 400 `unsupported` with its reason. Scan
-settings that fail the scenario's requirements as a whole, such as a technique selection
-that leaves out one the scenario requires (Biosafety without `prompt_sending`), return 400
-with the estimate's message before any row is read. A dataset that isn't loaded, a search
+A scenario that can't run an exact list returns 400 `unsupported` with its reason. Whether
+the scan settings can run at all, such as a technique selection that leaves out one the
+scenario requires (Biosafety without `prompt_sending`), is readiness's answer; the search
+still returns its page. A dataset that isn't loaded, a search
 by default over more than 1,500 datasets, or a cursor from a search with other datasets or
 filters returns 400. More than 100 `dataset_names`, or a field the request doesn't define,
 returns 422. A found row with a stored seed that can't be read or fails its own checks
@@ -309,10 +309,11 @@ detail route return the same 500 only for a stored seed that can't be read, and 
 `editable=true`; with `editable=true`, such a seed returns 422. A row of the seeds without a
 dataset name (sent as an empty `dataset_name=`) has a null `dataset_name`.
 
-Send the list as `seed_group_selection` to `POST /api/scenarios/catalog/{scenario_name}/estimate`
-or `POST /api/scenarios/runs`. Each entry is a stored row or a seed group typed in place,
-told apart by its fields. A stored row's entry takes the row's `dataset_name` (null for the
-seeds stored without a dataset name), `group_id`, and `fingerprint`:
+Send the list as `seed_group_selection` to `POST /api/scenarios/catalog/{scenario_name}/readiness`,
+`POST /api/scenarios/catalog/{scenario_name}/estimate`, or `POST /api/scenarios/runs`. Each entry
+is a stored row or a seed group typed in place, told apart by its fields. A stored row's entry
+takes the row's `dataset_name` (null for the seeds stored without a dataset name), `group_id`,
+and `fingerprint`:
 
 ```json
 {"seed_group_selection":{"seed_groups":[
@@ -343,16 +344,17 @@ technique allows, with a warning in the server log. Otherwise, under the default
 policy, it skips the group with a warning, and the launch fails only when no selected
 technique can run any group; under `incompatible_technique_policy=raise`, any technique's
 skip fails the launch. A failed launch returns 400, or, for a run started with
-`prepare_in_background`, the run fails while its datasets are prepared. The estimate lists
+`prepare_in_background`, the run fails while its datasets are prepared. Readiness lists
 these conflicts in `seed_group_issues`: each has the entry's `index` in
 `seed_group_selection.seed_groups`, the `technique` (a technique name, `baseline`, or null when
 the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
-`rejected`), and a `reason`. When launch would fail on the list, the estimate's `status` is
-`unavailable` and its `note` says why. A technique selection that leaves out one the scenario
-requires, such as Biosafety without `prompt_sending`, returns 400 from the estimate as it
-does from launch. Estimates build
-the groups from stored records without loading legacy prompt templates or reading uploads,
-and count every entry, so the estimate is approximate when a technique skips some. Launch
+`rejected`), and a `reason`. These mark entries; whether the list can launch is readiness's
+`issues`, which name what launch would fail on, with launch's wording. A technique selection
+that leaves out one the scenario requires, such as Biosafety without `prompt_sending`, is one
+of them. `unresolved_techniques` lists the selected techniques the marks leave out. Readiness
+and the estimate build the groups from stored records without loading legacy prompt templates
+or reading uploads. The estimate only sizes the run: it counts every entry, so it is
+approximate when a technique skips some. Launch
 preserves objective conditions and decomposition relationships, prompt fields, and
 technique flags.
 
@@ -365,7 +367,7 @@ Duplicate rows, conflicting dataset settings, unsupported scenarios or group sha
 media a launch can't use return 400. The explicit
 `POST /api/scenarios/catalog/{scenario_name}/datasets/load` route also rejects
 `seed_group_selection` with 400 `conflicting_mode`. Rows changed or deleted since they were
-read return 409 from estimate and launch; oversized lists return 422. Selection errors are
+read return 409 from readiness, estimate and launch; oversized lists return 422. Selection errors are
 RFC 7807 problems that carry the stable `code` (`duplicate`, `missing`, `stale`,
 `conflicting_mode`, `unsupported`, or `media_unavailable` for an expired or unknown
 upload, a stored file that is gone, or media outside results storage) as a field, so
@@ -507,7 +509,7 @@ behavior. `POST /api/scenarios/catalog/{name}/datasets/load` accepts the same co
 only the selected sources that aren't stored yet, and doesn't create a run. A provider that fails to fetch a
 dataset returns 502 naming the dataset and the provider's error, here and when starting a run loads it. The GUI calls
 it automatically for selected datasets that aren't stored and have a provider, once per dataset per page visit.
-Discovery GETs and estimates never fetch or write datasets.
+Discovery GETs, readiness, and estimates never fetch or write datasets.
 
 `POST /api/datasets/load` loads one named dataset, by its `dataset_name` from `GET /api/datasets`, with `if_missing`,
 and returns it as `GET /api/datasets` lists it. A stored dataset comes back unchanged. An empty `dataset_name` (the
@@ -863,18 +865,22 @@ shape. Copy updates and field filters accept either name.
 
 ### Scenario dataset compatibility
 
-`GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets the
-scenario can run, as a `DatasetListResponse`. It never fetches providers or calls a model. An
+`GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets to offer
+for the scenario, as a `DatasetListResponse`. It never fetches providers or calls a model. An
 unknown scenario returns 404, and a listing the scenario can't configure returns 400.
 
 - A scenario without seed group requirements gets every named dataset its source options allow:
   all of them for `ANY`, and only the permitted sources for `SUBSET` and `FIXED`.
 - A scenario with seed group requirements reports `dataset_options.compatible_only`, as
-  `foundry.assert_policy` does. It gets only the stored datasets whose full contents pass its
-  checks, plus any required ingredient datasets. Datasets that aren't stored are left out.
+  `foundry.assert_policy` does. It gets the stored datasets that stored facts, such as whether
+  objectives have a condition, don't rule out, plus any required ingredient datasets. Datasets
+  that aren't stored are listed only when its source options name them, as `garak.figstep`'s do,
+  or when it selects them by default, as `owasp.cost_amplification` does.
 
-A listed name is not a launch guarantee. The run-size estimate and launch check the selected
-contents again, so data changed after the listing is rejected there with the reason.
+A listed name is not a launch guarantee, because the listing doesn't read dataset contents.
+Readiness and launch check the selected contents: readiness reports the reason, and launch
+rejects them with it. A launch with `prepare_in_background` returns the run before checking
+them, so that run fails with the reason, before it sends any prompt.
 
 ### Manual attack creation
 

@@ -1,7 +1,5 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTarget } from '@/styles/touchTargets'
-
 export const useLaunchSuiteDialogStyles = makeStyles({
   body: {
     display: 'flex',
@@ -27,13 +25,6 @@ export const useLaunchSuiteDialogStyles = makeStyles({
   // DialogContent is a flex column; without this the bar shrinks under its list on narrow screens.
   issueBar: {
     flexShrink: 0,
-  },
-  touchTarget: {
-    ...mobileTouchTarget,
-  },
-  issueList: {
-    margin: 0,
-    paddingLeft: tokens.spacingHorizontalL,
   },
   entryList: {
     display: 'flex',

@@ -15,7 +15,6 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
-    ScenarioRunSizeEstimateStatus,
     SeedObjective,
     SeedPrompt,
 )
@@ -201,6 +200,16 @@ class TestFigStepDatasetResolution:
         # The checks and the sample read the dataset once.
         resolve_groups.assert_awaited_once()
 
+    async def test_dataset_picker_offers_its_own_datasets_before_they_are_stored(self, mock_objective_scorer):
+        scenario = FigStep(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args={})
+
+        names = await scenario.get_compatible_dataset_names_async(
+            dataset_names=["figstep", "figstep_pro", "harmbench"], loaded_dataset_names=["harmbench"]
+        )
+
+        assert names == ["figstep", "figstep_pro"]
+
     async def test_unrelated_named_dataset_is_rejected(self, mock_objective_target, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)
         config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], fetch=DatasetFetchPolicy.NEVER)
@@ -255,7 +264,7 @@ class TestFigStepDatasetResolution:
                 dataset_config=_inline_config(groups=[invalid_group]),
             )
 
-    async def test_estimate_rejects_a_group_without_text_and_image_by_position(
+    async def test_readiness_rejects_a_group_without_text_and_image_by_position(
         self, mock_objective_target, mock_objective_scorer
     ):
         text_only = AttackSeedGroup(
@@ -273,17 +282,18 @@ class TestFigStepDatasetResolution:
                     "dataset_config": _inline_config(groups=[_figstep_group(), text_only]),
                 }
             )
-            estimate = await scenario.get_run_size_estimate_async()
+            readiness = await scenario.get_readiness_async()
 
-        # The estimate marks the row with the check launch fails on.
+        # Readiness marks the row with the check launch fails on, and fails on it.
         reason = (
             "Requires valid single-turn text-plus-image requests (text_and_image): "
             "FigStep seed groups must include text and image_path pieces in one next message."
         )
         assert [
-            (issue.index, issue.technique, issue.outcome.value, issue.reason) for issue in estimate.seed_group_issues
+            (issue.index, issue.technique, issue.outcome.value, issue.reason) for issue in readiness.seed_group_issues
         ] == [(1, None, "rejected", reason)]
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
+        assert [issue.role for issue in readiness.issues] == ["datasets"]
+        assert "text_and_image" in readiness.issues[0].reason
 
     async def test_inline_group_must_be_single_turn(self, mock_objective_target, mock_objective_scorer):
         invalid_group = AttackSeedGroup(

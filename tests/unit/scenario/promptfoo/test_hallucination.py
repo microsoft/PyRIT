@@ -6,7 +6,6 @@
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from unit.mocks import MockPromptTarget
@@ -26,7 +25,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, IncompatibleTechniqueError
+from pyrit.scenario import BaselineAttackPolicy, IncompatibleTechniqueError
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
     DatasetConstraintError,
@@ -493,7 +492,7 @@ def test_readiness_requires_adversarial_chat_to_generate_tests() -> None:
         args={"objective_target": _application(), "scoring_target": _judge(passed=True), "purpose": PURPOSE}
     )
 
-    readiness = scenario.get_readiness()
+    readiness = scenario._get_configuration_readiness()
 
     assert scenario.uses_default_adversarial_target
     assert [issue.role for issue in readiness.issues] == ["adversarial_target"]
@@ -527,7 +526,8 @@ def test_readiness_checks_the_chat_against_test_generation_only_when_it_generate
         }
     )
 
-    reasons = [issue.reason for issue in scenario.get_readiness().issues if issue.role == "adversarial_target"]
+    issues = scenario._get_configuration_readiness().issues
+    reasons = [issue.reason for issue in issues if issue.role == "adversarial_target"]
 
     assert bool(reasons) is rejected
     assert all("supports_system_prompt" in reason for reason in reasons)
@@ -572,7 +572,7 @@ def test_readiness_rejects_a_scorer_without_rubric_support() -> None:
     scenario = Hallucination(adversarial_chat=_generator(), objective_scorer=SubStringScorer(substring="Etosha"))
     scenario.set_params_from_args(args={"objective_target": _application(), "purpose": PURPOSE})
 
-    assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [
+    assert [(issue.role, issue.reason) for issue in scenario._get_configuration_readiness().issues] == [
         (
             "objective_scorer",
             "SubStringScorer does not support SatisfiesRubric conditions (requires 'satisfies_rubric').",
@@ -595,16 +595,11 @@ async def test_lists_and_launches_only_stored_datasets_whose_objectives_carry_a_
     scenario = Hallucination(adversarial_chat=_generator())
     scenario.set_params_from_args(args={"scoring_target": _judge(passed=True), "purpose": PURPOSE})
     names = ["my_rubric_dataset", "ungraded_dataset"]
-    read = DatasetAttackConfiguration.get_attack_groups_by_dataset_async
 
-    with patch.object(DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", autospec=True) as spy:
-        spy.side_effect = read
-        compatible = await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names)
+    compatible = await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names)
 
     assert scenario.get_dataset_options().compatible_only
     assert compatible == ["my_rubric_dataset"]
-    # The stored profile alone rules the ungraded dataset out, without reading it.
-    assert [call.args[0].dataset_names for call in spy.call_args_list] == [["my_rubric_dataset"]]
     with pytest.raises(DatasetConstraintError, match="no SatisfiesRubric condition"):
         await _initialize_async(
             generator=_generator(),
