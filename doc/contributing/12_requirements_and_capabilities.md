@@ -37,7 +37,7 @@ Converters say which data types they accept and return in `SUPPORTED_INPUT_TYPES
 
 :::
 
-A scenario that looks ready can still be refused at launch, because only launch knows which seed groups were sampled and which attacks were built.
+Readiness checks everything you picked, including every selected seed group. Launch alone checks the random sample, the attacks it builds, and data it downloads, so a run that looks ready can still be refused then.
 
 ## Rules to follow
 
