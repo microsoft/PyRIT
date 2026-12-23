@@ -14,7 +14,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from contextvars import copy_context
 from functools import partial
 from pathlib import Path
-from typing import Any, ClassVar, TypeVar
+from typing import Any, TypeVar
 from uuid import uuid4
 
 from pyrit.common.attack_result_scope import get_current_attack_result_id
@@ -33,7 +33,6 @@ from pyrit.models import (
     Conversation,
     Message,
     MessagePiece,
-    PromptDataType,
     ProviderTraceReference,
     RequestGenerationConfig,
     RequestTraceContext,
@@ -73,9 +72,6 @@ class PromptNormalizer:
     """
     Handles normalization and processing of prompts before they are sent to targets.
     """
-
-    #: An error payload or the model's reasoning record, not content, so no converter gets it.
-    UNCONVERTED_DATA_TYPES: ClassVar[frozenset[PromptDataType]] = frozenset({"error", "reasoning"})
 
     _memory: MemoryInterface | None = None
 
@@ -371,14 +367,9 @@ class PromptNormalizer:
         """
         for converter_configuration in converter_configurations:
             for piece_index, piece in enumerate(message.message_pieces):
-                indexes = converter_configuration.indexes_to_apply
-                data_types = converter_configuration.prompt_data_types_to_apply
-
-                if indexes and piece_index not in indexes:
-                    continue
-                if data_types and piece.converted_value_data_type not in data_types:
-                    continue
-                if piece.has_error() or piece.converted_value_data_type in self.UNCONVERTED_DATA_TYPES:
+                if piece.has_error() or not converter_configuration.applies_to(
+                    index=piece_index, data_type=piece.converted_value_data_type
+                ):
                     continue
 
                 piece.converter_identifiers.extend(

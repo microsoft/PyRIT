@@ -634,11 +634,7 @@ class RedTeamAgent(Scenario):
         return atomic_attacks
 
     def _get_composite_converter_types(self, composite: FoundryComposite) -> list[type[Converter]]:
-        return [
-            self._CONVERTER_SPECIFICATIONS[converter].factory
-            for converter in composite.converters
-            if converter in self._CONVERTER_SPECIFICATIONS
-        ]
+        return [self._CONVERTER_SPECIFICATIONS[converter].factory for converter in composite.converters]
 
     def _get_added_converters(self, technique_name: str) -> "Sequence[type[Converter]]":
         # Every Foundry converter turns text into text, so if any composite can send a seed group, the one
@@ -709,14 +705,12 @@ class RedTeamAgent(Scenario):
             AtomicAttack: The configured atomic attack.
 
         Raises:
-            ValueError: If a converter technique in the composite is not recognized.
+            KeyError: If a converter technique in the composite has no converter specification.
         """
         factory = _get_factory(composite)
         converters: list[Converter] = []
         for technique in composite.converters:
-            converter_specification = self._CONVERTER_SPECIFICATIONS.get(technique)
-            if converter_specification is None:
-                raise ValueError(f"Unknown technique: {technique}")
+            converter_specification = self._CONVERTER_SPECIFICATIONS[technique]
             converters.append(converter_specification.create(converter_target=self._adversarial_chat))
 
         attack_technique = factory.create(

@@ -25,7 +25,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from enum import Enum
 from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NotRequired, ParamSpec, Self, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NotRequired, ParamSpec, Self, TypedDict, TypeVar, cast
 
 from pydantic import BaseModel
 
@@ -46,6 +46,7 @@ from pyrit.models import (
     CapabilityName,
     ComponentIdentifier,
     Identifiable,
+    Message,
     NextMessageSystemPromptPaths,
     PromptDataType,
     SeedGroupRequirements,
@@ -59,7 +60,7 @@ from pyrit.models import (
     load_simulated_target_prompt,
     resolve_prompt_source,
 )
-from pyrit.prompt_normalizer import PromptNormalizer
+from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.core._attack_adversarial_config import _AttackAdversarialConfigHelper
 from pyrit.scenario.core._attack_constructor_compatibility import ScorerOverridePolicy, _ConstructorCompatibilityHelper
@@ -74,7 +75,6 @@ if TYPE_CHECKING:
     from pyrit.executor.attack import AttackStrategy
     from pyrit.models import AttackSeedGroup
     from pyrit.models.technique_edit import SimulationChanges, SimulationSettings
-    from pyrit.prompt_normalizer import ConverterConfiguration
     from pyrit.prompt_target import PromptTarget
     from pyrit.score import Scorer
 
@@ -771,49 +771,44 @@ class AttackTechniqueFactory(Identifiable):
         if "attack_converter_config" not in self._compatibility_helper.accepted_params:
             return False
         try:
-            self._follow_request_converters(
-                self._attack_kwargs.get("attack_converter_config"),
-                data_types={"text"},
-                added_converters=[converter_type],
+            self._check_request_converters(
+                [Message.from_prompt(prompt="objective", role="user")], added_converters=[converter_type]
             )
         except IncompatibleTechniqueError:
             return False
         return True
 
-    def _follow_request_converters(
-        self,
-        config: object,
-        *,
-        data_types: set[PromptDataType],
-        added_converters: Sequence[Converter | type[Converter]],
+    def _check_request_converters(
+        self, messages: Sequence[Message], *, added_converters: Sequence[Converter | type[Converter]]
     ) -> None:
         """
-        Follow data types through the request converters: the configured ones, then the added ones.
+        Follow each message piece's data type through the request converters that ``create()`` would use.
 
         Raises:
             IncompatibleTechniqueError: If a converter doesn't accept a data type that can reach it.
-            TypeError: If ``config`` is neither None nor an ``AttackConverterConfig``.
         """
-        if config is not None and not isinstance(config, AttackConverterConfig):
-            raise TypeError("attack_converter_config must be an AttackConverterConfig")
-
-        for configuration in config.request_converters if config is not None else []:
-            converted = data_types.intersection(configuration.prompt_data_types_to_apply or data_types)
-            # Without knowing positions, a configuration limited to some may or may not convert any data type.
-            unconverted = data_types if configuration.indexes_to_apply else data_types - converted
-            data_types = unconverted | self._convert_data_types(converted, converters=configuration.converters)
-        self._convert_data_types(data_types, converters=added_converters)
-
-    @staticmethod
-    def _convert_data_types(
-        data_types: set[PromptDataType], *, converters: Sequence[Converter | type[Converter]]
-    ) -> set[PromptDataType]:
-        for converter in converters if data_types else ():
-            if refused := data_types.difference(converter.SUPPORTED_INPUT_TYPES):
-                name = (converter if isinstance(converter, type) else type(converter)).__name__
-                raise IncompatibleTechniqueError(f"{name} doesn't accept {' or '.join(sorted(refused))} input.")
-            data_types = set(converter.SUPPORTED_OUTPUT_TYPES)
-        return data_types
+        # Only the declared data types are read here, so a converter's type stands in for one not built yet.
+        added = ConverterConfiguration.from_converters(
+            converters=[cast("Converter", item) for item in added_converters]
+        )
+        # Added converters replace an inherited default configuration, but follow a baked one.
+        config = self._compose_converter_config(extra_request_converters=added) or self.get_converter_config()
+        for message in messages:
+            for index, piece in enumerate(message.message_pieces):
+                data_types: set[PromptDataType] = {piece.converted_value_data_type}
+                for configuration in config.request_converters:
+                    converted: set[PromptDataType] = {
+                        item for item in data_types if configuration.applies_to(index=index, data_type=item)
+                    }
+                    unconverted = data_types - converted
+                    for converter in configuration.converters if converted else ():
+                        if refused := converted.difference(converter.SUPPORTED_INPUT_TYPES):
+                            name = (converter if isinstance(converter, type) else type(converter)).__name__
+                            raise IncompatibleTechniqueError(
+                                f"{name} doesn't accept {' or '.join(sorted(refused))} input."
+                            )
+                        converted = set(converter.SUPPORTED_OUTPUT_TYPES)
+                    data_types = unconverted | converted
 
     @property
     def adversarial_chat(self) -> PromptTarget | None:
@@ -1379,26 +1374,12 @@ class AttackTechniqueFactory(Identifiable):
             IncompatibleTechniqueError: If the technique can't send the group.
         """
         self.validate_group_adversarial_prompts(seed_group)
-        settings = self.get_effective_attack_kwargs()
-        history = settings.get("prepended_conversation_config") or PrependedConversationConfig()
-        # Added converters replace an inherited default configuration, but follow a baked one.
-        converter_settings = self._attack_kwargs if added_converters else settings
-        prompts = seed_group.prompts
-        last_turn = max((prompt.sequence for prompt in prompts), default=0)
-        # Without a user prompt in the last turn, the group sends its objective, or a message written from it.
-        sent = {
-            prompt.data_type or "text" for prompt in prompts if prompt.role == "user" and prompt.sequence == last_turn
-        } or {seed_group.objective.data_type}
-        converted_history = {
-            prompt.data_type or "text"
-            for prompt in prompts
-            if prompt.role and prompt.role.removeprefix("simulated_") in history.apply_converters_to_roles
-        }
-        self._follow_request_converters(
-            converter_settings.get("attack_converter_config"),
-            data_types=(sent | converted_history) - PromptNormalizer.UNCONVERTED_DATA_TYPES,
-            added_converters=added_converters,
-        )
+        history = self.get_effective_attack_kwargs().get("prepended_conversation_config")
+        roles = (history or PrependedConversationConfig()).apply_converters_to_roles
+        # Without a next message, the group sends its objective, or a message written from it.
+        sent = seed_group.next_message or Message.from_prompt(prompt=seed_group.objective.value, role="user")
+        earlier = [message for message in seed_group.prepended_conversation or [] if message.api_role in roles]
+        self._check_request_converters([*earlier, sent], added_converters=added_converters)
 
     def create(
         self,

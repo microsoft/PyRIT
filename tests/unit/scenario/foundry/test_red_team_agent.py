@@ -963,23 +963,23 @@ class TestFoundryAllTechniques:
         converters = _get_request_converters(atomic_attack)
         assert [type(converter) for converter in converters] == [UrlConverter, Base64Converter, ROT13Converter]
 
-    def test_unknown_converter_technique_raises_existing_error(
+    def test_converter_technique_without_a_specification_fails_the_check_and_the_build(
         self,
         configured_scenario: RedTeamAgent,
         mock_memory_seed_groups: list[AttackSeedGroup],
     ) -> None:
-        """Unsupported converter names retain the existing ValueError."""
+        """The check doesn't pass a converter technique that the build can't create."""
         composite = FoundryComposite(attack=None)
         composite.converters.append(cast("FoundryTechnique", "unsupported"))
 
-        with pytest.raises(ValueError) as exc_info:
+        with pytest.raises(KeyError, match="unsupported"):
+            configured_scenario._get_composite_converter_types(composite)
+        with pytest.raises(KeyError, match="unsupported"):
             configured_scenario._get_attack_from_technique(
                 context=configured_scenario._build_scenario_context(seed_groups_by_dataset={}),
                 composite=composite,
                 seed_groups=mock_memory_seed_groups,
             )
-
-        assert str(exc_info.value) == "Unknown technique: unsupported"
 
     def test_unknown_attack_technique_retains_baseline_fallback(
         self,
