@@ -979,7 +979,7 @@ async def test_search_marks_rows_that_cannot_be_seed_groups_and_the_estimate_lis
 
 
 @pytest.mark.usefixtures("shipped_scenarios")
-async def test_search_marks_a_page_a_selected_technique_has_nothing_to_run_and_keeps_paging(
+async def test_search_marks_a_row_the_same_whichever_rows_share_its_page(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     await _store(sqlite_instance, SeedObjective(value="refuse goal", dataset_name=FIRST, added_by="test"))
@@ -992,16 +992,15 @@ async def test_search_marks_a_page_a_selected_technique_has_nothing_to_run_and_k
 
     first = await client.post(url, json={**settings, "limit": 2})
     second = await client.post(url, json={**settings, "limit": 2, "cursor": first.json()["pagination"]["next_cursor"]})
-    default = await client.post(url, json={"target_name": TARGET_NAME, "dataset_names": [FIRST]})
+    whole = await client.post(url, json=settings)
 
     # Biosafety gives objectives that declare Refuses only to prompt_sending, so 'direct' has nothing to run on
-    # a page of them. That marks each row; it doesn't fail the page.
-    assert first.status_code == second.status_code == default.status_code == 200
+    # a page of them. That is about the page, not its rows, so it marks none of them on either page size.
+    assert first.status_code == second.status_code == whole.status_code == 200
     assert [item["preview"] for item in first.json()["items"]] == ["allow goal two", "allow goal one"]
-    assert _issues(first.json()) == [(0, "direct", "skipped"), (1, "direct", "skipped")]
     assert _found(second.json()) == [(FIRST, "refuse goal")]
-    assert _issues(second.json()) == []
-    assert (default.json()["total"], default.json()["seed_group_issues"]) == (3, [])
+    assert _issues(first.json()) == _issues(second.json()) == []
+    assert (whole.json()["total"], whole.json()["seed_group_issues"]) == (3, [])
 
 
 @pytest.mark.usefixtures("shipped_scenarios")
