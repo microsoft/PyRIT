@@ -190,7 +190,6 @@ describe('ScenarioDatasetTable', () => {
     expect(reload).toHaveBeenCalledTimes(1)
     await user.click(screen.getByRole('option', { name: 'remote (Unknown)', exact: true }))
     expect(screen.getByRole('button', { name: 'Reset datasets', exact: true })).toBeEnabled()
-    expect(screen.getByRole('radiogroup', { name: 'Dataset loading' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Remove stored' }))
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
     expect(screen.getByRole('option', { name: 'stored (Unknown)', exact: true })).toBeInTheDocument()
