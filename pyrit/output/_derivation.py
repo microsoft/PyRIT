@@ -350,8 +350,8 @@ def group_scores_by_piece(*, pieces: list[MessagePiece], scores: list[Score]) ->
     """
     Group scores under every message piece they cover, matching how memory looks up a piece's scores.
 
-    A score covers the piece it is stored on and every piece its ``MessageScorable`` names. A
-    duplicated piece has its original's scores.
+    A score covers the piece it is stored on and every piece its ``MessageScorable`` names. A piece's
+    own scores come before scores that only name it. A duplicated piece has its original's scores.
 
     Args:
         pieces (list[MessagePiece]): The pieces to group scores for.
@@ -360,17 +360,19 @@ def group_scores_by_piece(*, pieces: list[MessagePiece], scores: list[Score]) ->
     Returns:
         dict[str, list[Score]]: The scores of each piece that has any, keyed by piece id.
     """
-    scores_by_owner: dict[str, dict[str, Score]] = {}
+    own_scores: dict[str, dict[str, Score]] = {}
+    naming_scores: dict[str, dict[str, Score]] = {}
     for score in scores:
-        owner_ids = {str(score.message_piece_id)} if score.message_piece_id is not None else set()
+        if score.message_piece_id is not None:
+            own_scores.setdefault(str(score.message_piece_id), {})[str(score.id)] = score
         if isinstance(score.scorable, MessageScorable):
-            owner_ids.update(str(piece_id) for piece_id in score.scorable.message_piece_ids)
-        for owner_id in owner_ids:
-            scores_by_owner.setdefault(owner_id, {})[str(score.id)] = score
+            for piece_id in score.scorable.message_piece_ids:
+                naming_scores.setdefault(str(piece_id), {})[str(score.id)] = score
 
     grouped: dict[str, list[Score]] = {}
     for piece in pieces:
-        piece_scores = scores_by_owner.get(str(piece.original_prompt_id or piece.id))
+        owner_id = str(piece.original_prompt_id or piece.id)
+        piece_scores = own_scores.get(owner_id, {}) | naming_scores.get(owner_id, {})
         if piece_scores:
             grouped[str(piece.id)] = list(piece_scores.values())
     return grouped

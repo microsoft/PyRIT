@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import uuid
+
 import pytest
 
 from pyrit.memory import MemoryInterface
@@ -113,9 +115,10 @@ async def test_memory_printer_render_async_with_objective_scorer_shows_only_its_
 async def test_memory_printer_build_async_attaches_every_score_to_the_pieces_it_covers(
     sqlite_instance: MemoryInterface, patch_central_database
 ):
+    # Ascending ids make memory return the first piece's score before the second piece's own score.
     pieces = [
-        MessagePiece(role="assistant", original_value=text, conversation_id="c1", sequence=0)
-        for text in ("first", "second", "unscored")
+        MessagePiece(id=uuid.UUID(int=index), role="assistant", original_value=text, conversation_id="c1", sequence=0)
+        for index, text in enumerate(("first", "second", "unscored"), start=1)
     ]
     message = Message(message_pieces=pieces)
     await sqlite_instance.add_message_to_memory_async(request=message)
@@ -136,7 +139,7 @@ async def test_memory_printer_build_async_attaches_every_score_to_the_pieces_it_
     structured = await JsonConversationMemoryPrinter().build_async([message, duplicate], include_scores=True)
 
     rationales = [
-        [sorted(score["score_rationale"] for score in piece.get("scores", [])) for piece in info["pieces"]]
+        [[score["score_rationale"] for score in piece.get("scores", [])] for piece in info["pieces"]]
         for info in structured
     ]
     expected = [["whole message"], ["RefusalScorer rationale", "whole message"], []]
