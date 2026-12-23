@@ -15,6 +15,7 @@ from pyrit.models import (
     FindingCreate,
     FindingEvidence,
     Operation,
+    OperationActivity,
     OperationCreate,
     OperationUsage,
 )
@@ -36,6 +37,18 @@ class OperationListResponse(BaseModel):
     """All saved operations."""
 
     items: list[OperationListItem]
+
+
+class OperationSummary(OperationListItem):
+    """An operation with its finding counts and what was run for it."""
+
+    activity: OperationActivity
+
+
+class OperationSummaryListResponse(BaseModel):
+    """Every saved operation with what was run for it."""
+
+    items: list[OperationSummary]
 
 
 class OperationDetail(Operation):

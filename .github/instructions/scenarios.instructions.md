@@ -144,8 +144,10 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 - `required_techniques` names the techniques every selection must include, because the scenario can't run
   without them (Biosafety requires `prompt_sending`). It reads no datasets, so readiness reports a missing one
   and launch rejects it with the same wording. A rule about which groups a selected technique gets is not a
-  selection requirement: assess it per group, so readiness marks those rows skipped and launch follows the
-  incompatible technique policy.
+  selection requirement: assess it in `_get_dataset_population_outcomes`, from each group alone, so a group
+  gets the same answer whichever others are checked with it. A rule about the selection as a whole goes in
+  `_validate_dataset_assessment_population`, which readiness and a new run's launch run before sampling (see
+  `Biosafety` for both).
 - Unmet requirements block the run under either incompatible technique policy, except
   `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
   docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker leave

@@ -1517,11 +1517,11 @@ class Scenario(ABC):
 
         A passed group that fails ``get_requirements().seed_group``, or that a selected technique or the
         baseline skips or adapts, is reported by its position, not rejected: see ``_get_seed_group_issues``.
-        These are row marks only: whether the run can start is ``get_readiness_async``'s verdict, which
-        reads a passed list through this method for its marks. A scenario that reads required data may
-        assemble its population from it, so its passed groups aren't assessed: the report names every
-        selected technique as unresolved instead. Resolve the scan settings first, as readiness or
-        ``validate_exact_selection_settings_async`` does.
+        These are row marks only, and each depends on its own group alone. Whether the run can start, including
+        every check of the selection as a whole, is ``get_readiness_async``'s verdict, which reads a passed list
+        through this method for its marks. A scenario that reads required data may assemble its population from
+        it, so its passed groups aren't assessed: the report names every selected technique as unresolved
+        instead. Resolve the scan settings first, as readiness or ``validate_exact_selection_settings_async`` does.
 
         Args:
             dataset_config (DatasetAttackConfiguration): A configuration of passed ``seed_groups``, which keys
@@ -1531,8 +1531,7 @@ class Scenario(ABC):
             SeedGroupIssueReport: The groups' issues by position, and the selected techniques they leave out.
 
         Raises:
-            ValueError: If the configuration doesn't pass ``seed_groups``, or the scenario's checks of the
-                groups as a whole fail, as they do at launch.
+            ValueError: If the configuration doesn't pass ``seed_groups``.
         """
         passed = dataset_config._passed_seed_groups()
         if passed is None:
@@ -1543,7 +1542,8 @@ class Scenario(ABC):
             names = list(dict.fromkeys(technique.value for technique in self._scenario_techniques))
             return SeedGroupIssueReport(issues=[], unresolved_techniques=names)
         # The population holds the same group objects, so each issue finds its group's position.
-        population = await dataset_config.get_attack_groups_by_dataset_async(apply_sampling=False)
+        # Built without the configuration's validators, which judge the selection as a whole.
+        population, _ = await dataset_config._build_groups_by_dataset_async()
         return await asyncio.to_thread(self._get_seed_group_issues, passed=passed, population=population)
 
     def _get_seed_group_issues(
@@ -1553,10 +1553,10 @@ class Scenario(ABC):
         List each passed group the scenario rejects, or a technique or the baseline skips or adapts.
 
         A group that fails ``get_requirements().seed_group`` is ``rejected``, with the failed checks as
-        the reason, and not assessed further. The scenario's population-wide checks of the remaining
-        groups still raise, without an index. A technique the objective target or the objective scorer
-        can't run skips every remaining group. Techniques that resolve only when the run is initialized
-        are named in the report instead of assessed.
+        the reason, and not assessed further. A technique the objective target or the objective scorer
+        can't run skips every remaining group. Each group gets the issues it would get alone, so the
+        scenario's checks of the selection as a whole don't run here. Techniques that resolve only when the
+        run is initialized are named in the report instead of assessed.
 
         Args:
             passed (list[AttackSeedGroup]): The passed seed groups, in the order given.
@@ -1581,7 +1581,6 @@ class Scenario(ABC):
                     )
         unresolved: list[str] = []
         if accepted:
-            self._validate_dataset_assessment_population(accepted)
             factories, unresolved = self._get_assessment_technique_factories()
             outcomes = self._get_dataset_population_outcomes(accepted, factories=factories)
             outcomes = self._skip_unjudged_datasets(accepted, outcomes=outcomes, factories=factories)
@@ -1974,6 +1973,8 @@ class Scenario(ABC):
 
         Uses the checks execution applies. A technique the objective target can't run has one outcome
         without a group, since it skips them all. Baseline outcomes use ``get_requirements().baseline_seed_group``.
+        A group's outcomes must not depend on the other groups, so an override leaves verdicts about the whole
+        selection to ``_validate_dataset_assessment_population``.
 
         Args:
             population (dict[str, list[AttackSeedGroup]]): The selected groups, keyed by dataset.
@@ -2016,7 +2017,12 @@ class Scenario(ABC):
     def _validate_dataset_assessment_population(  # noqa: B027
         self, population: dict[str, list[AttackSeedGroup]]
     ) -> None:
-        """Check scenario-wide invariants of a selection beyond each group's own contract."""
+        """
+        Check a selection as a whole, for problems no single group has on its own.
+
+        Readiness and a new run's launch run it on the full selection, before sampling. A resumed run doesn't,
+        and the marks on each group don't include it.
+        """
 
     def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         if self._has_seed_group_requirements():
@@ -2548,24 +2554,18 @@ class Scenario(ABC):
         if fetched:
             readiness.datasets_loaded_at_launch = fetched
             return readiness
-        if self._dataset_config._passed_seed_groups():
-            try:
+        try:
+            if self._dataset_config._passed_seed_groups():
                 report = await self.assess_seed_groups_async(dataset_config=self._dataset_config)
-            except ValueError as exc:
-                readiness.issues.append(self._get_data_issue(exc, remediation="Correct the passed seed groups."))
-            else:
                 readiness.seed_group_issues = report.issues
                 readiness.unresolved_techniques = report.unresolved_techniques
-        try:
             await self._resolve_run_population_async(apply_sampling=False)
         except ValueError as exc:
-            # A passed list's whole-selection checks already failed the same way in step 3.
-            if all(issue.reason != str(exc) for issue in readiness.issues):
-                readiness.issues.append(
-                    self._get_data_issue(
-                        exc, remediation="Select datasets, techniques and an objective target that can run together."
-                    )
+            readiness.issues.append(
+                self._get_data_issue(
+                    exc, remediation="Select datasets, techniques and an objective target that can run together."
                 )
+            )
         return readiness
 
     def get_role_bindings(self) -> list[ScenarioRoleBinding]:

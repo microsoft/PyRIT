@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -47,7 +48,7 @@ from pyrit.scenario import (
     DatasetSource,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError
+from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError, IncompatibleTechniquePolicy
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
@@ -732,18 +733,17 @@ async def test_a_selection_without_direct_sending_is_rejected_whatever_its_objec
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_an_exact_list_without_objectives_for_another_technique_gets_per_row_marks_and_runs_async(
+async def test_an_exact_list_without_objectives_for_another_technique_runs_and_launch_says_so_async(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # Every row declares Refuses, so 'fixture_attack' has nothing to run; direct sending still runs every row.
+    # That is about the list, not any one row, so no row is marked, as in a list that mixes both kinds.
     scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True, True])
 
     readiness = await scenario.get_readiness_async()
 
     assert readiness.issues == []
-    assert [(issue.index, issue.technique, issue.outcome, issue.reason) for issue in readiness.seed_group_issues] == [
-        (index, "fixture_attack", SeedGroupOutcome.SKIPPED, _NOTHING_TO_RUN) for index in (0, 1)
-    ]
+    assert readiness.seed_group_issues == []
     with caplog.at_level(logging.WARNING, logger="pyrit.scenario.scenarios.airt.biosafety"):
         await scenario.initialize_async()
     assert f"Skipping {_NOTHING_TO_RUN}" in caplog.text
@@ -760,9 +760,7 @@ async def test_raise_policy_fails_when_another_technique_has_nothing_to_run_asyn
     assert issue.role == "datasets"
     assert issue.reason.startswith("The incompatible technique policy is 'raise'")
     assert _NOTHING_TO_RUN in issue.reason
-    assert [(issue.index, issue.technique, issue.outcome) for issue in readiness.seed_group_issues] == [
-        (0, "fixture_attack", SeedGroupOutcome.SKIPPED)
-    ]
+    assert readiness.seed_group_issues == []
     with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
         await scenario.initialize_async()
 
@@ -1113,6 +1111,20 @@ async def test_another_technique_with_nothing_to_run_follows_the_incompatible_te
 
     assert f"Skipping {_NOTHING_TO_RUN}" in caplog.text
     assert {atomic.technique_name for atomic in scenario._atomic_attacks} == {"prompt_sending"}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_the_build_reads_the_incompatible_technique_policy_from_its_context_async() -> None:
+    scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True], policy="skip")
+    await scenario.initialize_async()
+    groups = scenario._dataset_config._passed_seed_groups()
+    context = replace(
+        scenario._build_scenario_context(seed_groups_by_dataset={"airt_biosafety": groups}),
+        incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE,
+    )
+
+    with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
+        await scenario._build_atomic_attacks_async(context=context)
 
 
 @pytest.mark.usefixtures("patch_central_database")

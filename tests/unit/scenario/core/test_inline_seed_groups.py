@@ -6,7 +6,7 @@
 import logging
 import random
 import re
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -43,7 +43,7 @@ from pyrit.scenario import (
     ScenarioTechnique,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import INLINE_DATASET_NAME, DatasetConstraintError
+from pyrit.scenario.core import INLINE_DATASET_NAME, DatasetConstraintError, ResolvedDataset
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SubStringScorer
@@ -355,19 +355,49 @@ class _SelectionRuleScenario(_UserPromptsOnlyScenario):
         raise DatasetConstraintError("The scenario rejects this selection.")
 
 
+def _reject_selection(_: ResolvedDataset) -> None:
+    raise DatasetConstraintError("The configuration rejects this selection.")
+
+
 @pytest.mark.usefixtures("patch_central_database")
-async def test_readiness_fails_when_the_scenario_rejects_the_passed_groups_as_a_whole() -> None:
-    config = DatasetAttackConfiguration(seed_groups=[_objective("goal")])
-    scenario = _configure(_SelectionRuleScenario(), dataset_config=config)
+@pytest.mark.parametrize(
+    ("scenario_class", "validators", "reason"),
+    [
+        (_SelectionRuleScenario, [], "The scenario rejects this selection."),
+        (_MatrixScenario, [_reject_selection], "The configuration rejects this selection."),
+    ],
+    ids=["scenario rule", "configuration validator"],
+)
+async def test_readiness_fails_when_the_passed_groups_are_rejected_as_a_whole(
+    scenario_class: type[_MatrixScenario], validators: list[Callable[[ResolvedDataset], None]], reason: str
+) -> None:
+    config = DatasetAttackConfiguration(
+        seed_groups=[_objective("goal"), _conversation("conversation goal")], validators=validators
+    )
+    scenario = _configure(scenario_class(), dataset_config=config)
+
+    with _technique(_OBJECTIVE_ONLY):
+        readiness = await scenario.get_readiness_async()
+    assert [(issue.role, issue.reason) for issue in readiness.issues] == [("datasets", reason)]
+    # Each group still has its own marks.
+    assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [(1, "direct")]
+    with pytest.raises(DatasetConstraintError, match=reason):
+        await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY, scenario_class=scenario_class)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_readiness_reports_a_passed_group_that_cannot_be_an_attack_group_once() -> None:
+    config = DatasetAttackConfiguration(seed_groups=[SeedGroup(seeds=[SeedPrompt(value="no objective")])])
+    scenario = _configure(_MatrixScenario(), dataset_config=config)
 
     with _technique(_DIRECT):
         readiness = await scenario.get_readiness_async()
-    # The marks and the verdict both run the check; readiness reports it once.
-    assert [(issue.role, issue.reason) for issue in readiness.issues] == [
-        ("datasets", "The scenario rejects this selection.")
-    ]
-    with pytest.raises(DatasetConstraintError, match="rejects this selection"):
-        await _initialize(dataset_config=config, factory=_DIRECT, scenario_class=_SelectionRuleScenario)
+
+    [issue] = readiness.issues
+    assert issue.role == "datasets"
+    assert "must have exactly one objective" in issue.reason
+    with pytest.raises(ValueError, match="must have exactly one objective"):
+        await _initialize(dataset_config=config, factory=_DIRECT)
 
 
 @pytest.mark.usefixtures("patch_central_database")
