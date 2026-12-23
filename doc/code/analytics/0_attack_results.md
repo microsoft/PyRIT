@@ -165,6 +165,8 @@ read-time summaries do not create parent attacks or change resume eligibility.
 `count_display_group_objectives` counts each display group's objectives, those
 with a verdict, and their verdicts; `compute_scenario_statistics` returns these as
 `display_group_objectives`, and progress display groups as `objectives`.
+When the plan repeats trials, `attack_objective_verdicts` counts them for the whole
+run without baselines; it is `None` for single-trial runs and runs without a saved plan.
 Latest-unit `outcomes` counts trials. Both use the denominator policies above.
 Current trial errors are `outcomes.errors`; `errors` and `retries` retain
 execution history after recovery. These totals cover the saved run, not just the

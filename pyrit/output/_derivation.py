@@ -15,21 +15,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from pyrit.analytics import (
-    compute_objective_summaries,
-    compute_scenario_statistics,
-)
+from pyrit.analytics import compute_scenario_statistics
 from pyrit.analytics.scenario_statistics import (
-    ScenarioAttempt,
-    ScenarioPlanLookup,
     combine_execution_counts,
-    load_scenario_run_plan,
     objective_scorer_scope,
     recorded_objective_scorer_identifier,
-    resolve_attack_result_attempt,
     select_execution_attack_result_ids,
 )
-from pyrit.models import AttackOutcome, ScenarioObjectiveScorerAttribution, ScenarioRunPlanGroupKind
+from pyrit.models import AttackOutcome, ScenarioObjectiveScorerAttribution
 
 if TYPE_CHECKING:
     from pyrit.models import (
@@ -37,7 +30,7 @@ if TYPE_CHECKING:
         ComponentIdentifier,
         MessagePiece,
         OutcomeStatistics,
-        ScenarioExecutionUnit,
+        ScenarioObjectiveCounts,
         ScenarioObjectiveScorerScope,
         ScenarioObjectiveScorerStatistics,
         ScenarioProducerCounts,
@@ -91,17 +84,6 @@ class GroupStatistics(NamedTuple):
     producer_counts: ScenarioProducerCounts | None = None
 
 
-class ObjectiveTrialOverview(NamedTuple):
-    """Objective-level results for a run that sends each objective more than once."""
-
-    #: Objectives, each counted once per technique configuration however many trials it had.
-    objectives: int
-    #: Objectives with at least one successful trial.
-    successes: int
-    #: ``successes`` as a truncated 0-100 percentage of ``objectives``.
-    success_rate: int
-
-
 class ScenarioOverview(NamedTuple):
     """Overall and per-display-group statistics for a scenario report."""
 
@@ -117,54 +99,9 @@ class ScenarioOverview(NamedTuple):
     baseline: SuiteEntryStatistics | None = None
     technique_count: int = 0
     objective_count: int = 0
-    #: Objective-level results when the run planned more than one trial per objective, otherwise None.
-    #: The other counts and rates are per trial.
-    objective_trials: ObjectiveTrialOverview | None = None
-
-
-def objective_trial_overview(result: ScenarioResult) -> ObjectiveTrialOverview | None:
-    """
-    Summarize a repeated-trial run per objective, using ``pyrit.analytics.compute_objective_summaries``.
-
-    An objective counts once per technique configuration and succeeds if any of its trials succeeds.
-    Baseline groups are left out, as they are from the attack statistics beside these results.
-
-    Args:
-        result (ScenarioResult): The scenario result to summarize.
-
-    Returns:
-        ObjectiveTrialOverview | None: The objective-level results, or None when the saved plan
-            has no repeated trials.
-    """
-    plan = load_scenario_run_plan(result)
-    if plan is None:
-        return None
-    baseline_ids = {group.id for group in plan.atomic_groups if group.kind == ScenarioRunPlanGroupKind.BASELINE}
-    if not any(group.trial_index is not None for group in plan.atomic_groups if group.id not in baseline_ids):
-        return None
-    plan_lookup = ScenarioPlanLookup.from_plan(plan=plan)
-    attempts_by_unit: dict[ScenarioExecutionUnit, list[ScenarioAttempt]] = {}
-    for atomic_attack_name, attack_results in result.attack_results.items():
-        for attack_result in attack_results:
-            attempt = resolve_attack_result_attempt(
-                atomic_attack_name=atomic_attack_name,
-                attack_result=attack_result,
-                plan_lookup=plan_lookup,
-            )
-            attempts_by_unit.setdefault(attempt.unit, []).append(attempt)
-    summaries = [
-        summary
-        for summary in compute_objective_summaries(plan=plan, attempts_by_unit=attempts_by_unit)
-        if not any(trial.atomic_group_id in baseline_ids for trial in summary.trials)
-    ]
-    if not summaries:
-        return None
-    successes = sum(1 for summary in summaries if summary.outcome == AttackOutcome.SUCCESS)
-    return ObjectiveTrialOverview(
-        objectives=len(summaries),
-        successes=successes,
-        success_rate=successes * 100 // len(summaries),
-    )
+    #: Attack-side objective verdicts when the run repeats trials, otherwise None. When set, the other
+    #: counts and rates are per trial.
+    objective_verdicts: ScenarioObjectiveCounts | None = None
 
 
 def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
@@ -174,7 +111,7 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
     ``objective_executions`` (one objective run with one attack configuration) is the success-rate
     denominator; ``attempts`` counts execution attempts, retries included, without
     duplicate orchestration envelopes. With repeated trials each trial is one execution, and
-    ``objective_trials`` holds the objective-level results.
+    ``objective_verdicts`` holds the objective-level results.
 
     Args:
         result (ScenarioResult): The scenario result to summarize.
@@ -214,7 +151,7 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
         baseline=(_suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None),
         technique_count=statistics.attack_technique_count,
         objective_count=statistics.attack_objective_count,
-        objective_trials=objective_trial_overview(result),
+        objective_verdicts=statistics.attack_objective_verdicts,
     )
 
 

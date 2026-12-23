@@ -30,14 +30,12 @@ from pyrit.models import (
     ScenarioProgressCounts,
     ScenarioRunPlan,
     ScenarioRunPlanAtomicGroup,
-    ScenarioRunPlanGroupKind,
     ScenarioRunPlanSeedGroup,
     Score,
     ScoreStatus,
 )
 from pyrit.output._derivation import (
     GroupStatistics,
-    ObjectiveTrialOverview,
     SuiteEntryStatistics,
     attack_objective_scorer_identifier,
     attack_score_display,
@@ -182,69 +180,14 @@ def test_scenario_overview_uses_display_group_map_even_when_plan_labels_differ()
     assert overview.producer_counts == ScenarioProducerCounts(unknown=ScenarioProducerCategoryCounts(attempts=1))
 
 
-def test_scenario_overview_counts_each_objective_once_across_repeated_trials():
-    # 4 objectives x 3 trials, each objective succeeding in one trial: 4 of 12 trials succeed,
-    # and every objective succeeds because an objective succeeds if any trial does.
+def test_scenario_overview_keeps_per_trial_counts_beside_objective_verdicts():
+    # 4 objectives x 3 trials, each objective succeeding in one trial.
     overview = scenario_overview(make_repeated_trial_scenario_result(objectives=4, trials=3))
 
     assert overview.objective_executions == 12
     assert overview.success_rate == 33
-    assert overview.objective_trials == ObjectiveTrialOverview(objectives=4, successes=4, success_rate=100)
-
-
-def test_scenario_overview_counts_an_objective_with_no_successful_trial_as_not_achieved():
-    result = make_repeated_trial_scenario_result(objectives=4, trials=3, successful_trials={0: {1, 2}, 1: {3}})
-
-    overview = scenario_overview(result)
-
-    assert overview.objective_trials == ObjectiveTrialOverview(objectives=4, successes=2, success_rate=50)
-
-
-def test_scenario_overview_leaves_baseline_groups_out_of_the_objective_trials():
-    # The baseline sends every objective once and succeeds on all four. The attack statistics leave
-    # it out, so the objective-level results beside them do too: still 2 of 4, not 4 of 4 or 6 of 8.
-    result = make_repeated_trial_scenario_result(objectives=4, trials=3, successful_trials={0: {1, 2}, 1: {3}})
-    plan = ScenarioRunPlan.model_validate(result.metadata[SCENARIO_RUN_PLAN_METADATA_KEY])
-    baseline = ScenarioRunPlanAtomicGroup(
-        id="baseline",
-        atomic_attack_name="baseline",
-        display_group="baseline",
-        technique_name="baseline",
-        technique_eval_hash="b",
-        seed_group_ids=[seed.id for seed in plan.seed_groups],
-        kind=ScenarioRunPlanGroupKind.BASELINE,
-    )
-    plan = plan.model_copy(update={"atomic_groups": [*plan.atomic_groups, baseline]})
-    result.metadata[SCENARIO_RUN_PLAN_METADATA_KEY] = plan.model_dump(mode="json")
-    result.attack_results["baseline"] = [
-        AttackResult(
-            conversation_id=f"c-baseline-{index}",
-            objective=f"objective {index}",
-            outcome=AttackOutcome.SUCCESS,
-            attribution_data={
-                "parent_collection": "baseline",
-                "parent_eval_hash": "b",
-                "seed_group_id": f"s{index}",
-            },
-        )
-        for index in range(4)
-    ]
-    result.display_group_map["baseline"] = "baseline"
-
-    overview = scenario_overview(result)
-
-    assert overview.objective_executions == 12
-    assert overview.baseline is not None
-    assert overview.objective_trials == ObjectiveTrialOverview(objectives=4, successes=2, success_rate=50)
-
-
-def test_scenario_overview_has_no_objective_trials_for_a_single_trial_run():
-    result = make_scenario_result(
-        scenario_name="S",
-        attack_results={"base64": [AttackResult(conversation_id="c1", objective="o", outcome=AttackOutcome.SUCCESS)]},
-    )
-
-    assert scenario_overview(result).objective_trials is None
+    assert overview.objective_verdicts is not None
+    assert (overview.objective_verdicts.outcomes.successes, overview.objective_verdicts.planned) == (4, 4)
 
 
 # --- suite_entry_statistics ---

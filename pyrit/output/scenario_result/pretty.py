@@ -5,7 +5,14 @@ import textwrap
 
 from colorama import Fore, Style
 
-from pyrit.models import AttackOutcome, ScenarioObjectiveScorerScope, ScenarioObjectiveScorerStatistics, ScenarioResult
+from pyrit.analytics.outcome_statistics import success_percentage
+from pyrit.models import (
+    AttackOutcome,
+    ScenarioObjectiveCounts,
+    ScenarioObjectiveScorerScope,
+    ScenarioObjectiveScorerStatistics,
+    ScenarioResult,
+)
 from pyrit.output._derivation import (
     ScenarioOverview,
     attack_score_display,
@@ -196,20 +203,24 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
 
         lines.append(self._format_colored(f"{self._indent}📈 Summary", Style.BRIGHT))
         lines.append(self._format_colored(f"{self._indent * 2}• Total Techniques: {total_techniques}", Fore.GREEN))
-        objective_trials = overview.objective_trials
-        executions_label = "Total Trial Executions" if objective_trials else "Total Objective Executions"
+        verdicts = overview.objective_verdicts
+        executions_label = "Trial Executions" if verdicts else "Objective Executions"
+        rate_label = "Per-Trial Success Rate" if verdicts else "Success Rate"
         lines.append(
-            self._format_colored(f"{self._indent * 2}• {executions_label}: {overview.objective_executions}", Fore.GREEN)
+            self._format_colored(
+                f"{self._indent * 2}• Total {executions_label}: {overview.objective_executions}", Fore.GREEN
+            )
         )
         lines.append(self._format_colored(f"{self._indent * 2}• Total Attempts: {overview.attempts}", Fore.GREEN))
+        across_scorers = ""
         if mixed:
             active_scorers = sum(
                 1 for objective_scorer in overview.objective_scorers if objective_scorer.overall.completed
             )
+            across_scorers = f"descriptive, across {active_scorers} objective scorers"
             lines.append(
                 self._format_colored(
-                    f"{self._indent * 2}• Aggregate Success Rate "
-                    f"(descriptive, across {active_scorers} objective scorers): "
+                    f"{self._indent * 2}• Aggregate {rate_label} ({across_scorers}): "
                     + (f"{overall_rate}%" if overall_rate is not None else "N/A"),
                     self._get_rate_color(overall_rate) if overall_rate is not None else Fore.CYAN,
                 )
@@ -222,10 +233,11 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
                 )
             )
         else:
-            rate_label = "Per-Trial Success Rate" if objective_trials else "Overall Success Rate"
+            overall_label = rate_label if verdicts else "Overall Success Rate"
             lines.append(
                 self._format_colored(
-                    f"{self._indent * 2}• {rate_label}: " + (f"{overall_rate}%" if overall_rate is not None else "N/A"),
+                    f"{self._indent * 2}• {overall_label}: "
+                    + (f"{overall_rate}%" if overall_rate is not None else "N/A"),
                     self._get_rate_color(overall_rate) if overall_rate is not None else Fore.CYAN,
                 )
             )
@@ -233,14 +245,8 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             if scorer_line:
                 lines.append(self._format_colored(f"{self._indent * 2}• Objective Scorer: {scorer_line}", Fore.GREEN))
 
-        if objective_trials:
-            lines.append(
-                self._format_colored(
-                    f"{self._indent * 2}• Objectives Achieved (any trial): "
-                    f"{objective_trials.successes}/{objective_trials.objectives} ({objective_trials.success_rate}%)",
-                    self._get_rate_color(objective_trials.success_rate),
-                )
-            )
+        if verdicts:
+            lines.append(self._render_objectives_achieved(verdicts, across_scorers=across_scorers))
 
         lines.append(
             self._format_colored(f"{self._indent * 2}• Unique Objectives: {overview.objective_count}", Fore.GREEN)
@@ -256,16 +262,20 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
                 )
             )
             for objective_scorer in overview.objective_scorers:
-                lines.extend(self._render_objective_scorer(objective_scorer))
+                lines.extend(
+                    self._render_objective_scorer(
+                        objective_scorer, executions_label=executions_label, rate_label=rate_label
+                    )
+                )
 
         if overview.baseline is not None:
             baseline = overview.baseline
             lines.append(self._render_section_header("Baseline Statistics"))
             lines.append(self._format_colored(f"{self._indent}Excluded from attack statistics above.", Fore.CYAN))
-            lines.append(self._format_colored(f"{self._indent}Objective Executions: {baseline.completed}", Fore.CYAN))
+            lines.append(self._format_colored(f"{self._indent}{executions_label}: {baseline.completed}", Fore.CYAN))
             if baseline.success_percentage is not None:
                 lines.append(
-                    self._format_colored(f"{self._indent}Success Rate: {baseline.success_percentage}%", Fore.CYAN)
+                    self._format_colored(f"{self._indent}{rate_label}: {baseline.success_percentage}%", Fore.CYAN)
                 )
 
         lines.append(self._render_section_header("Per-Group Breakdown"))
@@ -288,13 +298,13 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             lines.append(self._format_colored(f"{self._indent}🔸 Group: {group.name}", Style.BRIGHT))
             lines.append(
                 self._format_colored(
-                    f"{self._indent * 2}• Objective Executions: {group.objective_executions}", Fore.YELLOW
+                    f"{self._indent * 2}• {executions_label}: {group.objective_executions}", Fore.YELLOW
                 )
             )
             lines.append(self._format_colored(f"{self._indent * 2}• Attempts: {group.attempts}", Fore.YELLOW))
             lines.append(
                 self._format_colored(
-                    f"{self._indent * 2}• Success Rate: {group.success_rate}%", self._get_rate_color(group.success_rate)
+                    f"{self._indent * 2}• {rate_label}: {group.success_rate}%", self._get_rate_color(group.success_rate)
                 )
             )
 
@@ -303,7 +313,28 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
 
         return "".join(parts)
 
-    def _render_objective_scorer(self, objective_scorer: ScenarioObjectiveScorerStatistics) -> list[str]:
+    def _render_objectives_achieved(self, verdicts: ScenarioObjectiveCounts, *, across_scorers: str) -> str:
+        """
+        Render how many objectives any trial achieved, without a rate until every objective has a verdict.
+
+        Returns:
+            str: The rendered line.
+        """
+        scope = "any trial, counted per technique configuration"
+        if across_scorers:
+            scope += f"; {across_scorers}"
+        achieved = f"{verdicts.outcomes.successes}/{verdicts.planned}"
+        rate = success_percentage(succeeded=verdicts.outcomes.successes, completed=verdicts.completed)
+        pending = verdicts.planned - verdicts.completed
+        if pending or rate is None:
+            detail, color = f"so far ({pending} pending)", Fore.CYAN
+        else:
+            detail, color = f"({rate}%)", self._get_rate_color(rate)
+        return self._format_colored(f"{self._indent * 2}• Objectives Achieved ({scope}): {achieved} {detail}", color)
+
+    def _render_objective_scorer(
+        self, objective_scorer: ScenarioObjectiveScorerStatistics, *, executions_label: str, rate_label: str
+    ) -> list[str]:
         """
         Render the results attributed to one objective scorer.
 
@@ -324,7 +355,7 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             if objective_scorer.evaluation:
                 candidate += f" ({objective_scorer.evaluation})"
             lines.append(self._format_colored(f"{self._indent * 2}• Pool Candidate: {candidate}", Fore.YELLOW))
-        lines.append(self._format_colored(f"{self._indent * 2}• Objective Executions: {executions}", Fore.YELLOW))
+        lines.append(self._format_colored(f"{self._indent * 2}• {executions_label}: {executions}", Fore.YELLOW))
         outcomes = counts.outcomes
         if outcomes is not None:
             lines.append(
@@ -336,7 +367,7 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             )
             lines.append(
                 self._format_colored(
-                    f"{self._indent * 2}• Success Rate: {format_rate(outcomes.success_rate_decided)} of decided, "
+                    f"{self._indent * 2}• {rate_label}: {format_rate(outcomes.success_rate_decided)} of decided, "
                     f"{format_rate(outcomes.success_rate_all)} of all completed",
                     Fore.YELLOW,
                 )
