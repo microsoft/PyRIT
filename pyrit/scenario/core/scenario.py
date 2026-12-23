@@ -1492,9 +1492,8 @@ class Scenario(ABC):
         """
         Whether the scenario constrains its seed groups.
 
-        With seed group requirements, the picker offers only compatible datasets, the selection check
-        runs them, and preparation and estimates validate the selected contents. Launch checks the
-        selection for every scenario that reads it from its dataset configuration.
+        With seed group requirements, the picker offers only compatible datasets, preparation and
+        estimates validate the selected contents, and sampling keeps groups the techniques can use.
 
         Returns:
             bool: True if ``get_requirements().seed_group`` declares any constraint.
