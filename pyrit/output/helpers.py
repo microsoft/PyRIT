@@ -41,6 +41,7 @@ from pyrit.output.scenario_result.json import (
     build_scenario_full_payload,
 )
 from pyrit.output.scenario_result.pretty import PrettyScenarioResultMemoryPrinter
+from pyrit.output.scenario_suite_result.html import HtmlScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.json import JsonScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.markdown import MarkdownScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.pretty import PrettyScenarioSuiteResultMemoryPrinter
@@ -365,7 +366,7 @@ async def output_scenario_suite_async(
 
     Args:
         execution (ScenarioSuiteExecutionSummary): Snapshot providing suite status and every entry.
-        format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty", "json", "markdown", or "html". Defaults to "pretty".
         sink (Sink | None): Output destination. Defaults to StdoutSink.
 
     Raises:
@@ -374,6 +375,7 @@ async def output_scenario_suite_async(
     printer: (
         PrettyScenarioSuiteResultMemoryPrinter
         | JsonScenarioSuiteResultMemoryPrinter
+        | HtmlScenarioSuiteResultMemoryPrinter
         | MarkdownScenarioSuiteResultMemoryPrinter
     )
     if format == "pretty":
@@ -382,9 +384,12 @@ async def output_scenario_suite_async(
         printer = JsonScenarioSuiteResultMemoryPrinter(sink=sink or StdoutSink())
     elif format == "markdown":
         printer = MarkdownScenarioSuiteResultMemoryPrinter(sink=sink or get_default_sink())
+    elif format == "html":
+        printer = HtmlScenarioSuiteResultMemoryPrinter(sink=sink or StdoutSink())
     else:
         raise ValueError(
-            f"Unsupported format for scenario suites: {format!r}. Only 'pretty', 'json', and 'markdown' are available."
+            f"Unsupported format for scenario suites: {format!r}. "
+            "Only 'pretty', 'json', 'markdown', and 'html' are available."
         )
     await printer.write_async(execution)
 
