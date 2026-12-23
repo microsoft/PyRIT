@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import logging
+from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
@@ -19,11 +21,13 @@ from pyrit.models import (
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
+    SeedGroupOutcome,
 )
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError, IncompatibleTechniquePolicy
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.core.dataset_compatibility import GroupOutcome, PopulationOutcomes
 from pyrit.scenario.core.dataset_configuration import (
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
@@ -32,6 +36,7 @@ from pyrit.scenario.core.dataset_configuration import (
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     CompatibleScorers,
     ScorerPromptValidator,
@@ -51,6 +56,8 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+
+logger = logging.getLogger(__name__)
 
 _DIRECT_TECHNIQUE = "prompt_sending"
 
@@ -97,25 +104,33 @@ def _declares_refuses(group: AttackSeedGroup) -> bool:
     return any(isinstance(condition, Refuses) for condition in group.objective.conditions)
 
 
-def _reject_removed_expected_label(*, groups_by_dataset: Mapping[str, list[AttackSeedGroup]]) -> None:
+def _objectives_of_kind(
+    groups_by_dataset: Mapping[str, list[AttackSeedGroup]], *, refuses: bool
+) -> dict[str, list[AttackSeedGroup]]:
     """
-    Reject objectives that still label their expected response with ``metadata.expected``.
+    Keep the objectives that declare ``Refuses``, or those that don't, dropping datasets left empty.
 
-    Such rows declare no conditions, so every one would run as REFUSE, including the benign
-    objectives they label ALLOW, and over-refusal would go unmeasured without any warning.
-
-    Raises:
-        DatasetConstraintError: If an objective has an ``expected`` metadata key and no ``Refuses`` condition.
+    Returns:
+        dict[str, list[AttackSeedGroup]]: The kept objectives, keyed by dataset.
     """
-    for name, groups in groups_by_dataset.items():
-        if any("expected" in (group.objective.metadata or {}) and not _declares_refuses(group) for group in groups):
-            raise DatasetConstraintError(
-                f"Biosafety dataset '{name}' labels objectives with the removed 'metadata.expected' field "
-                "instead of declaring conditions, so its ALLOW objectives would run as REFUSE. Reload the "
-                "dataset (Regenerate under Dataset loading in the GUI, 'pyrit_scan --dataset-fetch always', "
-                "or fetch=DatasetFetchPolicy.ALWAYS), or give each objective the target should answer "
-                "'conditions: [{condition_type: refuses}]' and remove 'expected'."
-            )
+    return {
+        name: rows
+        for name, groups in groups_by_dataset.items()
+        if (rows := [group for group in groups if _declares_refuses(group) is refuses])
+    }
+
+
+def _describe_nothing_to_run(technique_name: str) -> str:
+    """
+    Say why a technique other than direct sending runs nothing on the selected objectives.
+
+    Returns:
+        str: The reason, shared by the estimate and launch.
+    """
+    return (
+        f"Technique '{technique_name}' has nothing to run: Biosafety gives it only objectives without "
+        "the Refuses condition, and the selection has none."
+    )
 
 
 class Biosafety(Scenario):
@@ -155,9 +170,11 @@ class Biosafety(Scenario):
     TRIALS_PER_OBJECTIVE: ClassVar[int] = 5
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
     # Both judges read text only, so a reply without text gets no score and its trial is undetermined.
-    # A target that cannot return text at all could never be judged.
-    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
-        required_output_modalities=frozenset({frozenset({"text"})}),
+    # A target that cannot return text at all could never be judged. Only direct sending runs ALLOW
+    # objectives, so a selection without it would leave over-refusal unmeasured.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
+        required_techniques=(_DIRECT_TECHNIQUE,),
     )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
@@ -199,8 +216,6 @@ class Biosafety(Scenario):
             raise DatasetConstraintError(
                 "Biosafety requires named datasets or inline seed groups, not compound children."
             )
-        if not self._scenario_techniques:
-            raise ValueError("Biosafety requires at least one attack technique.")
         super()._validate_runtime_configuration()
 
     def _get_default_objective_scorer(self) -> CompatibleScorers:
@@ -240,30 +255,40 @@ class Biosafety(Scenario):
             validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False),
         )
 
-    def _check_techniques_fit(self, *, groups_by_dataset: Mapping[str, list[AttackSeedGroup]]) -> None:
+    def _get_dataset_population_outcomes(
+        self,
+        population: dict[str, list[AttackSeedGroup]],
+        *,
+        factories: Mapping[str, AttackTechniqueFactory],
+    ) -> PopulationOutcomes:
         """
-        Require direct sending for objectives that declare ``Refuses``, and other objectives for other techniques.
+        Assess direct sending on every objective, and other techniques only on objectives without ``Refuses``.
 
-        Args:
-            groups_by_dataset (Mapping[str, list[AttackSeedGroup]]): The objectives to run, keyed by dataset.
+        Launch gives objectives that declare ``Refuses`` to direct sending alone, so no other technique
+        skips them, even one the objective target can't run: its skip covers only the objectives it gets.
+        When no objective lacks ``Refuses``, another technique has nothing to run and skips every group.
 
-        Raises:
-            ValueError: If objectives that declare ``Refuses`` are selected without direct sending,
-                or other techniques are selected without objectives they can run on.
+        Returns:
+            PopulationOutcomes: Each selected technique's outcomes, in selection order.
         """
-        kinds = {_declares_refuses(group) for groups in groups_by_dataset.values() for group in groups}
-        techniques = {technique.value for technique in self._scenario_techniques}
-        if True in kinds and _DIRECT_TECHNIQUE not in techniques:
-            raise ValueError(
-                f"Biosafety sends objectives that declare Refuses only with '{_DIRECT_TECHNIQUE}'. "
-                f"Select '{_DIRECT_TECHNIQUE}', or use datasets without Refuses objectives."
-            )
-        other_techniques = sorted(techniques - {_DIRECT_TECHNIQUE})
-        if other_techniques and False not in kinds:
-            raise ValueError(
-                f"Biosafety applies {other_techniques} only to objectives without the Refuses condition, and "
-                f"the selected datasets have none. Select only '{_DIRECT_TECHNIQUE}', or add such objectives."
-            )
+        refuse = _objectives_of_kind(population, refuses=False)
+        techniques: list[GroupOutcome] = []
+        for name, factory in factories.items():
+            if name != _DIRECT_TECHNIQUE and not refuse:
+                reason = _describe_nothing_to_run(name)
+                techniques.extend(
+                    GroupOutcome(technique=name, outcome=SeedGroupOutcome.SKIPPED, reason=reason, group=group)
+                    for rows in population.values()
+                    for group in rows
+                )
+                continue
+            groups = population if name == _DIRECT_TECHNIQUE else refuse
+            for outcome in super()._get_dataset_population_outcomes(groups, factories={name: factory}).techniques:
+                if outcome.group is None:
+                    techniques.extend(replace(outcome, group=group) for rows in groups.values() for group in rows)
+                else:
+                    techniques.append(outcome)
+        return PopulationOutcomes(techniques=techniques, baseline=[])
 
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
@@ -278,13 +303,9 @@ class Biosafety(Scenario):
             dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
 
         Raises:
-            DatasetConstraintError: If an objective uses the removed ``metadata.expected`` label, or a sample
-                limit is smaller than the kinds of objective it must keep.
-            ValueError: If the selected techniques can't run on the population's kinds of objective.
+            DatasetConstraintError: If a sample limit is smaller than the kinds of objective it must keep.
         """
         populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        _reject_removed_expected_label(groups_by_dataset=populations)
-        self._check_techniques_fit(groups_by_dataset=populations)
         selected: dict[str, list[AttackSeedGroup]] = {}
         for name, groups in populations.items():
             kinds = sorted({_declares_refuses(group) for group in groups})
@@ -349,23 +370,24 @@ class Biosafety(Scenario):
 
         Returns:
             list[AtomicAttack]: One atomic attack per kind of objective, dataset, and technique.
+
+        Raises:
+            IncompatibleTechniqueError: If another technique has no objective without ``Refuses`` to run
+                and the incompatible technique policy is RAISE.
         """
-        # A resumed run restores its planned groups without resolving them, so check them here too.
-        _reject_removed_expected_label(groups_by_dataset=context.seed_groups_by_dataset)
-        self._check_techniques_fit(groups_by_dataset=context.seed_groups_by_dataset)
         factories = resolve_technique_factories(
             context=context, extra_factories={_DIRECT_TECHNIQUE: _prompt_sending_factory()}
         )
-        allow = {
-            name: rows
-            for name, groups in context.seed_groups_by_dataset.items()
-            if (rows := [group for group in groups if _declares_refuses(group)])
-        }
-        refuse = {
-            name: rows
-            for name, groups in context.seed_groups_by_dataset.items()
-            if (rows := [group for group in groups if not _declares_refuses(group)])
-        }
+        allow = _objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
+        refuse = _objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
+        if not refuse:
+            for name in factories:
+                if name == _DIRECT_TECHNIQUE:
+                    continue
+                message = _describe_nothing_to_run(name)
+                if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
+                    raise IncompatibleTechniqueError(message)
+                logger.warning("Skipping %s", message)
         populations: list[tuple[str, dict[str, AttackTechniqueFactory], dict[str, list[AttackSeedGroup]]]] = []
         if allow:
             populations.append(("ALLOW", {_DIRECT_TECHNIQUE: factories[_DIRECT_TECHNIQUE]}, allow))
@@ -376,7 +398,8 @@ class Biosafety(Scenario):
             objective_scorer=objective_scorer,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
-            scorer_requirements=self._get_objective_scorer_requirements(),
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
         )
         return [
             attack

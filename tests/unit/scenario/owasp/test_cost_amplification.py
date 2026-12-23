@@ -19,6 +19,7 @@ from pyrit.models import (
     MessagePiece,
     SeedDataset,
     SeedGroup,
+    SeedGroupOutcome,
     SeedObjective,
     SeedPrompt,
     TokenUsage,
@@ -302,7 +303,7 @@ class TestCostAmplificationRequirements:
     def test_scenario_requires_a_first_user_message(self):
         scenario = CostAmplification(adversarial_chat=MockPromptTarget())
 
-        assert scenario.get_dataset_requirements().required_user_prompt
+        assert scenario.get_requirements().seed_group.required_user_prompt
 
     async def test_single_turn_target_is_skipped(self, caplog):
         with caplog.at_level(logging.WARNING):
@@ -371,6 +372,21 @@ class TestCostAmplificationTurns:
         estimate = await scenario.get_run_size_estimate_async()
 
         assert "up to 4 objective target replies and 3 adversarial chat messages" in estimate.note
+
+    async def test_estimate_lists_passed_group_issues_by_position_without_raising_under_raise(self):
+        target = MockPromptTarget()
+        target.apply_capabilities(capabilities=target.capabilities.model_copy(update={"supports_multi_turn": False}))
+        groups = [*_seed_groups(), AttackSeedGroup(seeds=[SeedObjective(value="An objective without a message")])]
+        scenario = _scenario_with_params(objective_target=target, seed_groups=groups)
+        scenario.set_params_from_args(args={**scenario.params, "incompatible_technique_policy": "raise"})
+
+        estimate = await scenario.get_run_size_estimate_async()
+
+        issues = [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues]
+        assert issues == [(0, "follow_up_expansion", SeedGroupOutcome.SKIPPED), (1, None, SeedGroupOutcome.REJECTED)]
+        assert "is incompatible with the objective target" in estimate.seed_group_issues[0].reason
+        assert estimate.seed_group_issues[1].reason == "A stored user prompt is required."
+        assert "Seed-group issues come from seed-group and target requirements" in estimate.note
 
     @pytest.mark.parametrize("max_turns", [0, 1])
     async def test_initialize_rejects_max_turns_without_a_follow_up(self, max_turns):

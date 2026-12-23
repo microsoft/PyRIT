@@ -1461,7 +1461,7 @@ class TestPersistDataUriParams:
         )
         with (
             patch.object(upload_service, "_persist_data_uri_params_async", side_effect=persist_then_take_name_async),
-            patch.object(upload_service._registry, "create_instance") as create_instance,
+            patch.object(upload_service._registry, "create_instance_from_external_input") as create_instance,
             pytest.raises(ValueError, match="already exists"),
         ):
             await upload_service.create_converter_async(request=request)
@@ -2065,7 +2065,7 @@ class TestPreviewConversion:
         )
 
         assert result.steps[0].output_value_url is None
-        assert result.steps[1].output_value_url == f"/api/media?path={quote(result.steps[1].output_value)}"
+        assert result.steps[1].output_value_url.startswith(f"/api/media?path={quote(result.steps[1].output_value)}&")
         assert result.converted_value_url == result.steps[1].output_value_url
         response = await asyncio.to_thread(TestClient(app).get, result.converted_value_url)
         assert response.status_code == 200
@@ -2075,7 +2075,7 @@ class TestPreviewConversion:
                 original_value=result.converted_value, original_value_data_type="image_path", converter_ids=[]
             )
         )
-        assert unconverted.converted_value_url == f"/api/media?path={quote(unconverted.converted_value)}"
+        assert unconverted.converted_value_url.startswith(f"/api/media?path={quote(unconverted.converted_value)}&")
 
     @staticmethod
     def _media_output_service(*, output: str) -> ConverterService:
@@ -2308,7 +2308,7 @@ class TestPreviewConversion:
             patch.object(converter_routes, "get_converter_service", return_value=upload_service),
             pytest.raises(HTTPException) as exc_info,
         ):
-            await converter_routes.preview_conversion(body=request, request=MagicMock(spec=Request))
+            await converter_routes.preview_conversion(body=request)
 
         assert exc_info.value.status_code == 400
         assert "outside the allowed results directory" in exc_info.value.detail
@@ -2336,7 +2336,7 @@ class TestPreviewConversion:
             patch.object(converter_routes, "get_converter_service", return_value=upload_service),
             pytest.raises(HTTPException) as exc_info,
         ):
-            await converter_routes.preview_conversion(body=request, request=MagicMock(spec=Request))
+            await converter_routes.preview_conversion(body=request)
 
         assert exc_info.value.status_code == 500
         convert.assert_not_awaited()
@@ -2443,6 +2443,7 @@ def _try_instantiate_converter(converter_name: str):
         "VigenereConverter": {"key": "testvalue"},
         "PortaConverter": {"key": "testvalue"},
         "ColumnarTranspositionConverter": {"key": "testvalue"},
+        "FourSquareConverter": {"top_right_key": "testvalue", "bottom_left_key": "keyword"},
         "GridCompositeConverter": {"innocuous_images": ["a.png", "b.png", "c.png"]},
         "FencedCodeConverter": {"languages": ["python"]},
     }
@@ -2903,7 +2904,9 @@ class TestPersistConverter:
         self, upload_service: ConverterService, tmp_path: Path
     ) -> None:
         storage = RegistryRecipeStorage(kind=RegistryRecipeKind.CONVERTERS, source=str(tmp_path))
-        storage.create_recipe(name="base64_converter", recipe=ComponentRecipe(class_module="m", class_name="X"))
+        storage.save_recipe(
+            name="base64_converter", recipe=ComponentRecipe(class_module="m", class_name="X"), expected_version=None
+        )
         before = (tmp_path / "converters" / "base64_converter.json").read_bytes()
 
         with pytest.raises(SavedEntryConflictError, match="A saved converter named 'base64_converter' already exists."):

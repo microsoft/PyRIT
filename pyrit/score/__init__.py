@@ -18,7 +18,6 @@ if TYPE_CHECKING:
         load_assert_judge_preset,
         load_assert_judge_preset_file,
     )
-    from pyrit.score.batch_scorer import BatchScorer
     from pyrit.score.conversation_scorer import ConversationScorer, create_conversation_scorer
     from pyrit.score.evidence.conversation_trace_evidence import TraceEvidenceRequirement
     from pyrit.score.expectation_errors import (
@@ -283,7 +282,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AudioFloatScaleScorer": "pyrit.score.float_scale.audio_float_scale_scorer",
     "AudioTrueFalseScorer": "pyrit.score.true_false.audio_true_false_scorer",
     "AzureContentFilterScorer": "pyrit.score.float_scale.azure_content_filter_scorer",
-    "BatchScorer": "pyrit.score.batch_scorer",
     "CallableResponseHandler": "pyrit.score.response_handler",
     "CategoryConflictPolicy": "pyrit.score.response_handler",
     "ContentScorable": "pyrit.score.scorable",

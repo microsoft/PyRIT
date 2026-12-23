@@ -1,19 +1,15 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { scenarioRunRoutePath } from '../src/utils/routeParams'
+import { openAccordion } from './_accordion'
 
 const run = scenarioRunRoutePath('00000000-0000-0000-0000-00000000238c')
 const paginatedRun = scenarioRunRoutePath('00000000-0000-0000-0000-00000000238f')
 
-// The Accordion panel animates its height inside overflow: hidden. Pointer actions that start
-// before that motion ends can be released over a different element, so wait for it to finish.
 async function expandPairedOutcomes(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Compare baseline and attack' }).click()
   const panel = page
     .locator('.fui-AccordionPanel')
     .filter({ has: page.getByRole('region', { name: 'Paired outcomes', exact: true }) })
-  await panel.evaluate(async (element) => {
-    await Promise.all(element.getAnimations().map((animation) => animation.finished))
-  })
+  await openAccordion(page.getByRole('button', { name: 'Compare baseline and attack' }), panel)
 }
 
 async function captureExpandedTransition(page: Page, table: Locator, details: Locator, path: string): Promise<void> {
