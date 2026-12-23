@@ -87,10 +87,14 @@ describe('SuiteCard', () => {
 
   it('lists each technique the server resolved with its converters, counting the ones a long list hides', async () => {
     const user = userEvent.setup()
-    const resolved = ['prompt_sending', 'role_play', 'many_shot', 'skeleton_key'].map((name) => ({
-      name,
-      converters: ['translation_spanish'],
-    }))
+    const resolved = [
+      { name: 'prompt_sending', converters: ['base64', 'rot13'] },
+      { name: 'role_play', converters: [] },
+      { name: 'many_shot', converters: ['base64'] },
+      { name: 'skeleton_key', converters: [] },
+      { name: 'crescendo', converters: ['base64'] },
+      { name: 'tap', converters: [] },
+    ]
     renderCard({}, presets(
       makePresetResponse(
         { name: 'weekly_smoke', scenario_name: 'airt.jailbreak', techniques: ['all:converter.translation_spanish'] },
@@ -101,16 +105,16 @@ describe('SuiteCard', () => {
 
     await user.click(screen.getByRole('button', { name: /^release_gate/ }))
     const first = screen.getByTestId('suite-member-release_gate-entry-1')
-    expect(within(first).getByText('4 techniques')).toBeInTheDocument()
-    expect(within(first).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      'prompt_sendingwith translation_spanish',
-      'role_playwith translation_spanish',
-      '+2 more',
-    ])
+    expect(within(first).getByText('6 techniques')).toBeInTheDocument()
+    expect(within(first).getByText(
+      'prompt_sending with base64, rot13 · role_play · many_shot with base64 · skeleton_key · +2 more',
+    )).toBeInTheDocument()
 
     await user.click(within(first).getByRole('button', { name: 'Expand row details for airt.jailbreak' }))
-    expect(within(first).getAllByRole('listitem')).toHaveLength(4)
-    expect(within(first).queryByText('+2 more')).not.toBeInTheDocument()
+    expect(within(first).getByText(
+      'prompt_sending with base64, rot13 · role_play · many_shot with base64 · skeleton_key'
+      + ' · crescendo with base64 · tap',
+    )).toBeInTheDocument()
   })
 
   it('launches the preset from its named button', async () => {

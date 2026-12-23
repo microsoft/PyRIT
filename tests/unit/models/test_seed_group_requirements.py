@@ -260,3 +260,19 @@ def test_user_prompts_only_rejects_simulation_without_mutating_source() -> None:
     assert "simulated conversations" in SeedGroupRequirements(user_prompts_only=True).check(seed_group=group)[0]
     assert SeedGroupRequirements().check(seed_group=group) == []
     assert group.model_dump() == original
+
+
+def test_describe_names_each_constraint_and_check_but_not_the_adaptation_permission() -> None:
+    requirements = SeedGroupRequirements(
+        objective_only=True,
+        try_adapt=True,
+        required_user_prompt=True,
+        checks=(SeedGroupCheck(name="policy", description="policy taxonomy", validator=Mock()),),
+    )
+
+    assert [(item.name, item.description) for item in requirements.describe()] == [
+        ("objective_only", "only an objective"),
+        ("required_user_prompt", "a stored user prompt"),
+        ("policy", "policy taxonomy"),
+    ]
+    assert SeedGroupRequirements().describe() == []

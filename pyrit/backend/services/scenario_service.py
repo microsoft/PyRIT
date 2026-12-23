@@ -138,6 +138,7 @@ def _metadata_to_registered_scenario(
         include_baseline_by_default=metadata.include_baseline_by_default,
         uses_default_adversarial_target=metadata.uses_default_adversarial_target,
         default_run_size=estimate,
+        requirements=metadata.requirements,
     )
 
 

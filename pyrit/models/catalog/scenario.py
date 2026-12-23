@@ -40,6 +40,7 @@ from pyrit.models.request_limits import (
     MAX_LABEL_KEY_LENGTH,
     MAX_LABEL_VALUE_LENGTH,
 )
+from pyrit.models.requirement_summary import ScenarioRequirementsSummary
 from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
 from pyrit.models.scenario_dataset import (
@@ -573,6 +574,10 @@ class RegisteredScenario(BaseModel):
     default_run_size: ScenarioRunSizeEstimate = Field(
         default_factory=ScenarioRunSizeEstimate.unavailable,
         description="Scenario-owned structured estimate of the default planned execution units",
+    )
+    requirements: ScenarioRequirementsSummary = Field(
+        default_factory=ScenarioRequirementsSummary,
+        description="What the scenario requires from each role of a run, excluding technique requirements",
     )
 
 

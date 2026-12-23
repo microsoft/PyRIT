@@ -333,7 +333,7 @@ def _text_and_audio_target() -> MockPromptTarget:
 
 
 _NOT_TEXT_AND_AUDIO = (
-    r"Requires valid single-turn text-plus-audio request \(text_and_audio\): "
+    r"Requires valid single-turn text-plus-audio requests \(text_and_audio\): "
     "AudioAchillesHeel seed groups must include text and audio_path pieces in one next message."
 )
 

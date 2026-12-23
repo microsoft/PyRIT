@@ -12,11 +12,11 @@ _REQUIREMENTS = SeedGroupRequirements(
             scenario_name="FigStep",
             media_type="image_path",
             name="text_and_image",
-            description="single-turn text-plus-image request",
+            description="single-turn text-plus-image requests",
         ),
     )
 )
-_PREFIX = "Requires valid single-turn text-plus-image request (text_and_image): FigStep seed groups must "
+_PREFIX = "Requires valid single-turn text-plus-image requests (text_and_image): FigStep seed groups must "
 
 
 def _text(sequence: int = 0, role: str = "user") -> SeedPrompt:

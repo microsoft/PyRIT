@@ -1465,10 +1465,10 @@ class Scenario(ABC):
 
         Returns the class's ``REQUIREMENTS``. Override it only when a requirement depends on the run,
         such as the selected datasets; the override may read the resolved run configuration. The
-        scenario registry also calls it on an instance it never configures, so an override must not
-        raise there and returns the class ``REQUIREMENTS`` while the configuration it reads is
-        unresolved: the catalog and the dataset picker's mode describe default settings, while
-        readiness, the estimate and launch use the run's.
+        catalog also calls it on an instance it never configures, so an override must not raise there,
+        which would fail the whole catalog listing, and returns the class ``REQUIREMENTS`` while the
+        configuration it reads is unresolved: the catalog and the dataset picker's mode describe default
+        settings, while readiness, the estimate and launch use the run's.
         Bump the scenario's definition version when a released scenario newly rejects an input.
         Stored catalog facts are only hints: the selected contents are validated before sampling,
         and the stored population is checked again on resume.
