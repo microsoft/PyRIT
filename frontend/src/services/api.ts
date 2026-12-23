@@ -123,6 +123,7 @@ import type {
   OperationCreate,
   OperationDetail,
   OperationListResponse,
+  OperationSummaryListResponse,
   OperationUpdate,
   AttackAnalyticsQuery,
   AttackAnalyticsReport,
@@ -199,6 +200,10 @@ export const operationsApi = {
   },
   list: async (): Promise<OperationListResponse> => {
     return (await apiClient.get<OperationListResponse>('/operations')).data
+  },
+  /** Reads every operation with what was run for it. Use `list` where only names are needed. */
+  listSummaries: async (): Promise<OperationSummaryListResponse> => {
+    return (await apiClient.get<OperationSummaryListResponse>('/operations/summaries')).data
   },
   get: async (operationId: string): Promise<OperationDetail> => {
     return (await apiClient.get<OperationDetail>(operationPath(operationId))).data

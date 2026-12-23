@@ -7,7 +7,7 @@ import os
 import shutil
 import tempfile
 import uuid
-from collections.abc import AsyncGenerator, Callable, MutableSequence, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, MutableSequence, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -416,6 +416,7 @@ def make_judged_scenario_result(
     objective_scorer_identifier: ComponentIdentifier | None = None,
     display_group_map: dict[str, str] | None = None,
     planned_seed_groups: int | None = None,
+    baseline_groups: Collection[str] = (),
 ) -> ScenarioResult:
     """
     Build a planned scenario result whose atomic groups may be judged by different objective scorers.
@@ -423,7 +424,8 @@ def make_judged_scenario_result(
     Each group is ``(atomic_attack_name, bound_scorer, recorded_scorer, outcomes)``. ``bound_scorer``
     becomes the plan's pool binding for the group (None for single-scorer plans), and each outcome is
     one result, for seed group ``i`` with objective ``objective-i``, that records ``recorded_scorer``
-    (None records no scorer). Groups share objective text, as a benchmark matrix does.
+    (None records no scorer). Groups share objective text, as a benchmark matrix does. The plan records
+    the atomic attacks named in ``baseline_groups`` as baselines; other groups record no kind.
     """
     seed_count = planned_seed_groups or max((len(outcomes) for *_, outcomes in groups), default=0)
     seed_groups = [
@@ -445,6 +447,7 @@ def make_judged_scenario_result(
                     if bound is not None
                     else None
                 ),
+                kind=ScenarioRunPlanGroupKind.BASELINE if name in baseline_groups else None,
             )
             for index, (name, bound, _, _) in enumerate(groups)
         ],

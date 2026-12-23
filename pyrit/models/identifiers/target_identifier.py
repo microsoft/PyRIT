@@ -69,6 +69,20 @@ class TargetIdentifier(ComponentIdentifier):
         Param.ClassAttr(attr_name="supported_auth_modes"),
     ] = None
 
+    def get_model_or_class_names(self) -> list[str]:
+        """
+        Name what this target sends to, without duplicates.
+
+        A target is named by its underlying model, or by its deployment or class where it records no model. A
+        multi-target such as ``RoundRobinTarget`` gives the names of its inner targets.
+
+        Returns:
+            list[str]: The model, deployment, or class names.
+        """
+        if self.targets:
+            return list(dict.fromkeys(name for target in self.targets for name in target.get_model_or_class_names()))
+        return [self.underlying_model_name or self.model_name or self.class_name]
+
     @classmethod
     def get_multiline_parameter_names(cls) -> frozenset[str]:
         """

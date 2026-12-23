@@ -188,6 +188,7 @@ from pyrit.models import (
     MessageScorable,
     Observation,
     Operation,
+    OperationActivity,
     OperationUsage,
     PromptDataType,
     PromptGenerationRecord,
@@ -1134,6 +1135,17 @@ class MemoryInterface(abc.ABC):
         ]
         async with await self.get_session_async() as session:
             return OperationUsage.model_validate(dict((await session.execute(select(*counts))).one()._mapping))
+
+    async def get_operation_activity_async(self) -> dict[uuid.UUID, OperationActivity]:
+        """
+        Summarize the attacks and scenario runs of every operation that has any.
+
+        Returns:
+            dict[uuid.UUID, OperationActivity]: Activity by operation ID.
+        """
+        from pyrit.memory._operation_activity import _OperationActivityQueries
+
+        return await _OperationActivityQueries(memory=self).get_activity_async()
 
     async def delete_operation_async(self, *, operation_id: uuid.UUID) -> None:
         """
