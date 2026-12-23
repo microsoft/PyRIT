@@ -56,7 +56,7 @@ export default function ScenarioEstimateSection({
         </div>
         {showDatasetSize && <div className={styles.costEstimateRow}>
           <dt><ContextualHelpLabel term="Dataset selection limit">
-            The configured maximum number of examples to select. The actual selection may be smaller after filtering or because fewer examples are available.
+            The configured maximum number of seed groups to select. The actual selection may be smaller after filtering or because fewer seed groups are available.
           </ContextualHelpLabel></dt>
           <dd>
             {datasetSizeLabel}

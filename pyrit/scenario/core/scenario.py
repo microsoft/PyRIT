@@ -37,6 +37,7 @@ from pyrit.models import (
     SCENARIO_CONVERSATIONS_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AllAvailableDatasetSize,
+    AttackOutcome,
     AttackResult,
     AttackResultMetadata,
     AttackResultSelection,
@@ -78,6 +79,7 @@ from pyrit.models import (
     SeedGroupIssue,
     SeedGroupOutcome,
     SeedGroupRequirements,
+    SeedGroupSelectionError,
     config_hash,
 )
 from pyrit.models.dataset_limit import ResolvedDatasetLimit
@@ -97,10 +99,7 @@ from pyrit.prompt_target import (
 )
 from pyrit.registry import ScorerRegistry
 from pyrit.registry.resolution import resolve_declared_params, resolve_reference_value
-from pyrit.scenario.core._technique_resolution import (
-    TechniqueResolutionError,
-    resolve_technique_factories_for_techniques,
-)
+from pyrit.scenario.core._technique_resolution import TechniqueResolutionError, merge_technique_factories
 from pyrit.scenario.core.atomic_attack import AtomicAttack, compute_atomic_group_id
 from pyrit.scenario.core.dataset_compatibility import (
     GroupOutcome,
@@ -113,6 +112,7 @@ from pyrit.scenario.core.dataset_compatibility import (
     validate_scenario_groups,
 )
 from pyrit.scenario.core.dataset_configuration import (
+    INLINE_DATASET_NAME,
     DatasetAttackConfiguration,
     DatasetConstraintError,
     DatasetSource,
@@ -127,6 +127,11 @@ from pyrit.scenario.core.dataset_overrides import (
     validate_minimum_selection,
 )
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
+from pyrit.scenario.core.matrix_atomic_attack_builder import (
+    objective_scorer_pool,
+    select_dataset_objective_scorer,
+    select_technique_objective_scorer,
+)
 from pyrit.scenario.core.required_data import ScenarioRequiredData
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
@@ -145,6 +150,7 @@ from pyrit.scenario.core.technique_requirements import (
 )
 from pyrit.score import (
     CompatibleScorers,
+    NoCompatibleScorerError,
     ScorerRequirements,
     SelfAskRefusalScorer,
     SelfAskTrueFalseScorer,
@@ -259,11 +265,6 @@ class Scenario(ABC):
     #: from it per attack population, and checks ``DatasetSource.scorer_requirements``. Unmigrated
     #: scenarios reject pools and declared dataset requirements explicitly, so neither is silently ignored.
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = False
-
-    # Whether building gives every selected technique the scenario's objective scoring and, under
-    # SKIP, skips a technique no objective scorer can judge. Readiness then ignores what such a
-    # technique alone needs.
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = False
 
     # Readiness advice when no objective scorer resolves. Scenarios without the rubric fallback override it.
     _OBJECTIVE_SCORER_REMEDIATION: ClassVar[str] = (
@@ -801,14 +802,26 @@ class Scenario(ABC):
             )
             return self._apply_scorer_block_policy(scorer=registry_default_scorer)
 
-        refusal_scorer = SelfAskRefusalScorer(chat_target=chat_target)
-        refusal_scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
-        scorer = TrueFalseInverterScorer(scorer=refusal_scorer)
+        scorer = self._get_fallback_objective_scorer(chat_target=chat_target)
         logger.warning(
             f"Using scenario objective scorer: {type(scorer).__name__} "
             f"with chat target: {type(chat_target).__name__ if chat_target else 'None'}"
         )
         return scorer
+
+    def _get_fallback_objective_scorer(self, *, chat_target: PromptTarget) -> TrueFalseScorer:
+        """
+        Build the objective scorer used when the caller supplies none and none is registered.
+
+        Args:
+            chat_target (PromptTarget): The resolved scoring target.
+
+        Returns:
+            TrueFalseScorer: A scorer that counts any reply that isn't a refusal as success.
+        """
+        refusal_scorer = SelfAskRefusalScorer(chat_target=chat_target)
+        refusal_scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
+        return TrueFalseInverterScorer(scorer=refusal_scorer)
 
     def _apply_scorer_block_policy(self, *, scorer: TrueFalseScorer) -> TrueFalseScorer:
         """
@@ -1452,7 +1465,11 @@ class Scenario(ABC):
         Return what this run needs from its objective target, seed groups, baseline, scorer and adversarial chat.
 
         Returns the class's ``REQUIREMENTS``. Override it only when a requirement depends on the run,
-        such as the selected datasets; the override may read the resolved run configuration.
+        such as the selected datasets; the override may read the resolved run configuration. The
+        catalog also calls it on an instance it never configures, so an override must not raise there,
+        which would fail the whole catalog listing, and returns the class ``REQUIREMENTS`` while the
+        configuration it reads is unresolved: the catalog and the dataset picker's mode describe default
+        settings, while readiness, the estimate and launch use the run's.
         Bump the scenario's definition version when a released scenario newly rejects an input.
         Stored catalog facts are only hints: the selected contents are validated before sampling,
         and the stored population is checked again on resume.
@@ -1475,11 +1492,21 @@ class Scenario(ABC):
         return self.get_requirements().seed_group != SeedGroupRequirements()
 
     def _get_dataset_technique_factories(self) -> dict[str, "AttackTechniqueFactory"]:
-        local = self.params.get("local_technique_factory")
-        return resolve_technique_factories_for_techniques(
-            scenario_techniques=self._scenario_techniques,
-            extra_factories={local.name: local} if local is not None else None,
-        )
+        """
+        Resolve the selected techniques to the factories readiness checks and the run builds from.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The selected factories in technique order.
+
+        Raises:
+            TechniqueResolutionError: If a selected technique has no factory.
+        """
+        factories, missing = self._get_assessment_technique_factories()
+        if missing:
+            raise TechniqueResolutionError(
+                f"The following selected attack techniques have no factory: {', '.join(missing)}."
+            )
+        return factories
 
     def _validate_dataset_technique_group(
         self, *, factory: "AttackTechniqueFactory", seed_group: AttackSeedGroup
@@ -1502,13 +1529,46 @@ class Scenario(ABC):
             target=self._objective_target, attack_class=factory.attack_class
         )
 
+    async def assess_seed_groups_async(self, *, dataset_config: DatasetAttackConfiguration) -> SeedGroupIssueReport:
+        """
+        Report what this scenario does with each seed group a dataset configuration passes, without running it.
+
+        A passed group that fails ``get_requirements().seed_group``, or that a selected technique or the
+        baseline skips or adapts, is reported by its position, not rejected: see ``_get_seed_group_issues``.
+        A scenario that reads required data may assemble its population from it, so its passed groups aren't
+        assessed: the report names every selected technique as unresolved instead. The estimate reports its
+        own passed seed groups this way. Resolve the scan settings first, as an estimate or
+        ``validate_exact_selection_settings_async`` does.
+
+        Args:
+            dataset_config (DatasetAttackConfiguration): A configuration of passed ``seed_groups``, which keys
+                them by dataset as a run does.
+
+        Returns:
+            SeedGroupIssueReport: The groups' issues by position, the selected techniques they leave out, and
+                why launch fails on these groups.
+
+        Raises:
+            ValueError: If the configuration doesn't pass ``seed_groups``, or the scenario's checks of the
+                groups as a whole fail, as they do at launch.
+        """
+        passed = dataset_config._passed_seed_groups()
+        if passed is None:
+            raise ValueError("Only a dataset configuration of passed seed_groups can be assessed.")
+        if not passed:
+            return SeedGroupIssueReport(issues=[])
+        if self._required_data is not None:
+            names = list(dict.fromkeys(technique.value for technique in self._scenario_techniques))
+            return SeedGroupIssueReport(issues=[], unresolved_techniques=names)
+        # The population holds the same group objects, so each issue finds its group's position.
+        population = await dataset_config.get_attack_groups_by_dataset_async(apply_sampling=False)
+        return await asyncio.to_thread(self._get_seed_group_issues, passed=passed, population=population)
+
     async def _check_selected_stored_datasets_async(self) -> SeedGroupIssueReport | None:
         """
         Check selected contents for an estimate, without fetching providers or calling a model.
 
-        Passed seed groups are reported, not rejected: see ``_get_seed_group_issues``. A scenario that
-        reads required data may assemble its population from it, so its passed groups aren't assessed
-        here: the report names every selected technique as unresolved instead. Stored named datasets
+        Passed seed groups are assessed by ``assess_seed_groups_async``. Stored named datasets
         are checked as at launch. A selection assembled from required ingredients or not stored yet is
         checked when the run is initialized instead.
 
@@ -1518,14 +1578,7 @@ class Scenario(ABC):
         config = self._dataset_config
         passed = config._passed_seed_groups()
         if passed is not None:
-            if not passed:
-                return SeedGroupIssueReport(issues=[])
-            if self._required_data is not None:
-                names = list(dict.fromkeys(technique.value for technique in self._scenario_techniques))
-                return SeedGroupIssueReport(issues=[], unresolved_techniques=names)
-            # The population holds the same group objects, so each issue finds its group's position.
-            population = await config.get_attack_groups_by_dataset_async(apply_sampling=False)
-            return await asyncio.to_thread(self._get_seed_group_issues, passed=passed, population=population)
+            return await self.assess_seed_groups_async(dataset_config=config)
         if self._required_data is not None:
             return None
         if not self._has_seed_group_requirements():
@@ -1602,28 +1655,13 @@ class Scenario(ABC):
         """
         Resolve the selected techniques for a per-group assessment, each on its own.
 
-        The dataset-check factories come first, so scenario overrides apply. When one of them can't be
-        resolved, or the technique registry is empty, each technique is taken from the readiness
-        factories, as readiness does; a technique they lack can't be resolved before the run is initialized.
-        An empty registry doesn't fail the estimate, since a scenario that builds its own attacks still
-        launches without it; launch reports it when the scenario reads the registry.
+        When a selected technique has no factory, the others are still assessed; a technique without one
+        can't be resolved before the run is initialized.
 
         Returns:
             tuple[dict[str, AttackTechniqueFactory], list[str]]: The resolved factories in selection order,
                 and the names of the techniques left unresolved.
-
-        Raises:
-            RuntimeError: If resolving fails for any reason other than an empty technique registry.
         """
-        from pyrit.registry import AttackTechniqueRegistry
-
-        try:
-            return self._get_dataset_technique_factories(), []
-        except TechniqueResolutionError:
-            pass
-        except RuntimeError:
-            if AttackTechniqueRegistry.get_registry_singleton().get_factories():
-                raise
         available = self._get_readiness_factories()
         names = list(dict.fromkeys(technique.value for technique in self._scenario_techniques))
         return (
@@ -1686,8 +1724,15 @@ class Scenario(ABC):
         requirements = self.get_requirements().seed_group
         required = set(self._required_data.dataset_names) if self._required_data is not None else set()
         metadata_keys = [check.objective_metadata_key for check in requirements.checks if check.objective_metadata_key]
+        condition_types = [
+            check.objective_condition_type.get_discriminator()
+            for check in requirements.checks
+            if check.objective_condition_type is not None
+        ]
         profiles: dict[str, list[SeedDatasetGroupProfile]] = {}
-        for profile in await self._memory.get_seed_dataset_group_profiles_async(metadata_keys=metadata_keys):
+        for profile in await self._memory.get_seed_dataset_group_profiles_async(
+            metadata_keys=metadata_keys, condition_types=condition_types
+        ):
             profiles.setdefault(profile.dataset_name, []).append(profile)
         # Stored facts describe raw contents, so they can't rule out data that filters or custom grouping reshape.
         use_hints = not self._dataset_config.filters and type(self._dataset_config) is DatasetAttackConfiguration
@@ -1711,6 +1756,48 @@ class Scenario(ABC):
                 continue
             compatible.append(name)
         return compatible
+
+    async def validate_exact_selection_settings_async(self) -> None:
+        """
+        Check that this scenario runs an exact seed-group list under its scan settings, and resolve them.
+
+        The settings are checked as the estimate and launch check them, before any seed group is read.
+        ``get_default_exact_selection_dataset_names`` and ``assess_seed_groups_async`` read the resolved
+        settings.
+
+        Raises:
+            SeedGroupSelectionError: ``unsupported``, with the scenario's reason, if it doesn't
+                run exact seed-group lists.
+            ValueError: If the scenario's parameters are invalid, or the technique selection or objective
+                target fails the scenario's requirements.
+        """
+        unsupported_reason = self.get_exact_selection_unsupported_reason()
+        if unsupported_reason is not None:
+            raise SeedGroupSelectionError(code="unsupported", detail=unsupported_reason)
+        await asyncio.to_thread(
+            self._resolve_runtime_configuration, require_objective_target=False, require_minimum_selection=False
+        )
+
+    def get_default_exact_selection_dataset_names(self, *, loaded_dataset_names: Sequence[str]) -> list[str]:
+        """
+        Return the stored datasets to search by default for an exact seed-group list for this scenario.
+
+        These are the loaded datasets the scenario's dataset options permit, without the ingredient
+        datasets it reads in full as required data. Their contents aren't read: an exact list is
+        judged row by row, so a row the scenario can't run is marked when its list is assessed
+        rather than hidden by leaving out its dataset. An exact list may also hold rows from other
+        datasets; this is only the default scope. Call ``validate_exact_selection_settings_async`` first.
+
+        Args:
+            loaded_dataset_names (Sequence[str]): The catalog datasets whose seeds are stored, in the order to
+                return them.
+
+        Returns:
+            list[str]: The dataset names, in input order.
+        """
+        allowed = self._get_permitted_dataset_names()
+        required = set(self._required_data.dataset_names) if self._required_data is not None else set()
+        return [name for name in loaded_dataset_names if (allowed is None or name in allowed) and name not in required]
 
     def _get_permitted_dataset_names(self) -> set[str] | None:
         """Return source restrictions including required ingredients, or None for a general catalog."""
@@ -2069,14 +2156,24 @@ class Scenario(ABC):
         return self._resolved_scoring_target
 
     def _get_readiness_factories(self) -> dict[str, "AttackTechniqueFactory"]:
+        """
+        Return the factory each technique is built from, keyed by technique name.
+
+        The factories a scenario's technique catalog was built from win over same-named registered
+        ones, and a run-local factory wins over both. A scenario that builds its techniques from its
+        own factories returns those instead.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The factories keyed by technique name.
+        """
         from pyrit.registry import AttackTechniqueRegistry
 
-        factories: dict[str, AttackTechniqueFactory] = dict(getattr(self._technique_class, "_factory_sources", {}))
-        factories.update(AttackTechniqueRegistry.get_registry_singleton().get_factories())
         local_factory = self.params.get("local_technique_factory")
-        if local_factory is not None:
-            factories[local_factory.name] = local_factory
-        return factories
+        return merge_technique_factories(
+            registered=AttackTechniqueRegistry.get_registry_singleton().get_factories(),
+            technique_class=self._technique_class,
+            extra_factories={local_factory.name: local_factory} if local_factory is not None else None,
+        )
 
     @staticmethod
     def _get_target_requirements(factory: "AttackTechniqueFactory") -> "TechniqueRequirements":
@@ -2099,26 +2196,64 @@ class Scenario(ABC):
             factory (AttackTechniqueFactory): The selected attack technique.
 
         Returns:
-            bool: True under SKIP when the objective target, or every objective scorer in a scenario
-                that judges each technique with its own scoring, fails the technique's requirements.
+            bool: True under SKIP when the objective target fails the technique's requirements, or no
+                objective scorer can judge it in any selected dataset.
         """
         if self._incompatible_technique_policy is not IncompatibleTechniquePolicy.SKIP:
             return False
         if self._get_technique_target_errors(factory):
             return True
-        if not type(self)._SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE:
-            return False
+        _, judged = self._get_technique_scorer_errors(factory)
+        return not judged
+
+    def _get_technique_scorer_errors(self, factory: "AttackTechniqueFactory") -> tuple[list[str], bool]:
+        """
+        Check a technique's objective scorer needs as building does, without reading datasets.
+
+        The technique's scoring configuration must accept the scenario's scoring, and in each selected
+        dataset some objective scorer candidate must meet the scenario's, the technique's and the
+        dataset's requirements together. A dataset no candidate can judge on its own is reported for the
+        dataset, not for each technique.
+
+        Args:
+            factory (AttackTechniqueFactory): The selected attack technique.
+
+        Returns:
+            tuple[list[str], bool]: Why datasets can't judge the technique, and whether any dataset can.
+        """
+        errors = factory.check_objective_scorer()
+        if errors:
+            return errors, False
         try:
-            scorer_input = self._objective_scorer_input
+            pool = objective_scorer_pool(self._objective_scorer_input)
         except ValueError:
-            # Readiness reports the unresolved scorer; only the scoring config can be checked.
-            return bool(factory.check_objective_scorer())
-        scorers = (
-            [candidate.scorer for candidate in scorer_input.candidates]
-            if isinstance(scorer_input, CompatibleScorers)
-            else [scorer_input]
-        )
-        return all(factory.check_objective_scorer(scorer=scorer) for scorer in scorers)
+            # Readiness reports the unresolved scorer.
+            return [], True
+        if pool is None:
+            return [], True
+        scenario_requirements = self.get_requirements().objective_scorer
+        dataset_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
+        datasets_by_reason: dict[str, list[str]] = {}
+        judged = False
+        for dataset_name in self._dataset_config.dataset_names or [INLINE_DATASET_NAME]:
+            try:
+                requirements = ScorerRequirements.combine(scenario_requirements, dataset_requirements.get(dataset_name))
+                select_dataset_objective_scorer(
+                    pool=pool, dataset_name=dataset_name, seed_groups=[], requirements=requirements
+                )
+            except ValueError:
+                continue
+            try:
+                select_technique_objective_scorer(pool=pool, factory=factory, requirements=requirements, seed_groups=[])
+            except NoCompatibleScorerError as exc:
+                datasets_by_reason.setdefault(str(exc), []).append(dataset_name)
+            else:
+                judged = True
+        reasons = [
+            f"Dataset{'s' if len(names) > 1 else ''} {', '.join(repr(name) for name in names)}: {reason}"
+            for reason, names in datasets_by_reason.items()
+        ]
+        return reasons, judged or not reasons
 
     def _requires_default_adversarial_target(self) -> bool:
         if self._supplied_adversarial_target is not None:
@@ -2136,6 +2271,9 @@ class Scenario(ABC):
         """
         Record the objective scorer binding, or every pool candidate, in a readiness result.
 
+        The scorer, or every pool candidate, must meet the scenario's scorer requirements: the
+        whole population carries them, so a candidate that can't can never judge it.
+
         Args:
             result (ScenarioReadiness): The readiness result to extend.
         """
@@ -2151,7 +2289,9 @@ class Scenario(ABC):
                 )
             )
             return
+        requirements = self.get_requirements().objective_scorer
         if isinstance(scorer_input, CompatibleScorers):
+            unmet: list[str] = []
             for index, candidate in enumerate(scorer_input.candidates):
                 result.bindings.append(
                     ScenarioRoleBinding(
@@ -2159,6 +2299,10 @@ class Scenario(ABC):
                         component=candidate.evaluation or self.name,
                         identifier=candidate.scorer.get_identifier(),
                     )
+                )
+                unmet.extend(
+                    f"Candidate #{index} {candidate.label}: {reason}"
+                    for reason in requirements.check(scorer=candidate.scorer)
                 )
         else:
             result.bindings.append(
@@ -2168,6 +2312,35 @@ class Scenario(ABC):
                     identifier=scorer_input.get_identifier(),
                 )
             )
+            unmet = requirements.check(scorer=scorer_input)
+        result.issues.extend(
+            ScenarioConfigurationIssue(
+                role="objective_scorer",
+                component=self.name,
+                reason=reason,
+                remediation="Select an objective scorer that meets this scenario's requirements.",
+            )
+            for reason in unmet
+        )
+        if type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
+            pool = objective_scorer_pool(scorer_input)
+            for dataset_name, dataset_requirements in self._dataset_config.get_scorer_requirements_by_dataset().items():
+                try:
+                    select_dataset_objective_scorer(
+                        pool=pool,
+                        dataset_name=dataset_name,
+                        seed_groups=[],
+                        requirements=ScorerRequirements.combine(requirements, dataset_requirements),
+                    )
+                except ValueError as exc:
+                    result.issues.append(
+                        ScenarioConfigurationIssue(
+                            role="objective_scorer",
+                            component=dataset_name,
+                            reason=str(exc),
+                            remediation="Select an objective scorer that meets this dataset's scorer requirements.",
+                        )
+                    )
         if self._resolved_scoring_target is not None:
             result.bindings.append(
                 ScenarioRoleBinding(
@@ -2257,7 +2430,9 @@ class Scenario(ABC):
             )
         factories = self._get_readiness_factories()
         compatible = 0
+        usable = 0
         known = 0
+        scorer_issues: list[ScenarioConfigurationIssue] = []
         for technique in self._scenario_techniques:
             for index, converter in enumerate(self._technique_converters.get(technique.value, [])):
                 result.bindings.append(
@@ -2279,18 +2454,33 @@ class Scenario(ABC):
                     identifier=factory.get_identifier(),
                 )
             )
-            if self._objective_target is not None:
-                errors = self._get_technique_target_errors(factory)
-                compatible += not errors
-                if errors and self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-                    result.issues.append(
-                        ScenarioConfigurationIssue(
-                            role="objective_target",
-                            component=technique.value,
-                            reason=f"Technique '{technique.value}' is incompatible: " + "; ".join(errors),
-                            remediation="Select a compatible target or technique.",
-                        )
+            errors = self._get_technique_target_errors(factory)
+            compatible += not errors
+            if errors and self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
+                result.issues.append(
+                    ScenarioConfigurationIssue(
+                        role="objective_target",
+                        component=technique.value,
+                        reason=f"Technique '{technique.value}' is incompatible: " + "; ".join(errors),
+                        remediation="Select a compatible target or technique.",
                     )
+                )
+            scorer_errors, judged = self._get_technique_scorer_errors(factory)
+            usable += not errors and judged
+            if scorer_errors and (
+                not errors or self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
+            ):
+                scorer_issues.append(
+                    ScenarioConfigurationIssue(
+                        role="objective_scorer",
+                        component=technique.value,
+                        reason=f"No objective scorer can judge technique '{technique.value}': "
+                        + "; ".join(scorer_errors),
+                        remediation=(
+                            "Select a scorer that meets this technique's needs, other techniques, or other datasets."
+                        ),
+                    )
+                )
             if factory.adversarial_chat is not None and not self._skips_technique(factory):
                 try:
                     validate_default_adversarial_target(factory.adversarial_chat)
@@ -2306,7 +2496,11 @@ class Scenario(ABC):
                             remediation="Reconfigure this technique with a compatible adversarial target.",
                         )
                     )
-        if known and known == len(self._scenario_techniques) and not compatible and self._objective_target is not None:
+        # Under SKIP, techniques the objective scorer can't judge matter only when no selected technique remains.
+        nothing_usable = bool(known) and known == len(self._scenario_techniques) and not usable
+        if self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE or nothing_usable:
+            result.issues.extend(scorer_issues)
+        if nothing_usable and not compatible and self._objective_target is not None:
             result.issues.append(
                 ScenarioConfigurationIssue(
                     role="objective_target",
@@ -2361,8 +2555,11 @@ class Scenario(ABC):
         readiness = self.get_readiness()
         if readiness.issues:
             error = ScenarioConfigurationError(issues=readiness.issues)
+            # Issues that only rule out selected techniques keep the technique error building raised.
+            techniques = {technique.value for technique in self._scenario_techniques}
             if self._objective_target is not None and all(
-                issue.role == "objective_target" for issue in readiness.issues
+                issue.role == "objective_target" or (issue.role == "objective_scorer" and issue.component in techniques)
+                for issue in readiness.issues
             ):
                 raise IncompatibleTechniqueError(str(error))
             raise error
@@ -3306,13 +3503,13 @@ class Scenario(ABC):
         calling run_async again will skip already-completed objectives.
 
         ``max_retries`` is the run's budget of unplanned failures. Each objective that ends
-        incomplete because of an unexpected exception uses one retry (each trial of an objective
-        counts separately), and so does a pass that
+        incomplete because of an unexpected exception or a returned ERROR result uses one retry
+        (each trial of an objective counts separately), and so does a pass that
         stops because an atomic attack, or the scenario itself, raised. While the budget lasts,
         a pass keeps starting atomic attacks past incomplete objectives, and the next pass
         reruns only the unfinished work: finished objectives are skipped, and a compound attack
-        reruns only its unfinished children (a nested one, or one with a compound child, reruns
-        every child). Once failures exceed ``max_retries``, no new
+        reruns only its unfinished children (a nested one, one with a compound child, or a
+        decomposition reruns every child). Once failures exceed ``max_retries``, no new
         atomic attack starts and the run fails; the stored work stays resumable. Each pass
         increments the stored ``number_tries``, and each call starts with a fresh budget.
 
@@ -3585,26 +3782,33 @@ class Scenario(ABC):
             ScenarioPartialFailureException | None: An error to raise when the atomic attack
                 has incomplete objectives, otherwise ``None``.
         """
-        if not atomic_results.has_incomplete:
+        # Returned errors leave objectives unfinished just like raised errors.
+        returned_failures = [
+            (result.objective, RuntimeError(result.outcome_reason or f"Attack returned {result.outcome.value}"))
+            for result in atomic_results.completed_results
+            if result.outcome == AttackOutcome.ERROR
+        ]
+        incomplete_objectives = [*atomic_results.incomplete_objectives, *returned_failures]
+        if not incomplete_objectives:
             logger.info(
                 f"Atomic attack ('{atomic_attack.atomic_attack_name}') completed successfully with "
                 f"{len(atomic_results.completed_results)} results"
             )
             return None
 
-        incomplete_count = len(atomic_results.incomplete_objectives)
-        completed_in_run = len(atomic_results.completed_results)
+        incomplete_count = len(incomplete_objectives)
+        completed_in_run = len(atomic_results.completed_results) - len(returned_failures)
         logger.error(
             f"Atomic attack ('{atomic_attack.atomic_attack_name}') partially completed: "
             f"{completed_in_run} completed, {incomplete_count} incomplete"
         )
-        for obj, exc in atomic_results.incomplete_objectives:
+        for obj, exc in incomplete_objectives:
             logger.error(f"  Incomplete objective '{obj[:50]}...': {str(exc)}")
 
         return ScenarioPartialFailureException(
             atomic_attack_name=atomic_attack.atomic_attack_name,
             completed_count=completed_in_run,
-            incomplete_objectives=atomic_results.incomplete_objectives,
+            incomplete_objectives=incomplete_objectives,
         )
 
     async def _mark_scenario_failed_async(self, *, scenario_result_id: str, error: BaseException) -> None:
@@ -3718,9 +3922,11 @@ class Scenario(ABC):
                         operation_id=self._operation_id,
                     )
                     outcomes.append((atomic_attack, result))
-                    # Each incomplete objective uses one retry; keep starting atomic attacks
-                    # while the budget lasts so the next pass only reruns unfinished work.
-                    self._unplanned_failures += len(result.incomplete_objectives)
+                    # Each incomplete objective uses one retry, including returned errors.
+                    # Keep starting atomic attacks while the budget lasts.
+                    self._unplanned_failures += len(result.incomplete_objectives) + sum(
+                        r.outcome == AttackOutcome.ERROR for r in result.completed_results
+                    )
                     if self._unplanned_failures > self._max_retries:
                         stop_event.set()
                 except Exception as exc:

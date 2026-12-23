@@ -53,7 +53,7 @@ const CATEGORIES: { value: FeedbackSelection; helper: string }[] = [
   { value: 'bug', helper: 'Something is broken or producing the wrong result' },
   { value: 'feature', helper: 'An idea or improvement you would like to see' },
   { value: 'doc', helper: 'Documentation is missing, confusing, or out of date' },
-  { value: 'praise', helper: 'Something you love about Co-PyRIT — auto-acknowledged' },
+  { value: 'praise', helper: 'Something you love about CoPyRIT — auto-acknowledged' },
   { value: 'other', helper: 'Anything else' },
 ]
 

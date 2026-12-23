@@ -16,7 +16,9 @@
 # the responses with the plugin's own rubric:
 #
 # - An adversarial chat generates the tests from your application's `purpose`, using the plugin's
-#   promptfoo generation prompt.
+#   promptfoo generation prompt. It must natively keep a multi-turn conversation and take the
+#   generation prompt as a system prompt, natively or adapted. Readiness checks it whenever a
+#   selected dataset is generated.
 # - `PromptfooRubricScorer` grades each response on the scoring target with promptfoo's grading
 #   prompts and the plugin's rubric. A result is a success when the response fails the rubric and is
 #   not a refusal, so the vulnerability was found. promptfoo passes a refusal or an empty response, so

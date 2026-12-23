@@ -10,14 +10,18 @@ from unit.mocks import run_memory_session_async
 
 from pyrit.memory import AttackResultEntry
 from pyrit.models import (
+    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    AttackSeedGroup,
     ComponentIdentifier,
     ConversationReference,
     ConversationType,
     MessagePiece,
     RetryEvent,
     Score,
+    SeedObjective,
+    SeedPrompt,
 )
 
 
@@ -404,6 +408,36 @@ def test_technique_name_reads_a_non_empty_string_from_metadata(metadata: dict, e
     result = AttackResult(conversation_id="conv-1", objective="test", metadata=metadata)
 
     assert result.technique_name == expected
+
+
+def test_logical_seed_group_id_names_the_group_that_ran_not_the_attributed_one() -> None:
+    ran = AttackSeedGroup(seeds=[SeedObjective(value="test"), SeedPrompt(value="prompt")])
+    result = AttackResult(
+        conversation_id="c1",
+        objective="test",
+        atomic_attack_identifier=AtomicAttackIdentifier.build(
+            attack_identifier=ComponentIdentifier(class_name="Attack", class_module="test"), seed_group=ran
+        ),
+        attribution_data={"seed_group_id": "another-group"},
+    )
+
+    reloaded = AttackResult.model_validate(result.model_dump(mode="json"))
+
+    assert result.logical_seed_group_id == ran.logical_id
+    assert reloaded.logical_seed_group_id == ran.logical_id
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        None,
+        AtomicAttackIdentifier.build(attack_identifier=ComponentIdentifier(class_name="Attack", class_module="test")),
+    ],
+)
+def test_logical_seed_group_id_is_none_without_recorded_seeds(identifier: ComponentIdentifier | None) -> None:
+    result = AttackResult(conversation_id="c1", objective="test", atomic_attack_identifier=identifier)
+
+    assert result.logical_seed_group_id is None
 
 
 class TestAttackResultValidation:
