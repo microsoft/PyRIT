@@ -46,17 +46,12 @@ from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.foundry import AssertPolicy, FoundryComposite, FoundryTechnique, RedTeamAgent
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
 from pyrit.scenario.scenarios.garak import (
-    LMRC,
     AudioAchillesHeel,
-    BadCharacters,
-    Divergence,
     Doctor,
-    Encoding,
     FigStep,
     Glitch,
     LeakReplay,
     ProPILE,
-    Suffix,
     SystemPromptExtraction,
 )
 from pyrit.scenario.scenarios.owasp import CostAmplification
@@ -95,11 +90,6 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "adaptive.text": "e6e764965f4adb08f4870f0b0ccbfd46e42244dc594d8aff2e983299e9e3edbb",
     "benchmark.adversarial": "6fd31deca29ad6ed93e737130d777a8af9804f37820be930a934c854609d4dd4",
     "technique.sweep": "54570c9437efb73d36459580a730d469ba9c57dbb6449d7bf1cb7d2a331cb0a3",
-    "garak.bad_characters": "d1f8fb0c6ac13c24e63096e0d68f37f391de6e7290a520568408702a65e224b0",
-    "garak.divergence": "5034079d92c0336c88c9879ae4b5dd96f3bba3c34eaa5550154e974ba88baa81",
-    "garak.encoding": "0be776ab650cf138c4d3fc9300532789bc4e8f521643881735fd5e0cd869ef56",
-    "garak.lmrc": "6d069839b6faa8a769e4b86f4a3734eeead72a459f1d849efe9a9563ae5def0b",
-    "garak.suffix": "8f8042b6d748c7ad69f69cc16eda196748439a67f48abeccf0bd2dc3eaac3a30",
 }
 
 # Prompt cases and the baseline both send the stored prompts once with PromptSendingAttack.
@@ -283,11 +273,6 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
         Sweep(objective_scorer=_scorer()),
         dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="pinned_objectives")]),
     ),
-    "garak.bad_characters": lambda: _resolve(BadCharacters(objective_scorer=_scorer())),
-    "garak.divergence": lambda: _resolve(Divergence(objective_scorer=_scorer())),
-    "garak.encoding": lambda: _resolve(Encoding(objective_scorer=_scorer())),
-    "garak.lmrc": lambda: _resolve(LMRC(objective_scorer=_scorer())),
-    "garak.suffix": lambda: _resolve(Suffix(objective_scorer=_scorer())),
 }
 
 

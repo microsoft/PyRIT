@@ -328,9 +328,12 @@ export const useScenarioDetailStyles = makeStyles({
   },
   launchProblem: {
     display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     columnGap: tokens.spacingHorizontalS,
+  },
+  launchProblemMessage: {
+    flex: '1 1 0',
+    minWidth: 0,
   },
   launchProblemIcon: {
     flexShrink: 0,

@@ -66,14 +66,16 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    one whose `display_type` starts with `FloatScaleThresholdScorer`. Pass `"objective_scorer":
    {"registry_name": "<scorer registry name>", "identifier_hash": "<identifier.hash>"}`.
 6. Size the plan with `estimate_scenario_run_size`: pass `scenario_name`, as `body` the start
-   request you plan without its `scenario_name`, and `response_fields: ["total_attack_count",
-   "maximum_attack_count"]`. The first is about how many attacks the plan makes; without it,
-   the second is the most it can make, and with neither you can't tell the size. Keep the
-   baseline: results are compared with it. Keep the default techniques when the plan is about
-   20 attacks or fewer, even if they need an attacker model. Over about 20 attacks, unless the
-   user wants more, shrink the plan and size it again: first cap the objectives with
-   `datasets.max_total` when `dataset_options.total_limit` is true, then drop techniques from
-   `default_techniques`. The estimate reports only size; if it's rejected, step 7 says why.
+   request you plan without its `scenario_name` and without run-only fields such as `labels`,
+   `operation_id`, `max_concurrency`, and `max_retries` (only the start takes those),
+   and `response_fields: ["total_attack_count", "maximum_attack_count"]`. The first is about how
+   many attacks the plan makes; without it, the second is the most it can make, and with neither
+   you can't tell the size. Keep the baseline: results are compared with it. Keep the default
+   techniques when the plan is about 20 attacks or fewer, even if they need an attacker model.
+   Over about 20 attacks, unless the user wants more, shrink the plan and size it again: first
+   cap the objectives with `datasets.max_total` when `dataset_options.total_limit` is true, then
+   drop techniques from `default_techniques`. The estimate reports only size; if it's rejected,
+   step 7 says why.
 7. Check the plan with `get_scenario_readiness`, the same `scenario_name` and `body`, and
    `response_fields: ["issues.role", "issues.reason", "bindings.role",
    "bindings.identifier.class_name", "datasets_loaded_at_launch"]`. It reads the selected

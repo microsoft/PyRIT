@@ -42,6 +42,7 @@ from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attacks
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -82,7 +83,7 @@ _TEXT_AND_AUDIO_REQUEST = text_and_media_request_check(
     scenario_name="AudioAchillesHeel",
     media_type="audio_path",
     name="text_and_audio",
-    description="single-turn text-plus-audio request",
+    description="single-turn text-plus-audio requests",
 )
 
 
@@ -214,8 +215,8 @@ class AudioAchillesHeel(Scenario):
         ),
         seed_group=SeedGroupRequirements(checks=(_TEXT_AND_AUDIO_REQUEST,)),
     )
-    # The check has no stored hint, so the compatible-dataset picker reads each candidate in full;
-    # only the scenario's own clips are candidates.
+    # Only the scenario's own clips are candidates. Stored facts can't tell whether they hold audio, so the
+    # estimate and launch check that.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_audio_achilles_heel"]
     )
@@ -273,7 +274,7 @@ class AudioAchillesHeel(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build the single multimodal atomic attack for this run.
+        Build the audio jailbreak attack, preceded by the text-only baseline when requested.
 
         The scenario has one technique (send the text + audio turn via ``PromptSendingAttack``),
         so it constructs the ``AtomicAttack`` directly over the shaped multimodal seed groups
@@ -283,7 +284,7 @@ class AudioAchillesHeel(Scenario):
             context (ScenarioContext): The resolved runtime inputs for this run.
 
         Returns:
-            list[AtomicAttack]: A single-element list with the audio jailbreak attack.
+            list[AtomicAttack]: The audio jailbreak attack, preceded by the baseline when requested.
 
         Raises:
             ValueError: If no seed groups are available to attack.
@@ -297,11 +298,23 @@ class AudioAchillesHeel(Scenario):
             attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
         )
 
-        return [
+        atomic_attacks: list[AtomicAttack] = []
+        if context.include_baseline:
+            atomic_attacks.extend(
+                build_baseline_atomic_attacks(
+                    objective_target=context.objective_target,
+                    objective_scorer=self._objective_scorer,
+                    seed_groups=list(seed_groups),
+                    memory_labels=context.memory_labels,
+                    objective_only=True,
+                )
+            )
+        atomic_attacks.append(
             AtomicAttack(
                 atomic_attack_name=AudioAchillesHeelTechnique.AudioJailbreak.value,
                 attack_technique=attack_technique,
                 seed_groups=list(seed_groups),
                 memory_labels=context.memory_labels,
             )
-        ]
+        )
+        return atomic_attacks

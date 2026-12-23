@@ -70,7 +70,7 @@ owner can send or stop a reply.
 Select **Attacks** in the sidebar to open Chat (`/attack/chat`), the manual conversation
 workspace. Select a target and write the messages yourself. You can attach media, transform content with converters,
 and branch or edit conversations to try another approach. The Clippy helper below the composer offers
-**Need inspiration? Browse seed prompts** to open examples already loaded in memory. It stays available after each turn and
+**Need inspiration? Browse seed prompts** to open seed groups already loaded in memory. It stays available after each turn and
 when sending is disabled, including for a saved conversation. Browsing does not download providers, create an attack, or send a prompt.
 When you open a dataset from Chat, **Return to Chat** takes you back to the originating draft or saved conversation,
 including unsaved edits, media, and converter work. Unsaved edits still require saving or confirming discard.
@@ -164,9 +164,15 @@ datasets already selected, add one `dataset` parameter per name, for example
 `/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=my_dataset`. The
 names replace the default or preset datasets; other dataset settings, such as
 limits and filters, stay. A scenario that can't take the linked datasets won't
-launch with them and offers a link to open it without them. A scenario that lists
-only compatible datasets, such as `foundry.assert_policy`, leaves out linked names
-it can't use and says so in the Datasets section.
+launch with them and offers a link to open it without them. A scenario with dataset
+requirements, such as `foundry.assert_policy`, leaves out linked names it doesn't
+offer, such as a dataset that isn't stored or that stored facts rule out, and says so
+in the Datasets section. The run estimate and the launch check the contents of the
+rest.
+
+**Unselect all** in the Techniques section clears every selected technique,
+including the baseline and any preset techniques shown without a checkbox, so
+you can choose techniques from scratch.
 
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
@@ -176,7 +182,8 @@ checks whether it can launch. **Launch scan** lists anything that blocks the
 launch above the button, each with a link to its field when it has one, and the
 run preview's **Launch scan** waits for that check. When the scan loads a
 selected dataset first, the Datasets section says the selection is checked when
-the scan starts.
+the scan starts. If you fix something outside the form, such as by registering a
+target, press **Launch scan** again to check again.
 The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,

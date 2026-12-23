@@ -751,6 +751,55 @@ async def test_stop_on_success_judges_every_attempt_with_its_datasets_pool_score
         assert [child.objective_scorer for child in sequence._child_attacks] == [judge, judge]
 
 
+@pytest.mark.parametrize(("stop_on_success", "kept"), [(False, {"P0", "P1", "P2", "P3"}), (True, None)])
+async def test_a_capped_pool_run_samples_only_groups_its_attacks_will_send_async(
+    stop_on_success: bool, kept: set[str] | None, catalog: AttackTechniqueRegistry
+) -> None:
+    # A pool's baseline sends only what a technique runs, except with stop_on_success, which tries it on everything.
+    _register_prompted_probe(catalog)
+    groups = [_seed_group(f"O{index}") for index in range(4)]
+    groups += [_seed_group(f"P{index}", with_prompt=True) for index in range(4)]
+    scenario = Sweep(
+        objective_scorer=CompatibleScorers(candidates=[ScorerCandidate(scorer=SubStringScorer(substring="x"))])
+    )
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [scenario._technique_class["prompted_probe"]],
+            "dataset_config": DatasetAttackConfiguration(seed_groups=groups, max_total=4 if kept else "all"),
+            "include_baseline": True,
+            "stop_on_success": stop_on_success,
+        }
+    )
+    await scenario.initialize_async()
+
+    sent = {group.objective.value for attack in scenario._atomic_attacks for group in attack.seed_groups}
+    assert sent == (kept or {group.objective.value for group in groups})
+
+
+@pytest.mark.parametrize("policy", [IncompatibleTechniquePolicy.SKIP, IncompatibleTechniquePolicy.RAISE])
+def test_launch_checks_later_techniques_only_on_groups_still_without_one_under_skip(
+    policy: IncompatibleTechniquePolicy, catalog: AttackTechniqueRegistry
+) -> None:
+    _register_prompted_probe(catalog)
+    scenario = _stop_on_success_sweep(
+        target=MockPromptTarget(), objectives=["A"], include_baseline=True, techniques=("prompted_probe", "light_probe")
+    )
+    scenario._resolve_runtime_configuration(require_objective_target=True)
+    scenario._incompatible_technique_policy = policy
+    prompted, bare = _seed_group("P", with_prompt=True), _seed_group("O")
+    population = {"d": [prompted, bare]}
+    factories = scenario._get_dataset_technique_factories()
+
+    outcomes = scenario._get_launch_outcomes(population, factories=factories)
+
+    checked = [(outcome.technique, outcome.group.objective.value) for outcome in outcomes.techniques if outcome.group]
+    every = [("prompted_probe", "P"), ("prompted_probe", "O"), ("light_probe", "P"), ("light_probe", "O")]
+    assert checked == [pair for pair in every if policy is IncompatibleTechniquePolicy.RAISE or pair != every[2]]
+    full = scenario._get_dataset_population_outcomes(population, factories=factories)
+    assert scenario._get_population_coverage(outcomes) == scenario._get_population_coverage(full)
+
+
 @pytest.mark.parametrize("policy", [IncompatibleTechniquePolicy.SKIP, IncompatibleTechniquePolicy.RAISE])
 async def test_stop_on_success_handles_a_technique_the_datasets_judge_cannot_score_async(
     policy: IncompatibleTechniquePolicy, catalog: AttackTechniqueRegistry, caplog: pytest.LogCaptureFixture

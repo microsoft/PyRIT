@@ -738,8 +738,7 @@ describe('ScenarioPresetRegistry', () => {
     expect(row).toHaveTextContent('Configuration: old_standalone')
     expect(row).toHaveTextContent('Prompt leakage.')
     // Scenarios a preset uses, and scenarios defined in code, are not listed here.
-    // Each row lists its techniques as a nested list, so rows are counted by their test id.
-    expect(within(unused).getAllByTestId(/^unused-scenario-[a-z0-9_]+$/)).toHaveLength(1)
+    expect(within(unused).getAllByRole('listitem')).toHaveLength(1)
     expect(within(unused).queryByTestId('unused-scenario-unused_code_scenario')).not.toBeInTheDocument()
 
     await user.click(within(row).getByRole('button', { name: 'Add old_standalone to a preset' }))
@@ -1022,8 +1021,8 @@ describe('ScenarioPresetRegistry', () => {
     })
     const DATASETS = {
       items: ['harmbench', 'xstest'].map((name) => ({
-        name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, modalities: ['text'], harm_categories: ['violence'],
+        name, dataset_name: name, loaded: true, provider_available: true,
+        seed_group_count: 8, modalities: ['text'], harm_categories: ['violence'],
         has_unlabeled_harm_categories: false,
       })),
     }

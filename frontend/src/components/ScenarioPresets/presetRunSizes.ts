@@ -43,14 +43,27 @@ function settle<T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> {
   return Promise.allSettled([promise]).then(([outcome]) => outcome)
 }
 
-/** Why readiness says the preset can't launch, or why it couldn't check, as the preset editor words them. */
+/**
+ * Why the preset's saved scorer can't be used, in the words the launch dialog's readiness uses. The server binds the
+ * saved name, so a name it left unbound, with no other issue, isn't registered here and can't be sent to readiness.
+ */
+function unregisteredScorerReasons(item: ScenarioPresetResponse): string[] {
+  const name = item.preset.launch_defaults?.objective_scorer
+  if (!name || item.objective_scorer) return []
+  return [`Objective scorer '${name}' is not registered in this deployment. `
+    + `Update the objective scorer in scenario preset '${item.preset.name}', or override it for this launch.`]
+}
+
+/** Why the preset can't launch, or why readiness couldn't check, as the preset editor words them. */
 function readinessReasons(item: ScenarioPresetResponse, readiness: PromiseSettledResult<ScenarioReadiness>): string[] {
-  if (readiness.status === 'rejected') return [readinessErrorMessage(readinessFailure(readiness.reason), 'this preset')]
-  return presetReadinessProblems({
-    readiness: readiness.value,
-    techniques: item.resolved_techniques?.map((technique) => technique.name) ?? item.preset.techniques ?? [],
-    namesObjectiveScorer: Boolean(item.objective_scorer),
-  })
+  const found = readiness.status === 'rejected'
+    ? [readinessErrorMessage(readinessFailure(readiness.reason), 'this preset')]
+    : presetReadinessProblems({
+      readiness: readiness.value,
+      techniques: item.resolved_techniques?.map((technique) => technique.name) ?? item.preset.techniques ?? [],
+      namesObjectiveScorer: Boolean(item.objective_scorer),
+    })
+  return [...unregisteredScorerReasons(item), ...found]
 }
 
 /**
@@ -65,8 +78,8 @@ export async function checkPresets(
     item,
     estimate: settle(scenariosApi.estimateRun(item.preset.scenario_name, presetRequest(item), signal)),
   }))
-  // Each readiness check reads its datasets under the server's shared bound, so they run one at a time, as a suite's
-  // entries do; the estimates only size, so they run together.
+  // The readiness checks run one at a time, as a suite's entries do, so a page of presets doesn't send them all at
+  // once; the estimates only size, so they run together.
   const answered: (typeof pending[number] & { readiness: PromiseSettledResult<ScenarioReadiness> })[] = []
   for (const entry of pending) {
     const { item } = entry

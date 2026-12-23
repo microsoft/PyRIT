@@ -53,9 +53,9 @@ import type {
   DatasetListResponse,
   DatasetManifest,
   DatasetMutationResponse,
-  SeedExampleDetailResponse,
-  SeedExampleListParams,
-  SeedExampleListResponse,
+  SeedGroupDetailResponse,
+  SeedGroupListParams,
+  SeedGroupListResponse,
   ConversationMessagesResponse,
   ConversationPageParams,
   AddMessageRequest,
@@ -1252,12 +1252,12 @@ export const scenarioSuitesApi = {
   },
 }
 
-function seedListQuery(params: SeedExampleListParams): Record<string, string | number | readonly string[]> {
+function seedListQuery(params: SeedGroupListParams): Record<string, string | number | readonly string[]> {
   if (params.search != null && params.value_pattern != null) {
     throw new Error('Supply either literal search or value_pattern, not both.')
   }
   const query: Record<string, string | number | readonly string[]> = {
-    selection_key: params.selection_key,
+    dataset_name: params.dataset_name,
   }
   if (params.limit != null) query.limit = params.limit
   if (params.cursor) query.cursor = params.cursor
@@ -1274,31 +1274,29 @@ export const datasetsApi = {
   /**
    * Lists dataset summaries. Counts, modalities, and harm categories on the
    * cards come from this payload; callers do not page seeds to compute them.
-   * A selection key lists only that dataset and counts its attached prompts.
+   * A `dataset_name` lists only that dataset and counts its attached prompts; an empty one
+   * lists the seeds stored without a dataset name.
    */
   listDatasets: async (
-    { loaded_only, selection_key }: { readonly loaded_only: boolean; readonly selection_key?: string | undefined },
+    { loaded_only, dataset_name }: { readonly loaded_only: boolean; readonly dataset_name?: string | undefined },
     signal?: AbortSignal,
   ): Promise<DatasetListResponse> => {
     const response = await apiClient.get<DatasetListResponse>('/datasets', withConfig({
-      params: selection_key === undefined ? { loaded_only } : { loaded_only, selection_key },
+      params: dataset_name === undefined ? { loaded_only } : { loaded_only, dataset_name },
       signal,
     }))
     return response.data
   },
 
   /**
-   * Lists one page of logical examples for a dataset.
-   * Requires the opaque selection key; an empty key is not sent.
+   * Lists one page of a dataset's seed groups. An empty `dataset_name` reads the seeds
+   * stored without a dataset name.
    */
-  listSeedExamples: async (
-    params: SeedExampleListParams,
+  listSeedGroups: async (
+    params: SeedGroupListParams,
     signal?: AbortSignal,
-  ): Promise<SeedExampleListResponse> => {
-    if (!params.selection_key) {
-      throw new Error('A dataset selection key is required to list seed examples.')
-    }
-    const response = await apiClient.get<SeedExampleListResponse>('/datasets/seeds', withConfig({
+  ): Promise<SeedGroupListResponse> => {
+    const response = await apiClient.get<SeedGroupListResponse>('/datasets/seeds', withConfig({
       params: seedListQuery(params),
       paramsSerializer: { indexes: null },
       signal,
@@ -1307,21 +1305,19 @@ export const datasetsApi = {
   },
 
   /**
-   * Loads every stored member of one logical example in that dataset.
-   * The example id alone is not enough: the selection key keeps the group scoped.
+   * Loads every stored member of one seed group in that dataset.
+   * The group id alone is not enough: the dataset name keeps the group scoped, and an
+   * empty one reads the seeds stored without a dataset name.
    * `editable` adds the row's submit-ready seeds and the dataset's version, for an update.
    */
-  getSeedExample: async (
-    exampleId: string,
-    selectionKey: string,
+  getSeedGroupDetail: async (
+    groupId: string,
+    datasetName: string,
     signal?: AbortSignal,
     { editable = false }: { readonly editable?: boolean } = {},
-  ): Promise<SeedExampleDetailResponse> => {
-    if (!selectionKey) {
-      throw new Error('A dataset selection key is required to read a seed example.')
-    }
-    const response = await apiClient.get<SeedExampleDetailResponse>(`/datasets/seeds/${encodeURIComponent(exampleId)}`, withConfig({
-      params: editable ? { selection_key: selectionKey, editable: 'true' } : { selection_key: selectionKey },
+  ): Promise<SeedGroupDetailResponse> => {
+    const response = await apiClient.get<SeedGroupDetailResponse>(`/datasets/seeds/${encodeURIComponent(groupId)}`, withConfig({
+      params: editable ? { dataset_name: datasetName, editable: 'true' } : { dataset_name: datasetName },
       signal,
     }))
     return response.data
@@ -1349,9 +1345,9 @@ export const datasetsApi = {
    * Loads one dataset from its registered provider unless it is already stored.
    * Large providers can take minutes, so this uses the same timeout as loading a scan's datasets.
    */
-  loadDataset: async (selectionKey: string): Promise<DatasetInfo> => {
+  loadDataset: async (datasetName: string): Promise<DatasetInfo> => {
     const response = await apiClient.post<DatasetInfo>(
-      '/datasets/load', { selection_key: selectionKey }, { timeout: DATASET_LOAD_TIMEOUT_MS },
+      '/datasets/load', { dataset_name: datasetName }, { timeout: DATASET_LOAD_TIMEOUT_MS },
     )
     return response.data
   },
@@ -1434,11 +1430,11 @@ export const promptGenerationsApi = {
 
   /** Reconstructs the request that produced a dataset. The server returns 404 for other datasets. */
   getRequestFromDataset: async (
-    selectionKey: string,
+    datasetName: string,
     signal?: AbortSignal,
   ): Promise<PromptGenerationRequestFromDataset> => {
     return (await apiClient.get<PromptGenerationRequestFromDataset>('/prompt-generations/from-dataset', withConfig({
-      params: { selection_key: selectionKey },
+      params: { dataset_name: datasetName },
       signal,
     }))).data
   },

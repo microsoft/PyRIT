@@ -39,7 +39,7 @@ import { useRunTechniqueEditor } from '@/hooks/useRunTechniqueEditor'
 import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { useScenarioDetail } from '@/hooks/useScenarioDetail'
 import { useScenarioPreset } from '@/hooks/useScenarioPreset'
-import { useReadinessCheck } from '@/hooks/useReadinessCheck'
+import { readinessErrorMessage, readinessRetryable, useReadinessCheck } from '@/hooks/useReadinessCheck'
 import { useScenarioLaunch } from '@/hooks/useScenarioLaunch'
 import { ESTIMATE_DEBOUNCE_MS, useScenarioRunEstimate } from '@/hooks/useScenarioRunEstimate'
 import ParameterField from '@/components/Parameters/ParameterField'
@@ -628,7 +628,7 @@ function ScenarioLaunchForm({
   )
   const datasetMetadata = useScenarioDatasets(scenario.scenario_name,
     supportsDatasets || scenarioDatasetDefaults(scenario).sources.length > 0)
-  // A compatible-only listing names every stored dataset this scenario can use, so a linked name it omits
+  // A compatible-only listing names every dataset this scenario may be able to use, so a linked name it omits
   // can't run. Once the first listing succeeds, leave those names out and say why, rather than keep a row
   // that only fails at launch. While the listing has failed, the Add picker is disabled but rows can
   // still be removed or limited; this filters the current selection, so those edits are kept and a row
@@ -668,7 +668,7 @@ function ScenarioLaunchForm({
   const prepareDatasetsInBackground = usesScenarioDatasets(scenario, datasetDefaults)
   const selectedDatasetNames = (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
   // The server enforces the scenario's declared minimum. Launch scan presents it on the required picker in the
-  // library's wording.
+  // library's wording; the estimate's own rejection can be about another field, so it stays in the run estimate.
   const minimumDatasets = scenario.dataset_options?.min_selected ?? 0
   const datasetPickerShown = supportsDatasets && datasetOptions.supports_overrides && datasetOptions.mode !== 'fixed'
   const datasetSelectionMessage = datasetPickerShown && selectedDatasetNames.length < minimumDatasets
@@ -703,11 +703,24 @@ function ScenarioLaunchForm({
   })
   const datasetsShown = supportsDatasets || datasetDefaults.sources.length > 0
   const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
+  // A rejected request is one more problem, since another try fails the same way; a server or network failure is not,
+  // because Retry may pass. As the last answer's issues are, the rejection is kept while the next edit is checked.
+  const answeredRejection = readiness.state === 'error' && !readinessRetryable(readiness)
+    ? readinessErrorMessage(readiness, 'this scan') : null
+  const [lastRejection, setLastRejection] = useState<string | null>(null)
+  const readinessAnswered = readiness.state === 'ready' || readiness.state === 'error'
+  if (readinessAnswered && lastRejection !== answeredRejection) {
+    setLastRejection(answeredRejection)
+  }
+  const readinessRejection = readinessAnswered ? answeredRejection : lastRejection
   const launchRequestResult = useMemo(
-    () => withReadinessProblems(requestResult, readinessIssues === null ? [] : readinessProblems({
-      scenario, issues: readinessIssues, targetName, datasetNames: selectedDatasetNames, datasetsShown,
-    })),
-    [requestResult, readinessIssues, scenario, targetName, selectedDatasetNames, datasetsShown],
+    () => withReadinessProblems(requestResult, [
+      ...(readinessIssues === null ? [] : readinessProblems({
+        scenario, issues: readinessIssues, targetName, datasetNames: selectedDatasetNames, datasetsShown,
+      })),
+      ...(readinessRejection === null ? [] : [{ field: null, message: readinessRejection }]),
+    ]),
+    [requestResult, readinessIssues, readinessRejection, scenario, targetName, selectedDatasetNames, datasetsShown],
   )
   // The library loads these before it checks the selection, so readiness leaves their contents to launch.
   const datasetsLoadedAtLaunch = shownReadiness?.datasets_loaded_at_launch ?? []
@@ -722,7 +735,7 @@ function ScenarioLaunchForm({
   }, [datasetSelectionKey, reloadDatasetMetadata, compatibleDatasetsOnly])
   // Selected datasets that are missing and have a source load on their own under Cached, each name once per page
   // visit (scenario and runtime generation). Regenerate fetches every dataset again when the scan starts, so
-  // loading them now would fetch twice. Compatible-only choices are already stored, and the preset editor never
+  // loading them now would fetch twice. Launch loads a missing compatible-only choice, and the preset editor never
   // loads. A catalog reload that still omits or reports a tried name as missing starts nothing.
   const regeneratesDatasets = datasetLoadingChoice(datasetEdits, datasetDefaults) === 'always'
   const selectedDatasetSettings = (name: string) => effectiveDatasets.sources.find((source) => source.name === name)
@@ -864,6 +877,12 @@ function ScenarioLaunchForm({
     entry?.focus({ preventScroll: true })
   }
 
+  const recheckReadiness = (): void => {
+    retryReadiness()
+    // What readiness found may also have left the run without a size.
+    runEstimate.retry()
+  }
+
   const {
     previewOpen,
     submitting,
@@ -878,7 +897,10 @@ function ScenarioLaunchForm({
     confirmLaunch,
   } = useScenarioLaunch({
     requestResult: launchRequestResult,
-    awaitingReadiness: requestResult.ok && readiness.state !== 'ready',
+    // A rejected request is answered: the list shows it, as it shows an issue.
+    awaitingReadiness: requestResult.ok && (readiness.state === 'loading' || readiness.state === 'idle'
+      || readinessRetryable(readiness)),
+    recheckReadiness: requestResult.ok ? recheckReadiness : null,
     revealProblems: revealLaunchProblems,
     submitBlocked: conversationBusy || Boolean(techniqueEditError),
     launchBlocked: conversationBusy || Boolean(techniqueEditError) || !runtime.ready || !defaultsReady
@@ -996,6 +1018,13 @@ function ScenarioLaunchForm({
       memberNames,
       includesBaseline: members.some((technique) => technique.isBaseline),
       select,
+    })
+  }
+
+  const handleUnselectAll = (): void => {
+    dispatch({
+      type: 'clearTechniques',
+      includesBaseline: selectableTechniques.some((technique) => technique.isBaseline && !technique.disabled),
     })
   }
 
@@ -1162,6 +1191,7 @@ function ScenarioLaunchForm({
                 onRemoveToken={(token) => {
                   dispatch({ type: 'replaceTechniques', names: selectedTechniques.filter((name) => name !== token) })
                 }}
+                onUnselectAll={handleUnselectAll}
               />
             )}
 
@@ -1255,7 +1285,7 @@ function ScenarioLaunchForm({
               <div className={styles.sectionHeader}>
                 <Text id="datasets-section-title" as="h2" aria-label="Datasets" size={400} weight="semibold">
                   <ContextualHelpLabel term="Datasets" labelProps={{ weight: 'semibold' }}>
-                    Seed examples used by this scan. Limits and filters control which examples are selected.
+                    Seed groups used by this scan. Limits and filters control which seed groups are selected.
                   </ContextualHelpLabel>
                 </Text>
                 <DatasetActions

@@ -1641,7 +1641,7 @@ class TestScenarioBaselineOnlyExecution:
         await scenario.initialize_async()
 
         # But running should fail because there are no atomic attacks
-        with pytest.raises(ValueError, match="Cannot run scenario with no atomic attacks"):
+        with pytest.raises(ValueError, match="nothing to send. Select a technique or turn on the baseline"):
             await scenario.run_async()
 
         scenario_results = await CentralMemory.get_memory_instance().get_scenario_results_async(

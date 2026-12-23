@@ -32,7 +32,7 @@ function base(members: SeedRecord[], version = 'v1'): RowBase {
     id: item.id, seed_type: item.seed_type, data_type: item.data_type, value: item.value, role: item.role,
     sequence: item.sequence ?? 0, harm_categories: item.harm_categories, prompt_group_id: item.prompt_group_id,
   }))
-  return { version, exampleId: 'group', members, editable, attachedPrompts: members.length - 1 }
+  return { version, groupId: 'group', members, editable, attachedPrompts: members.length - 1 }
 }
 
 const TURN = [member({ id: 'one', value: 'Hello' }), member({ id: 'two', value: 'Hi', sequence: 1, role: 'assistant' })]

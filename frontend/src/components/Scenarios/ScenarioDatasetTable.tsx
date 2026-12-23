@@ -37,7 +37,7 @@ interface ScenarioDatasetTableProps {
   loadErrors?: Readonly<Record<string, string>>
   /** Load the named datasets again after a failure. Without it, no Retry is offered. */
   onRetryLoad?: (names: string[]) => void
-  /** The choices are stored datasets the scenario already checked, so load, reset and loading rules don't apply. */
+  /** The server lists only datasets the scenario may be able to run, so none load automatically or reset as a group. */
   compatibleOnly?: boolean
   /** Marks the picker required until the first dataset is chosen. */
   required?: boolean
@@ -157,7 +157,7 @@ export default function ScenarioDatasetTable({
     datasetCanRefresh(datasets.find((item) => item.name === name), settingsFor(name))
   const regenerates = (name: string): boolean =>
     datasetRegenerates(datasets.find((item) => item.name === name), settingsFor(name))
-  // Compatible choices are stored, so nothing loads automatically, but one can still refresh or be generated again.
+  // Compatible choices don't load automatically, but Regenerate can still fetch or generate them at launch.
   const showLoadingChoice = options.supports_overrides && selected.some((source) => canRefresh(source.name))
   const loadingChoice = datasetLoadingChoice(request, defaults)
   const loadingSelected = selected.some((source) => loadingNames.includes(source.name))
@@ -273,13 +273,13 @@ export default function ScenarioDatasetTable({
                     <Badge color="success" appearance={metadataSelected('data_types', type) ? 'filled' : 'outline'}>{MODALITY_LABELS[type] ?? type}</Badge>
                   </ToggleButton>
                   : <Badge key={`type:${type}`} color="success" appearance="outline">{MODALITY_LABELS[type] ?? type}</Badge>)}
-                {metadata.has_unlabeled_harm_categories && <Tooltip content="Some examples have no harm category." relationship="description">
+                {metadata.has_unlabeled_harm_categories && <Tooltip content="Some seed groups have no harm category." relationship="description">
                   <Badge appearance="outline" color="subtle">Unlabeled</Badge>
                 </Tooltip>}
                 {metadata.harm_categories.length === 0 && metadata.modalities.length === 0 && <Text size={200}>No metadata labels.</Text>}
               </div> : !rowLoading && <Text size={200}>
                 {loading ? 'Loading...' : metadataError ? 'Details unavailable'
-                  : compatibleOnly ? 'Not in the compatible list' : 'Not stored in memory'}
+                  : compatibleOnly && !metadata ? 'Not in the compatible list' : 'Not stored in memory'}
               </Text>}</TableCell>
               <TableCell className={styles.actionsCell}>
                 {canSelect && (compatibleOnly || selected.length > 1) && <Button appearance="subtle" className={styles.button}

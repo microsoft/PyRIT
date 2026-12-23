@@ -13,7 +13,6 @@ from httpx import ASGITransport, AsyncClient
 from pyrit.backend.main import app
 from pyrit.backend.models import DatasetListResponse
 from pyrit.backend.services import ScenarioRunService, ScenarioService, get_dataset_service
-from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
 from pyrit.memory import CentralMemory
@@ -31,6 +30,7 @@ from pyrit.scenario import AttackTechniqueFactory
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
 from unit.assert_mocks import make_assert_config, make_assert_result
+from unit.async_utils import wait_for_completion_async
 from unit.mocks import MockPromptTarget
 
 pytestmark = pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
@@ -84,9 +84,13 @@ def _request(*names: str) -> ScenarioRunSizeEstimateRequest:
     )
 
 
-@pytest.mark.parametrize("metadata", [None, {"assert_generation": {}}])
-async def test_missing_and_malformed_policy_data_are_not_listed_and_fail_readiness_async(
-    *, compatibility_service: ScenarioService, metadata: dict[str, object] | None
+@pytest.mark.parametrize(("metadata", "listed_by_facts"), [(None, False), ({"assert_generation": {}}, True)])
+async def test_a_dataset_that_does_not_fit_is_refused_with_a_reason_whether_or_not_it_is_listed_async(
+    *,
+    compatibility_service: ScenarioService,
+    compatibility_headers: dict[str, str],
+    metadata: dict[str, object] | None,
+    listed_by_facts: bool,
 ) -> None:
     group = AttackSeedGroup(
         seeds=[
@@ -97,13 +101,52 @@ async def test_missing_and_malformed_policy_data_are_not_listed_and_fail_readine
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=group.seeds, added_by="test")
     listed = await compatibility_service.list_compatible_datasets_async(scenario_name="test.policy")
     assert listed is not None
-    assert "invalid" not in {item.name for item in listed.items}
-    readiness = await ScenarioConfigurationResolver.resolve_readiness_async(
-        scenario_name="test.policy", request=_request("invalid")
+    assert ("invalid" in {item.name for item in listed.items}) is listed_by_facts
+    body = _request("invalid").model_dump(mode="json")
+    with (
+        patch("pyrit.backend.routes.scenarios.get_scenario_service", return_value=compatibility_service),
+        patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=ScenarioRunService()),
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
+        ) as client:
+            readiness = await client.post("/api/scenarios/catalog/test.policy/readiness", json=body)
+            launch = await client.post("/api/scenarios/runs", json={"scenario_name": "test.policy", **body})
+    [issue] = readiness.json()["issues"]
+    assert issue["role"] == "datasets"
+    assert "ASSERT generation metadata" in issue["reason"]
+    assert launch.status_code == 400
+    assert "ASSERT generation metadata" in launch.json()["detail"]
+
+
+async def test_a_background_launch_fails_the_run_with_the_reason_before_sending_a_prompt_async(
+    *, compatibility_service: ScenarioService, compatibility_headers: dict[str, str]
+) -> None:
+    group = AttackSeedGroup(
+        seeds=[SeedObjective(value="goal", dataset_name="invalid", metadata={"assert_generation": {}})]
     )
-    [issue] = readiness.issues
-    assert issue.role == "datasets"
-    assert "ASSERT generation metadata" in issue.reason
+    memory = CentralMemory.get_memory_instance()
+    await memory.add_seeds_to_memory_async(seeds=group.seeds, added_by="test")
+    run_service = ScenarioRunService()
+    body = {"scenario_name": "test.policy", **_request("invalid").model_dump(mode="json")}
+    with (
+        patch("pyrit.backend.routes.scenarios.get_scenario_service", return_value=compatibility_service),
+        patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=run_service),
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
+        ) as client:
+            launch = await client.post("/api/scenarios/runs", json={**body, "prepare_in_background": True})
+            assert launch.status_code == 202
+            run_id = launch.json()["scenario_result_id"]
+            active = run_service._active_tasks.get(run_id)
+            if active is not None:
+                assert active.task is not None
+                await wait_for_completion_async(future=active.task)
+            run = (await client.get(f"/api/scenarios/runs/{run_id}")).json()
+    assert run["status"] == "FAILED"
+    assert "ASSERT generation metadata" in run["error"]
+    assert await memory.get_message_pieces_async() == []
 
 
 async def test_rest_launch_revalidates_data_changed_after_listing_async(

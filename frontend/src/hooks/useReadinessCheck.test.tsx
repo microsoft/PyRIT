@@ -71,9 +71,7 @@ describe('useReadinessCheck', () => {
     const check = jest.fn().mockRejectedValue({ isAxiosError: true, response: { status: 503, data: { detail: 'Busy.' } } })
     const { result } = renderCheck(check, { request: 'first' })
 
-    await act(async () => { jest.advanceTimersByTime(300) })
-
-    expect(result.current.readiness).toEqual({ state: 'error', detail: 'Busy.', status: 503 })
+    await waitFor(() => expect(result.current.readiness).toEqual({ state: 'error', detail: 'Busy.', status: 503 }))
     expect(result.current.shown).toBeNull()
   })
 

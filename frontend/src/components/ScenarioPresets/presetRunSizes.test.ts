@@ -97,6 +97,10 @@ describe('checkPresets', () => {
       scenario_params: { max_turns: 4 },
     })
     expect(signal).toBe(controller.signal)
+    // Readiness gets the same fields and nothing else: the server refuses a field its request doesn't declare.
+    expect(mockGetReadiness).toHaveBeenCalledWith('foundry.red_team_agent', request, controller.signal)
+    expect(Object.keys(mockGetReadiness.mock.calls[0][1]).sort())
+      .toEqual(['datasets', 'include_baseline', 'scenario_params', 'techniques'])
     expect(result.runSizes.get('nightly_probe')).toBe(estimate)
     expect(result.problems).toEqual([])
   })
@@ -249,6 +253,32 @@ describe('checkPresets', () => {
     expect(mockEstimateRun.mock.calls[0][1]).toEqual({ techniques: ['crescendo'], objective_scorer: scorer })
     // The scenario's default scorer is a launch default, so only a scorer the preset names is the preset's to fix.
     expect(result.problems).toEqual(['named: SubStringScorer does not support OutputMatches conditions. Fix it.'])
+  })
+
+  it('reports a saved scorer this deployment does not register, instead of checking only the default scorer', async () => {
+    mockEstimateRun.mockResolvedValue(makeRunSize(7))
+
+    const result = await checkPresets(
+      [{ ...makeItem({ name: 'a', launch_defaults: { objective_scorer: 'deleted_scorer' } }), objective_scorer: null }],
+      new AbortController().signal,
+    )
+
+    expect(result.problems).toEqual(["a: Objective scorer 'deleted_scorer' is not registered in this deployment. "
+      + "Update the objective scorer in scenario preset 'a', or override it for this launch."])
+    expect(result.runSizes.get('a')).toEqual(makeRunSize(7))
+  })
+
+  it("keeps an issue about a benchmark's own adversarial targets, which the preset stores", async () => {
+    mockEstimateRun.mockResolvedValue(makeRunSize(7))
+    mockGetReadiness.mockResolvedValue({
+      bindings: [], issues: [issue('adversarial_targets', 'At least one adversarial chat target is required.')],
+    })
+
+    const result = await checkPresets(
+      [makeItem({ name: 'a', scenario_name: 'benchmark.adversarial' })], new AbortController().signal,
+    )
+
+    expect(result.problems).toEqual(['a: At least one adversarial chat target is required. Fix it.'])
   })
 
   it("sends each preset's readiness check after the previous one answers, and the estimates together", async () => {

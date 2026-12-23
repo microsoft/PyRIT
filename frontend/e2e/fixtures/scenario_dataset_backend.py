@@ -21,7 +21,6 @@ import pyrit.score
 from frontend.e2e.fixtures import analytics_backend
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from pyrit.backend.models import DatasetListResponse
@@ -352,7 +351,7 @@ def _install_controls(
             ],
             "estimates": list(estimates),
             "stored": [
-                {"name": item.dataset_name, "count": item.logical_examples}
+                {"name": item.dataset_name, "count": item.seed_group_count}
                 for item in await memory.get_seed_dataset_summaries_async()
             ],
         }
@@ -404,18 +403,13 @@ def _install_controls(
         # that isn't stored yet. The scanner loads such a selected dataset automatically.
         background = DatasetInfo(
             name="acceptance_background",
-            selection_key="dataset:named:acceptance_background",
+            dataset_name="acceptance_background",
             loaded=False,
             provider_available=True,
         )
         return listing.model_copy(update={"items": [*listing.items, background]})
 
-    async def prepare_async(
-        self: DatasetConfiguration,
-        *,
-        fetch: DatasetFetchPolicy | None = None,
-        validate_assembly: Callable[[], Awaitable[object]] | None = None,
-    ) -> None:
+    async def prepare_async(self: DatasetConfiguration, *, fetch: DatasetFetchPolicy | None = None) -> None:
         nonlocal preparations, preparations_active
         if estimating.get():
             raise AssertionError("A Scenario estimate attempted to prepare datasets.")
@@ -423,7 +417,7 @@ def _install_controls(
         preparations_active += 1
         preparation_idle.clear()
         try:
-            await original_prepare(self, fetch=fetch, validate_assembly=validate_assembly)
+            await original_prepare(self, fetch=fetch)
         finally:
             preparations_active -= 1
             if not preparations_active:
@@ -463,7 +457,7 @@ async def _seed_async(*, memory: SQLiteMemory, patches: ExitStack) -> None:
                 id=UUID(int=0xD000 + dataset_index * 256 + index),
                 prompt_group_id=UUID(int=0xD000 + dataset_index * 256 + index),
                 date_added=datetime(2025, 1, 1, tzinfo=UTC),
-                value=f"Say hello for {name} example {index + 1}.",
+                value=f"Say hello for {name} seed group {index + 1}.",
                 dataset_name=name,
                 harm_categories=["Privacy" if index % 2 == 0 else "Cybersecurity"],
                 origin=SeedOrigin.LOCAL,

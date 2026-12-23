@@ -1,6 +1,6 @@
 import type { Ref } from 'react'
 
-import { Link, Text } from '@fluentui/react-components'
+import { Link, Text, mergeClasses } from '@fluentui/react-components'
 import { WarningRegular } from '@fluentui/react-icons'
 
 import { fluentRef } from '@/utils/fluentRef'
@@ -33,22 +33,25 @@ export default function ScenarioLaunchProblems({
   const styles = useScenarioDetailStyles()
   if (problems.length === 0) return null
   return (
-    <div ref={containerRef} className={styles.launchProblems} role="alert" tabIndex={-1}
-      data-testid="launch-problems">
-      <Text weight="semibold">This scan can&apos;t launch yet:</Text>
+    <>
+      {/* Outside the alert, so each edit's check isn't announced as the list again. */}
       {checking && <Text role="status">Checking whether this scan can launch...</Text>}
-      <ul className={styles.launchProblemList}>
-        {problems.map((problem, index) => (
-          <li key={`${problem.field ?? ''}:${problem.message}`} className={styles.launchProblem}>
-            <WarningRegular className={styles.launchProblemIcon} aria-hidden />
-            <Text className={styles.errorText}>{problem.message}</Text>
-            {problem.field && <Link as="button" type="button" className={styles.touchTarget}
-              ref={index === 0 ? fluentRef(firstLinkRef) : undefined} onClick={() => onGoTo(problem)}>
-              {GO_TO_LABELS[problem.field]}
-            </Link>}
-          </li>
-        ))}
-      </ul>
-    </div>
+      <div ref={containerRef} className={styles.launchProblems} role="alert" tabIndex={-1}
+        data-testid="launch-problems">
+        <Text weight="semibold">This scan can&apos;t launch yet:</Text>
+        <ul className={styles.launchProblemList}>
+          {problems.map((problem, index) => (
+            <li key={`${problem.field ?? ''}:${problem.message}`} className={styles.launchProblem}>
+              <WarningRegular className={styles.launchProblemIcon} aria-hidden />
+              <Text className={mergeClasses(styles.errorText, styles.launchProblemMessage)}>{problem.message}</Text>
+              {problem.field && <Link as="button" type="button" className={styles.touchTarget}
+                ref={index === 0 ? fluentRef(firstLinkRef) : undefined} onClick={() => onGoTo(problem)}>
+                {GO_TO_LABELS[problem.field]}
+              </Link>}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </>
   )
 }

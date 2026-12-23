@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from pyrit.models import SeedGroupRequirements
+from pyrit.models import RequirementSummary, ScenarioRequirementsSummary, SeedGroupRequirements
 from pyrit.prompt_target import TargetRequirements
 from pyrit.score import ScorerRequirements
 
@@ -28,11 +28,11 @@ class ScenarioRequirements:
     Attributes:
         objective_target (TargetRequirements): What the objective target must support. Readiness
             reports a mismatch, and launch rejects it.
-        seed_group (SeedGroupRequirements): What every selected seed group must contain. Stored
-            datasets that can't comply are left out of the compatible-dataset list, and readiness
-            reports a selection that fails, unless launch loads one of its datasets first. Launch
-            checks the population before sampling and again after, and resume checks the stored
-            population.
+        seed_group (SeedGroupRequirements): What every selected seed group must contain. The
+            compatible-dataset list leaves out stored datasets that stored facts rule out, but it reads
+            no contents, so a listed dataset can still fail. Readiness reports a selection that fails,
+            unless launch loads one of its datasets first. Launch checks the population before sampling
+            and again after, and resume checks the stored population.
         baseline_seed_group (SeedGroupRequirements): What a seed group needs to join the baseline,
             applied when the baseline's groups are built. The matrix builder leaves failing groups
             out of its baseline, and the builder gets it as ``context.baseline_seed_group_requirements``.
@@ -91,9 +91,30 @@ class ScenarioRequirements:
             )
         if self.baseline_seed_group.try_adapt:
             raise ValueError(
-                "The baseline sends each group as stored and never adapts it; "
-                "remove try_adapt from baseline_seed_group."
+                "baseline_seed_group only chooses which groups join the baseline and never adapts them; "
+                "remove try_adapt from it."
             )
+
+    def describe(self) -> ScenarioRequirementsSummary:
+        """
+        Describe every role's requirements, for the catalog to show before a run.
+
+        Each requirement type describes itself. Technique requirements are not included.
+
+        Returns:
+            ScenarioRequirementsSummary: One list of named requirements per role.
+        """
+        return ScenarioRequirementsSummary(
+            objective_target=self.objective_target.describe(),
+            seed_group=self.seed_group.describe(),
+            baseline_seed_group=self.baseline_seed_group.describe(),
+            objective_scorer=self.objective_scorer.describe(),
+            adversarial_chat=self.adversarial_chat.describe(),
+            required_techniques=[
+                RequirementSummary(name=name, description=f"the '{name}' technique")
+                for name in self.required_techniques
+            ],
+        )
 
     def check_techniques(self, *, selected: Collection[str]) -> list[str]:
         """

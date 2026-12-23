@@ -24,8 +24,8 @@ jest.mock('@/hooks/useScenarioRunProgress', () => ({
 jest.mock('@/services/api', () => ({
   scenariosApi: {
     listCompatibleDatasets: jest.fn().mockResolvedValue({ items: [{
-      name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: true, provider_available: true,
-      logical_examples: 2, modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
+      name: 'harmbench', dataset_name: 'harmbench', loaded: true, provider_available: true,
+      seed_group_count: 2, modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
     }] }),
     loadDatasets: jest.fn(),
     cancelRun: jest.fn(),
