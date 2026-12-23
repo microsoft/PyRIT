@@ -3174,6 +3174,26 @@ export interface OperationListResponse {
   items: OperationListItem[]
 }
 
+/** What was run for an Operation, by ID. */
+export interface OperationActivity {
+  /** Every attack, including those that scenario runs made. */
+  attacks: number
+  scenario_runs: number
+  /** Models behind the objective targets, or a target's deployment or class where it records no model. */
+  targets: string[]
+  operators: string[]
+  /** Null when nothing was run. */
+  last_activity_at: string | null
+}
+
+export interface OperationSummary extends OperationListItem {
+  activity: OperationActivity
+}
+
+export interface OperationSummaryListResponse {
+  items: OperationSummary[]
+}
+
 export interface FindingCreate {
   title: string
   /** A severity option key, or Other text. */

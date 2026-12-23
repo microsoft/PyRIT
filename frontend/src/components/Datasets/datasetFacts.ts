@@ -73,11 +73,3 @@ export function groupsLabel(groups: readonly string[]): string {
   if (groups.length <= 1) return groups[0] ?? ''
   return `${groups[0]} and ${groups.length - 1} more`
 }
-
-/** "Nov 30, 2026" in the reader's locale, or null for a missing or malformed time. */
-export function addedDate(timestamp: string | null | undefined): string | null {
-  if (!timestamp) return null
-  const date = new Date(timestamp)
-  if (Number.isNaN(date.getTime())) return null
-  return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
-}
