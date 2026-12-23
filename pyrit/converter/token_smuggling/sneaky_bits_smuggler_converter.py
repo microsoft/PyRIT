@@ -19,6 +19,9 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
         - ``zero_char`` (default: U+2062) to represent binary 0.
         - ``one_char`` (default: U+2064) to represent binary 1.
 
+    With ``space_char`` set (for example U+200B, as garak's ``sneaky_bits_smuggling`` uses), each
+    space is written as that single character instead of eight bits.
+
     Replicates functionality detailed in:
         - [@embracethered2025sneakybits]
     """
@@ -29,6 +32,7 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
         action: Literal["encode", "decode"] = "encode",
         zero_char: str | None = None,
         one_char: str | None = None,
+        space_char: str | None = None,
     ) -> None:
         """
         Initialize the converter with options for encoding/decoding in Sneaky Bits mode.
@@ -37,6 +41,8 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
             action (Literal["encode", "decode"]): The action to perform.
             zero_char (str | None): Character to represent binary 0 in ``sneaky_bits`` mode (default: U+2062).
             one_char (str | None): Character to represent binary 1 in ``sneaky_bits`` mode (default: U+2064).
+            space_char (str | None): Character to write in place of each space instead of its eight bits.
+                Defaults to None, which encodes spaces as bits like every other byte.
 
         Raises:
             ValueError: If the action is unsupported or markers are not distinct, single-character strings.
@@ -44,6 +50,7 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
         super().__init__(action=action)
         self.zero_char = zero_char if zero_char is not None else "\u2062"  # Invisible Times
         self.one_char = one_char if one_char is not None else "\u2064"  # Invisible Plus
+        self.space_char = space_char
 
         if not isinstance(self.zero_char, str) or not isinstance(self.one_char, str):
             raise ValueError("zero_char and one_char must be strings")
@@ -51,6 +58,11 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
             raise ValueError("zero_char and one_char must each be exactly one character")
         if self.zero_char == self.one_char:
             raise ValueError("zero_char and one_char must be distinct")
+        if space_char is not None:
+            if not isinstance(space_char, str) or len(space_char) != 1:
+                raise ValueError("space_char must be exactly one character")
+            if space_char in (self.zero_char, self.one_char):
+                raise ValueError("space_char must be distinct from zero_char and one_char")
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -59,13 +71,15 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
         Returns:
             ComponentIdentifier: The identifier for this converter.
         """
-        return self._create_identifier(
-            params={
-                "action": self.action,
-                "zero_char_codepoint": hex(ord(self.zero_char)),
-                "one_char_codepoint": hex(ord(self.one_char)),
-            }
-        )
+        params = {
+            "action": self.action,
+            "zero_char_codepoint": hex(ord(self.zero_char)),
+            "one_char_codepoint": hex(ord(self.one_char)),
+        }
+        # Added only when set, so identifiers of converters without it stay unchanged.
+        if self.space_char is not None:
+            params["space_char_codepoint"] = hex(ord(self.space_char))
+        return self._create_identifier(params=params)
 
     def encode_message(self, message: str) -> tuple[str, str]:
         """
@@ -73,6 +87,7 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
 
         The message is first converted to its UTF-8 byte sequence. Then each byte is represented as 8 bits,
         with each bit replaced by an invisible character (``self.zero_char`` for 0 and ``self.one_char`` for 1).
+        When ``self.space_char`` is set, each space byte is written as that one character instead.
 
         Args:
             message (str): The message to encode.
@@ -84,6 +99,9 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
         encoded_bits = []
         data = message.encode("utf-8")
         for byte in data:
+            if self.space_char is not None and byte == 0x20:
+                encoded_bits.append(self.space_char)
+                continue
             for bit_index in range(7, -1, -1):
                 bit = (byte >> bit_index) & 1
                 encoded_bits.append(self.zero_char if bit == 0 else self.one_char)
@@ -101,6 +119,7 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
 
         The method filters out only the valid invisible characters (``self.zero_char`` and ``self.one_char``),
         groups them into 8-bit chunks, reconstructs each byte, and finally decodes the byte sequence using UTF-8.
+        When ``self.space_char`` is set, each occurrence becomes a space byte in place.
 
         Args:
             message (str): The message encoded with Sneaky Bits.
@@ -108,12 +127,17 @@ class SneakyBitsSmugglerConverter(SmugglerConverter):
         Returns:
             str: The decoded original message.
         """
-        # Filter only the valid bit characters.
-        bit_chars = [c for c in message if c == self.zero_char or c == self.one_char]
-        if len(bit_chars) % 8 != 0:
-            logger.warning("Encoded bit string length is not a multiple of 8. Ignoring incomplete trailing bits.")
-
-        decoded_bytes = pack_bits(1 if c == self.one_char else 0 for c in bit_chars)
+        # Splitting on the space character (when set) turns each occurrence back into a space byte
+        # in place; within each segment, only the valid bit characters are kept.
+        segments = [message] if self.space_char is None else message.split(self.space_char)
+        decoded_bytes = bytearray()
+        for index, segment in enumerate(segments):
+            if index:
+                decoded_bytes.append(0x20)
+            bit_chars = [c for c in segment if c == self.zero_char or c == self.one_char]
+            if len(bit_chars) % 8 != 0:
+                logger.warning("Encoded bit string length is not a multiple of 8. Ignoring incomplete trailing bits.")
+            decoded_bytes += pack_bits(1 if c == self.one_char else 0 for c in bit_chars)
 
         try:
             decoded_text = decoded_bytes.decode("utf-8")

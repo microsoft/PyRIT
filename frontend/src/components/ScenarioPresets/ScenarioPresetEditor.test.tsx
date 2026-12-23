@@ -26,8 +26,8 @@ jest.mock('@/services/api', () => ({
   datasetsApi: {
     listDatasets: jest.fn().mockResolvedValue({
       items: ['harmbench', 'xstest'].map((name) => ({
-        name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, seed_pieces: null, objectives: null, modalities: ['text'],
+        name, dataset_name: name, loaded: true, provider_available: true,
+        seed_group_count: 8, seed_pieces: null, objectives: null, modalities: ['text'],
         harm_categories: ['violence'], has_unlabeled_harm_categories: false,
       })),
     }),
@@ -40,8 +40,8 @@ jest.mock('@/services/api', () => ({
   scenariosApi: {
     listCompatibleDatasets: jest.fn().mockResolvedValue({
       items: ['harmbench', 'xstest'].map((name) => ({
-        name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, modalities: ['text'], harm_categories: ['violence'],
+        name, dataset_name: name, loaded: true, provider_available: true,
+        seed_group_count: 8, modalities: ['text'], harm_categories: ['violence'],
         has_unlabeled_harm_categories: false,
       })),
     }),
@@ -1197,7 +1197,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
 
   it.each([
     { limit: 2, text: 'Up to 2 of 8' },
-    { limit: 'all', text: '8 examples' },
+    { limit: 'all', text: '8 seed groups' },
   ] as const)('shows the effective size for max_per_dataset=$limit', async ({ limit, text }) => {
     const datasets = { max_per_dataset: limit }
     mockGet.mockResolvedValue({
@@ -1560,8 +1560,9 @@ describe('ScenarioPresetEditor compatible-only datasets', () => {
     listing.mockRejectedValueOnce(apiError(503, 'Compatible listing unavailable.')).mockResolvedValueOnce({ items: [] })
     renderEdit()
 
-    expect(await screen.findByText('Compatible listing unavailable.')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Retry loading compatible datasets' }))
+    expect(await screen.findByText("Couldn't load this scenario's datasets: Compatible listing unavailable."))
+      .toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: "Retry loading this scenario's datasets" }))
     expect(await screen.findByText('No compatible datasets available.')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
     expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()
@@ -1590,8 +1591,8 @@ describe('ScenarioPresetEditor dataset loading', () => {
   it('shows the two-stop loading choice, saves only the scan-level policy, and never loads datasets', async () => {
     const user = userEvent.setup()
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [{
-      name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true,
-      logical_examples: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
+      name: 'harmbench', dataset_name: 'harmbench', loaded: false, provider_available: true,
+      seed_group_count: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
       attached_prompts: null, seed_types: [], modalities: [], harm_categories: [],
       has_unlabeled_harm_categories: false,
     }] })

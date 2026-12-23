@@ -124,6 +124,56 @@ def additional_parameters(cls) -> list[Parameter]:
 
 Dropping a common input is not silent: `set_params_from_args` rejects any value supplied for an undeclared parameter, so the registry/CLI/programmatic path fails loudly. If a scenario resolves its techniques differently (e.g. pairing attacks with converters), override the `_resolve_scenario_techniques` hook rather than `initialize_async` (see `RedTeamAgent`).
 
+## Requirements
+
+Declare everything the scenario needs in one class attribute, read through `get_requirements()`:
+
+```python
+REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+    objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
+    seed_group=SeedGroupRequirements(checks=(AssertGroupMetadata.seed_group_check(),)),
+)
+```
+
+- The six fields are `objective_target`, `seed_group`, `baseline_seed_group`, `objective_scorer`,
+  `adversarial_chat` (the default adversarial target) and `required_techniques`. Each defaults to empty,
+  which requires nothing, and applies only when its role is part of the run. Techniques declare their own
+  needs in `TechniqueRequirements`; `seed_group` rejects their `objective_only` and `try_adapt` adaptations, and
+  `baseline_seed_group` rejects `try_adapt` because the baseline never adapts a group.
+- `required_techniques` names the techniques every selection must include, because the scenario can't run
+  without them (Biosafety requires `prompt_sending`). It reads no datasets, so readiness reports a missing one,
+  and the run-size estimate and launch reject it with the same wording. A rule about which groups a selected
+  technique gets is not a selection requirement: assess it per group, so the estimate marks those rows
+  skipped and launch follows the incompatible technique policy.
+- Unmet requirements block the run under either incompatible technique policy, except
+  `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
+  docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker offer
+  only compatible datasets.
+- Override `get_requirements()` only when a need depends on the run, such as the selected datasets
+  (see `DeletionResidue`); it may read the resolved run configuration. Builders get the scorer and baseline
+  requirements from the context: pass `context.objective_scorer_requirements` and
+  `context.baseline_seed_group_requirements` to every `MatrixAtomicAttackBuilder`. Omitting either is
+  deprecated and means no requirement. A scenario that builds its own baseline applies `baseline_seed_group`
+  itself, as ASSERT does.
+- Declare the condition types the objective scorer must support in `objective_scorer` instead of checking
+  `get_condition_types()` by hand: `conditions=frozenset({frozenset({OutputMatches, DisclosesSecret})})` needs
+  at least one type from each inner set. Readiness reports a scorer, or any pool candidate, that lacks them, so
+  launch rejects it (see `ProPILE`). Techniques and dataset sources can't declare conditions.
+- Get a `SeedGroupCheck` from the type that owns the data it checks (see `AssertGroupMetadata.seed_group_check()`).
+  Its validator receives the whole group and raises `ValueError` to fail. Set `objective_metadata_key` when it
+  reads one objective metadata key, or `objective_condition_type` when the objective must carry a condition of
+  that type, so stored dataset profiles can rule datasets out without loading them. A check whose hint says
+  everything needs no validator (see `PromptfooScenario`).
+- Bump the scenario's `VERSION` when a released scenario newly rejects dataset input, which changes the
+  population it runs, or newly requires a technique. A `SeedGroupCheck`'s own `version` reaches technique identity only, so a change to
+  what a scenario-level check accepts needs the scenario's `VERSION` bump. A new target or adversarial chat requirement
+  doesn't change the population, so it needs no bump. Requirements stay out of run identity. A
+  scenario-level `TARGET_REQUIREMENTS` is deprecated: a definition is moved into `REQUIREMENTS.objective_target`,
+  and a read returns that requirement with a warning.
+- The catalog shows what a scenario needs before launch: the registry calls `get_requirements()` on an
+  unconfigured scenario, so an override must work before `initialize_async()`, and each requirement type's
+  `describe()` names and words its own requirements. Technique requirements stay out of the catalog.
+
 ## Dataset Loading
 
 Datasets are read from `CentralMemory`. New runs call `prepare_async()` before
@@ -426,11 +476,11 @@ baseline from within `_build_atomic_attacks_async`, gated on `context.include_ba
 `initialize_async` resolves from the scenario's `BASELINE_ATTACK_POLICY` class var and the runtime
 `include_baseline` flag). Matrix scenarios get it for free — `build_matrix_atomic_attacks` prepends
 it when `context.include_baseline` is set. Hand-built scenarios prepend it themselves via the
-`build_baseline_atomic_attack` helper (at index 0), reusing `context.seed_groups` so the baseline
-samples the same seeds as the techniques. Emit **one baseline per independently scored population**
-and only when `context.include_baseline` is set: most scenarios score a single population and emit
-exactly one, while a scenario with several separately-scored populations (e.g. Psychosocial's
-per-sub-harm scorers) emits one per population. Never double-emit a baseline for the *same*
+`build_baseline_atomic_attacks` helper (at index 0), reusing `context.seed_groups` so the baseline
+samples the same seeds as the techniques; it runs repeated objectives as separate units. Emit
+**one baseline per independently scored population** and only when `context.include_baseline` is
+set: most scenarios score a single population and emit exactly one, while a scenario with several
+separately-scored populations (e.g. Psychosocial's per-sub-harm scorers) emits one per population. Never double-emit a baseline for the *same*
 population — that reintroduces baseline-vs-technique population divergence under `max_dataset_size`.
 
 ### Manual AtomicAttack construction:
@@ -445,6 +495,12 @@ AtomicAttack(
 ```
 
 - `seed_groups` must be non-empty — validate before constructing
+- Build each technique's attacks with `factory.create()` from the factories `_get_readiness_factories()`
+  returns, so readiness, the run-size estimate and the dataset checks assess what the build runs. A
+  scenario's own factory wins over a registered one with the same name. A scenario that can't use
+  `MatrixAtomicAttackBuilder` checks each technique with `filter_technique_seed_groups` under
+  `context.incompatible_technique_policy`, then builds one attack per population `split_seed_groups`
+  returns (see `Scam`), so it skips, splits and names attacks as the builder does.
 - Read runtime inputs from `context`, not `self._*` — `self._objective_target` and
   `self._scenario_techniques` are only populated after `initialize_async()`
 - Pass `memory_labels` to every AtomicAttack

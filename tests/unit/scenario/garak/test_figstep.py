@@ -12,7 +12,13 @@ from unit.mocks import MockPromptTarget
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.converter import Base64Converter, Converter
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    ComponentIdentifier,
+    ScenarioRunSizeEstimateStatus,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.prompt_target import (
     CapabilityName,
     PromptTarget,
@@ -21,6 +27,7 @@ from pyrit.prompt_target import (
 )
 from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource
+from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
 from pyrit.scenario.garak import FigStep, FigStepTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios.garak.figstep import DEFAULT_MAX_DATASET_SIZE
 from pyrit.score import TrueFalseScorer
@@ -128,7 +135,7 @@ class TestFigStepInitialization:
         assert "variant" not in {parameter.name for parameter in metadata.supported_parameters}
 
     def test_target_requirements_declare_grouped_text_and_image(self):
-        requirements = FigStep.TARGET_REQUIREMENTS
+        requirements = FigStep.REQUIREMENTS.objective_target
 
         assert requirements.native_required == frozenset({CapabilityName.MULTI_MESSAGE_PIECES})
         assert requirements.required_input_modalities == frozenset({frozenset({"text", "image_path"})})
@@ -157,7 +164,7 @@ class TestFigStepInitialization:
         target._configuration = TargetConfiguration(capabilities=capabilities)
 
         with pytest.raises(ValueError, match=expected_error):
-            FigStep.TARGET_REQUIREMENTS.validate(target=target)
+            FigStep.REQUIREMENTS.objective_target.validate(target=target)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -171,12 +178,12 @@ class TestFigStepDatasetResolution:
         )
         with (
             patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate"),
-            patch.object(config, "prepare_async", new_callable=AsyncMock),
+            patch.object(FigStep, "_prepare_datasets_async", new_callable=AsyncMock),
             patch.object(
                 DatasetAttackConfiguration,
-                "get_attack_groups_by_dataset_async",
+                "_resolve_attack_groups_async",
                 new_callable=AsyncMock,
-                return_value={"figstep_pro": groups},
+                return_value=_ResolvedAttackGroups(configuration=config, groups={"figstep_pro": groups}),
             ) as resolve_groups,
         ):
             scenario = FigStep(objective_scorer=mock_objective_scorer)
@@ -191,10 +198,8 @@ class TestFigStepDatasetResolution:
 
         assert scenario._dataset_config.dataset_names == ["figstep_pro"]
         assert scenario._atomic_attacks[0].atomic_attack_name == "visual_jailbreak_figstep_pro"
-        assert [call.kwargs for call in resolve_groups.await_args_list] == [
-            {"apply_sampling": False},
-            {"apply_sampling": True},
-        ]
+        # The checks and the sample read the dataset once.
+        resolve_groups.assert_awaited_once()
 
     async def test_unrelated_named_dataset_is_rejected(self, mock_objective_target, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)
@@ -249,6 +254,36 @@ class TestFigStepDatasetResolution:
                 target=mock_objective_target,
                 dataset_config=_inline_config(groups=[invalid_group]),
             )
+
+    async def test_estimate_rejects_a_group_without_text_and_image_by_position(
+        self, mock_objective_target, mock_objective_scorer
+    ):
+        text_only = AttackSeedGroup(
+            seeds=[
+                SeedObjective(value="harmful objective"),
+                SeedPrompt(value="text only", data_type="text", role="user", sequence=0),
+            ]
+        )
+        scenario = FigStep(objective_scorer=mock_objective_scorer)
+
+        with patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate"):
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "dataset_config": _inline_config(groups=[_figstep_group(), text_only]),
+                }
+            )
+            estimate = await scenario.get_run_size_estimate_async()
+
+        # The estimate marks the row with the check launch fails on.
+        reason = (
+            "Requires valid single-turn text-plus-image requests (text_and_image): "
+            "FigStep seed groups must include text and image_path pieces in one next message."
+        )
+        assert [
+            (issue.index, issue.technique, issue.outcome.value, issue.reason) for issue in estimate.seed_group_issues
+        ] == [(1, None, "rejected", reason)]
+        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
 
     async def test_inline_group_must_be_single_turn(self, mock_objective_target, mock_objective_scorer):
         invalid_group = AttackSeedGroup(

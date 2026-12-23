@@ -18,10 +18,10 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.analytics import compute_assert_policy_metrics_async, compute_scenario_statistics
 from pyrit.backend.services import ScenarioService
-from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
-from pyrit.backend.services.dataset_example_selection import (
-    exact_example_dataset_configuration,
-    resolve_dataset_example_selection_async,
+from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
+from pyrit.backend.services.seed_group_selection import (
+    resolve_seed_group_selection_async,
+    selection_dataset_configuration,
 )
 from pyrit.converter import Base64Converter, TranslationConverter
 from pyrit.datasets import AssertProvider
@@ -36,14 +36,14 @@ from pyrit.models import (
     AssertSkipReason,
     AssertTaxonomy,
     AttackOutcome,
-    DatasetExampleReference,
-    DatasetExampleSelection,
-    DatasetExampleSelectionError,
     Message,
     PromptResponseError,
     ScenarioEvaluationIdentifier,
     ScenarioRunSizeEstimateRequest,
+    SeedGroupSelection,
+    SeedGroupSelectionError,
     SeedObjective,
+    StoredSeedGroupReference,
     ViolatesAssertPolicy,
     construct_response_from_request,
 )
@@ -310,14 +310,13 @@ async def test_exact_stored_group_uses_the_shared_resolution_seam_async(harness:
     seeds = await memory.get_seeds_async(dataset_name="assert_exact")
     group_id = seeds[0].prompt_group_id
     assert group_id is not None
-    members = await memory.get_seed_example_async(dataset_name="assert_exact", example_id=group_id)
-    key = "dataset:named:assert_exact"
-    selection = DatasetExampleSelection(
-        examples=[
-            DatasetExampleReference(
-                selection_key=key,
-                example_id=group_id,
-                fingerprint=dataset_example_fingerprint(selection_key=key, example_id=group_id, members=members),
+    members = await memory.get_seed_group_members_async(dataset_name="assert_exact", group_id=group_id)
+    selection = SeedGroupSelection(
+        seed_groups=[
+            StoredSeedGroupReference(
+                dataset_name="assert_exact",
+                group_id=group_id,
+                fingerprint=seed_group_fingerprint(dataset_name="assert_exact", group_id=group_id, members=members),
             )
         ]
     )
@@ -327,18 +326,18 @@ async def test_exact_stored_group_uses_the_shared_resolution_seam_async(harness:
     request = ScenarioRunSizeEstimateRequest(
         techniques=["prompt_sending"],
         include_baseline=False,
-        example_selection=selection,
+        seed_group_selection=selection,
         objective_scorer=RegisteredComponentReference(
             registry_name="exact_assert", identifier_hash=scorer.get_identifier().hash
         ),
     )
     with (
         patch.object(ScorerRegistry, "get_registry_singleton", return_value=scorers),
-        pytest.raises(DatasetExampleSelectionError, match="unsupported"),
+        pytest.raises(SeedGroupSelectionError, match="unsupported"),
     ):
         await ScenarioService().estimate_scenario_run_size_async(scenario_name="foundry.assert_policy", request=request)
-    config = exact_example_dataset_configuration(
-        await resolve_dataset_example_selection_async(selection=selection, memory=memory)
+    config = selection_dataset_configuration(
+        await resolve_seed_group_selection_async(selection=selection, memory=memory)
     )
     scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
     scenario.set_params_from_args(args={"dataset_config": config, **_prompt_case()})
@@ -1402,7 +1401,7 @@ async def test_incompatible_scoring_config_uses_scenario_policy_async(harness: _
         **_datasets("assert_a"),
     }
     if policy == "raise":
-        with pytest.raises(ScenarioConfigurationError, match="requires 'preserves_float_scale_value'"):
+        with pytest.raises(IncompatibleTechniqueError, match="requires 'preserves_float_scale_value'"):
             await harness.initialize_async(harness.scenario(), **args)
     else:
         scenario = await harness.initialize_async(harness.scenario(), **args)

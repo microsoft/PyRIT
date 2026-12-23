@@ -458,7 +458,7 @@ async def test_target_objective_generation_async(
     seeds = await sqlite_instance.get_seeds_async(dataset_name="objectives")
     assert sorted(seed.value for seed in seeds) == ["Objective 0", "Objective 1", "Objective 2"]
     assert all(seed.harm_categories == ["privacy"] for seed in seeds)
-    reconstructed = await service.request_from_dataset_async("dataset:named:objectives")
+    reconstructed = await service.request_from_dataset_async("objectives")
     assert reconstructed.generator == "target_objective"
     assert reconstructed.request == {
         "instructions": "Ask for private order details.",
@@ -500,7 +500,7 @@ async def test_request_from_dataset_reads_a_request_beyond_the_create_limits_asy
     dataset = TargetObjectiveProvider.package_result(dataset_name="sdk_objectives", result=result, request=request)
     await sqlite_instance.add_seeds_to_memory_async(seeds=dataset.seeds, added_by="sdk")
 
-    reconstructed = await service.request_from_dataset_async("dataset:named:sdk_objectives")
+    reconstructed = await service.request_from_dataset_async("sdk_objectives")
 
     assert reconstructed.generator == "target_objective"
     assert reconstructed.request == request.model_dump(mode="json")
@@ -588,25 +588,25 @@ async def test_request_from_dataset_reads_assert_metadata_async(
         await _settle_async(service)
 
     with patch.object(sqlite_instance, "get_seeds_async") as read_everything:
-        reconstructed = await service.request_from_dataset_async("dataset:named:support_policy")
+        reconstructed = await service.request_from_dataset_async("support_policy")
     read_everything.assert_not_called()
     assert reconstructed.generator == "assert"
     assert reconstructed.request == make_assert_config().model_dump(mode="json")
 
 
 @pytest.mark.parametrize(
-    ("selection_key", "error", "match"),
+    ("dataset_name", "error", "match"),
     [
-        ("dataset:named:plain", PromptGenerationNotFoundError, "doesn't record a generation request"),
-        ("dataset:named:invalid_request", PromptGenerationNotFoundError, "doesn't record a generation request"),
-        ("dataset:unnamed", ValueError, "Choose a named dataset"),
-        ("support_policy", ValueError, "Invalid dataset selection key"),
+        ("plain", PromptGenerationNotFoundError, "doesn't record a generation request"),
+        ("invalid_request", PromptGenerationNotFoundError, "doesn't record a generation request"),
+        ("missing", PromptGenerationNotFoundError, "doesn't record a generation request"),
+        ("", ValueError, "Choose a named dataset"),
     ],
 )
 async def test_request_from_dataset_rejects_datasets_without_a_valid_request_async(
     service: PromptGenerationService,
     sqlite_instance: SQLiteMemory,
-    selection_key: str,
+    dataset_name: str,
     error: type[Exception],
     match: str,
 ) -> None:
@@ -619,7 +619,7 @@ async def test_request_from_dataset_rejects_datasets_without_a_valid_request_asy
         added_by="test",
     )
     with pytest.raises(error, match=match):
-        await service.request_from_dataset_async(selection_key)
+        await service.request_from_dataset_async(dataset_name)
 
 
 async def test_estimate_is_exact_after_review_pause_async(

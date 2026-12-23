@@ -1172,11 +1172,21 @@ class MessageScorer(Scorer):
         if not scores and scoring_message.message_pieces and not self._get_supported_pieces(scoring_message):
             scores = self._build_fallback_score(message=message, objective=objective)
 
+        # A MessageScorable anchor names a stored message that matches what was acquired. A view
+        # that keeps those piece ids, such as a refusal or partial-content substitution, is still
+        # about that message, so its scores keep the stored link. A view piece with a new id is a
+        # different piece and does not inherit it.
+        preserve_acquired_message = (
+            not scoring_view_matches_acquired_message
+            and isinstance(anchor, MessageScorable)
+            and {piece.id for piece in scoring_message.message_pieces} <= {piece.id for piece in message.message_pieces}
+        )
+
         (
             await self._finalize_message_scores_async(
-                message=scoring_message,
+                message=message if preserve_acquired_message else scoring_message,
                 scores=scores,
-                anchor=anchor if scoring_view_matches_acquired_message else None,
+                anchor=anchor if scoring_view_matches_acquired_message or preserve_acquired_message else None,
                 expectation=effective_expectation,
             )
         )
@@ -1618,6 +1628,25 @@ class MessageScorer(Scorer):
         if anchor is not None and not isinstance(anchor, MessageScorable):
             return True
         return any(self._validator.is_role_supported(message_piece=piece) for piece in message.message_pieces)
+
+    async def _get_judged_piece_ids_async(self, *, scorable: MessageScorable) -> list[uuid.UUID]:
+        """
+        Identify the pieces judged independently without calling the judge.
+
+        By default, each supported piece gets a separate judgment. Scorers that combine
+        pieces must return only the IDs they use to anchor their judgments.
+
+        Args:
+            scorable (MessageScorable): The stored message to resolve and filter as in live scoring.
+
+        Returns:
+            list[uuid.UUID]: One piece ID per independent judgment.
+        """
+        message = await self._message_resolver.resolve_async(scorable=scorable, memory=self._memory)
+        scoring_message = self._build_scoring_message(message=message)
+        if scoring_message is None:
+            return []
+        return [piece.id for piece in self._get_supported_pieces(scoring_message)]
 
     def _get_supported_pieces(self, message: Message) -> list[MessagePiece]:
         """

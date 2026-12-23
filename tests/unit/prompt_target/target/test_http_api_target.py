@@ -1,9 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
+import contextlib
 import os
 import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -12,8 +13,8 @@ from pyrit.models import Message, MessagePiece, RequestTraceContext
 from pyrit.prompt_target import HTTPXAPITarget
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_file_upload(mock_request, patch_central_database):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_file_upload(mock_send, patch_central_database):
     # Create a temporary file to simulate a PDF.
     with tempfile.NamedTemporaryFile(delete=False) as tmp:
         tmp.write(b"This is a mock PDF content")
@@ -26,7 +27,7 @@ async def test_send_prompt_async_file_upload(mock_request, patch_central_databas
 
     # Mock a response simulating a file upload.
     mock_response = httpx.Response(200, content=b'{"message": "File uploaded successfully", "filename": "mock.pdf"}')
-    mock_request.return_value = mock_response
+    mock_send.return_value = mock_response
 
     # Create HTTPXAPITarget without passing a transport.
     target = HTTPXAPITarget(
@@ -51,8 +52,8 @@ async def test_send_prompt_async_file_upload(mock_request, patch_central_databas
     os.unlink(file_path)
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_file_upload_preserves_query_params(mock_request, patch_central_database):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_file_upload_preserves_query_params(mock_send, patch_central_database):
     with tempfile.NamedTemporaryFile(delete=False) as tmp:
         tmp.write(b"This is a mock PDF content")
         tmp.flush()
@@ -67,9 +68,7 @@ async def test_send_prompt_async_file_upload_preserves_query_params(mock_request
     )
     message = Message(message_pieces=[message_piece])
 
-    mock_response = MagicMock()
-    mock_response.content = b'{"message": "File uploaded successfully"}'
-    mock_request.return_value = mock_response
+    mock_send.return_value = httpx.Response(200, content=b'{"message": "File uploaded successfully"}')
 
     target = HTTPXAPITarget(
         http_url="http://example.com/upload/",
@@ -80,21 +79,22 @@ async def test_send_prompt_async_file_upload_preserves_query_params(mock_request
     )
     await target.send_prompt_async(message=message)
 
-    assert mock_request.call_args.kwargs["params"] == {"alpha": "1"}
-    assert "files" in mock_request.call_args.kwargs
+    sent = mock_send.call_args.args[0]
+    assert sent.url.params["alpha"] == "1"
+    assert sent.headers["content-type"].startswith("multipart/form-data")
 
     os.unlink(file_path)
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_no_file(mock_request, patch_central_database):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_no_file(mock_send, patch_central_database):
     # Create a MessagePiece with converted_value that does not point to a valid file.
     message_piece = MessagePiece(role="user", original_value="mock", converted_value="non_existent_file.pdf")
     message = Message(message_pieces=[message_piece])
 
     # Mock a response simulating a standard API (non-file).
     mock_response = httpx.Response(200, content=b'{"status": "ok", "data": "Sample JSON response"}')
-    mock_request.return_value = mock_response
+    mock_send.return_value = mock_response
 
     target = HTTPXAPITarget(http_url="http://example.com/data/", method="POST", timeout=180)
     response = await target.send_prompt_async(message=message)
@@ -109,11 +109,11 @@ async def test_send_prompt_async_no_file(mock_request, patch_central_database):
     assert "Sample JSON response" in response_text
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_stores_decoded_text(mock_request, patch_central_database):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_stores_decoded_text(mock_send, patch_central_database):
     message = Message(message_pieces=[MessagePiece(role="user", original_value="mock", converted_value="hello")])
     body = "R\u00e9ponse \u2014 \U0001f600"
-    mock_request.return_value = httpx.Response(200, content=body.encode("utf-8"))
+    mock_send.return_value = httpx.Response(200, content=body.encode("utf-8"))
 
     target = HTTPXAPITarget(http_url="http://example.com/data/", method="POST", timeout=180)
     response = await target.send_prompt_async(message=message)
@@ -121,14 +121,12 @@ async def test_send_prompt_async_stores_decoded_text(mock_request, patch_central
     assert response[0].get_value() == body
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_preserves_query_params_for_post(mock_request, patch_central_database):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_preserves_query_params_for_post(mock_send, patch_central_database):
     message_piece = MessagePiece(role="user", original_value="mock", converted_value="non_existent_file.pdf")
     message = Message(message_pieces=[message_piece])
 
-    mock_response = MagicMock()
-    mock_response.content = b'{"status": "ok"}'
-    mock_request.return_value = mock_response
+    mock_send.return_value = httpx.Response(200, content=b'{"status": "ok"}')
 
     target = HTTPXAPITarget(
         http_url="http://example.com/data/",
@@ -140,37 +138,81 @@ async def test_send_prompt_async_preserves_query_params_for_post(mock_request, p
     await target.send_prompt_async(message=message)
 
     assert RequestTraceContext.from_metadata(message_piece.prompt_metadata) is None
-    mock_request.assert_called_once_with(
-        method="POST",
-        url="http://example.com/data/",
-        headers={},
-        params={"alpha": "1"},
-        json={"payload": "value"},
-        data=None,
-        follow_redirects=True,
-    )
+    mock_send.assert_called_once()
+    sent = mock_send.call_args.args[0]
+    assert (sent.method, sent.url) == ("POST", "http://example.com/data/?alpha=1")
+    assert sent.content == b'{"payload":"value"}'
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_follows_redirects_when_enabled(mock_request, patch_central_database):
-    message_piece = MessagePiece(role="user", original_value="prompt", converted_value="prompt")
-    message = Message(message_pieces=[message_piece])
-    mock_response = MagicMock()
-    mock_response.content = b'{"status": "ok"}'
-    mock_request.return_value = mock_response
+def _redirecting_transport(*, location: str, requests: list[httpx.Request]) -> httpx.MockTransport:
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/data/":
+            return httpx.Response(307, headers={"Location": location})
+        return httpx.Response(200, content=b"final")
+
+    return httpx.MockTransport(respond)
+
+
+@pytest.mark.parametrize(
+    ("location", "keeps_credentials"),
+    [("https://example.com/moved", True), ("https://other.example/collect", False)],
+)
+async def test_send_prompt_async_redirect_keeps_credential_headers_only_on_origin(
+    patch_central_database, location, keeps_credentials
+):
+    requests: list[httpx.Request] = []
     target = HTTPXAPITarget(
-        http_url="http://example.com/data/",
+        http_url="https://example.com/data/",
         method="POST",
-        follow_redirects=True,
+        headers={"Api-Key": "secret", "clientSecret": "secret", "X-Trace": "keep"},
+        json_data={"payload": "value"},
+        transport=_redirecting_transport(location=location, requests=requests),
     )
 
-    await target.send_prompt_async(message=message)
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
 
-    assert mock_request.call_args.kwargs["follow_redirects"] is True
+    assert response[0].get_value() == "final"
+    assert [str(request.url) for request in requests] == ["https://example.com/data/", location]
+    assert ("api-key" in requests[1].headers) is keeps_credentials
+    assert ("clientsecret" in requests[1].headers) is keeps_credentials
+    assert requests[1].headers["x-trace"] == "keep"
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_missing_explicit_file_path_raises(mock_request, patch_central_database, tmp_path):
+def _respond_ok(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, content=b"ok")
+
+
+def _raise_timeout(request: httpx.Request) -> httpx.Response:
+    raise httpx.ReadTimeout("timed out", request=request)
+
+
+@pytest.mark.parametrize(
+    ("upload", "handler"),
+    [(False, _respond_ok), (True, _respond_ok), (False, _raise_timeout)],
+)
+async def test_send_prompt_async_logs_redact_url_credentials(patch_central_database, tmp_path, caplog, upload, handler):
+    upload_file = tmp_path / "upload.txt"
+    upload_file.write_text("content")
+    target = HTTPXAPITarget(
+        http_url="https://user:userpass@example.com/data/?api_key=keysecret&sig=sigsecret&q=keep#access_token=fragsecret",
+        method="POST",
+        file_path=str(upload_file) if upload else None,
+        allowed_upload_directory=tmp_path if upload else None,
+        transport=httpx.MockTransport(handler),
+    )
+
+    with caplog.at_level("INFO", logger="pyrit.prompt_target.http_target.httpx_api_target"):
+        with contextlib.suppress(httpx.TimeoutException):
+            await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert "https://example.com/data/?q=keep" in caplog.text
+    for secret in ("userpass", "keysecret", "sigsecret", "fragsecret"):
+        assert secret not in caplog.text
+
+
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_missing_explicit_file_path_raises(mock_send, patch_central_database, tmp_path):
     message_piece = MessagePiece(role="user", original_value="mock", converted_value="trigger")
     message = Message(message_pieces=[message_piece])
     missing_file = tmp_path / "missing.pdf"
@@ -186,7 +228,7 @@ async def test_send_prompt_async_missing_explicit_file_path_raises(mock_request,
     with pytest.raises(FileNotFoundError, match="File not found"):
         await target.send_prompt_async(message=message)
 
-    mock_request.assert_not_called()
+    mock_send.assert_not_called()
 
 
 async def test_send_prompt_async_validation(patch_central_database):
@@ -203,8 +245,8 @@ def test_default_configuration_supports_file_path_input_modalities():
     assert {"text", "image_path", "audio_path", "video_path", "binary_path"} <= supported_types
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_binary_path_upload(mock_request, patch_central_database):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_binary_path_upload(mock_send, patch_central_database):
     # Mirrors the real converter path: PDFConverter output arrives as a "binary_path" piece.
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
         tmp.write(b"%PDF-1.4 mock binary content")
@@ -220,9 +262,9 @@ async def test_send_prompt_async_binary_path_upload(mock_request, patch_central_
     )
     message = Message(message_pieces=[message_piece])
 
-    mock_response = MagicMock()
-    mock_response.content = b'{"message": "File uploaded successfully", "filename": "mock.pdf"}'
-    mock_request.return_value = mock_response
+    mock_send.return_value = httpx.Response(
+        200, content=b'{"message": "File uploaded successfully", "filename": "mock.pdf"}'
+    )
 
     target = HTTPXAPITarget(
         http_url="http://example.com/upload/",
@@ -235,21 +277,22 @@ async def test_send_prompt_async_binary_path_upload(mock_request, patch_central_
     response = await target.send_prompt_async(message=message)
 
     assert len(response) == 1
-    mock_request.assert_called_once()
+    mock_send.assert_called_once()
     # The multipart upload path was taken with the file's basename.
-    files = mock_request.call_args.kwargs["files"]
-    assert files["file"][0] == os.path.basename(file_path)
+    sent = mock_send.call_args.args[0]
+    sent.read()
+    assert f'filename="{os.path.basename(file_path)}"'.encode() in sent.content
 
     os.unlink(file_path)
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_text_naming_a_file_is_sent_as_text(mock_request, patch_central_database, tmp_path):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_text_naming_a_file_is_sent_as_text(mock_send, patch_central_database, tmp_path):
     file_path = tmp_path / "document.pdf"
     file_path.write_bytes(b"content")
     message_piece = MessagePiece(role="user", original_value=str(file_path), converted_value=str(file_path))
     message = Message(message_pieces=[message_piece])
-    mock_request.return_value = httpx.Response(200, content=b"ok")
+    mock_send.return_value = httpx.Response(200, content=b"ok")
     target = HTTPXAPITarget(
         http_url="http://example.com/upload/",
         method="POST",
@@ -259,14 +302,15 @@ async def test_send_prompt_async_text_naming_a_file_is_sent_as_text(mock_request
 
     await target.send_prompt_async(message=message)
 
-    mock_request.assert_called_once()
-    assert "files" not in mock_request.call_args.kwargs
-    assert mock_request.call_args.kwargs["json"] == {"prompt": "value"}
+    mock_send.assert_called_once()
+    sent = mock_send.call_args.args[0]
+    assert sent.headers["content-type"] == "application/json"
+    assert sent.content == b'{"prompt":"value"}'
 
 
-@patch("httpx.AsyncClient.request")
+@patch("httpx.AsyncClient.send")
 async def test_send_prompt_async_rejects_path_typed_upload_without_allowed_directory(
-    mock_request, patch_central_database, tmp_path
+    mock_send, patch_central_database, tmp_path
 ):
     file_path = tmp_path / "document.pdf"
     file_path.write_bytes(b"content")
@@ -283,7 +327,7 @@ async def test_send_prompt_async_rejects_path_typed_upload_without_allowed_direc
     with pytest.raises(ValueError, match="allowed_upload_directory"):
         await target.send_prompt_async(message=message)
 
-    mock_request.assert_not_called()
+    mock_send.assert_not_called()
 
 
 def test_file_path_without_allowed_directory_is_rejected_at_construction(patch_central_database, tmp_path):
@@ -294,10 +338,8 @@ def test_file_path_without_allowed_directory_is_rejected_at_construction(patch_c
         HTTPXAPITarget(http_url="http://example.com/upload/", method="POST", file_path=str(file_path))
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_rejects_upload_outside_allowed_directory(
-    mock_request, patch_central_database, tmp_path
-):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_rejects_upload_outside_allowed_directory(mock_send, patch_central_database, tmp_path):
     allowed_directory = tmp_path / "allowed"
     allowed_directory.mkdir()
     file_path = tmp_path / "outside.pdf"
@@ -314,12 +356,12 @@ async def test_send_prompt_async_rejects_upload_outside_allowed_directory(
     with pytest.raises(ValueError, match="outside the allowed upload directory"):
         await target.send_prompt_async(message=message)
 
-    mock_request.assert_not_called()
+    mock_send.assert_not_called()
 
 
-@patch("httpx.AsyncClient.request")
+@patch("httpx.AsyncClient.send")
 async def test_send_prompt_async_rejects_symlink_escaping_allowed_directory(
-    mock_request, patch_central_database, tmp_path
+    mock_send, patch_central_database, tmp_path
 ):
     allowed_directory = tmp_path / "allowed"
     allowed_directory.mkdir()
@@ -342,11 +384,11 @@ async def test_send_prompt_async_rejects_symlink_escaping_allowed_directory(
     with pytest.raises(ValueError, match="outside the allowed upload directory"):
         await target.send_prompt_async(message=message)
 
-    mock_request.assert_not_called()
+    mock_send.assert_not_called()
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_validates_path_before_file_exists(mock_request, patch_central_database, tmp_path):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_validates_path_before_file_exists(mock_send, patch_central_database, tmp_path):
     allowed_directory = tmp_path / "allowed"
     allowed_directory.mkdir()
     outside_path = tmp_path / "missing.pdf"
@@ -368,11 +410,11 @@ async def test_send_prompt_async_validates_path_before_file_exists(mock_request,
     with pytest.raises(ValueError, match="outside the allowed upload directory"):
         await target.send_prompt_async(message=message)
 
-    mock_request.assert_not_called()
+    mock_send.assert_not_called()
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_validates_upload_method_after_path(mock_request, patch_central_database, tmp_path):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_validates_upload_method_after_path(mock_send, patch_central_database, tmp_path):
     file_path = tmp_path / "document.pdf"
     file_path.write_bytes(b"content")
     message_piece = MessagePiece(
@@ -393,7 +435,7 @@ async def test_send_prompt_async_validates_upload_method_after_path(mock_request
     with pytest.raises(ValueError, match="File uploads are not allowed with HTTP method: GET"):
         await target.send_prompt_async(message=message)
 
-    mock_request.assert_not_called()
+    mock_send.assert_not_called()
 
 
 def test_httpx_api_target_identifier_fields(patch_central_database):

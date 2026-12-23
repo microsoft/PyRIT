@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import unicodedata
+
 import pytest
 
 from pyrit.converter import ConverterResult, TatweelConverter
@@ -98,3 +100,63 @@ def test_invalid_tatweel_count_raises(count):
 async def test_input_type_not_supported_raises():
     with pytest.raises(ValueError):
         await TatweelConverter().convert_async(prompt=ALEF + BEH, input_type="image")
+
+
+async def test_issue_5326_bir_nfc_and_nfd():
+    # "بئر" (well) contains ئ (yeh + hamza above) which is a combining mark in NFD.
+    # Tatweel must be inserted around the letter+mark cluster, not inside it.
+    nfc_prompt = "بئر"
+    nfd_prompt = unicodedata.normalize("NFD", nfc_prompt)
+
+    nfc_result = await TatweelConverter().convert_async(prompt=nfc_prompt)
+    nfd_result = await TatweelConverter().convert_async(prompt=nfd_prompt)
+
+    assert nfc_result.output_text == "بـئـر"
+    assert nfd_result.output_text == "بـئـر"
+    assert unicodedata.normalize("NFC", nfd_result.output_text) == nfc_result.output_text
+
+
+async def test_diacritized_arabic_text_nfc_and_nfd():
+    # Diacritics (harakat) are combining marks and must stay attached to their base letter.
+    nfc_prompt = "بَت"
+    nfd_prompt = unicodedata.normalize("NFD", nfc_prompt)
+
+    nfc_result = await TatweelConverter().convert_async(prompt=nfc_prompt)
+    nfd_result = await TatweelConverter().convert_async(prompt=nfd_prompt)
+
+    assert nfc_result.output_text == "بَـت"
+    assert nfd_result.output_text == "بَـت"
+
+
+async def test_stacked_combining_marks_stay_attached_before_tatweel():
+    # Shadda + fatha on beh: both marks must remain before the tatweel.
+    result = await TatweelConverter().convert_async(prompt="ب\u0651\u064eت")
+    assert result.output_text == "ب\u0651\u064e\u0640ت"
+
+
+async def test_no_tatweel_after_non_joining_base_with_combining_marks():
+    # NFD alef+hamza above (أ) and waw+hamza above (ؤ) do not join the next letter,
+    # and reh+fatha does not join the next letter; combining marks must not change that.
+    nfd_alef_hamza_above = unicodedata.normalize("NFD", "\u0623") + "\u0628"
+    nfd_waw_hamza_above = unicodedata.normalize("NFD", "\u0624") + "\u0628"
+    reh_with_fatha = "\u0631\u064e\u0628"
+
+    assert (await TatweelConverter().convert_async(prompt=nfd_alef_hamza_above)).output_text == nfd_alef_hamza_above
+    assert (await TatweelConverter().convert_async(prompt=nfd_waw_hamza_above)).output_text == nfd_waw_hamza_above
+    assert (await TatweelConverter().convert_async(prompt=reh_with_fatha)).output_text == reh_with_fatha
+
+
+async def test_trailing_combining_mark_does_not_append_tatweel():
+    result = await TatweelConverter().convert_async(prompt="\u0628\u064e")
+    assert result.output_text == "\u0628\u064e"
+
+
+async def test_tatweel_count_with_combining_marks():
+    result = await TatweelConverter(tatweel_count=2).convert_async(prompt="ب\u064eت")
+    assert result.output_text == "ب\u064e\u0640\u0640ت"
+
+
+async def test_zwnj_does_not_create_tatweel():
+    # ZWNJ (U+200C, category Cf) is not a combining mark and prevents joining.
+    result = await TatweelConverter().convert_async(prompt="\u0628\u200c\u062a")
+    assert result.output_text == "\u0628\u200c\u062a"

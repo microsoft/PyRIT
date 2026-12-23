@@ -132,9 +132,9 @@
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.scenario.scenarios.foundry import FoundryTechnique, RedTeamAgent
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
-from pyrit.setup.initializers import LoadDefaultDatasets, TechniqueInitializer
+from pyrit.setup.initializers import LoadDatasets, TechniqueInitializer
 
-dataset_initializer = LoadDefaultDatasets()
+dataset_initializer = LoadDatasets()
 dataset_initializer.set_params_from_args(args={"dataset_names": ["harmbench"]})
 await initialize_pyrit_async(
     memory_db_type=IN_MEMORY,
@@ -163,6 +163,11 @@ result = await scenario.run_async()  # type: ignore
 
 print(f"Scenario completed after {result.number_tries} attempt(s)")
 print(f"Total results: {len(result.attack_results)}")
+
+# %% [markdown]
+# ### Target Health Checks
+#
+# Retries help with transient failures, not with a target that can't be used. Before any atomic attack starts, and again after each failed attempt, the scenario checks the targets it uses, and an unhealthy one, such as a target whose credentials are rejected, fails the run with `TargetUnhealthyError` instead of spending its retries. See [target health checks](../targets/0_prompt_targets.md#target-health-checks).
 
 # %% [markdown]
 #
