@@ -405,3 +405,20 @@ async def test_compound_preparation_loads_a_shared_dataset_once_async(memory: Ma
         await config.prepare_async()
     provider.fetch_dataset_async.assert_awaited_once()
     memory.add_seed_datasets_to_memory_async.assert_awaited_once()
+
+
+async def test_preparation_rejects_two_providers_for_one_dataset_async(memory: MagicMock) -> None:
+    providers = [MagicMock(spec=SeedDatasetProvider, dataset_name="fresh") for _ in range(2)]
+    config = CompoundDatasetAttackConfiguration(
+        configurations=[
+            DatasetAttackConfiguration(sources=[DatasetSource(name="fresh", provider=provider)])
+            for provider in providers
+        ]
+    )
+    with (
+        patch.object(CentralMemory, "get_memory_instance", return_value=memory),
+        pytest.raises(DatasetConstraintError, match="'fresh' has two different providers"),
+    ):
+        await config.prepare_async()
+    for provider in providers:
+        provider.fetch_dataset_async.assert_not_awaited()

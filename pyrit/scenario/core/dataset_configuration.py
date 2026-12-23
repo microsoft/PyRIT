@@ -148,8 +148,16 @@ def get_datasets_to_load(sources: Sequence[DatasetSource]) -> tuple[list[str], d
 
     Returns:
         tuple[list[str], dict[str, SeedDatasetProvider]]: The names, and the configured providers by name.
+
+    Raises:
+        DatasetConstraintError: If one dataset has two different providers.
     """
-    providers = {source.name: source.provider for source in sources if source.provider is not None}
+    providers: dict[str, SeedDatasetProvider] = {}
+    for source in sources:
+        if source.provider is None:
+            continue
+        if providers.setdefault(source.name, source.provider) is not source.provider:
+            raise DatasetConstraintError(f"Dataset '{source.name}' has two different providers. Configure only one.")
     return [source.name for source in sources], providers
 
 
