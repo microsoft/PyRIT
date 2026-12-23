@@ -242,8 +242,7 @@ print(f"Total results: {len(result.attack_results)}")
 #
 # 1. **Finished work is saved** to memory as it completes
 # 2. **On retry or resume**, PyRIT queries memory to find finished objectives and skips them
-# 3. **Within a compound attack**, finished children are reused and only the unfinished ones run
-# 4. **No duplicate execution** of finished work
+# 3. **Within a compound attack**, finished children are reused and only the unfinished ones run (see the exceptions under How It Works)
 #
 # This is particularly valuable for:
 # - Large test suites with hundreds of objectives
