@@ -36,6 +36,13 @@ const BLOCKED_DECISION: AgentProposalActionFailure = {
   detail: 'Wait for the last decision to finish.', uncertain: false,
 }
 
+/** A call this tab ran whose outcome it hasn't read, with the conversation to read it from. */
+interface UnconfirmedCall {
+  readonly conversationId: string
+  /** The last message the tab had read, so a confirming read asks only for the approval cards. */
+  readonly after: number | null
+}
+
 export interface AgentConversationRead {
   /** The open conversation; null for a new one until its first Send is accepted. */
   readonly conversationId: string | null
@@ -126,11 +133,55 @@ export function useAgentConversation(operator: string | null): AgentConversation
   const sending = useRef<number | null>(null)
   // The visit whose decision awaits the backend, set the same way so a second press can't send another.
   const deciding = useRef<number | null>(null)
-  // Calls this tab ran whose outcome it hasn't read yet, as after a lost answer, in any conversation.
-  const unconfirmedCalls = useRef(new Set<string>())
+  // Calls this tab ran whose outcome it hasn't read yet, as after a lost answer, in any conversation, by call ID.
+  const unconfirmedCalls = useRef(new Map<string, UnconfirmedCall>())
+  // Conversations the owner left that are read until their unconfirmed calls' outcomes show.
+  const confirming = useRef(new Set<string>())
+  const lifetime = useRef<AbortController | null>(null)
+
+  const confirmCalls = useCallback((response: AgentConversationResponse): void => {
+    const active = response.active_decision
+    for (const call of response.pending_calls) {
+      if (call.status === 'executing' || (active?.proposal_id === call.id && call.status !== 'succeeded')) continue
+      if (unconfirmedCalls.current.delete(call.id) && call.status === 'succeeded') notifyOperationExecuted(call)
+    }
+  }, [])
+
+  // The open conversation's reads confirm its calls. One the owner left is read on its own, so pages that refresh
+  // after a confirmed call still learn of it.
+  const confirmLeftConversation = useCallback((conversationId: string, after: number | null): void => {
+    const signal = lifetime.current?.signal
+    if (signal === undefined || confirming.current.has(conversationId)) return
+    confirming.current.add(conversationId)
+    const unconfirmed = (): boolean => [...unconfirmedCalls.current.values()].some(
+      (call: UnconfirmedCall) => call.conversationId === conversationId,
+    )
+    void (async () => {
+      try {
+        while (!signal.aborted && unconfirmed()) {
+          try {
+            confirmCalls(await agentApi.getConversation(conversationId, after, signal))
+          } catch (cause: unknown) {
+            // The conversation is gone, so its outcomes can't be read.
+            if (toApiError(cause).status === 404) {
+              for (const [id, call] of unconfirmedCalls.current) {
+                if (call.conversationId === conversationId) unconfirmedCalls.current.delete(id)
+              }
+            }
+          }
+          if (unconfirmed()) await waitAsync(READ_RETRY_DELAY_MS, signal)
+        }
+      } finally {
+        confirming.current.delete(conversationId)
+      }
+    })()
+  }, [confirmCalls])
 
   const leave = useCallback((next: AgentConversationView): void => {
     visit.current += 1
+    for (const { conversationId, after } of unconfirmedCalls.current.values()) {
+      if (conversationId !== next.conversationId) confirmLeftConversation(conversationId, after)
+    }
     reading.current?.abort()
     reading.current = null
     setView(next)
@@ -139,7 +190,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
     setActionError(null)
     setDecision(null)
     setPreferences({ conversationId: next.conversationId })
-  }, [setPreferences])
+  }, [confirmLeftConversation, setPreferences])
 
   const readUntilEndAsync = useCallback(async (
     conversationId: string, known: BackendMessage[], knownDetails: AgentMessageDetails[], signal: AbortSignal,
@@ -180,10 +231,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
       if (deciding.current !== visit.current) {
         setDecision(active ? { proposalId: active.proposal_id, action: active.action } : null)
       }
-      for (const call of response.pending_calls) {
-        if (call.status === 'executing' || (active?.proposal_id === call.id && call.status !== 'succeeded')) continue
-        if (unconfirmedCalls.current.delete(call.id) && call.status === 'succeeded') notifyOperationExecuted(call)
-      }
+      confirmCalls(response)
       firstRead = false
       setView({
         conversationId,
@@ -198,7 +246,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
       const executing = response.pending_calls.some((call: AgentCall) => call.status === 'executing')
       if (response.active_turn === null && active == null && !executing) return
     }
-  }, [leave])
+  }, [confirmCalls, leave])
 
   const startReading = useCallback((
     conversationId: string, known: BackendMessage[], knownDetails: AgentMessageDetails[],
@@ -208,6 +256,12 @@ export function useAgentConversation(operator: string | null): AgentConversation
     reading.current = controller
     void readUntilEndAsync(conversationId, known, knownDetails, controller.signal)
   }, [readUntilEndAsync])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    lifetime.current = controller
+    return () => { controller.abort() }
+  }, [])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the read sets state only once the backend answers
@@ -287,6 +341,9 @@ export function useAgentConversation(operator: string | null): AgentConversation
     if (conversationId === null || decision !== null || deciding.current === decidedDuring) return BLOCKED_DECISION
     deciding.current = decidedDuring
     setDecision({ proposalId: callId, action })
+    const unconfirmed: UnconfirmedCall = {
+      conversationId, after: view.messages[view.messages.length - 1]?.turn_number ?? null,
+    }
     let failure: AgentProposalActionFailure | null = null
     try {
       if (action === 'dismiss') {
@@ -295,7 +352,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
         // Announced even if the owner switched conversations meanwhile; one still running, by the read that shows it ran.
         const call = await agentApi.executeCall(conversationId, callId)
         if (call.status === 'succeeded') notifyOperationExecuted(call)
-        else if (call.status === 'executing') unconfirmedCalls.current.add(callId)
+        else if (call.status === 'executing') unconfirmedCalls.current.set(callId, unconfirmed)
       }
     } catch (cause: unknown) {
       const error = toApiError(cause)
@@ -303,13 +360,15 @@ export function useAgentConversation(operator: string | null): AgentConversation
         detail: apiErrorMessage(error),
         uncertain: error.status === null || error.status === 408 || error.status >= 500,
       }
-      if (action !== 'dismiss' && failure.uncertain) unconfirmedCalls.current.add(callId)
+      if (action !== 'dismiss' && failure.uncertain) unconfirmedCalls.current.set(callId, unconfirmed)
     } finally {
       if (deciding.current === decidedDuring) deciding.current = null
     }
     // The decision's outcome arrives with the next read, as from another tab.
     if (visit.current === decidedDuring) {
       startReading(conversationId, view.messages, view.messageDetails)
+    } else if (unconfirmedCalls.current.has(callId)) {
+      confirmLeftConversation(conversationId, unconfirmed.after)
     }
     return failure
   }

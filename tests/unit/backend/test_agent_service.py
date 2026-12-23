@@ -5,8 +5,9 @@ import asyncio
 import json
 import uuid
 from collections.abc import Callable, Sequence
+from datetime import timedelta
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import text
@@ -786,6 +787,96 @@ async def test_a_read_after_a_cut_off_question_while_a_turn_runs_shows_the_next_
     assert read.active_turn is not None
     assert not read.interrupted
     assert [(detail.sequence, detail.follows_unanswered) for detail in read.message_details] == [(1, True)]
+
+
+async def test_a_read_shows_another_workers_turn_that_started_while_its_messages_were_read(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    conversation = CoPyRITAgentConversation(title="Hello")
+    await save_agent_conversation_async(
+        memory=sqlite_instance, conversation=conversation, messages=[_question(conversation)]
+    )
+    remote_turn = uuid.uuid4()
+
+    # The other worker saved its question and took the lease after the first lease read.
+    with patch.object(
+        sqlite_instance, "get_copyrit_agent_turn_id_async", new_callable=AsyncMock, side_effect=[None, remote_turn]
+    ):
+        read = await _read_async(AgentService(), conversation.id)
+
+    assert read.active_turn is not None and read.active_turn.id == remote_turn
+    assert not read.interrupted
+
+
+def _recording_renewals(memory: MemoryInterface) -> tuple[list[uuid.UUID], asyncio.Event, Any]:
+    """Record each lease renewal's holder, renewing every second of a three second lease."""
+    holders: list[uuid.UUID] = []
+    renewed = asyncio.Event()
+    renew = memory.renew_copyrit_agent_lease_async
+
+    async def renew_async(*, conversation_id: uuid.UUID, holder_id: uuid.UUID) -> bool:
+        holders.append(holder_id)
+        renewed.set()
+        return await renew(conversation_id=conversation_id, holder_id=holder_id)
+
+    patched = (
+        patch.object(MemoryInterface, "COPYRIT_AGENT_LEASE", timedelta(seconds=3)),
+        patch.object(memory, "renew_copyrit_agent_lease_async", side_effect=renew_async),
+    )
+    return holders, renewed, patched
+
+
+async def test_a_running_turn_renews_its_lease_until_it_ends(
+    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    holders, renewed, (short_lease, recorded) = _recording_renewals(sqlite_instance)
+    agent_target.hold = asyncio.Event()
+    service = AgentService()
+
+    with short_lease, recorded:
+        conversation, turn_id = await _send_async(service, wait=False)
+        await asyncio.wait_for(renewed.wait(), timeout=TEST_WATCHDOG_SECONDS)
+        assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation.id) == turn_id
+        agent_target.hold.set()
+        await _finish_turn_async(service, conversation.id)
+
+    assert set(holders) == {turn_id}
+    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation.id) is None
+
+
+async def test_an_approved_call_renews_its_lease_and_reads_as_a_decision_not_a_turn(
+    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    toolset = MockRestToolset(results={"save_note": {}}, writes={"save_note"})
+    agent_target.calls = [("save_note", {})]
+    service = AgentService()
+    conversation, _ = await _send_async(service, toolset=toolset)
+    (call,) = (await _read_async(service, conversation.id)).pending_calls
+    holders, renewed, (short_lease, recorded) = _recording_renewals(sqlite_instance)
+    toolset.hold = asyncio.Event()
+
+    with short_lease, recorded:
+        decision = asyncio.create_task(
+            service.decide_call_async(
+                conversation_id=conversation.id,
+                call_id=call.id,
+                owner_principal=None,
+                dismiss=False,
+                toolset=toolset,
+                authorization=None,
+            )
+        )
+        await asyncio.wait_for(renewed.wait(), timeout=TEST_WATCHDOG_SECONDS)
+        running = await _read_async(service, conversation.id)
+        toolset.hold.set()
+        decided = await asyncio.wait_for(decision, timeout=TEST_WATCHDOG_SECONDS)
+
+    assert [item.status for item in running.pending_calls] == ["executing"]
+    assert running.active_decision is not None and running.active_decision.proposal_id == call.id
+    assert running.active_turn is None and not running.interrupted
+    assert decided.status == "succeeded"
+    assert set(holders) == {call.id}
+    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation.id) is None
 
 
 async def test_a_turn_still_starting_lists_as_responding_reads_as_neither_active_nor_interrupted_and_refuses_another(

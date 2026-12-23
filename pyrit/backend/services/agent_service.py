@@ -29,7 +29,11 @@ from pyrit.backend.models.agent import (
     AgentConversationSummary,
 )
 from pyrit.backend.rest_tools import RestToolset
-from pyrit.backend.services.agent_approval import AgentApprovalService, AgentProposalConflictError
+from pyrit.backend.services.agent_approval import (
+    AgentApprovalService,
+    AgentProposalConflictError,
+    hold_agent_lease_async,
+)
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.backend.services.agent_tools import AgentRestToolset, AgentToolProvider
 from pyrit.backend.services.component_lifecycle import construct_component_async, release_component_async
@@ -440,9 +444,14 @@ class AgentService:
         remote_turn = None if turn else await memory.get_copyrit_agent_turn_id_async(conversation_id=conversation_id)
         # The whole conversation is read, so the messages before the requested sequence count too.
         messages = await _read_messages_async(conversation_id=conversation_id)
-        # Checked again after: a start saves the operator's message before its turn is listed.
+        # Checked again after: a start saves the operator's message before its turn is listed or holds the lease.
         turn = turn or self._turns.get(conversation_id)
+        if turn is None and remote_turn is None:
+            remote_turn = await memory.get_copyrit_agent_turn_id_async(conversation_id=conversation_id)
         calls = await memory.get_copyrit_agent_calls_async(conversation_id=conversation_id)
+        if remote_turn in {call.id for call in calls}:
+            # An approved call holds the lease, which the active decision reports instead.
+            remote_turn = None
         executing = next((call for call in calls if call.status == "executing"), None)
         running = turn is not None or remote_turn is not None or conversation_id in self._starting
         interrupted = not running and any(CoPyRITAgentMessageDetails.unanswered(messages[-1:]))
@@ -642,6 +651,11 @@ class AgentService:
             return await turn.target.send_prompt_async(message=question, send_context=turn.context)
 
     async def _finish_turn_async(self, *, turn: ActiveAgentTurn) -> None:
+        # The lease is renewed until the turn's record is saved and its lease released.
+        async with hold_agent_lease_async(conversation_id=turn.conversation_id, holder_id=turn.id):
+            await self._end_turn_async(turn=turn)
+
+    async def _end_turn_async(self, *, turn: ActiveAgentTurn) -> None:
         await asyncio.wait([turn.reply])
         try:
             if turn.reply.cancelled():

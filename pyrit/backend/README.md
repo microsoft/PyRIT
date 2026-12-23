@@ -1394,7 +1394,9 @@ Valid requests return `awaiting_approval` and a server-generated `call_id`. The 
 review the arguments, **Execute**, **Dismiss**, or **Ask for changes**. A revision uses the
 same tool with `revises_proposal_id` outside `body`. Omit it for independent proposals.
 
-The database coordinates turns and owner decisions across workers. An approval claims its
+The database coordinates turns and owner decisions across workers. A running turn or approval
+holds the conversation with a 60-second lease that its worker renews, so after a crash the
+conversation can continue within a minute and an unfinished approval reads as `unknown`. An approval claims its
 call before contacting the destination and records the outcome afterward. No transaction stays
 open during the request. Keep worker affinity for stopping a live reply, which runs in its
 original process. Live runtime reinitialization is refused during a turn or decision. Shutdown
