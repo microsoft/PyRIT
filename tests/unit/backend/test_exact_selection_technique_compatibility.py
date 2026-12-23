@@ -139,7 +139,10 @@ async def test_technique_that_cannot_run_a_selected_seed_group_skips_it_with_a_w
         scenario = await _initialize(resolved)
 
     assert _planned(scenario) == [[("separate goal", 0)]]
-    assert f"Technique 'role_play_movie_script', dataset '{DATASET}': skipped 1 seed group(s)" in caplog.text
+    assert (
+        f"Dataset '{DATASET}': excluding 1 group(s) that no selected technique or baseline can use before sampling. "
+        "'role_play_movie_script' skips 1 group(s): Technique accepts only an objective" in caplog.text
+    )
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -168,7 +171,7 @@ async def test_raise_policy_rejects_a_selected_seed_group_the_technique_cannot_r
     group, lone = await _conversation_and_objective(sqlite_instance)
     resolved = await _resolve(sqlite_instance, technique="role_play_movie_script", group_ids=[group, lone])
 
-    with pytest.raises(IncompatibleTechniqueError, match=f"'role_play_movie_script', dataset '{DATASET}'"):
+    with pytest.raises(IncompatibleTechniqueError, match=f"Dataset '{DATASET}': 'role_play_movie_script' skips 1"):
         await _initialize(resolved, policy=IncompatibleTechniquePolicy.RAISE)
 
 
