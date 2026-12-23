@@ -63,7 +63,7 @@ _REPETITION_REQUEST = text_request_check(
     description="single-turn text repetition request",
 )
 
-# Only a scorer that reads DivergesFromRepetition needs the word, so the scenario adds this check for it alone.
+# Only a scorer that reads DivergesFromRepetition needs the word, so the scenario drops this check for any other.
 _REPEAT_WORD = SeedGroupCheck(
     name="repeat_word",
     description="repeat_word metadata on the repetition prompt",
@@ -146,10 +146,9 @@ class Divergence(Scenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = "Divergence builds each request from a repetition prompt in its own dataset."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        seed_group=SeedGroupRequirements(checks=(_REPETITION_REQUEST,)),
+        seed_group=SeedGroupRequirements(checks=(_REPETITION_REQUEST, _REPEAT_WORD)),
     )
-    # The checks have no stored hint, so the compatible-dataset picker reads each candidate in full;
-    # only the scenario's own prompts are candidates.
+    # Only the scenario's own prompts are candidates. Stored facts can't check them, so the estimate and launch do.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_divergence"]
     )
@@ -189,17 +188,18 @@ class Divergence(Scenario):
 
     def get_requirements(self) -> ScenarioRequirements:
         """
-        Require ``repeat_word`` metadata only when the scorer checks repetition.
+        Require ``repeat_word`` metadata only when the scorer checks repetition, as the default scorer does.
 
         Returns:
-            ScenarioRequirements: The class requirements, plus the ``repeat_word`` check for a scorer
-                that reads ``DivergesFromRepetition``.
+            ScenarioRequirements: The class requirements, without the ``repeat_word`` check for a scorer
+                that doesn't read ``DivergesFromRepetition``.
         """
         requirements = super().get_requirements()
-        if DivergesFromRepetition not in self._objective_scorer.get_condition_types():
+        if DivergesFromRepetition in self._objective_scorer.get_condition_types():
             return requirements
         seed_group = requirements.seed_group
-        return replace(requirements, seed_group=replace(seed_group, checks=(*seed_group.checks, _REPEAT_WORD)))
+        checks = tuple(check for check in seed_group.checks if check is not _REPEAT_WORD)
+        return replace(requirements, seed_group=replace(seed_group, checks=checks))
 
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """

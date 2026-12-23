@@ -758,9 +758,11 @@ async def _compare_dataset_names_ignoring_case(memory: MemoryInterface) -> None:
     async with await memory.get_session_async() as session:
         statement = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'SeedPromptEntries'"
         create = (await session.execute(text(statement))).scalar_one()
-        assert create.count("dataset_name VARCHAR,") == 1
+        assert create.count("dataset_name VARCHAR(256),") == 1
         await session.execute(text('DROP TABLE "SeedPromptEntries"'))
-        await session.execute(text(create.replace("dataset_name VARCHAR,", "dataset_name VARCHAR COLLATE NOCASE,")))
+        await session.execute(
+            text(create.replace("dataset_name VARCHAR(256),", "dataset_name VARCHAR(256) COLLATE NOCASE,"))
+        )
         await session.commit()
 
 

@@ -131,7 +131,7 @@ class _ScenarioLaunchOptions(BaseModel):
     max_retries: _RequestMaxRetries | None = Field(
         None,
         description=(
-            "Budget of unplanned failures: objectives that may end incomplete from unexpected exceptions "
+            "Budget of unplanned failures: objectives that may end incomplete "
             "(each trial counts separately) before the run fails; omit to use the run default"
         ),
     )

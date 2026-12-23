@@ -147,10 +147,14 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   skipped and launch follows the incompatible technique policy.
 - Unmet requirements block the run under either incompatible technique policy, except
   `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
-  docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker offer
-  only compatible datasets.
+  docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker leave
+  out datasets that stored facts rule out; the estimate and launch check the contents.
 - Override `get_requirements()` only when a need depends on the run, such as the selected datasets
-  (see `DeletionResidue`); it may read the resolved run configuration. Builders get the scorer and baseline
+  (see `DeletionResidue`), techniques (see `RedTeamAgent`) or parameters (see `AssertPolicy`); it may read
+  the resolved run configuration. The registry calls it on an instance it never configures, so an override
+  must not raise there and returns the class `REQUIREMENTS` until the configuration it reads resolves: the
+  catalog and the dataset picker describe default settings. Take each need from the constant of the component
+  that has it, such as a converter's or generator's `TARGET_REQUIREMENTS`. Builders get the scorer and baseline
   requirements from the context: pass `context.objective_scorer_requirements` and
   `context.baseline_seed_group_requirements` to every `MatrixAtomicAttackBuilder`. Omitting either is
   deprecated and means no requirement. A scenario that builds its own baseline applies `baseline_seed_group`
@@ -170,9 +174,9 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   doesn't change the population, so it needs no bump. Requirements stay out of run identity. A
   scenario-level `TARGET_REQUIREMENTS` is deprecated: a definition is moved into `REQUIREMENTS.objective_target`,
   and a read returns that requirement with a warning.
-- The catalog shows what a scenario needs before launch: the registry calls `get_requirements()` on an
-  unconfigured scenario, so an override must work before `initialize_async()`, and each requirement type's
-  `describe()` names and words its own requirements. Technique requirements stay out of the catalog.
+- The catalog shows what a scenario needs before launch, from `get_requirements()` on an unconfigured scenario
+  (see above), and each requirement type's `describe()` names and words its own requirements. Technique
+  requirements stay out of the catalog.
 
 ## Dataset Loading
 

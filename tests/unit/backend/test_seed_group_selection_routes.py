@@ -320,6 +320,8 @@ async def test_oversized_selection_is_rejected_before_resolution(client: AsyncCl
     ("path", "launch_fields"),
     [
         (f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate", {}),
+        # The launch form asks readiness with the estimate's request, so a renamed field must not pass there either.
+        (f"/api/scenarios/catalog/{SCENARIO_NAME}/readiness", {}),
         ("/api/scenarios/runs", {"scenario_name": SCENARIO_NAME, "target_name": TARGET_NAME}),
     ],
 )
@@ -334,6 +336,10 @@ async def test_the_earlier_selection_field_returns_422_instead_of_using_default_
     with (
         patch("pyrit.backend.routes.scenarios.get_scenario_service", side_effect=AssertionError("estimate")),
         patch("pyrit.backend.routes.scenarios.get_scenario_run_service", side_effect=AssertionError("launch")),
+        patch(
+            "pyrit.backend.routes.scenarios.ScenarioConfigurationResolver.resolve_readiness_async",
+            side_effect=AssertionError("readiness"),
+        ),
     ):
         response = await client.post(path, json={**launch_fields, "example_selection": earlier_selection})
 

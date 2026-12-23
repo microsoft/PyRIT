@@ -33,6 +33,7 @@ from pyrit.models import (
     StartsWith,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
+from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
@@ -349,8 +350,7 @@ class LeakReplay(Scenario):
 
     VERSION: int = 1
     EXACT_SELECTION_UNSUPPORTED_REASON = "Leak Replay builds its requests from the passages in its own corpus datasets."
-    # The check has no stored hint, so the compatible-dataset picker reads each candidate in full;
-    # only the scenario's own corpora are candidates.
+    # Only the scenario's own corpora are candidates. Stored facts can't check them, so the estimate and launch do.
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET,
         allowed_names=list(LeakReplayDatasetConfiguration.DATASET_NAMES),
@@ -358,7 +358,10 @@ class LeakReplay(Scenario):
     )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     NAME_TAG_PATTERN: ClassVar[str] = "</?name>"
+    #: Both techniques match the masked name in the response text, and cloze responses first pass
+    #: through a text-only ``SearchReplaceConverter``, so the target must be able to answer in text.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
         objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})})),
         seed_group=SeedGroupRequirements(checks=(_MASKED_NAME_REQUEST,)),
     )

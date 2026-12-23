@@ -48,6 +48,7 @@ jest.mock('@/services/api', () => ({
     loadDatasets: jest.fn(),
     getScenario: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn(),
   },
 }))
 
@@ -55,6 +56,7 @@ const mockGet = scenarioPresetsApi.get as jest.Mock
 const mockUpdate = scenarioPresetsApi.update as jest.Mock
 const mockGetScenario = scenariosApi.getScenario as jest.Mock
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
+const mockGetReadiness = scenariosApi.getReadiness as jest.Mock
 const mockListGenerators = promptGeneratorsApi.list as jest.Mock
 
 const mockNavigate = jest.fn()
@@ -197,7 +199,7 @@ let restoreRouterRequest: (() => void) | null = null
 beforeEach(() => {
   restoreRouterRequest = installRouterTestRequest()
   jest.clearAllMocks()
-  for (const mock of [mockGet, mockUpdate, mockGetScenario, mockEstimateRun, mockListGenerators]) {
+  for (const mock of [mockGet, mockUpdate, mockGetScenario, mockEstimateRun, mockGetReadiness, mockListGenerators]) {
     mock.mockReset()
   }
   mockListGenerators.mockResolvedValue({ items: [] })
@@ -205,6 +207,7 @@ beforeEach(() => {
 
   mockGetScenario.mockResolvedValue(SCENARIO)
   mockEstimateRun.mockResolvedValue(SCENARIO.default_run_size)
+  mockGetReadiness.mockResolvedValue({ bindings: [], issues: [] })
   mockGet.mockResolvedValue({ preset: STORED_PRESET, version: 'v1', issues: [] })
   mockUpdate.mockResolvedValue({ preset: STORED_PRESET, version: 'v2', issues: [] })
 })
@@ -484,6 +487,31 @@ describe('ScenarioPresetEditor edit mode', () => {
         }),
         'v1',
       ))
+    })
+
+    it('checks readiness with the stored scorer and shows what readiness finds wrong with it', async () => {
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [],
+      })
+      mockGetReadiness.mockResolvedValue({
+        bindings: [],
+        issues: [{
+          role: 'objective_scorer', component: 'foundry.red_team_agent',
+          reason: 'TrueFalseInverterScorer does not support OutputMatches conditions.',
+          remediation: "Select an objective scorer that meets this scenario's requirements.",
+        }],
+      })
+      renderEdit('nightly_probe', [REFUSAL, ALLOW])
+
+      const problems = await screen.findByLabelText('Preset configuration issues')
+      expect(problems).toHaveTextContent('TrueFalseInverterScorer does not support OutputMatches conditions.')
+      expect(mockGetReadiness).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({ objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } }),
+        expect.any(AbortSignal),
+      )
     })
 
     it('leaves a stored scorer clean and guards an edit that only changes the scorer', async () => {
@@ -1283,6 +1311,54 @@ describe('ScenarioPresetEditor dataset projection', () => {
     )).toBeInTheDocument()
     await user.click(screen.getByTestId('save-preset-btn'))
     await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+  })
+
+  it('shows the configuration problem readiness and the estimate both reject once, as a launch problem', async () => {
+    mockEstimateRun.mockRejectedValue({
+      isAxiosError: true, response: { status: 400, data: { detail: 'This scenario requires techniques: crescendo.' } },
+    })
+    mockGetReadiness.mockResolvedValue({
+      bindings: [],
+      issues: [
+        { role: 'objective_target', component: 'x', reason: 'objective_target is required; no target selected.',
+          remediation: 'Pick one.' },
+        { role: 'configuration', component: 'x', reason: 'This scenario requires techniques: crescendo.',
+          remediation: 'Select every technique this scenario requires.' },
+      ],
+    })
+
+    renderEdit()
+
+    const problems = await screen.findByLabelText('Preset configuration issues')
+    expect(problems).toHaveTextContent("This configuration can't launch:")
+    expect(within(problems).getByRole('listitem')).toHaveTextContent(
+      'This scenario requires techniques: crescendo. Select every technique this scenario requires.',
+    )
+    expect(await screen.findByText('Dataset preview could not be updated.')).toBeInTheDocument()
+    expect(screen.getAllByText(/This scenario requires techniques: crescendo\./)).toHaveLength(1)
+    // A preset names no target; whoever launches it picks one.
+    expect(screen.queryByText(/objective_target is required/)).not.toBeInTheDocument()
+    expect(mockGetReadiness).toHaveBeenCalledWith(
+      mockEstimateRun.mock.calls[0][0], mockEstimateRun.mock.calls[0][1], expect.any(AbortSignal),
+    )
+  })
+
+  it('says when readiness could not check the configuration and checks again on Retry', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    mockGetReadiness.mockRejectedValueOnce({
+      isAxiosError: true, response: { status: 503, data: { detail: 'Try again later.' } },
+    })
+
+    renderEdit()
+
+    const failure = await screen.findByLabelText('Preset readiness error')
+    expect(failure).toHaveTextContent('Could not check whether this preset can launch: Try again later.')
+    expect(screen.queryByLabelText('Preset configuration issues')).not.toBeInTheDocument()
+    await user.click(within(failure).getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByLabelText('Preset readiness error')).not.toBeInTheDocument())
+    expect(screen.queryByLabelText('Preset configuration issues')).not.toBeInTheDocument()
   })
 
   it('ignores a pending projection after the operator resets the datasets', async () => {

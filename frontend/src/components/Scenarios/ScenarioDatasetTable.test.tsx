@@ -108,7 +108,7 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.queryByRole('button', { name: 'Reset datasets', exact: true })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Load datasets', exact: true })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Remove stored' })).toBeInTheDocument()
-    // Compatible choices are already stored, so there is no loading rule to pick.
+    // Nothing selected has a provider to refresh from, so there is no loading rule to pick.
     expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()
     // Without the loading rule, one divider separates the selection from the total limit.
     expect(screen.getAllByRole('separator')).toHaveLength(1)
@@ -159,6 +159,24 @@ describe('ScenarioDatasetTable', () => {
       initialRequest={linked} />)
     expect(screen.getByText('Not in the compatible list')).toBeInTheDocument()
     expect(screen.queryByText('Not stored in memory')).not.toBeInTheDocument()
+  })
+
+  it('offers a removed compatible default again before it is stored', async () => {
+    const user = userEvent.setup()
+    const onChange = jest.fn()
+    render(<Harness compatibleOnly onChange={onChange} datasets={[REMOTE]}
+      options={{ ...OPTIONS, mode: 'subset', allowed_names: ['remote'] }}
+      defaults={{ ...DEFAULTS, sources: [{ name: 'remote', max_size: 'all', fetch: 'if_missing', configured_provider: false }] }} />)
+    expect(screen.getByText('Not stored in memory')).toBeInTheDocument()
+    expect(screen.queryByText('Not in the compatible list')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Remove remote' }))
+    expect(screen.queryByText('No compatible datasets available.')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    await user.click(screen.getByRole('option', { name: 'remote (Unknown)', exact: true }))
+
+    expect(screen.getByRole('button', { name: 'Remove remote' })).toBeInTheDocument()
+    expect(onChange).toHaveBeenLastCalledWith({ sources: [{ name: 'remote' }] })
   })
 
   it('preserves generic default fallback, final-source guard, Reset and metadata refresh', async () => {
