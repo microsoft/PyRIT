@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from build_scripts import build_backend, prepare_package
 from build_scripts.stamp_compatibility import read_stamp, stamp_source, verify_distribution, verify_frontend
@@ -367,14 +368,20 @@ def test_package_preparation_embeds_one_identity(source, monkeypatch):
 
 
 @pytest.mark.filterwarnings("error:Python 3.14 will, by default, filter extracted tar archives:DeprecationWarning")
-def test_sdist_wheel_install_without_git(source, monkeypatch):
+def test_sdist_wheel_install_without_git(*, source: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep contract generation and wheel installation working from a Git-free source distribution.
+
+    Args:
+        source (Path): Isolated package source tree and build-output owner.
+        monkeypatch (pytest.MonkeyPatch): Environment isolation for source provenance.
+    """
     stamp = _stamp(source, monkeypatch)
     _frontend(source, stamp)
     monkeypatch.delenv("PYRIT_SOURCE_COMMIT")
     (source / "pyrit/__init__.py").write_text("")
     shutil.copy2(ROOT / "pyrit/_compatibility.py", source / "pyrit/_compatibility.py")
     shutil.copytree(ROOT / "build_scripts", source / "build_scripts", ignore=shutil.ignore_patterns("__pycache__"))
-    contract = Path("contracts/code_execution")
+    contract = Path("contracts")
     shutil.copytree(ROOT / contract, source / contract)
     (source / "pyproject.toml").write_text(
         '[project]\nname="pyrit"\nversion="1.2.0.dev0"\n'
@@ -409,6 +416,23 @@ def test_sdist_wheel_install_without_git(source, monkeypatch):
         "prepare_package.py",
         "stamp_compatibility.py",
     }
+    generated = source / "generated"
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(extracted / "build_scripts" / "code_execution_contract.py"),
+            "--output-directory",
+            str(generated),
+        ],
+        cwd=source,
+        env=build_env,
+        check=True,
+        capture_output=True,
+        timeout=TEST_WATCHDOG_SECONDS,
+    )
+    assert (generated / "pyrit_contracts" / "code_execution" / "v1" / "host_pb2.py").is_file()
+    assert (generated / "pyrit_contracts" / "example_execution" / "v1" / "process_pb2.py").is_file()
     subprocess.run(
         [sys.executable, "-c", "from build_scripts.build_backend import build_wheel; build_wheel('dist')"],
         cwd=extracted,
@@ -419,7 +443,7 @@ def test_sdist_wheel_install_without_git(source, monkeypatch):
     wheel = next((extracted / "dist").glob("*.whl"))
     installed = source / "installed"
     with zipfile.ZipFile(wheel) as bundle:
-        assert not any(name.startswith(("build_scripts/", "contracts/code_execution/")) for name in bundle.namelist())
+        assert not any(name.startswith(("build_scripts/", "contracts/")) for name in bundle.namelist())
         bundle.extractall(installed)
     result = subprocess.run(
         [sys.executable, "-c", "from pyrit._compatibility import get_compatibility_id; print(get_compatibility_id())"],

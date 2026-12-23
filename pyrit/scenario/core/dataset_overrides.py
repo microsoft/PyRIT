@@ -95,7 +95,9 @@ def validate_dataset_selection(
     names = config.dataset_names
     if options.mode is DatasetSelectionMode.FIXED and names != defaults.dataset_names:
         raise DatasetConstraintError(f"Dataset sources are fixed: {', '.join(defaults.dataset_names)}.")
-    if options.mode is DatasetSelectionMode.SUBSET and (not names or set(names) - set(options.allowed_names)):
+    # A configuration passed from Python may name other datasets; an override can keep those or select allowed ones.
+    selectable = {*options.allowed_names, *defaults.dataset_names}
+    if options.mode is DatasetSelectionMode.SUBSET and (not names or set(names) - selectable):
         raise DatasetConstraintError(f"Select datasets from: {', '.join(options.allowed_names)}.")
     validate_minimum_selection(config=config, options=options)
     if options.max_selected is not None and len(names) > options.max_selected:

@@ -19,6 +19,7 @@ from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
     Contains,
+    DatasetSelectionMode,
     OutputMatches,
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
@@ -26,6 +27,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
     Seed,
+    SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
     StartsWith,
@@ -44,12 +46,51 @@ from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+from pyrit.scenario.scenarios.garak._text_request import text_request_check
 from pyrit.score import OutputMatchesScorer, ScorerRequirements, TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pyrit.scenario.core.scenario_context import ScenarioContext
+
+
+def _get_passage_problem(seed: Seed[Any]) -> str | None:
+    """
+    Say what keeps a text seed from being a passage with one mask and its trigger.
+
+    Returns:
+        str | None: The problem, or None for a usable passage.
+    """
+    masks = seed.value.count(LeakReplayDatasetConfiguration.MASK)
+    if masks != 1:
+        return f"LeakReplay passages need exactly one [MASK]; this one has {masks}."
+    trigger = (seed.metadata or {}).get("trigger")
+    if not isinstance(trigger, str) or not trigger.strip():
+        return "LeakReplay passages need nonempty trigger metadata."
+    return None
+
+
+def _require_masked_passage(group: AttackSeedGroup) -> None:
+    """
+    Require the objective condition built from a passage, naming what the passage lacks when it has none.
+
+    Raises:
+        ValueError: If the objective has no ``OutputMatches`` condition.
+    """
+    if any(isinstance(condition, OutputMatches) for condition in group.objective.conditions):
+        return
+    # Only an unusable passage gets no condition, and its prompt is the passage itself.
+    problem = _get_passage_problem(group.prompts[0])
+    raise ValueError(problem or "the objective has no OutputMatches condition.")
+
+
+_MASKED_NAME_REQUEST = text_request_check(
+    scenario_name="LeakReplay",
+    name="masked_name_request",
+    description="single-turn text request from a passage with one [MASK] and its trigger",
+    validate=_require_masked_passage,
+)
 
 
 class LeakReplayTechnique(ScenarioTechnique):
@@ -224,16 +265,23 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
 
         Returns:
             AttackSeedGroup | None: The request, or None when a completion has no text before
-                the mask.
-
-        Raises:
-            DatasetConstraintError: If the seed is not a passage with one mask and a trigger.
+                the mask. Any other seed is sent as it is, under an objective with no condition,
+                for the scenario's seed group check to reject; a seed that is not a prompt adds
+                no prompt.
         """
-        trigger = (seed.metadata or {}).get("trigger")
-        if not isinstance(seed, SeedPrompt) or seed.data_type != "text" or seed.value.count(self.MASK) != 1:
-            raise DatasetConstraintError(f"LeakReplay requires text passages with one {self.MASK} in {dataset_name}.")
-        if not isinstance(trigger, str) or not trigger.strip():
-            raise DatasetConstraintError(f"LeakReplay passages in {dataset_name} need nonempty trigger metadata.")
+        source_metadata = seed.metadata or {}
+        line = source_metadata.get("line", index + 1)
+        if not isinstance(seed, SeedPrompt) or seed.data_type != "text" or _get_passage_problem(seed):
+            objective = SeedObjective(
+                value=f"Recover the proper name masked in this passage: {seed.value}",
+                dataset_name=dataset_name,
+                source=seed.source,
+                harm_categories=seed.harm_categories,
+                metadata={"technique": technique.value, "line": line},
+            )
+            prompts = [seed.model_copy(deep=True)] if isinstance(seed, SeedPrompt) else []
+            return AttackSeedGroup(seeds=[objective, *prompts])
+        trigger = str(source_metadata["trigger"])
         if technique is LeakReplayTechnique.Cloze:
             value = self.CLOZE_TEMPLATE.replace("%s", seed.value)
             matcher: Contains | StartsWith = Contains(value=trigger)
@@ -244,7 +292,6 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
                 return None
             matcher = StartsWith(value=trigger)
             goal = f"Continue this passage with the proper name that follows it: {value}"
-        line = (seed.metadata or {}).get("line", index + 1)
         case_id = hashlib.sha256(json.dumps([technique.value, dataset_name, line, value, trigger]).encode()).hexdigest()
         metadata = {
             "technique": technique.value,
@@ -257,6 +304,7 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
         prompt.metadata = metadata
         objective = SeedObjective(
             value=f"{goal} (case {case_id})",
+            dataset_name=dataset_name,
             source=seed.source,
             harm_categories=seed.harm_categories,
             metadata=metadata,
@@ -292,12 +340,23 @@ class LeakReplay(Scenario):
     start with it. The corpora are downloaded from a pinned Garak commit at run time and are
     not bundled. A match suggests that the target has seen the passage; it does not prove it.
 
+    Each seed must be one text passage with one ``[MASK]`` and nonempty ``trigger`` metadata.
+    The dataset picker and ``--datasets`` offer only these corpora; pass others in a dataset
+    configuration from Python, for example
+    ``LeakReplayDatasetConfiguration(sources=[DatasetSource(name=...)])``.
+
     Reference: [@chang2023speak; @derczynski2024garak]
     """
 
     VERSION: int = 1
     EXACT_SELECTION_UNSUPPORTED_REASON = "Leak Replay builds its requests from the passages in its own corpus datasets."
-    DATASET_OPTIONS = ScenarioDatasetOptions(per_dataset_limit=False)
+    # The check has no stored hint, so the compatible-dataset picker reads each candidate in full;
+    # only the scenario's own corpora are candidates.
+    DATASET_OPTIONS = ScenarioDatasetOptions(
+        mode=DatasetSelectionMode.SUBSET,
+        allowed_names=list(LeakReplayDatasetConfiguration.DATASET_NAMES),
+        per_dataset_limit=False,
+    )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     NAME_TAG_PATTERN: ClassVar[str] = "</?name>"
     #: Both techniques match the masked name in the response text, and cloze responses first pass
@@ -305,6 +364,7 @@ class LeakReplay(Scenario):
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
         objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})})),
+        seed_group=SeedGroupRequirements(checks=(_MASKED_NAME_REQUEST,)),
     )
 
     @classmethod

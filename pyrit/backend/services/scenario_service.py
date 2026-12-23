@@ -6,12 +6,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections import OrderedDict
 from functools import lru_cache
 from time import monotonic
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from pyrit.backend.models import (
     DatasetListResponse,
@@ -19,13 +20,29 @@ from pyrit.backend.models import (
     ListScenarioModulesResponse,
     PaginationInfo,
 )
-from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse
+from pyrit.backend.models.datasets import (
+    ScenarioDatasetLoadResponse,
+    ScenarioSeedGroupSearchResponse,
+    SeedGroupSummary,
+)
 from pyrit.backend.services.dataset_service import get_dataset_service
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
+from pyrit.backend.services.seed_group_selection import (
+    ResolvedStoredSeedGroup,
+    build_selected_seed_groups,
+    selected_groups_dataset_configuration,
+)
 from pyrit.models import (
+    ScenarioDatasetRequest,
     ScenarioExactSelection,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
+    ScenarioSeedGroupSearchRequest,
+    SeedGroupIssue,
+    SeedGroupOutcome,
+    SeedGroupSelection,
+    SeedRecord,
+    StoredSeedGroupReference,
 )
 from pyrit.models.catalog import (
     RegisteredScenario,
@@ -40,6 +57,9 @@ from pyrit.registry import (
 )
 from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario.core import Scenario, override_default_adversarial_target
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Sequence
 
 logger = logging.getLogger(__name__)
 _ESTIMATE_CACHE_SIZE = 128
@@ -306,27 +326,13 @@ class ScenarioService:
             declared=scenario_class.supported_parameters(),
             owner=scenario_name,
         )
-        resolver = ScenarioConfigurationResolver()
-        adversarial_target = resolver.resolve_adversarial_target(target_name=request.adversarial_target_name)
-        objective_target = resolver.resolve_target(target_name=request.target_name) if request.target_name else None
-        with override_default_adversarial_target(adversarial_target):
-            kwargs = await resolver.resolve_configuration_async(
-                scenario_name=scenario_name,
-                scenario_class=scenario_class,
-                techniques=request.techniques,
-                technique_override=request.technique_override,
-                datasets=request.dataset_request,
-                example_selection=request.example_selection,
-                objective_target=objective_target,
-                scoring_target_name=request.scoring_target_name,
-                include_baseline=request.include_baseline,
-                reject_exact_selection=True,
-            )
-            constructor_kwargs = resolver.resolve_constructor_kwargs(
-                scenario_class=scenario_class, objective_scorer=request.objective_scorer
-            )
-            scenario = await asyncio.to_thread(self._registry.create_instance, scenario_name, **constructor_kwargs)
-            scenario.set_params_from_args(args={**(request.scenario_params or {}), **kwargs})
+        async with self._configured_scenario_async(
+            scenario_name=scenario_name,
+            request=request,
+            datasets=request.dataset_request,
+            seed_group_selection=request.seed_group_selection,
+            reject_exact_selection=True,
+        ) as scenario:
             settings = await scenario.load_datasets_async()
         metadata = await get_dataset_service().list_datasets_async()
         names = {source.name for source in settings.sources}
@@ -354,7 +360,7 @@ class ScenarioService:
         scenario = await asyncio.to_thread(self._registry.create_instance, scenario_name)
         scenario.set_params_from_args(args=kwargs)
         metadata = await get_dataset_service().list_datasets_async()
-        named = [item for item in metadata.items if item.selection_key != "dataset:unnamed"]
+        named = [item for item in metadata.items if item.dataset_name is not None]
         async with self._configured_estimate_semaphore:
             compatible = set(
                 await scenario.get_compatible_dataset_names_async(
@@ -363,6 +369,171 @@ class ScenarioService:
                 )
             )
         return DatasetListResponse(items=[item for item in named if item.name in compatible])
+
+    async def search_seed_groups_async(
+        self, *, scenario_name: str, request: ScenarioSeedGroupSearchRequest
+    ) -> ScenarioSeedGroupSearchResponse | None:
+        """
+        Find stored seed groups for an exact list for the scenario, marked with their issues.
+
+        The scenario is built once with the request's scan settings and checks them before any row is
+        read, so settings its requirements reject as a whole fail the search, as they fail the estimate.
+        By default the search reads the loaded datasets the scenario draws from under those settings;
+        requested ``dataset_names`` may name any loaded named dataset instead. The response names the
+        datasets in catalog order. The page is the dataset service's seed-group listing, and its rows are
+        built into seed groups from the members the page read, so the search reads them once. The
+        scenario assesses those seed groups, so each row is marked with the issues an exact list of the
+        page's rows reports, and ``unresolved_techniques`` names the selected techniques the marks leave
+        out. A row that can't form one seed group is marked ``rejected``. Rows with issues stay listed, so
+        ``total`` and paging stay exact.
+
+        Returns:
+            ScenarioSeedGroupSearchResponse | None: The marked page, or None for an unknown scenario.
+
+        Raises:
+            SeedGroupSelectionError: ``unsupported`` if the scenario doesn't run exact seed-group lists.
+            MemoryDataException: If a row's stored seeds are damaged.
+            ValueError: If the technique selection or objective target fails the scenario's requirements, a
+                requested dataset isn't loaded, the search would read more datasets than one read covers, or
+                the cursor is invalid.
+        """
+        try:
+            scenario_class = self._registry.get_class(scenario_name)
+        except KeyError:
+            return None
+        reject_non_external_params(
+            params=request.scenario_params or {}, declared=scenario_class.supported_parameters(), owner=scenario_name
+        )
+        async with self._configured_scenario_async(scenario_name=scenario_name, request=request) as scenario:
+            await scenario.validate_exact_selection_settings_async()
+            dataset_names = await self._get_search_datasets_async(scenario=scenario, requested=request.dataset_names)
+            page, members = await get_dataset_service().list_seed_groups_async(
+                dataset_names=dataset_names,
+                limit=request.limit,
+                cursor=request.cursor,
+                search=request.search,
+                data_types=request.data_types,
+                harm_categories=request.harm_categories,
+                seed_types=request.seed_types,
+            )
+            issues, unresolved = await self._mark_rows_async(scenario=scenario, items=page.items, members=members)
+        return ScenarioSeedGroupSearchResponse(
+            items=page.items,
+            pagination=page.pagination,
+            total=page.total,
+            dataset_names=dataset_names,
+            seed_group_issues=issues,
+            unresolved_techniques=unresolved,
+        )
+
+    async def _mark_rows_async(
+        self, *, scenario: Scenario, items: Sequence[SeedGroupSummary], members: Sequence[Sequence[SeedRecord]]
+    ) -> tuple[list[SeedGroupIssue], list[str]]:
+        """
+        Build the found rows into seed groups and have the scenario assess them, by row position.
+
+        A row that can't form one seed group is marked ``rejected`` with its reason, as an exact list
+        holding it is refused, and the other rows are assessed without it.
+
+        Returns:
+            tuple[list[SeedGroupIssue], list[str]]: The rows' issues, in row order, and the selected
+                techniques they leave out.
+        """
+        rows = [
+            ResolvedStoredSeedGroup(
+                reference=StoredSeedGroupReference(
+                    dataset_name=item.dataset_name or None, group_id=item.group_id, fingerprint=item.fingerprint
+                ),
+                members=tuple(seeds),
+            )
+            for item, seeds in zip(items, members, strict=True)
+        ]
+        groups, failures = await asyncio.to_thread(build_selected_seed_groups, rows, inspect_only=True)
+        issues = [
+            SeedGroupIssue(index=problem.index, outcome=SeedGroupOutcome.REJECTED, reason=problem.detail)
+            for failure in failures
+            for problem in failure.problems
+        ]
+        if not groups:
+            return issues, []
+        async with self._configured_estimate_semaphore:
+            report = await scenario.assess_seed_groups_async(
+                dataset_config=selected_groups_dataset_configuration(list(groups.values()))
+            )
+        # The report counts positions among the rows that formed seed groups.
+        rows_with_groups = list(groups)
+        issues.extend(issue.model_copy(update={"index": rows_with_groups[issue.index]}) for issue in report.issues)
+        return sorted(issues, key=lambda issue: issue.index), report.unresolved_techniques
+
+    @staticmethod
+    async def _get_search_datasets_async(*, scenario: Scenario, requested: Sequence[str] | None) -> list[str]:
+        """
+        Find the loaded datasets a search reads: the scenario's default scope, or the requested ones.
+
+        Requested names replace the default scope and may name any loaded named dataset: an exact list
+        takes rows from any of them, and the rows the scenario can't run are marked.
+
+        Returns:
+            list[str]: The datasets' names, in catalog order.
+
+        Raises:
+            ValueError: If a requested name isn't a loaded named dataset.
+        """
+        loaded = await get_dataset_service().list_loaded_dataset_names_async()
+        if requested is None:
+            return scenario.get_default_exact_selection_dataset_names(loaded_dataset_names=loaded)
+        unloaded = [name for name in requested if name not in loaded]
+        if unloaded:
+            raise ValueError(f"These datasets aren't loaded: {', '.join(unloaded)}.")
+        return [name for name in loaded if name in requested]
+
+    @contextlib.asynccontextmanager
+    async def _configured_scenario_async(
+        self,
+        *,
+        scenario_name: str,
+        request: ScenarioRunSizeEstimateRequest | ScenarioSeedGroupSearchRequest,
+        datasets: ScenarioDatasetRequest | None = None,
+        seed_group_selection: SeedGroupSelection | None = None,
+        reject_exact_selection: bool = False,
+    ) -> AsyncGenerator[Scenario, None]:
+        """
+        Build a scenario configured with the request's scan settings, inside its adversarial-target scope.
+
+        Args:
+            scenario_name: Registered scenario name.
+            request: Targets, techniques, baseline, objective scorer, and parameters.
+            datasets: Named-dataset edits to apply.
+            seed_group_selection: An exact selection to resolve.
+            reject_exact_selection: Reject any exact selection, for the dataset load route.
+
+        Yields:
+            Scenario: The configured, uninitialized scenario, while the request's adversarial target is the default.
+        """
+        scenario_class = self._registry.get_class(scenario_name)
+        resolver = ScenarioConfigurationResolver()
+        objective_target = resolver.resolve_target(target_name=request.target_name) if request.target_name else None
+        adversarial_target = resolver.resolve_adversarial_target(target_name=request.adversarial_target_name)
+        with override_default_adversarial_target(adversarial_target):
+            kwargs = await resolver.resolve_configuration_async(
+                scenario_name=scenario_name,
+                scenario_class=scenario_class,
+                objective_target=objective_target,
+                scoring_target_name=request.scoring_target_name,
+                techniques=request.techniques,
+                technique_override=request.technique_override,
+                datasets=datasets,
+                seed_group_selection=seed_group_selection,
+                include_baseline=request.include_baseline,
+                reject_exact_selection=reject_exact_selection,
+                scenario_params=request.scenario_params,
+            )
+            constructor_kwargs = resolver.resolve_constructor_kwargs(
+                scenario_class=scenario_class, objective_scorer=request.objective_scorer
+            )
+            scenario = await asyncio.to_thread(self._registry.create_instance, scenario_name, **constructor_kwargs)
+            scenario.set_params_from_args(args={**(request.scenario_params or {}), **kwargs})
+            yield scenario
 
     async def _get_default_run_size_estimate_async(self, *, metadata: ScenarioMetadata) -> ScenarioRunSizeEstimate:
         """Return a cached, cancellation-safe scenario-owned estimate for the requesting caller."""
@@ -637,7 +808,7 @@ class ScenarioService:
                 techniques=request.techniques,
                 technique_override=request.technique_override,
                 datasets=request.dataset_request,
-                example_selection=request.example_selection,
+                seed_group_selection=request.seed_group_selection,
                 include_baseline=request.include_baseline,
                 scenario_params=request.scenario_params,
                 inspect_exact_selection=True,

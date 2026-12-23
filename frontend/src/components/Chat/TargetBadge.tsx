@@ -11,7 +11,8 @@ interface TargetBadgeProps {
   target: TargetInstance | null
   picker?: ReactNode
   emptyLabel?: string
-  /** Shows the registry name instead of the type and model, where every choice shares a type. */
+  fixedForAttack?: boolean
+  /** Shows only the registry name, without the model suffix, for a chip with little room. */
   showRegistryName?: boolean
 }
 
@@ -27,13 +28,16 @@ const CAPABILITY_LABELS: Array<{ key: keyof NonNullable<TargetInstance['capabili
 const formatParams = (params?: Record<string, unknown> | null): string => formatTargetParams(params, 2)
 
 export default function TargetBadge({
-  target, picker, emptyLabel = 'No target selected', showRegistryName = false,
+  target, picker, emptyLabel = 'No target selected', fixedForAttack = false, showRegistryName = false,
 }: TargetBadgeProps) {
   const styles = useTargetBadgeStyles()
   const innerTargets = target?.inner_targets ?? []
   const isRoundRobin = innerTargets.length > 0
 
   const targetTypeName = target ? targetType(target) : ''
+  const targetName = target
+    ? target.target_registry_name || target.binding?.source_name || targetTypeName || 'Unnamed target'
+    : ''
   const modelName = target ? targetModelName(target) : null
   const underlyingModelName = target ? targetUnderlyingModelName(target) : null
   const endpoint = target ? targetEndpoint(target) : null
@@ -44,13 +48,14 @@ export default function TargetBadge({
   const badgeModel = isRoundRobin
     ? (underlyingModelName ?? modelName)
     : modelName
-  const displayName = isRoundRobin
+  const modelSuffix = isRoundRobin
     ? badgeModel
-      ? `${targetTypeName} (${badgeModel} ×${innerTargets.length})`
-      : `${targetTypeName} (×${innerTargets.length})`
+      ? ` (${badgeModel} ×${innerTargets.length})`
+      : ` (×${innerTargets.length})`
     : modelName
-      ? `${targetTypeName} (${modelName})`
-      : targetTypeName
+      ? ` (${modelName})`
+      : ''
+  const displayName = `${targetName}${modelSuffix}`
 
   const showUnderlying =
     underlyingModelName &&
@@ -71,8 +76,13 @@ export default function TargetBadge({
   const tooltipContent = (
     <div className={styles.tooltipBody}>
       <div className={styles.tooltipHeader}>
-        <Text weight="semibold">{target?.target_registry_name}</Text>
-        <Text size={200}>{displayName}</Text>
+        <Text weight="semibold">{targetName}</Text>
+        <Text size={200}>{`${targetTypeName}${modelSuffix}`}</Text>
+        {fixedForAttack && (
+          <Text size={200}>
+            To use another target, start a new attack.
+          </Text>
+        )}
         {showUnderlying && (
           <Text size={200} italic>
             Underlying model: {underlyingModelName}
@@ -146,7 +156,7 @@ export default function TargetBadge({
     </div>
   )
 
-  return (
+  const badge = (
     <Tooltip
       content={{ children: target ? tooltipContent : emptyLabel, className: target ? styles.tooltipSurface : undefined }}
       relationship="description"
@@ -156,14 +166,21 @@ export default function TargetBadge({
       <span
         className={styles.badge}
         data-testid={target ? 'target-badge' : undefined}
-        aria-label={target ? `Active target: ${target.target_registry_name}` : undefined}
+        aria-label={target ? `Active target: ${targetName}` : undefined}
         tabIndex={picker ? undefined : 0}
       >
         <Text className={styles.badgeText} size={200} weight="semibold">
-          {target ? (showRegistryName ? target.target_registry_name : displayName) : emptyLabel}
+          {target ? (showRegistryName ? targetName : displayName) : emptyLabel}
         </Text>
         {picker}
       </span>
     </Tooltip>
   )
+
+  return fixedForAttack ? (
+    <span className={styles.fixedTarget}>
+      {badge}
+      <Text className={styles.fixedNote} size={200}>Fixed for this attack</Text>
+    </span>
+  ) : badge
 }

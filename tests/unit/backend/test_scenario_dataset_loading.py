@@ -204,7 +204,7 @@ async def test_load_action_uses_registry_and_returns_full_stored_metadata() -> N
     assert result.items[0].name == "manual_load"
     assert result.items[0].loaded is True
     assert result.items[0].provider_available is True
-    assert result.items[0].logical_examples == 2
+    assert result.items[0].seed_group_count == 2
     assert result.settings.sources[0].fetch is DatasetFetchPolicy.NEVER
     assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
 

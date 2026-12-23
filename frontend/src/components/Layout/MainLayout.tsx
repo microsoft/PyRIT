@@ -87,17 +87,17 @@ export default function MainLayout({
     versionApi.getVersion()
       .then(data => {
         setVersion(data.version)
-        document.title = `Co-PyRIT ${data.version}`
+        document.title = `CoPyRIT ${data.version}`
         setCommit(data.version.includes('.dev') ? data.commit ?? null : null)
         setDatabaseInfo(data.database_info ?? null)
       })
       .catch(() => {
         setVersion('Unknown')
-        document.title = 'Co-PyRIT'
+        document.title = 'CoPyRIT'
       })
   }, [])
 
-  const title = version === 'Unknown' ? 'Co-PyRIT' : `Co-PyRIT ${version}`
+  const title = version === 'Unknown' ? 'CoPyRIT' : `CoPyRIT ${version}`
 
   return (
     <div className={styles.root}>
@@ -118,7 +118,7 @@ export default function MainLayout({
         >
           <img
             src="/roakey.png"
-            alt="Co-PyRIT Logo"
+            alt="CoPyRIT Logo"
             className={styles.logo}
           />
         </Tooltip>

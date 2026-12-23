@@ -47,20 +47,20 @@ async def get_recorded_generation_providers_async(
     generations = await memory.get_newest_completed_prompt_generations_async(dataset_names=dataset_names)
     if not generations:
         return {}, {}
-    examples = await memory.get_newest_objective_examples_async(dataset_names=list(generations))
+    newest_members = await memory.get_newest_objective_seed_group_members_async(dataset_names=list(generations))
     # Building generators reads prompt files, so it runs off the event loop. The thread keeps the caller's
     # context, so the target registry still shows only the targets this caller may see.
-    return await asyncio.to_thread(_build_providers, generations=generations, examples=examples)
+    return await asyncio.to_thread(_build_providers, generations=generations, newest_members=newest_members)
 
 
 def _build_providers(
-    *, generations: Mapping[str, PromptGenerationRecord], examples: Mapping[str, Sequence[SeedRecord]]
+    *, generations: Mapping[str, PromptGenerationRecord], newest_members: Mapping[str, Sequence[SeedRecord]]
 ) -> tuple[dict[str, SeedDatasetProvider], dict[str, str]]:
     providers: dict[str, SeedDatasetProvider] = {}
     reasons: dict[str, str] = {}
     for name, generation in generations.items():
         try:
-            providers[name] = _build_provider(generation=generation, seeds=examples.get(name, []))
+            providers[name] = _build_provider(generation=generation, seeds=newest_members.get(name, []))
         except ValueError as error:
             # A dataset that can't be generated again leaves out only itself, never the whole listing or launch.
             reasons[name] = str(error)

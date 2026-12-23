@@ -101,7 +101,7 @@ describe("MainLayout", () => {
     expect(skipLink.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(banner.compareDocumentPosition(subtitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole("main")).not.toContainElement(banner);
-    expect(await screen.findByText("Co-PyRIT 1.0.0")).toBeInTheDocument();
+    expect(await screen.findByText("CoPyRIT 1.0.0")).toBeInTheDocument();
   });
 
   it("renders the header with title and subtitle", async () => {
@@ -117,8 +117,8 @@ describe("MainLayout", () => {
       screen.getByText("Python Risk Identification Tool")
     ).toBeInTheDocument();
 
-    expect(await screen.findByText("Co-PyRIT 1.0.0")).toBeInTheDocument();
-    expect(document.title).toBe("Co-PyRIT 1.0.0");
+    expect(await screen.findByText("CoPyRIT 1.0.0")).toBeInTheDocument();
+    expect(document.title).toBe("CoPyRIT 1.0.0");
   });
 
   it("renders children content", async () => {
@@ -146,7 +146,7 @@ describe("MainLayout", () => {
       </MainLayout>
     );
 
-    const logo = screen.getByAltText("Co-PyRIT Logo");
+    const logo = screen.getByAltText("CoPyRIT Logo");
     expect(logo).toBeInTheDocument();
     expect(logo).toHaveAttribute("src", "/roakey.png");
 
@@ -174,7 +174,7 @@ describe("MainLayout", () => {
       expect(mockedVersionApi.getVersion).toHaveBeenCalled();
     });
 
-    await user.hover(screen.getByAltText("Co-PyRIT Logo"));
+    await user.hover(screen.getByAltText("CoPyRIT Logo"));
 
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip).toHaveTextContent("PyRIT 1.1.0.dev0");
@@ -203,7 +203,7 @@ describe("MainLayout", () => {
       expect(mockedVersionApi.getVersion).toHaveBeenCalled();
     });
 
-    await user.hover(screen.getByAltText("Co-PyRIT Logo"));
+    await user.hover(screen.getByAltText("CoPyRIT Logo"));
 
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip).toHaveTextContent("PyRIT 1.1.0");
@@ -220,8 +220,8 @@ describe("MainLayout", () => {
       </MainLayout>
     );
 
-    expect(await screen.findByText("Co-PyRIT")).toBeInTheDocument();
-    expect(document.title).toBe("Co-PyRIT");
+    expect(await screen.findByText("CoPyRIT")).toBeInTheDocument();
+    expect(document.title).toBe("CoPyRIT");
     expect(mockedVersionApi.getVersion).toHaveBeenCalled();
   });
 
@@ -320,7 +320,7 @@ describe("MainLayout", () => {
     }
 
     render(<UserPreferencesProvider accountKey="local"><AgentPaneProvider><ThemeProvider><Workspace /></ThemeProvider></AgentPaneProvider></UserPreferencesProvider>);
-    await screen.findByText("Co-PyRIT 1.0.0");
+    await screen.findByText("CoPyRIT 1.0.0");
     const draft = screen.getByRole("textbox", { name: "Draft" });
     const labels = screen.getByRole("region", { name: "Default Labels" });
     expect(screen.queryByText("New run labels")).not.toBeInTheDocument();
@@ -373,7 +373,7 @@ describe("MainLayout", () => {
       expect(agentButton.compareDocumentPosition(accountButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(agentButton).toHaveAttribute("aria-expanded", "false");
       expect(screen.queryByRole("complementary", { name: "Agent conversation" })).not.toBeInTheDocument();
-      await screen.findByText("Co-PyRIT 1.0.0");
+      await screen.findByText("CoPyRIT 1.0.0");
     });
 
     it("should dock at an app width of 751px and focus the message box", async () => {
@@ -453,7 +453,7 @@ describe("MainLayout", () => {
       expect(screen.getByRole("complementary", { name: "Agent conversation" })).toBeInTheDocument();
       expect(screen.getByRole("textbox", { name: "Message the agent" })).toHaveValue("");
       expect(screen.getByRole("textbox", { name: "Message the agent" })).not.toHaveFocus();
-      await screen.findByText("Co-PyRIT 1.0.0");
+      await screen.findByText("CoPyRIT 1.0.0");
     });
 
     it("should fit the docked pane to the workspace beside it", async () => {
@@ -521,7 +521,7 @@ describe("MainLayout", () => {
 
       expect(await screen.findByRole("dialog", { name: "Agent conversation" })).toBeInTheDocument();
       expect(mounts).toBe(1);
-      await screen.findByText("Co-PyRIT 1.0.0");
+      await screen.findByText("CoPyRIT 1.0.0");
     });
 
     it("should not move focus when another tab opens the pane", async () => {
@@ -548,7 +548,7 @@ describe("MainLayout", () => {
       expect(screen.getByText(/Something went wrong: Pane crash/)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Agent" })).toBeInTheDocument();
       expect(screen.getByText("Page")).toBeInTheDocument();
-      await screen.findByText("Co-PyRIT 1.0.0");
+      await screen.findByText("CoPyRIT 1.0.0");
     });
   });
 });
