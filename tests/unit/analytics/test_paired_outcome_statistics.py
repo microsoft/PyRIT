@@ -13,7 +13,14 @@ from pyrit.analytics import (
     get_paired_outcome_details,
 )
 from pyrit.common.utils import to_sha256
-from pyrit.executor.attack import PromptSendingAttack, SequenceCompletionPolicy, SequentialAttackResult
+from pyrit.executor.attack import (
+    AttackExecutor,
+    AttackScoringConfig,
+    DecompositionAttack,
+    PromptSendingAttack,
+    SequenceCompletionPolicy,
+    SequentialAttackResult,
+)
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AtomicAttackIdentifier,
@@ -22,6 +29,8 @@ from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
     ComponentIdentifier,
+    DecompositionPath,
+    DecompositionSnapshot,
     MatchesObjective,
     ScenarioResult,
     ScenarioRunPlan,
@@ -443,6 +452,32 @@ def _saved_compound_results(results: list[AttackResult]) -> list[AttackResult]:
         AttackResult.model_validate({name: getattr(result, name) for name in AttackResult.model_fields})
         for result in results
     ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("live", [False, True])
+async def test_paired_outcomes_use_decomposition_verdict_without_step_evidence(live: bool) -> None:
+    root = SeedObjective(value="a")
+    step = SeedObjective(value="A different step objective", parent_objective_id=root.id)
+    root.paths = (DecompositionPath(steps=(step.id,)),)
+    root.metadata = DecompositionSnapshot(steps=(step,)).to_metadata()
+    attack = DecompositionAttack(
+        objective_target=MockPromptTarget(),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="default")),
+    )
+    execution = await AttackExecutor().execute_attack_from_seed_groups_async(
+        attack=attack, seed_groups=[AttackSeedGroup(seeds=[root])]
+    )
+    result = execution.completed_results[0]
+    result.attribution_data = {"seed_group_id": "a", "parent_eval_hash": "attack-eval"}
+    results = [result] if live else _saved_compound_results([result])
+
+    stats = _statistics(
+        _plan(("a",), ("a",)),
+        {"baseline": [_result("a", AttackOutcome.FAILURE, group="base")], "attack": results},
+    )
+
+    assert (stats.planned_pairs, stats.decided_pairs, stats.failure_to_success) == (1, 1, 1)
 
 
 @pytest.mark.parametrize("live", [False, True])

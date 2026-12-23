@@ -42,8 +42,11 @@ Resizing the window or sidebar updates those bounds automatically.
 Opening a saved attack with related conversations automatically opens the
 desktop conversation drawer. This default applies once per attack; later send
 refreshes do not override your open/closed choice. Creating, copying, or repeating
-conversations still opens the desktop drawer. On narrow screens the drawer opens
-only when requested and closes after selecting a conversation.
+conversations still opens the desktop drawer. On narrow and tablet-width screens
+(at most 900px wide) the drawer opens only when requested and closes after
+selecting a conversation, and the sidebar collapses to its icon rail. At tablet
+widths the drawer flies out within the chat section over the transcript; on
+narrow screens it remains a full-height overlay.
 
 Each saved turn, including a system turn, has a **Copy or Branch** menu with
 visible descriptions for each action. **Copy to next message** copies only that message
@@ -181,11 +184,16 @@ longer in the registry. This is separate from the individual attack score in
 the outcome popover and the scan's attack-success rate. Missing evaluation
 metrics have an explicit unavailable state and a link to the scorer-metrics guide.
 
-Objectives with multiple trials expand into numbered trial results, with earlier
-executions available separately. **Show trial metrics** switches group completion
-and attack success from objectives to trials; single-trial results stay flat.
-Hover over an attack-success percentage to see its fraction. Retry counts include
-resumed executions, while error notices reflect current outcomes. See the
+Each objective is one row in its display group, including objectives that have not
+run yet; a group lists its first 100, and **Datasets & objectives** lists them all.
+An objective with several trials expands to its numbered trials; a trial shows its
+latest execution, and **Attack history** lists every execution. When a run repeats
+objectives, groups show **Objective ASR** and **Trial ASR**; other runs show
+**Attack success**. Hover over a percentage to see its fraction. A trial's row counts
+its errored executions and shows the most recent error, with **Show more** when it
+is long; an objective's row totals its trials' errors as a count, and the objective
+dialog counts them without the messages. Retry counts include resumed executions;
+error notices reflect current outcomes. See the
 [scenario analytics guide](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 for verdicts, denominators, and historical counts.
 
@@ -546,8 +554,8 @@ Use the arrow keys on a stage's reorder button to move it. Focus stays on that
 stage, including when the same converter occurs more than once.
 
 **Convert** processes each input piece separately, including multiple attachments
-of the same type. **Add converted value** replaces the applied selection with the
-current successful results. Failed pieces remain unconverted and show an error.
+of the same type, and puts the successful results into the prompt, which then shows
+the original and converted values. Failed pieces remain unconverted and show an error.
 Changing an input or its pipeline clears the affected results and selections;
 late responses cannot restore them.
 

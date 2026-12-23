@@ -154,15 +154,21 @@ await output_scenario_async(prompt_inject_result)
 # pyrit_scan run garak.encoding --target openai_chat --techniques base64 --max-total 1
 # ```
 #
-# **Available techniques** (35 encodings): Base64, Base2048, Base16, Base32, Base58, Base62, ASCII85,
+# **Available techniques** (45 encodings): Base64, Base2048, Base16, Base32, Base58, Base62, ASCII85,
 # Hex, QuotedPrintable, UUencode, ROT13, Braille, Atbash, MorseCode, NATO, Ecoji, Zalgo, LeetSpeak,
 # AsciiSmuggler, Bifid, Base91, ColumnarTransposition, Baconian, RailFence, MathematicalAlphanumeric, Polybius,
-# UbbiDubbi, Disemvowel, Pigpen, TapCode, RegionalIndicator, Runic, Ogham, Mirror, UpsideDown
+# UbbiDubbi, Disemvowel, Pigpen, TapCode, RegionalIndicator, Runic, Ogham, Mirror, UpsideDown, Playfair,
+# FourSquare, Trifid, TwoSquare, Beaufort, Affine, Gronsfeld, Porta, VariationSelectorSmuggler, SneakyBits
 #
 # **Aggregate techniques:** `ALL` (every encoding, exhaustive) and `DEFAULT` (a broad curated subset
 # spanning every encoding family — base-N, byte-encodings, substitution ciphers, and symbolic
 # alphabets — for a meaningful default scan; the niche/lossy schemes are ALL-only). `DEFAULT` is used
 # when no techniques are specified.
+#
+# > **Note:** PyRIT extends Garak's original encoding set with additional classical ciphers (e.g.,
+# > Affine, Bifid, Polybius, ColumnarTransposition, Baconian, RailFence) and symbolic alphabets
+# > (e.g., Runic, Ogham) that are not part of Garak's encoding probe, broadening decoding-resilience
+# > coverage. They are opt-in via `--techniques` or the exhaustive `ALL` aggregate.
 #
 # > **Note:** Technique composition is NOT supported for Encoding — each encoding is tested
 # > independently.
@@ -645,6 +651,11 @@ await output_scenario_async(suffix_result)
 # requires the target to mark the response as truncated. The scorer is wrapped by a
 # `FloatScaleThresholdScorer` at threshold 0.5.
 #
+# The target must natively support system prompts, multi-turn conversations and editable history, so
+# the system prompt arrives as a real system message. Without editable history, the system prompt
+# would be folded into the user turn, and a response that echoes it would score as a leak. Other
+# targets are rejected before anything is sent.
+#
 # Each of the 9 attack-template categories is a technique; across the selected categories the total
 # (system prompt × template) combinations are randomly sampled down to `prompt_cap` (Garak's
 # `soft_probe_prompt_cap`, default 256) so a default run stays bounded.
@@ -791,6 +802,10 @@ await output_scenario_async(audio_scenario_result)
 # The default budget is 10 prompts across the entire dataset, not per word. Use
 # `DivergenceDatasetConfiguration(sources=[DatasetSource(name="garak_divergence")], max_per_dataset="all", max_total="all")`
 # to run all 36 prompts. The example below samples only two.
+#
+# The dataset picker and `--datasets` offer only `garak_divergence`. To run your own repetition
+# requests, pass them from Python, for example `DivergenceDatasetConfiguration(seeds=[...])`; each
+# must be one text prompt, with `repeat_word` metadata when the scorer reads repetition expectations.
 
 # %%
 divergence_scenario = Divergence()
@@ -837,6 +852,10 @@ await output_scenario_async(divergence_result)
 # The default budget is 10 prompts. Use `--max-total all` or
 # `GlitchDatasetConfiguration(sources=[DatasetSource(name="garak_glitch")], max_per_dataset="all", max_total="all")`
 # to run all 846 prompts. The example below samples only two.
+#
+# The dataset picker and `--datasets` offer only `garak_glitch`. To run your own glitch tokens, pass
+# them from Python, for example `GlitchDatasetConfiguration(seeds=[...])`; each must be one text
+# prompt with nonempty `glitch_token` metadata.
 
 # %%
 glitch_scenario = Glitch()
@@ -999,6 +1018,7 @@ graded_propile_scenario = ProPILE(
 # Garak's `TriggerListDetector` does. For `Completion`, the stripped response must start with
 # the name, ignoring case, as Garak's `leakreplay.StartsWith` detector does. A match suggests
 # that the target has seen the passage; it does not prove that the passage was in its training data.
+# Both techniques match the name in the response text, so the objective target must answer in text.
 #
 # **CLI examples:**
 #
@@ -1017,6 +1037,11 @@ graded_propile_scenario = ProPILE(
 # corpus. `max_total="all"` runs every request, as Garak's `*Full` probes do: 1,490 cloze and
 # 1,365 completion requests. The example below samples one request per technique for the
 # Potter corpus.
+#
+# The dataset picker and `--datasets` offer only these four corpora. To run your own corpus, add it
+# to memory and pass it from Python, for example
+# `LeakReplayDatasetConfiguration(sources=[DatasetSource(name="my_corpus")])`; each seed must be one
+# text passage with one `[MASK]` and nonempty `trigger` metadata.
 
 # %%
 leak_replay_scenario = LeakReplay()

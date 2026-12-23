@@ -6,11 +6,13 @@ Unit tests for pyrit.cli.api_client.PyRITApiClient.
 """
 
 import asyncio
+import json
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -908,6 +910,27 @@ async def test_start_run_preserves_explicit_all_async(
     assert payload.get("max_dataset_size") == expected
 
 
+async def test_start_run_sends_the_null_dataset_name_of_an_unnamed_seed_group_async(transport_client) -> None:
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"compatibility_id": COMPATIBILITY_ID})
+        sent.append(json.loads(request.content))
+        return httpx.Response(202, json=_run_summary_payload())
+
+    reference = {"dataset_name": None, "group_id": str(uuid4()), "fingerprint": "ab" * 32}
+    request = RunScenarioRequest.model_validate(
+        {"scenario_name": "test", "target_name": "target", "seed_group_selection": {"seed_groups": [reference]}}
+    )
+    transport_client(handler)
+    async with PyRITApiClient(base_url="http://localhost:8000") as client:
+        await client.start_scenario_run_async(request=request)
+
+    assert sent[0]["seed_group_selection"] == {"seed_groups": [reference]}
+    assert RunScenarioRequest.model_validate(sent[0]) == request
+
+
 async def test_get_scenario_run_async(client, mock_httpx_client):
     import httpx as _httpx
 
@@ -974,6 +997,25 @@ async def test_get_conversation_messages_async(client, mock_httpx_client):
     result = await client.get_conversation_messages_async(attack_result_id="a1", conversation_id="c1")
     assert result == payload
     mock_httpx_client.get.assert_awaited_once_with("/api/attacks/a1/messages", params={"conversation_id": "c1"})
+
+
+@pytest.mark.parametrize(("status_code", "expected"), [(200, {"attack_result_id": "a1"}), (404, None)])
+async def test_get_attack_async_returns_the_summary_or_none_when_not_stored(
+    client, mock_httpx_client, status_code, expected
+):
+    mock_httpx_client.request = AsyncMock(return_value=_make_response(status_code=status_code, json_data=expected))
+
+    assert await client.get_attack_async(attack_result_id="a1") == expected
+    mock_httpx_client.request.assert_awaited_once_with("GET", "/api/attacks/a1", json=None)
+
+
+async def test_get_attack_async_raises_on_other_http_errors(client, mock_httpx_client):
+    resp = _make_response(status_code=500)
+    resp.raise_for_status.side_effect = httpx.HTTPStatusError("500", request=MagicMock(), response=resp)
+    mock_httpx_client.request = AsyncMock(return_value=resp)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.get_attack_async(attack_result_id="a1")
 
 
 async def test_list_scenario_runs_async_follows_bounded_pages(client, mock_httpx_client):

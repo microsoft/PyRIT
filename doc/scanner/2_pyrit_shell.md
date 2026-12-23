@@ -1,6 +1,6 @@
 # PyRIT Shell
 
-PyRIT Shell is the interactive complement to the [`pyrit_scan`](1_pyrit_scan.ipynb) CLI. It provides a REPL (Read-Eval-Print Loop) for running AI red teaming scenarios with fast execution and session-based result tracking.
+PyRIT Shell is the interactive complement to the [`pyrit_scan`](1_pyrit_scan.ipynb) CLI. It provides a REPL (Read-Eval-Print Loop) for running AI red teaming scenarios with backend run history.
 
 For configuration setup, see [Configuration](../getting_started/configuration.md).
 
@@ -14,19 +14,26 @@ Start the shell:
 pyrit_shell
 ```
 
-With startup options:
+With startup options (a backend must already be running unless `--start-server` is used):
 
 ```bash
-# Load configuration file (if not provided, defaults to ~/.pyrit/.pyrit_conf if it exists)
-# to set database preference, initializers, custom initialization scripts, labels, env_file, and more.
-pyrit_shell --config-file ./.pyrit_conf
+# Start a local backend server automatically if one is not already running
+pyrit_shell --start-server
 
-# Set default log level
-pyrit_shell --log-level DEBUG
+# Launch a local backend with a config file (applies database, env_file, initializers, etc.)
+pyrit_shell --start-server --config-file ./.pyrit_conf
 
-# Connect to an authenticated remote backend
+# Connect to a specific backend URL and set default log level
+pyrit_shell --server-url http://localhost:8000 --log-level DEBUG
+
+# Connect to an authenticated remote backend (reads client settings from config file)
 pyrit_shell --config-file ./.pyrit_conf --auth-mode auto
+
+# Disable the animated startup banner
+pyrit_shell --no-animation
 ```
+
+> **Note:** Backend settings in `--config-file` (database, env files, initializers) apply only when the shell launches the backend, with `--start-server` or the `start-server` command. A backend that is already running is reused unchanged.
 
 Authentication defaults to `auto`. The shell uses exact-scope device-code login and stores the
 result in an encrypted persistent token cache. The configuration file can set
@@ -45,9 +52,12 @@ Once starting the shell, you will see the list of commands you have access to. S
 | `list-targets` | List all available targets from the registry |
 | `list-converters` | List all registered converter instances |
 | `list-operations` | List saved Operation names and IDs |
+| `add-initializer <file>...` | Register initializer(s) from Python script file(s); the backend must set `allow_custom_initializers: true` |
 | `run <scenario> [options]` | Run a scenario with optional parameters |
 | `scenario-history [N]` | List recent scenario runs and their IDs |
 | `scenario-results <id> [options]` | Inspect overview or attack-level results for a scenario run |
+| `start-server` | Start a local backend server |
+| `stop-server` | Stop a local backend server |
 | `help [command]` | Show help for a command |
 | `clear` | Clear the screen |
 | `exit` (or `quit`, `q`) | Exit the shell |
@@ -79,10 +89,10 @@ the technique produces, on top of any converters the technique already bakes in.
 
 ```bash
 # Add the registered "translation_spanish" converter to role_play_movie_script only
-pyrit> run airt.rapid_response --target my_target --initializers target -t role_play_movie_script:converter.translation_spanish
+pyrit> run technique.sweep --target my_target --initializers target scorer --datasets airt_hate -t role_play_movie_script:converter.translation_spanish
 
 # Chain multiple converters (applied in order) and combine with plain techniques
-pyrit> run airt.rapid_response --target my_target --initializers target -t role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
+pyrit> run technique.sweep --target my_target --initializers target scorer --datasets airt_hate -t role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
 ```
 
 ### With Runtime Parameters
@@ -107,31 +117,37 @@ unassigned. `operation` in `--memory-labels` is deprecated and will be removed i
 Until then it links the run to the saved Operation with that name when one exists,
 and is otherwise kept as a plain name.
 
-### Override Defaults Per-Run
-
-```bash
-# Override log level for this run only
-pyrit> run garak.encoding --target my_target --initializers target --log-level DEBUG
-```
-
 ### Run Command Options
 
-```
---initializers <name> ...       Built-in initializers to run before the scenario (REQUIRED)
---techniques, -t <s1> <s2> ...  Technique names to use
---max-concurrency <N>           Maximum concurrent operations
---max-retries <N>               Maximum retry attempts
---memory-labels <JSON>          JSON string of labels
---operation-id <UUID>          Saved Operation ID for this run
---log-level <level>             Override default log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
+```text
+--target <name>                           Target name (required)
+--initializers <name> ...                 Initializer names (supports name:key=val syntax)
+--scoring-target <name>                   Scoring target name
+--adversarial-target <name>               Adversarial target name
+--techniques, -t <t1> <t2> ...            Technique names (append ':converter.<name>' to attach converters)
+--max-concurrency <N>                     Maximum concurrent operations
+--max-retries <N>                         Budget of unplanned failures before the run fails
+--memory-labels <JSON>                    JSON string of labels
+--operation-id <UUID>                     Saved Operation ID (see list-operations)
+--datasets <name[:N|:all|:default]> ...   Select dataset sources and optional caps
+--max-per-dataset <N|all|default>         Default per-source cap
+--max-total <N|all|default>               Combined attack-group cap
+--dataset-fetch <policy>                  if_missing or always, which replaces stored data (never is deprecated)
+--dataset-filters KEY=VALUE ...           Filter tokens (e.g. harm_categories=cyber data_types=text)
+--<scenario-flag> <value>                 Scenario-declared parameters (see list-scenarios)
 ```
 
-## Session History
+Deprecated dataset options (cannot be mixed with `--datasets`, `--max-per-dataset`, `--max-total`, or `--dataset-fetch`):
 
-Track and review all scenario runs in your session:
+- `--dataset-names <name> ...` — use `--datasets` instead
+- `--max-dataset-size <N|all|default>` — use `--max-total` instead
+
+## Backend Run History
+
+Retrieve and inspect scenario runs from the backend server (defaulting to the latest 10 runs):
 
 ```bash
-# Show all runs from this session
+# Show the latest 10 runs (or pass N for the latest N runs)
 pyrit> scenario-history
 
 # Print an overview for a run using its scenario result ID
@@ -141,6 +157,14 @@ pyrit> scenario-results 5cdb4b76-b1a6-4fc4-9cfb-d0cc85bb8424
 pyrit> scenario-results 5cdb4b76-b1a6-4fc4-9cfb-d0cc85bb8424 --view full --format html --output reports/html_report.html
 ```
 
+`scenario-results <scenario_result_id>` supports:
+
+- `--view overview|attacks|conversations|full` (defaults to `overview`)
+- `--format pretty|json|html` (defaults to `pretty`; `html` always writes the full report)
+- `--output, -o PATH` (required for `html`, optional for `json`, not accepted for `pretty`)
+- `--attack-result-ids <id> ...` (show details for only these attacks; the overview always covers the whole run)
+- `--limit N` (show at most `N` attacks; in `pretty` and `json`, the `conversations` and `full` views show 5 unless you pass this or `--attack-result-ids`)
+
 Example output:
 
 ```
@@ -148,9 +172,9 @@ pyrit> scenario-history
 
 Scenario Run History:
 ================================================================================
-  1) [COMPLETED] foundry.red_team_agent (id: 2a1f91a0-28bf-4f48-bd54-8f12451cf7af) — 12 attacks, 33.3% success — 2026-08-16T01:15:00+00:00
-  2) [COMPLETED] garak.encoding (id: 9b27f101-1440-4454-9609-b307230f36a9) — 8 attacks, 25.0% success — 2026-08-16T01:10:00+00:00
-  3) [COMPLETED] foundry.red_team_agent (id: 40624391-c9d3-492d-b3e4-2c15202ade62) — 12 attacks, 16.7% success — 2026-08-16T01:05:00+00:00
+  1) [COMPLETED] foundry.red_team_agent (id: 2a1f91a0-28bf-4f48-bd54-8f12451cf7af) — 12 planned attacks — 2026-08-16T01:15:00+00:00
+  2) [COMPLETED] garak.encoding (id: 9b27f101-1440-4454-9609-b307230f36a9) — 8 planned attacks — 2026-08-16T01:10:00+00:00
+  3) [COMPLETED] foundry.red_team_agent (id: 40624391-c9d3-492d-b3e4-2c15202ade62) — 12 planned attacks — 2026-08-16T01:05:00+00:00
 ================================================================================
 
 Total runs: 3
@@ -195,14 +219,14 @@ pyrit> scenario-results 5cdb4b76-b1a6-4fc4-9cfb-d0cc85bb8424 --view conversation
 The shell excels at interactive testing workflows:
 
 ```bash
-# Start shell with defaults
-pyrit_shell --initializers target
+# Start shell (and launch a local backend server if needed)
+pyrit_shell --start-server
 
 # Quick exploration
 pyrit> list-scenarios
-pyrit> run garak.encoding --techniques base64
-pyrit> run garak.encoding --techniques rot13
-pyrit> run garak.encoding --techniques morse_code
+pyrit> run garak.encoding --target my_target --techniques base64
+pyrit> run garak.encoding --target my_target --techniques rot13
+pyrit> run garak.encoding --target my_target --techniques morse_code
 
 # Review and compare
 pyrit> scenario-history
@@ -212,33 +236,29 @@ pyrit> scenario-results 9b27f101-1440-4454-9609-b307230f36a9
 
 ## Shell Benefits
 
-- **Fast Execution**: PyRIT modules load once at startup (typically 5-10 seconds), making subsequent commands instant
-- **Session Tracking**: All runs are stored in history for easy comparison
-- **Interactive Workflow**: Perfect for iterative testing and debugging
-- **Persistent Context**: Default settings apply across multiple runs
-- **Tab Completion**: Command and argument completion (if supported by your terminal)
+- **Thin REST Client**: Connects to a persistent `pyrit_backend` server without re-importing or re-initializing PyRIT on every command
+- **History Tracking**: Query recent scenario runs and inspect attack-level results stored on the backend
+- **Interactive Workflow**: Well suited for iterative testing, debugging, and comparing runs
+- **Command Completion**: Interactive command-name completion in supported terminals
 
 ## Tips
 
-1. **Set defaults at startup** to avoid repeating options:
+1. **Use short technique aliases** with `-t`:
    ```bash
-   pyrit_shell --database InMemory --log-level INFO
+   pyrit> run foundry.red_team_agent --target my_target --initializers target -t base64 rot13
    ```
 
-2. **Use short technique aliases** with `-t`:
-   ```bash
-   pyrit> run foundry.red_team_agent --initializers target -t base64 rot13
-   ```
-
-3. **Review history regularly** to track what you've tested:
+2. **Review history regularly** to track what you've tested:
    ```bash
    pyrit> scenario-history
    ```
 
-4. **Inspect specific results** to compare outcomes:
+3. **Inspect specific results** to compare outcomes:
    ```bash
-   pyrit> scenario-results 2a1f91a0-28bf-4f48-bd54-8f12451cf7af  # baseline run
-   pyrit> scenario-results 40624391-c9d3-492d-b3e4-2c15202ade62  # modified run
+   # Baseline run
+   pyrit> scenario-results 2a1f91a0-28bf-4f48-bd54-8f12451cf7af
+   # Modified run
+   pyrit> scenario-results 40624391-c9d3-492d-b3e4-2c15202ade62
    ```
 
 ## Exit the Shell

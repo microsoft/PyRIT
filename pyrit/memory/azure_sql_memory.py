@@ -10,13 +10,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
+from urllib.parse import urlparse
 
 from sqlalchemy import (
     String,
     and_,
     create_engine,
     event,
-    exists,
     func,
     literal_column,
     text,
@@ -36,8 +36,8 @@ from pyrit.common import Singleton, default_values
 from pyrit.memory.analytics_sql import JsonScalar, text_match, validate_text_search
 from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
+    AtomicAttackSeedIdentifierEntry,
     AttackResultEntry,
-    PromptMemoryEntry,
     ScenarioResultEntry,
     UTCDateTime,
 )
@@ -123,7 +123,8 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
                 'AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS' environment variable, then to 300.
 
         Raises:
-            ValueError: If the query timeout is not a non-negative integer.
+            ValueError: If the query timeout is not a non-negative integer, or the results container URL
+                includes a query string or fragment.
         """
         self._query_timeout_seconds = self._resolve_query_timeout_seconds(query_timeout_seconds)
         self._connection_string = default_values.get_required_value(
@@ -133,6 +134,13 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         self._results_container_url: str = default_values.get_required_value(
             env_var_name=self.AZURE_STORAGE_ACCOUNT_DB_DATA_CONTAINER_URL, passed_value=results_container_url
         )
+        parsed_container_url = urlparse(self._results_container_url)
+        if parsed_container_url.query or parsed_container_url.fragment:
+            # The container URL prefixes every stored media value, so a SAS in it would be persisted.
+            raise ValueError(
+                "The results container URL must not include a query string or fragment. "
+                f"Pass a SAS token through results_sas_token or {self.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN}."
+            )
 
         self._results_container_sas_token: str | None = self._resolve_sas_token(
             env_var_name=self.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN, passed_value=results_sas_token
@@ -454,44 +462,6 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             # add the encoded token
             cparams["attrs_before"] = {self.SQL_COPT_SS_ACCESS_TOKEN: packed_azure_token}
 
-    def _get_message_pieces_memory_label_conditions(self, *, memory_labels: dict[str, str]) -> list[Any]:
-        """
-        Generate SQL conditions for filtering message pieces by memory labels.
-
-        Uses JSON_VALUE() function specific to SQL Azure to query label fields in JSON format.
-
-        Matches labels on an AttackResultEntry that shares the same conversation_id.
-
-        Args:
-            memory_labels (dict[str, str]): Dictionary of label key-value pairs to filter by.
-
-        Returns:
-            list: List containing a single SQLAlchemy OR condition with bound parameters.
-        """
-        are_label_parts: list[str] = []
-        are_bindparams: dict[str, str] = {}
-
-        for key_index, (key, value) in enumerate(memory_labels.items()):
-            path_param = f"are_ml_path_{key_index}"
-            are_param = f"are_ml_{key_index}"
-            are_label_parts.append(f'JSON_VALUE("AttackResultEntries".labels, :{path_param}) = :{are_param}')
-            are_bindparams[path_param] = f'$."{key}"'
-            are_bindparams[are_param] = str(value)
-
-        combined_are = " AND ".join(are_label_parts)
-        are_match = exists().where(
-            and_(
-                AttackResultEntry.conversation_id == PromptMemoryEntry.conversation_id,
-                AttackResultEntry.labels.isnot(None),
-                cast(
-                    "ColumnElement[bool]",
-                    text(f'ISJSON("AttackResultEntries".labels) = 1 AND {combined_are}').bindparams(**are_bindparams),
-                ),
-            )
-        )
-
-        return [are_match]
-
     def _get_metadata_conditions(self, *, prompt_metadata: dict[str, str | int]) -> list[TextClause]:
         """
         Generate SQL conditions for filtering by prompt metadata.
@@ -777,8 +747,8 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
 
     def _execute_get_unique_attack_class_names(self) -> list[str]:
         """
-        Azure SQL implementation: extract unique class_name values from
-        the atomic_attack_identifier JSON column.
+        Azure SQL implementation: extract unique class_name values from the
+        atomic attack identifiers stored results link to.
 
         Returns:
             Sorted list of unique attack class name strings.
@@ -786,27 +756,21 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         with closing(self._get_session()) as session:
             rows = session.execute(
                 text(
-                    """SELECT DISTINCT COALESCE(
-                        JSON_VALUE(atomic_attack_identifier,
-                            '$.children.attack_technique.children.attack.class_name'),
-                        JSON_VALUE(atomic_attack_identifier, '$.children.attack.class_name')
-                    ) AS cls
-                    FROM "AttackResultEntries"
-                    WHERE ISJSON(atomic_attack_identifier) = 1
-                    AND COALESCE(
-                        JSON_VALUE(atomic_attack_identifier,
-                            '$.children.attack_technique.children.attack.class_name'),
-                        JSON_VALUE(atomic_attack_identifier, '$.children.attack.class_name')
-                    ) IS NOT NULL"""
+                    """SELECT DISTINCT JSON_VALUE(identifier_json,
+                        '$.children.attack_technique.children.attack.class_name') AS cls
+                    FROM "AtomicAttackIdentifiers"
+                    WHERE ISJSON(identifier_json) = 1
+                    AND hash IN (SELECT atomic_attack_identifier_hash FROM "AttackResultEntries")
+                    AND JSON_VALUE(identifier_json,
+                        '$.children.attack_technique.children.attack.class_name') IS NOT NULL"""
                 )
             ).fetchall()
         return sorted(row[0] for row in rows)
 
     def _execute_get_unique_converter_class_names(self) -> list[str]:
         """
-        Azure SQL implementation: extract unique converter class_name values
-        from the request_converters array of either identifier layout
-        in the atomic_attack_identifier JSON column.
+        Azure SQL implementation: extract unique converter class_name values from the
+        request_converters array of the atomic attack identifiers stored results link to.
 
         Returns:
             Sorted list of unique converter class name strings.
@@ -815,17 +779,11 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             rows = session.execute(
                 text(
                     """SELECT DISTINCT JSON_VALUE(c.value, '$.class_name') AS cls
-                    FROM "AttackResultEntries"
-                    CROSS APPLY OPENJSON(JSON_QUERY(atomic_attack_identifier,
+                    FROM "AtomicAttackIdentifiers"
+                    CROSS APPLY OPENJSON(JSON_QUERY(identifier_json,
                         '$.children.attack_technique.children.attack.children.request_converters')) AS c
-                    WHERE ISJSON(atomic_attack_identifier) = 1
-                    AND JSON_VALUE(c.value, '$.class_name') IS NOT NULL
-                    UNION
-                    SELECT DISTINCT JSON_VALUE(c.value, '$.class_name') AS cls
-                    FROM "AttackResultEntries"
-                    CROSS APPLY OPENJSON(JSON_QUERY(atomic_attack_identifier,
-                        '$.children.attack.children.request_converters')) AS c
-                    WHERE ISJSON(atomic_attack_identifier) = 1
+                    WHERE ISJSON(identifier_json) = 1
+                    AND hash IN (SELECT atomic_attack_identifier_hash FROM "AttackResultEntries")
                     AND JSON_VALUE(c.value, '$.class_name') IS NOT NULL"""
                 )
             ).fetchall()
@@ -1042,12 +1000,11 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         )
         identifier_seed_key = literal_column(
             f"""(
-                SELECT STRING_AGG(CAST(JSON_VALUE([attempt_seed].[value], '$.hash') AS NVARCHAR(MAX)), ',')
-                    WITHIN GROUP (ORDER BY CAST([attempt_seed].[key] AS INT))
-                FROM OPENJSON(
-                    [{AttackResultEntry.__tablename__}].[atomic_attack_identifier],
-                    '$.children.seed_identifiers'
-                ) AS [attempt_seed]
+                SELECT STRING_AGG(CAST([attempt_seed].[seed_identifier_hash] AS NVARCHAR(MAX)), ',')
+                    WITHIN GROUP (ORDER BY [attempt_seed].[position])
+                FROM [{AtomicAttackSeedIdentifierEntry.__tablename__}] AS [attempt_seed]
+                WHERE [attempt_seed].[atomic_attack_identifier_hash]
+                    = [{AttackResultEntry.__tablename__}].[atomic_attack_identifier_hash]
             )"""
         )
         return atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key

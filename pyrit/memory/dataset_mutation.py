@@ -23,6 +23,7 @@ from pyrit.memory.dataset_lifecycle import (
     _finish_storage_write_async,
     lock_dataset_lifecycle,
     media_key,
+    select_dataset_seeds,
 )
 from pyrit.memory.memory_models import DatasetLifecycleEntry, DatasetMediaEntry, SeedEntry
 from pyrit.models import MEDIA_PATH_DATA_TYPES, AttackSeedGroup, PromptDataType, SeedGroup, SeedObjective, SeedUnion
@@ -38,10 +39,11 @@ if TYPE_CHECKING:
 
 
 class DatasetSeedMutationResult(TypedDict):
-    """Persisted identity and operation for one seed at its manifest index."""
+    """Persisted identity, row (``group_id``) and operation for one seed at its manifest index."""
 
     index: int
     id: UUID
+    group_id: UUID
     operation: Literal["added", "updated"]
 
 
@@ -51,7 +53,7 @@ class DatasetMutationResult(TypedDict):
     dataset_exists: bool
     version: str | None
     seed_pieces: int
-    logical_examples: int
+    seed_group_count: int
     seeds: list[DatasetSeedMutationResult]
     delete_seed_ids: list[UUID]
     added: int
@@ -294,7 +296,7 @@ async def editing_snapshot_async(*, memory: MemoryInterface, dataset_name: str) 
     """
     async with await memory.get_session_async() as session:
         await session.run_sync(lock_dataset_lifecycle)
-        entries = (await session.scalars(select(SeedEntry).where(SeedEntry.dataset_name == dataset_name))).all()
+        entries = (await session.scalars(select_dataset_seeds(dataset_name))).all()
         entries = [entry for entry in entries if entry.dataset_name == dataset_name]
         if not entries:
             raise LookupError("No stored dataset has this exact name.")
@@ -392,7 +394,8 @@ async def commit_mutation_async(
     Apply a complete batch under the lifecycle lock and queue only removed owned assets.
 
     Returns:
-        DatasetMutationResult: Exact committed counts, indexed IDs, final population and token.
+        DatasetMutationResult: Exact committed counts, indexed IDs and rows (``group_id``), final population
+            and token.
 
     Raises:
         DatasetNameConflictError: If the native reservation is no longer active.
@@ -406,9 +409,7 @@ async def commit_mutation_async(
         operation = await session.get(DatasetLifecycleEntry, upload_id)
         if lease is None or not await lease.active_async() or operation is None or operation.status != "staging":
             raise DatasetNameConflictError("The mutation reservation is no longer active.")
-        entries = (
-            await session.scalars(select(SeedEntry).where(SeedEntry.dataset_name == operation.dataset_name))
-        ).all()
+        entries = (await session.scalars(select_dataset_seeds(operation.dataset_name))).all()
         entries = [entry for entry in entries if entry.dataset_name == operation.dataset_name]
         if not entries:
             raise LookupError("No stored dataset has this exact name.")
@@ -463,7 +464,12 @@ async def commit_mutation_async(
             replacement = SeedEntry(entry=seed)
             old = by_id.get(replacement.id)
             results.append(
-                {"index": index, "id": replacement.id, "operation": "updated" if old is not None else "added"}
+                {
+                    "index": index,
+                    "id": replacement.id,
+                    "group_id": replacement.prompt_group_id or replacement.id,
+                    "operation": "updated" if old is not None else "added",
+                }
             )
             if old is None:
                 session.add(replacement)
@@ -478,9 +484,7 @@ async def commit_mutation_async(
         for identifier in delete_ids:
             await session.delete(by_id[identifier])
         await session.flush()
-        remaining = (
-            await session.scalars(select(SeedEntry).where(SeedEntry.dataset_name == operation.dataset_name))
-        ).all()
+        remaining = (await session.scalars(select_dataset_seeds(operation.dataset_name))).all()
         remaining = [entry for entry in remaining if entry.dataset_name == operation.dataset_name]
         removed_keys = await asyncio.to_thread(
             lambda: {media_key(value, storage=memory.results_storage_io) for value in removed_values}
@@ -518,7 +522,7 @@ async def commit_mutation_async(
             "dataset_exists": bool(remaining),
             "version": version,
             "seed_pieces": len(remaining),
-            "logical_examples": len({entry.prompt_group_id or entry.id for entry in remaining}),
+            "seed_group_count": len({entry.prompt_group_id or entry.id for entry in remaining}),
             "seeds": results,
             "delete_seed_ids": list(delete_ids),
             "added": sum(row["operation"] == "added" for row in results),

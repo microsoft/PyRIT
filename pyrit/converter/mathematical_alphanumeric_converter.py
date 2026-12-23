@@ -3,6 +3,7 @@
 
 from typing import Any, ClassVar
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 from pyrit.converter.word_level_converter import WordLevelConverter
 from pyrit.models import ComponentIdentifier
@@ -106,7 +107,9 @@ class MathematicalAlphanumericConverter(WordLevelConverter):
     already encoded in the Letterlike Symbols block (U+2100-U+214F) — e.g. the script/fraktur
     capitals ℋ, ℌ and the double-struck ℍ. These are mapped to the correct glyph so no
     unassigned code point is ever emitted. Characters with no styled form (punctuation, spaces,
-    digits for styles that define none, non-ASCII) are left unchanged.
+    digits for styles that define none, non-ASCII) are left unchanged. Characters are grapheme
+    clusters, so a letter carrying a combining mark (such as ``e`` plus U+0301) or a keycap emoji is
+    never split: only a single-code-point cluster is mapped, and any other cluster is kept whole.
 
     This is a filter-evasion / typographic-obfuscation style transform: the output is visually
     close to the original but uses entirely different code points, which can slip past filters
@@ -181,4 +184,6 @@ class MathematicalAlphanumericConverter(WordLevelConverter):
             str: The word with ASCII letters/digits replaced by styled glyphs; other
             characters are left unchanged.
         """
-        return "".join(self._char_map.get(char, char) for char in word)
+        return "".join(
+            self._char_map.get(cluster, cluster) if len(cluster) == 1 else cluster for cluster in graphemes(word)
+        )

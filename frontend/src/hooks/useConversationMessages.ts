@@ -154,7 +154,7 @@ export function useConversationMessages({
   )
   const isEvidenceUnavailable = Boolean(
     findingEvidenceId && conversationLoadIssue?.conversationId === viewedConversationId
-    && conversationLoadIssue?.unavailable,
+    && conversationLoadIssue.unavailable,
   )
 
   const markConversationLoaded = useCallback((loadedId: string | null): void => {
@@ -314,6 +314,7 @@ export function useConversationMessages({
       if (isLatestConversationRead(convId, requestId)) {
         latestReadIdsRef.current.delete(convId)
       }
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a concurrent invalidation can null the ref across the await
       if (activeLoadRef.current?.requestId === requestId) {
         activeLoadRef.current = null
         if (viewedConvRef.current !== null) {
@@ -435,8 +436,10 @@ export function useConversationMessages({
       })
     } finally {
       if (isLatestConversationRead(convId, requestId)) latestReadIdsRef.current.delete(convId)
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a concurrent invalidation can null the ref across the await
       if (activeLoadRef.current?.requestId === requestId) {
         activeLoadRef.current = null
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- navigation can null the viewed-conversation ref across the await
         if (viewedConvRef.current !== null) setIsLoadingMoreMessages(false)
       }
     }

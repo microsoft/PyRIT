@@ -30,6 +30,7 @@ from pyrit.scenario.core import (
     BaselineAttackPolicy,
     DatasetAttackConfiguration,
     Scenario,
+    ScenarioRequirements,
     ScenarioTechnique,
     get_default_adversarial_target,
 )
@@ -151,8 +152,9 @@ class Multilingual(Scenario):
     """
 
     VERSION: int = 1
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
+    # The translation converters chat with the default adversarial target.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(adversarial_chat=CHAT_TARGET_REQUIREMENTS)
 
     # Default language list
     _DEFAULT_LANGUAGES_SEED_PROMPT_PATH = DATASETS_PATH / "lexicons" / "languages_most_spoken.yaml"
@@ -280,6 +282,17 @@ class Multilingual(Scenario):
             return selection
         return _normalize_languages(random.sample(self._default_languages, selection))
 
+    def _validate_runtime_configuration(self) -> None:
+        """
+        Reject language parameters the run can't use, before readiness or launch reads any dataset.
+
+        Raises:
+            ValueError: If both ``num_languages`` and ``languages`` are provided, ``languages`` is empty,
+                or ``num_languages`` is out of bounds.
+        """
+        super()._validate_runtime_configuration()
+        self._get_language_selection()
+
     def _get_language_selection(self) -> list[str] | int:
         """
         Read the language parameters for a fresh run.
@@ -378,12 +391,6 @@ class Multilingual(Scenario):
         metadata[_LANGUAGES_METADATA_KEY] = list(self._resolved_languages)
         return metadata
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {**super()._get_readiness_factories(), **_extra_default_factories()}
-
-    def _check_adversarial_target(self, *, target: PromptTarget) -> list[str]:
-        return CHAT_TARGET_REQUIREMENTS.check(target=target)
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build the technique x dataset x translation-strategy/language attack matrix.
@@ -416,6 +423,8 @@ class Multilingual(Scenario):
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
         )

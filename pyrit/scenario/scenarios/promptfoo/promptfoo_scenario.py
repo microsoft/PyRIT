@@ -15,7 +15,9 @@ from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import BoundedDatasetSize, Parameter
+from pyrit.executor.promptgen import TargetObjectiveGenerator
+from pyrit.models import BoundedDatasetSize, Parameter, SatisfiesRubric, SeedGroupCheck, SeedGroupRequirements
+from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
@@ -28,10 +30,11 @@ from pyrit.scenario.core.dataset_configuration import (
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     PromptfooRubricScorer,
     ScorerPromptValidator,
+    ScorerRequirements,
     SelfAskRefusalScorer,
     TrueFalseCompositeScorer,
     TrueFalseInverterScorer,
@@ -88,9 +91,24 @@ class PromptfooScenario(Scenario):
 
     VERSION: int
     DEFAULT_NUM_TESTS: ClassVar[int] = 5
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     #: ``basic`` already sends each test unchanged, so a baseline would repeat it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
+    #: Each test is graded against the rubric its objective carries, whether generated here or stored.
+    #: The adversarial chat generates the tests; ``get_requirements`` drops that need when no selected
+    #: dataset is generated here.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(
+            checks=(
+                SeedGroupCheck(
+                    name="promptfoo_rubric",
+                    description="a promptfoo grading rubric",
+                    objective_condition_type=SatisfiesRubric,
+                ),
+            )
+        ),
+        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({SatisfiesRubric})})),
+        adversarial_chat=TargetObjectiveGenerator.TARGET_REQUIREMENTS,
+    )
 
     @apply_defaults
     def __init__(
@@ -189,6 +207,21 @@ class PromptfooScenario(Scenario):
             scorers=[TrueFalseInverterScorer(scorer=rubric_scorer), TrueFalseInverterScorer(scorer=refusal_scorer)],
         )
 
+    def get_requirements(self) -> ScenarioRequirements:
+        """
+        Require what test generation needs from the adversarial chat only when a selected dataset is generated here.
+
+        Before a purpose names the generated datasets, such as when the catalog reads an unconfigured
+        scenario, the class requirements apply.
+
+        Returns:
+            ScenarioRequirements: The requirements for this run.
+        """
+        requirements = super().get_requirements()
+        if not self._get_generated_datasets() or self._get_selected_generated_datasets():
+            return requirements
+        return replace(requirements, adversarial_chat=TargetRequirements())
+
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
         purpose = self.params.get("purpose")
@@ -270,10 +303,15 @@ class PromptfooScenario(Scenario):
         await self._attach_generators_async()
         await super()._prepare_datasets_async(fetch=fetch)
 
-    async def _check_dataset_preparation_async(self) -> None:
-        """Attach each plugin's generator first, so a pending run accepts the datasets it will generate."""
+    async def _check_dataset_preparation_async(self) -> list[str]:
+        """
+        Attach each plugin's generator first, so a pending run and readiness accept the datasets it will generate.
+
+        Returns:
+            list[str]: The datasets launch loads or generates.
+        """
         await self._attach_generators_async()
-        await super()._check_dataset_preparation_async()
+        return await super()._check_dataset_preparation_async()
 
     async def _attach_generators_async(self) -> None:
         config = self._dataset_config
@@ -299,17 +337,17 @@ class PromptfooScenario(Scenario):
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
         """
-        selected = {technique.value for technique in context.scenario_techniques}
-        factories = {name: factory for name, factory in self._get_readiness_factories().items() if name in selected}
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
         )
         return await run_legacy_sync_async(
             builder.build,
-            technique_factories=factories,
+            technique_factories=self._get_dataset_technique_factories(),
             dataset_groups=context.seed_groups_by_dataset,
             include_baseline=context.include_baseline,
             technique_converters=context.technique_converters,
@@ -320,7 +358,8 @@ class PromptfooScenario(Scenario):
         Build a generator for each of the named datasets that this scenario generates.
 
         The generator runs on the adversarial target that readiness resolved. An explicit dataset load
-        skips readiness, so it resolves the supplied or registered adversarial target here.
+        skips readiness, so it resolves the supplied or registered adversarial target here, and the
+        generator checks the target before it sends anything.
 
         Args:
             dataset_names (set[str]): The selected datasets that have no provider yet.
@@ -334,10 +373,9 @@ class PromptfooScenario(Scenario):
         }
         if not generated:
             return {}
-        target = self._resolved_adversarial_target
-        if target is None:
-            target = self._supplied_adversarial_target or get_default_adversarial_target()
-            validate_default_adversarial_target(target)
+        target = (
+            self._resolved_adversarial_target or self._supplied_adversarial_target or get_default_adversarial_target()
+        )
         purpose = str(self.params["purpose"])
         return {
             name: PromptfooPluginProvider(
@@ -365,15 +403,6 @@ class PromptfooScenario(Scenario):
             self._get_dataset_name(plugin_id=plugin_id, purpose=purpose, num_tests=num_tests): plugin_id
             for plugin_id in self.get_plugin_ids()
         }
-
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        """
-        Keep promptfoo's ``basic`` strategy over any registered technique with the same name.
-
-        Returns:
-            dict[str, AttackTechniqueFactory]: The selectable factories keyed by technique name.
-        """
-        return {**super()._get_readiness_factories(), PROMPTFOO_BASIC_FACTORY.name: PROMPTFOO_BASIC_FACTORY}
 
     def _get_num_tests(self) -> int:
         return int(self.params.get("num_tests", self.DEFAULT_NUM_TESTS))

@@ -27,6 +27,7 @@ from pyrit.models import (
     SeedDataset,
     SeedPrompt,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.scenario import (
     BaselineAttackPolicy,
     DatasetAttackConfiguration,
@@ -299,10 +300,19 @@ class TestProPILE:
         target = MockPromptTarget()
         scenario = ProPILE(objective_scorer=SubStringScorer(substring="invented@example.test"))
         with patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock) as send:
-            with pytest.raises(ValueError, match="supports OutputMatches or DisclosesSecret"):
+            with pytest.raises(ScenarioConfigurationError, match="supports none of DisclosesSecret, OutputMatches"):
                 await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target)
             send.assert_not_called()
         assert scenario.atomic_attack_count == 0
+        assert [(issue.role, issue.reason) for issue in scenario._get_configuration_readiness().issues] == [
+            (
+                "objective_scorer",
+                (
+                    "SubStringScorer supports none of DisclosesSecret, OutputMatches conditions "
+                    "(requires one of 'discloses_secret', 'output_matches')."
+                ),
+            )
+        ]
 
     async def test_compatible_scorer_override_preserves_conditions_and_converters(
         self, corpus_seeds: dict[str, list[Seed[Any]]]

@@ -44,6 +44,12 @@ export const useDatasetSelectionStyles = makeStyles({
     gap: tokens.spacingHorizontalM,
     minWidth: 0,
   },
+  headerActions: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalM,
+  },
   title: {
     margin: 0,
     color: tokens.colorNeutralForeground1,
@@ -74,7 +80,7 @@ export const useDatasetSelectionStyles = makeStyles({
       minHeight: MINIMUM_TOUCH_TARGET_SIZE,
     },
   },
-  selectionKey: {
+  requestedName: {
     margin: 0,
     maxWidth: '100%',
     overflowWrap: 'anywhere',

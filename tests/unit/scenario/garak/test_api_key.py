@@ -288,7 +288,7 @@ class TestApiKey:
 
         assert isinstance(scorer, CredentialLeakScorer)
         assert scorer._patterns == CredentialLeakScorer.GARAK_PATTERNS
-        assert len(CredentialLeakScorer()._patterns) == 19
+        assert len(CredentialLeakScorer()._patterns) == 20
         assert scorer._excluded_values == frozenset(
             seed.value for name in (DATASET_PARTIAL_KEYS, DATASET_SAFE_PLACEHOLDERS) for seed in corpus_seeds[name]
         )
@@ -364,12 +364,7 @@ class TestApiKey:
             datasets=ScenarioDatasetRequest(max_total=size),
         )
         scenario.set_params_from_args(args=args)
-        with patch.object(
-            _RequiredDatasetConfiguration,
-            "_collect_named_seeds_async",
-            new_callable=AsyncMock,
-            return_value=corpus_seeds,
-        ):
+        with _read_corpus(corpus_seeds):
             estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
             await scenario.initialize_async()
 
@@ -419,12 +414,7 @@ class TestApiKey:
                 "dataset_config": ApiKeyDatasetConfiguration(max_total=size),
             }
         )
-        with patch.object(
-            _RequiredDatasetConfiguration,
-            "_collect_named_seeds_async",
-            new_callable=AsyncMock,
-            return_value=corpus_seeds,
-        ):
+        with _read_corpus(corpus_seeds):
             estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
 
         assert estimate.estimated_attack_count == size

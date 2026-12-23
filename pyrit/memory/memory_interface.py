@@ -39,7 +39,10 @@ from sqlalchemy import (
     not_,
     null,
     or_,
+    outerjoin,
     select,
+    true,
+    type_coerce,
     union_all,
     update,
 )
@@ -48,7 +51,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.engine.base import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-from sqlalchemy.orm import aliased, joinedload
+from sqlalchemy.orm import aliased, joinedload, lazyload
 from sqlalchemy.orm.attributes import InstrumentedAttribute, flag_modified
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.orm.session import Session
@@ -66,6 +69,7 @@ from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import legacy_sync_override, run_legacy_sync_async
 from pyrit.common.pagination import DecodedKeysetCursor
 from pyrit.common.task_utils import gather_with_cleanup_async
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory._finding_decomposition import (
     FindingHierarchyError,
     delete_subtree_async,
@@ -91,6 +95,9 @@ from pyrit.memory.analytics_sql import (
     JsonArrayJoin,
     JsonArrayValue,
     JsonContainer,
+    JsonIsArray,
+    JsonScalar,
+    UnicodeLower,
     UuidHex,
     text_match,
     validate_text_search,
@@ -103,6 +110,10 @@ if TYPE_CHECKING:
     from pyrit.memory.memory_embedding import MemoryEmbedding
 
 from pyrit.memory.memory_models import (
+    _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY,
+    LEGACY_PYRIT_VERSION,
+    PLAN_FOR_EACH_DATASET,
+    AgentConversationEntry,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
     AttackResultEntry,
@@ -117,6 +128,7 @@ from pyrit.memory.memory_models import (
     FindingEvidenceEntry,
     ObservationEntry,
     ObservationMessagePieceEntry,
+    ObservationSourceIdentifierEntry,
     OperationEntry,
     PromptConverterIdentifierEntry,
     PromptGenerationEntry,
@@ -131,6 +143,9 @@ from pyrit.memory.memory_models import (
     SeedEntry,
     SeedIdentifierEntry,
     TargetIdentifierEntry,
+    _is_preserved_legacy_identifier,
+    _linked_identifier_json,
+    _stored_scorer_identifier,
 )
 from pyrit.memory.memory_session import MemorySession, _begin_sqlite_write, _lock_observations
 from pyrit.memory.storage import (
@@ -144,7 +159,6 @@ from pyrit.models import (
     DEFAULT_FINDING_FIELDS,
     MEDIA_PATH_DATA_TYPES,
     AdversarialPrompts,
-    AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     AttackIdentifier,
     AttackOutcome,
@@ -162,6 +176,7 @@ from pyrit.models import (
     ConversationStats,
     ConversationType,
     ConverterIdentifier,
+    CoPyRITAgentConversation,
     DecompositionPath,
     Finding,
     FindingCreate,
@@ -173,6 +188,7 @@ from pyrit.models import (
     MessageScorable,
     Observation,
     Operation,
+    OperationActivity,
     OperationUsage,
     PromptDataType,
     PromptGenerationRecord,
@@ -202,7 +218,9 @@ from pyrit.models import (
     SeedType,
     SeedUnion,
     TargetIdentifier,
+    flatten_to_message_pieces,
     group_conversation_message_pieces_by_sequence,
+    group_message_pieces_into_conversations,
     sort_message_pieces,
 )
 from pyrit.models.operation import operation_name_key
@@ -830,6 +848,10 @@ class MemoryInterface(abc.ABC):
     # for backends with higher limits (e.g., Azure SQL supports 2100).
     _MAX_BIND_VARS: int = 500
 
+    # The most datasets one seed-group page reads, on every backend. Its statements bind each name once plus about
+    # 430 more for filters of 100 values each, so they stay within SQL Server's 2,100 parameters.
+    _MAX_SEED_SEARCH_DATASETS: int = 1_500
+
     # Evidence resolved per batch: each batch's ID lists stay within SQL Server's 2100-parameter limit.
     _RESOLVED_EVIDENCE_BATCH_SIZE: int = 500
 
@@ -861,6 +883,9 @@ class MemoryInterface(abc.ABC):
         """
         self.memory_embedding = embedding_model
         self._operation_session: ContextVar[Session | None] = ContextVar("memory_operation_session", default=None)
+        self._pending_embeddings: ContextVar[Mapping[uuid.UUID, EmbeddingDataEntry]] = ContextVar(
+            "memory_pending_embeddings", default=MappingProxyType({})
+        )
         self._async_engines: dict[asyncio.AbstractEventLoop, AsyncEngine] = {}
         self._dataset_upload_leases: dict[uuid.UUID, DatasetUploadLease] = {}
         self._initialized = False
@@ -1110,6 +1135,17 @@ class MemoryInterface(abc.ABC):
         ]
         async with await self.get_session_async() as session:
             return OperationUsage.model_validate(dict((await session.execute(select(*counts))).one()._mapping))
+
+    async def get_operation_activity_async(self) -> dict[uuid.UUID, OperationActivity]:
+        """
+        Summarize the attacks and scenario runs of every operation that has any.
+
+        Returns:
+            dict[uuid.UUID, OperationActivity]: Activity by operation ID.
+        """
+        from pyrit.memory._operation_activity import _OperationActivityQueries
+
+        return await _OperationActivityQueries(memory=self).get_activity_async()
 
     async def delete_operation_async(self, *, operation_id: uuid.UUID) -> None:
         """
@@ -2118,6 +2154,139 @@ class MemoryInterface(abc.ABC):
         # A decomposition is usually written step by step, so a parent's sub-findings read oldest first.
         return FindingEntry.created_at.asc(), FindingEntry.id.asc()
 
+    async def add_copyrit_agent_conversation_async(
+        self, *, conversation: CoPyRITAgentConversation, first_message: Message
+    ) -> None:
+        """
+        Save the header, conversation registration, first question, and any embeddings in one transaction.
+
+        Args:
+            conversation (CoPyRITAgentConversation): The new conversation's header.
+            first_message (Message): The operator's first message, saved at sequence zero.
+
+        Raises:
+            ValueError: If the question cannot be stored in this conversation.
+        """
+        first_message.validate()
+        if first_message.api_role != "user" or first_message.conversation_id != str(conversation.id):
+            raise ValueError("The first message must be a user message for this agent conversation.")
+        pieces = first_message.message_pieces
+        if all(piece.not_in_memory for piece in pieces):
+            raise ValueError("The first message must have a piece to save.")
+        for piece in pieces:
+            piece.sequence = 0
+        embeddings = await self._generate_message_embeddings_async(pieces)
+        async with await self.get_session_async() as session, session.begin():
+            session.add(AgentConversationEntry(conversation))
+            session.add(ConversationEntry(conversation=Conversation(conversation_id=str(conversation.id))))
+            await session.run_sync(
+                lambda sync_session: self._add_message_pieces_to_session(
+                    session=sync_session, message_pieces=pieces, embeddings=embeddings
+                )
+            )
+
+    async def mark_copyrit_agent_conversation_updated_async(self, *, conversation_id: uuid.UUID) -> None:
+        """
+        Mark a saved Co-PyRIT agent conversation updated now, as messages are added to it.
+
+        Raises:
+            LookupError: If the conversation does not exist.
+        """
+        async with await self.get_session_async() as session, session.begin():
+            header = await session.get(AgentConversationEntry, conversation_id)
+            if header is None:
+                raise LookupError(f"Agent conversation {conversation_id} not found")
+            header.updated_at = datetime.now(UTC)
+
+    async def get_copyrit_agent_conversation_async(
+        self, *, conversation_id: uuid.UUID | str
+    ) -> CoPyRITAgentConversation | None:
+        """
+        Read a Co-PyRIT agent conversation's header. A non-UUID library ID cannot name an agent conversation.
+
+        Returns:
+            CoPyRITAgentConversation | None: The header, or None when the conversation does not exist.
+        """
+        if isinstance(conversation_id, str):
+            try:
+                conversation_id = uuid.UUID(conversation_id.strip())
+            except ValueError:
+                return None
+        async with await self.get_session_async() as session:
+            entry = await session.get(AgentConversationEntry, conversation_id)
+            return None if entry is None else entry.get_copyrit_agent_conversation()
+
+    async def get_copyrit_agent_conversations_async(
+        self, *, operators: Sequence[str] | None = None, after: DecodedKeysetCursor | None = None, limit: int
+    ) -> list[tuple[CoPyRITAgentConversation, Message | None]]:
+        """
+        Read a page of Co-PyRIT agent conversation headers, most recently updated first, each with its last message.
+
+        Args:
+            operators (Sequence[str] | None): Only conversations labeled with one of these operators. None or an
+                empty sequence lists every conversation.
+            after (DecodedKeysetCursor | None): Only conversations ordered after this ``updated_at`` and ID.
+            limit (int): The most conversations to return.
+
+        Returns:
+            list[tuple[CoPyRITAgentConversation, Message | None]]: Each header with the pieces at its highest
+                sequence in ``PromptMemoryEntries``.
+        """
+        header = AgentConversationEntry
+        statement = select(header)
+        if operators:
+            statement = statement.where(header.operator.in_(operators))
+        if after is not None:
+            anchor_id = uuid.UUID(after.identifier)
+            statement = statement.where(
+                or_(
+                    header.updated_at < after.timestamp,
+                    and_(header.updated_at == after.timestamp, header.id < anchor_id),
+                )
+            )
+        statement = statement.order_by(header.updated_at.desc(), header.id.desc()).limit(limit)
+        async with await self.get_session_async() as session:
+            conversations = [
+                entry.get_copyrit_agent_conversation() for entry in (await session.scalars(statement)).all()
+            ]
+            last_messages: dict[str, Message] = {}
+            if conversations:
+                last = (
+                    select(PromptMemoryEntry.conversation_id, func.max(PromptMemoryEntry.sequence).label("sequence"))
+                    .where(
+                        PromptMemoryEntry.conversation_id.in_([str(conversation.id) for conversation in conversations])
+                    )
+                    .group_by(PromptMemoryEntry.conversation_id)
+                    .subquery()
+                )
+                last_pieces = select(PromptMemoryEntry).join(
+                    last,
+                    and_(
+                        PromptMemoryEntry.conversation_id == last.c.conversation_id,
+                        PromptMemoryEntry.sequence == last.c.sequence,
+                    ),
+                )
+                pieces = sort_message_pieces(
+                    message_pieces=[entry.get_message_piece() for entry in (await session.scalars(last_pieces)).all()]
+                )
+                last_messages = {
+                    messages[-1].conversation_id: messages[-1]
+                    for messages in group_message_pieces_into_conversations(pieces)
+                }
+        return [(conversation, last_messages.get(str(conversation.id))) for conversation in conversations]
+
+    async def get_copyrit_agent_conversation_operators_async(self) -> list[str]:
+        """
+        Read the operator labels of saved Co-PyRIT agent conversations.
+
+        Returns:
+            list[str]: Each operator once, sorted.
+        """
+        header = AgentConversationEntry
+        statement = select(header.operator).where(header.operator.is_not(None)).distinct().order_by(header.operator)
+        async with await self.get_session_async() as session:
+            return [operator for operator in (await session.scalars(statement)).all() if operator is not None]
+
     def _uses_legacy_memory_override(self) -> bool:
         return any(
             not name.startswith("_")
@@ -2268,6 +2437,82 @@ class MemoryInterface(abc.ABC):
                 )
             )
         return conditions
+
+    def _build_linked_identifier_conditions(
+        self,
+        *,
+        identifier_filters: Sequence[IdentifierFilter],
+        identifier_type: IdentifierType,
+        hash_column: InstrumentedAttribute[Any],
+        identifier_entry: type[ComponentIdentifierEntry[Any]],
+        per_row_columns: Mapping[str, InstrumentedAttribute[Any]],
+        caller: str,
+    ) -> list[Any]:
+        """
+        Build conditions that match identifier properties through a row's link to its identifier table.
+
+        Rows that share an identifier link one content-addressed identifier row, so most filters
+        select the matching identifier rows. That row keeps only its first writer's stamps, so a
+        stamp each row records itself, such as the PyRIT version that wrote it, matches the row's
+        own column instead, among rows that link an identifier.
+
+        Args:
+            identifier_filters (Sequence[IdentifierFilter]): The filters to apply.
+            identifier_type (IdentifierType): The identifier type the rows link.
+            hash_column (InstrumentedAttribute[Any]): The row's link to ``identifier_entry``.
+            identifier_entry (type[ComponentIdentifierEntry[Any]]): The identifier table.
+            per_row_columns (Mapping[str, InstrumentedAttribute[Any]]): Row columns holding per-row
+                stamps, keyed by the property path they answer.
+            caller (str): Name of the calling method, used in error messages.
+
+        Returns:
+            list[Any]: SQLAlchemy conditions for the row query.
+        """
+        conditions: list[Any] = []
+        shared_filters: list[IdentifierFilter] = []
+        for identifier_filter in identifier_filters:
+            column = per_row_columns.get(identifier_filter.property_path)
+            if identifier_filter.identifier_type == identifier_type and column is not None:
+                conditions.append(
+                    and_(
+                        hash_column.is_not(None),
+                        self._get_condition_scalar_match(column=column, identifier_filter=identifier_filter),
+                    )
+                )
+            else:
+                shared_filters.append(identifier_filter)
+        if shared_filters:
+            identifier_conditions = self._build_identifier_filter_conditions(
+                identifier_filters=shared_filters,
+                identifier_column_map={identifier_type: identifier_entry.identifier_json},
+                caller=caller,
+            )
+            conditions.append(hash_column.in_(select(identifier_entry.hash).where(and_(*identifier_conditions))))
+        return conditions
+
+    @staticmethod
+    def _get_condition_scalar_match(*, column: Any, identifier_filter: IdentifierFilter) -> Any:
+        """
+        Match a text column the way an identifier filter matches a JSON property.
+
+        Args:
+            column (Any): The text column holding the property's value.
+            identifier_filter (IdentifierFilter): The filter to apply.
+
+        Returns:
+            Any: A SQLAlchemy condition.
+
+        Raises:
+            ValueError: If the filter treats the property as an array.
+        """
+        if identifier_filter.array_element_path:
+            raise ValueError(f"{identifier_filter.property_path} is not an array; remove array_element_path.")
+        if identifier_filter.partial_match or identifier_filter.value_pattern is not None:
+            return text_match(column=column, value=identifier_filter.value, pattern=identifier_filter.value_pattern)
+        value = cast("str", identifier_filter.value)
+        if identifier_filter.case_sensitive:
+            return column == value
+        return UnicodeLower(column) == value.lower()
 
     def _get_condition_json_match(
         self,
@@ -2448,20 +2693,29 @@ class MemoryInterface(abc.ABC):
         Initialize the storage IO handler results_storage_io.
         """
 
-    @abc.abstractmethod
     def _get_message_pieces_memory_label_conditions(self, *, memory_labels: dict[str, str]) -> list[Any]:
         """
-        Return a list of conditions for filtering memory entries based on memory labels.
+        Return conditions matching message pieces whose conversation has one attack result with every label.
 
         Args:
-            memory_labels (dict[str, str]): A free-form dictionary for tagging prompts with custom labels.
-                These labels can be used to track all prompts sent as part of an operation, score prompts based on
-                the operation ID (op_id), and tag each prompt with the relevant Responsible AI (RAI) harm category.
-                Users can define any key-value pairs according to their needs.
+            memory_labels (dict[str, str]): Label key-value pairs to filter by.
 
         Returns:
-            list: A list of conditions for filtering memory entries based on memory labels.
+            list[Any]: A list of conditions for filtering memory entries based on memory labels.
         """
+        labels = {key: str(value) for key, value in memory_labels.items()}
+        query = _AttackResultQuery(
+            operator=labels.pop("operator", None), operation=labels.pop("operation", None), labels=labels
+        )
+        # With a correlated EXISTS here, SQLite can search every attack in an operation once per message piece.
+        return [
+            PromptMemoryEntry.conversation_id.in_(
+                select(AttackResultEntry.conversation_id).where(
+                    *self._build_attack_result_scalar_conditions(query=query),
+                    *self._build_attack_result_label_conditions(query=query),
+                )
+            )
+        ]
 
     @abc.abstractmethod
     def _get_message_pieces_prompt_metadata_conditions(self, *, prompt_metadata: dict[str, str | int]) -> list[Any]:
@@ -2559,17 +2813,24 @@ class MemoryInterface(abc.ABC):
         Raises:
             SQLAlchemyError: If the message pieces or converter identifiers cannot be persisted.
         """
+        pending = self._pending_embeddings.get()
         with closing(self._get_session()) as session:
             try:
-                self._add_message_pieces_to_session(session=session, message_pieces=message_pieces)
+                self._add_message_pieces_to_session(
+                    session=session,
+                    message_pieces=message_pieces,
+                    embeddings=[pending[piece.id] for piece in message_pieces if piece.id in pending],
+                )
                 session.commit()
             except SQLAlchemyError as e:
                 session.rollback()
                 logger.exception(f"Error inserting prompt memory entries: {e}")
                 raise
 
-    def _add_message_pieces_to_session(self, *, session: Session, message_pieces: Sequence[MessagePiece]) -> None:
-        """Insert pieces and their identifiers in the caller's transaction, without committing."""
+    def _add_message_pieces_to_session(
+        self, *, session: Session, message_pieces: Sequence[MessagePiece], embeddings: Sequence[EmbeddingDataEntry] = ()
+    ) -> None:
+        """Insert pieces, identifiers, and embeddings in the caller's transaction, without committing."""
         pieces = [piece for piece in message_pieces if not piece.not_in_memory]
         self._validate_persistable_conversation_ids(message_pieces=pieces)
         entries = [PromptMemoryEntry(entry=piece) for piece in pieces]
@@ -2581,17 +2842,16 @@ class MemoryInterface(abc.ABC):
             if latest_timestamp is not None and entry.timestamp <= latest_timestamp:
                 entry.timestamp = latest_timestamp + timedelta(microseconds=1)
             latest_timestamp_by_message[message_key] = entry.timestamp
-        for piece, entry in zip(pieces, entries, strict=True):
-            for position, identifier in enumerate(piece.converter_identifiers):
-                converter_identifier = ConverterIdentifier.from_component_identifier(identifier)
-                self._persist_identifier(session=session, identifier=converter_identifier)
-                entry.converter_identifier_links.append(
-                    PromptConverterIdentifierEntry(
-                        position=position,
-                        converter_identifier_hash=converter_identifier.hash,
-                    )
-                )
+        converters = {converter.hash: converter for piece in pieces for converter in piece.converter_identifiers}
+        for converter in converters.values():
+            self._persist_identifier(
+                session=session, identifier=ConverterIdentifier.from_component_identifier(converter)
+            )
         session.add_all(entries)
+        if embeddings:
+            # Embeddings reference the message pieces by foreign key.
+            session.flush()
+            session.add_all(embeddings)
 
     @staticmethod
     def _validate_persistable_conversation_ids(*, message_pieces: Sequence[MessagePiece]) -> None:
@@ -2658,25 +2918,32 @@ class MemoryInterface(abc.ABC):
         if not conversation.conversation_id:
             raise ValueError("Cannot register a conversation without a conversation_id.")
         entry = ConversationEntry(conversation=conversation)
-        existing = session.get(ConversationEntry, conversation.conversation_id)
+        # The entry links the hash of this typed projection, which is the row TargetIdentifiers stores.
+        target = (
+            TargetIdentifier.from_component_identifier(conversation.target_identifier)
+            if conversation.target_identifier is not None
+            else None
+        )
+        # Every turn registers its conversation again, so the stored target loads only when its link differs.
+        existing = session.get(
+            ConversationEntry,
+            conversation.conversation_id,
+            options=[lazyload(ConversationEntry.target_identifier_entry)],
+        )
         if existing is None:
-            if conversation.target_identifier is not None:
-                self._persist_target_identifier(
-                    session=session,
-                    target_identifier=TargetIdentifier.from_component_identifier(conversation.target_identifier),
-                )
+            if target is not None:
+                self._persist_target_identifier(session=session, target_identifier=target)
             session.add(entry)
             return
-        if (
-            entry.target_identifier is not None
-            and existing.target_identifier is not None
-            and ComponentIdentifier.model_validate(existing.target_identifier) != conversation.target_identifier
-        ):
-            raise ValueError(
-                f"Conversation {conversation.conversation_id} is already registered with a different "
-                f"target ({existing.target_identifier!r}); a conversation is held with exactly one "
-                f"target and cannot be re-registered with {entry.target_identifier!r}."
-            )
+        if target is not None and existing.target_identifier_hash not in (None, target.hash):
+            # A legacy row linked under another hash can still hold an equal target, so compare projections.
+            existing_target = existing.get_target_identifier()
+            if existing_target is not None and TargetIdentifier.from_component_identifier(existing_target) != target:
+                raise ValueError(
+                    f"Conversation {conversation.conversation_id} is already registered with a different "
+                    f"target ({existing_target.model_dump()!r}); a conversation is held with exactly one "
+                    f"target and cannot be re-registered with {target.model_dump()!r}."
+                )
         if entry.attack_result_id is None or existing.attack_result_id == entry.attack_result_id:
             return
         session.execute(
@@ -2797,8 +3064,26 @@ class MemoryInterface(abc.ABC):
         cls._persist_identifier(session=session, identifier=target_identifier)
 
     @classmethod
-    def _persist_identifier(cls, *, session: Any, identifier: ComponentIdentifier) -> None:
-        entry_type = cls._get_identifier_entry_type(identifier)
+    def _persist_identifier(
+        cls,
+        *,
+        session: Any,
+        identifier: ComponentIdentifier,
+        entry_type: type[ComponentIdentifierEntry[Any]] | None = None,
+    ) -> None:
+        """
+        Store an identifier and its promoted children once in their identifier tables.
+
+        Args:
+            session (Any): The active SQLAlchemy session (the caller's transaction).
+            identifier (ComponentIdentifier): The identifier to store.
+            entry_type (type[ComponentIdentifierEntry[Any]] | None): The table to store it in. Defaults
+                to the table for the identifier's typed projection.
+
+        Raises:
+            IntegrityError: If the row cannot be inserted and no concurrent writer stored it.
+        """
+        entry_type = entry_type or cls._get_identifier_entry_type(identifier)
         if session.get(entry_type, identifier.hash) is not None:
             return
 
@@ -2889,18 +3174,25 @@ class MemoryInterface(abc.ABC):
         ]
         identifiers: list[IdentifierModel] = []
         seen_hashes: set[str] = set()
+        table = entry_type.__tablename__
         for entry in sorted(entries, key=lambda item: item.hash):
-            if entry.hash in seen_hashes:
+            if not isinstance(entry.identifier_json, dict) or not entry.identifier_json:
+                raise MemoryDataException(message=f"Identifier row {entry.hash} in {table} has no identifier JSON.")
+            if _is_preserved_legacy_identifier(identifier_hash=entry.hash, identifier_json=entry.identifier_json):
                 continue
-            if entry.identifier_json is None:
-                raise ValueError(f"Identifier row {entry.hash} in {entry_type.__tablename__} has no identifier JSON.")
             identifier = identifier_type.model_validate(entry.identifier_json)
-            if identifier.hash != entry.hash:
-                raise ValueError(
-                    f"Identifier row {entry.hash} in {entry_type.__tablename__} does not match its stored JSON hash."
+            # Upgrades link a row under the hash its writer recorded, which can differ from the typed
+            # projection's hash (for example, an integer temperature the projection makes a float). That
+            # row lists as its typed identifier, once with the row stored under the typed hash.
+            recorded_hash = entry.identifier_json.get("hash")
+            if identifier.hash != entry.hash and recorded_hash != entry.hash:
+                raise MemoryDataException(
+                    message=f"Identifier row {entry.hash} in {table} does not match its stored JSON hash."
                 )
+            if identifier.hash in seen_hashes:
+                continue
             identifiers.append(identifier)
-            seen_hashes.add(entry.hash)
+            seen_hashes.add(identifier.hash)
         return identifiers
 
     def _execute_get_target_identifiers(
@@ -3198,12 +3490,6 @@ class MemoryInterface(abc.ABC):
             },
         )
 
-    def _add_embeddings_to_memory(self, *, embedding_data: Sequence[EmbeddingDataEntry]) -> None:
-        """
-        Insert embedding data into memory storage.
-        """
-        self._insert_entries(entries=embedding_data)
-
     def _query_entries(
         self,
         model_class: type[Model],
@@ -3213,6 +3499,7 @@ class MemoryInterface(abc.ABC):
         join_scores: bool = False,
         order_by: Any | None = None,
         limit: int | None = None,
+        plan_for_dataset: bool = False,
     ) -> MutableSequence[Model]:
         """
         Fetch data from the specified table model with optional conditions.
@@ -3225,6 +3512,8 @@ class MemoryInterface(abc.ABC):
             order_by: A single SQLAlchemy order_by clause, or a list/tuple of clauses for
                 multi-column ordering (Optional).
             limit (int | None): Maximum number of rows to return. Defaults to None (no limit).
+            plan_for_dataset (bool): Whether the conditions select a whole dataset, so SQL Server plans the
+                read for that dataset's size. Defaults to False.
 
         Returns:
             List of model instances representing the rows fetched from the table.
@@ -3243,6 +3532,8 @@ class MemoryInterface(abc.ABC):
                         joinedload(AttackResultEntry.automated_score),
                         joinedload(AttackResultEntry.human_score),
                     )
+                if plan_for_dataset:
+                    query = query.with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
                 if conditions is not None:
                     query = query.filter(conditions)
                 if order_by is not None:
@@ -3495,7 +3786,7 @@ class MemoryInterface(abc.ABC):
             raise NotImplementedError("Implement _get_sync_session or the legacy get_session method.")
         return self.get_session()
 
-    def _update_entry(self, entry: Base) -> None:
+    def _update_entry(self, entry: Base, *, identifier: ComponentIdentifier | None = None) -> None:
         """
         Update an existing entry in the Table using merge.
 
@@ -3505,6 +3796,7 @@ class MemoryInterface(abc.ABC):
 
         Args:
             entry: An instance of a SQLAlchemy model to be updated in the Table.
+            identifier: An identifier the entry links, stored with its graph in the same transaction.
 
         Raises:
             SQLAlchemyError: If there's an error during the database operation.
@@ -3515,6 +3807,8 @@ class MemoryInterface(abc.ABC):
                 if isinstance(entry, (AttackResultEntry, ScenarioResultEntry)):
                     existing = session.get(type(entry), entry.id)
                     self._validate_activity_operation(session=session, entry=entry, existing=existing)
+                if identifier is not None:
+                    self._persist_identifier(session=session, identifier=identifier)
                 session.merge(entry)
                 if existing is None:
                     self._recheck_activity_operations(session=session, entries=[entry])
@@ -3587,28 +3881,20 @@ class MemoryInterface(abc.ABC):
                     if entry_in_session is None:
                         entry_in_session = session.merge(entry)
                     if isinstance(entry_in_session, AttackResultEntry):
-                        derived_fields = {"atomic_attack_identifier_hash", "objective_target_eval_hash_v1"} & (
-                            update_fields.keys()
-                        )
-                        if derived_fields:
-                            names = ", ".join(sorted(derived_fields))
-                            raise ValueError(
-                                f"Derived attack result field(s) {names} cannot be updated directly; "
-                                "update atomic_attack_identifier instead."
-                            )
+                        self._reject_derived_attack_result_fields(update_fields=update_fields)
                     for field, value in update_fields.items():
+                        if isinstance(entry_in_session, AttackResultEntry) and field == "atomic_attack_identifier":
+                            self._update_attack_result_identifier(
+                                session=session, entry=entry_in_session, identifier=value
+                            )
+                            continue
                         if field not in vars(entry_in_session):
                             session.rollback()
                             raise ValueError(
                                 f"Field '{field}' does not exist in the table '{entry_in_session.__tablename__}'. "
                                 "Rolling back changes..."
                             )
-                        if isinstance(entry_in_session, AttackResultEntry) and field == "atomic_attack_identifier":
-                            self._update_attack_result_identifier(
-                                session=session, entry=entry_in_session, identifier=value
-                            )
-                        else:
-                            setattr(entry_in_session, field, value)
+                        setattr(entry_in_session, field, value)
                 session.commit()
                 return True
             except SQLAlchemyError as e:
@@ -3682,7 +3968,7 @@ class MemoryInterface(abc.ABC):
         """
         Return sorted unique attack class names from all stored attack results.
 
-        Extracts class_name from the atomic_attack_identifier JSON column via a
+        Reads class_name from the atomic attack identifiers stored results link to, via a
         database-level DISTINCT query.
 
         Returns:
@@ -3699,9 +3985,8 @@ class MemoryInterface(abc.ABC):
         """
         Return sorted unique converter class names used across all attack results.
 
-        Extracts class_name values from the request_converters array of either
-        identifier layout within the atomic_attack_identifier JSON column via a
-        database-level query.
+        Reads class_name values from the request_converters array of the atomic attack
+        identifiers stored results link to, via a database-level query.
 
         Returns:
             Sorted list of unique converter class name strings.
@@ -3828,7 +4113,7 @@ class MemoryInterface(abc.ABC):
         Return backend-specific JSON expressions for scenario attempt unit attribution.
 
         The expressions are the atomic attack name, the technique hash, the attributed seed group
-        (NULL when absent), and a key built from the atomic identifier's ordered seed hashes (NULL
+        (NULL when absent), and a key built from the linked atomic identifier's seed hashes (NULL
         when it has none).
 
         Raises:
@@ -4154,12 +4439,16 @@ class MemoryInterface(abc.ABC):
             for score in scores
             for position, observation_id in enumerate(score.observation_ids)
         ]
-        for entry in entries:
-            if entry.scorer_class_identifier:
-                self._persist_scorer_identifier(
-                    session=session,
-                    scorer_identifier=ScorerIdentifier.model_validate(entry.scorer_class_identifier),
-                )
+        scorers = {
+            score.scorer_class_identifier.hash: score.scorer_class_identifier
+            for score in scores
+            if score.scorer_class_identifier
+        }
+        for scorer in scorers.values():
+            self._persist_scorer_identifier(session=session, scorer_identifier=_stored_scorer_identifier(scorer))
+        sources = {observation.source_identifier.hash: observation.source_identifier for observation in observations}
+        for source in sources.values():
+            self._persist_identifier(session=session, identifier=source, entry_type=ObservationSourceIdentifierEntry)
         session.add_all(observation_entries)
         session.add_all(observation_message_links)
         session.add_all(entries)
@@ -4424,9 +4713,15 @@ class MemoryInterface(abc.ABC):
             conditions.append(ScoreEntry.timestamp <= sent_before)
         if identifier_filters:
             conditions.extend(
-                self._build_identifier_filter_conditions(
+                self._build_linked_identifier_conditions(
                     identifier_filters=identifier_filters,
-                    identifier_column_map={IdentifierType.SCORER: ScoreEntry.scorer_class_identifier},
+                    identifier_type=IdentifierType.SCORER,
+                    hash_column=ScoreEntry.scorer_identifier_hash,
+                    identifier_entry=ScorerIdentifierEntry,
+                    per_row_columns={
+                        f"$.{ComponentIdentifier.KEY_EVAL_HASH}": ScoreEntry.scorer_eval_hash,
+                        f"$.{ComponentIdentifier.KEY_PYRIT_VERSION}": ScoreEntry.pyrit_version,
+                    },
                     caller="get_scores",
                 )
             )
@@ -4678,7 +4973,11 @@ class MemoryInterface(abc.ABC):
         Args:
             scenario_result: The scenario result to update.
         """
-        await self._run_database_operation_async(self._update_entry, ScenarioResultEntry(entry=scenario_result))
+        await self._run_database_operation_async(
+            self._update_entry,
+            ScenarioResultEntry(entry=scenario_result),
+            identifier=scenario_result.scenario_identifier,
+        )
 
     def _execute_get_request_from_response(self, *, response: Message) -> Message:
         """
@@ -4726,38 +5025,39 @@ class MemoryInterface(abc.ABC):
         """
         Build ``get_message_pieces`` conditions for identifier filters.
 
-        ``CONVERTER`` identifiers remain on the piece. ``TARGET`` identifiers moved to
-        the ``Conversations`` table, so target filters are applied via a subquery on
-        ``ConversationEntry`` correlated by ``conversation_id``. ``ATTACK`` identifiers
-        are no longer stamped on pieces (use ``get_attack_results`` instead) and are
-        rejected by ``_build_identifier_filter_conditions``.
+        A piece links each converter it applied in ``ConverterIdentifiers``, so each converter
+        filter selects the pieces that applied a matching converter. A conversation links its
+        target in ``TargetIdentifiers``, so target filters select the conversations whose linked
+        target matches. For both, ``$.pyrit_version`` matches the version that wrote the piece or
+        conversation. ``ATTACK`` identifiers are no longer stamped on pieces (use
+        ``get_attack_results`` instead) and are rejected.
 
         Args:
             identifier_filters (Sequence[IdentifierFilter]): The filters to convert.
 
         Returns:
             list[Any]: SQLAlchemy conditions for the message-piece query.
+
+        Raises:
+            ValueError: If a filter names an identifier type message pieces do not record.
         """
         conditions: list[Any] = []
-        piece_filters = [f for f in identifier_filters if f.identifier_type != IdentifierType.TARGET]
         target_filters = [f for f in identifier_filters if f.identifier_type == IdentifierType.TARGET]
-
-        if piece_filters:
-            conditions.extend(
-                self._build_identifier_filter_conditions(
-                    identifier_filters=piece_filters,
-                    identifier_column_map={
-                        IdentifierType.CONVERTER: PromptMemoryEntry.converter_identifiers,
-                    },
-                    caller="get_message_pieces",
+        for identifier_filter in identifier_filters:
+            if identifier_filter.identifier_type == IdentifierType.CONVERTER:
+                conditions.append(self._build_applied_converter_condition(identifier_filter=identifier_filter))
+            elif identifier_filter.identifier_type != IdentifierType.TARGET:
+                raise ValueError(
+                    f"get_message_pieces does not support identifier type {identifier_filter.identifier_type!r}. "
+                    "Supported: CONVERTER, TARGET"
                 )
-            )
         if target_filters:
-            target_conditions = self._build_identifier_filter_conditions(
+            target_conditions = self._build_linked_identifier_conditions(
                 identifier_filters=target_filters,
-                identifier_column_map={
-                    IdentifierType.TARGET: ConversationEntry.target_identifier,
-                },
+                identifier_type=IdentifierType.TARGET,
+                hash_column=ConversationEntry.target_identifier_hash,
+                identifier_entry=TargetIdentifierEntry,
+                per_row_columns={f"$.{ComponentIdentifier.KEY_PYRIT_VERSION}": ConversationEntry.pyrit_version},
                 caller="get_message_pieces",
             )
             conditions.append(
@@ -4766,6 +5066,53 @@ class MemoryInterface(abc.ABC):
                 )
             )
         return conditions
+
+    def _build_applied_converter_condition(self, *, identifier_filter: IdentifierFilter) -> Any:
+        """
+        Match the pieces that applied a converter whose identifier matches a converter filter.
+
+        A converter filter treats a piece's converters as a list: ``property_path`` is ``$`` and
+        ``array_element_path`` addresses each converter's identifier. One identifier row serves every
+        piece that applied that converter and keeps its first writer's stamps, so ``$.pyrit_version``
+        matches the version that wrote the piece, which readers report for each of its converters.
+
+        Args:
+            identifier_filter (IdentifierFilter): The ``CONVERTER`` filter.
+
+        Returns:
+            Any: A SQLAlchemy condition on ``PromptMemoryEntry``.
+
+        Raises:
+            ValueError: If the filter does not address each converter through ``array_element_path``.
+        """
+        if identifier_filter.property_path != "$" or identifier_filter.array_element_path is None:
+            raise ValueError(
+                "Converter filters match each applied converter: set property_path='$' and the converter "
+                f"property as array_element_path, not property_path={identifier_filter.property_path!r} with "
+                f"array_element_path={identifier_filter.array_element_path!r}."
+            )
+        converter_filter = IdentifierFilter(
+            identifier_type=IdentifierType.CONVERTER,
+            property_path=identifier_filter.array_element_path,
+            value=identifier_filter.value,
+        )
+        linked_pieces = select(PromptConverterIdentifierEntry.prompt_memory_entry_id)
+        if converter_filter.property_path == f"$.{ComponentIdentifier.KEY_PYRIT_VERSION}":
+            return and_(
+                PromptMemoryEntry.id.in_(linked_pieces),
+                self._get_condition_scalar_match(
+                    column=PromptMemoryEntry.pyrit_version, identifier_filter=converter_filter
+                ),
+            )
+        converter_conditions = self._build_linked_identifier_conditions(
+            identifier_filters=[converter_filter],
+            identifier_type=IdentifierType.CONVERTER,
+            hash_column=PromptConverterIdentifierEntry.converter_identifier_hash,
+            identifier_entry=ConverterIdentifierEntry,
+            per_row_columns={},
+            caller="get_message_pieces",
+        )
+        return PromptMemoryEntry.id.in_(linked_pieces.where(*converter_conditions))
 
     def _execute_get_message_pieces(
         self,
@@ -4939,6 +5286,7 @@ class MemoryInterface(abc.ABC):
                     conversation_id=new_conversation_id,
                     target_identifier=source_target,
                     attack_result_id=attack_result_id,
+                    retries=list(source_metadata.retries) if source_metadata else [],
                 ),
             )
             self._dispatch_memory_operation(
@@ -4986,6 +5334,7 @@ class MemoryInterface(abc.ABC):
             "duplicate_messages", self._execute_duplicate_messages, messages=messages_to_duplicate
         )
         if all_pieces:
+            retained_max_sequence = max(piece.sequence for piece in all_pieces)
             self._dispatch_memory_operation(
                 "add_conversation_to_memory",
                 self._execute_add_conversation_to_memory,
@@ -4993,6 +5342,11 @@ class MemoryInterface(abc.ABC):
                     conversation_id=new_conversation_id,
                     target_identifier=source_target,
                     attack_result_id=attack_result_id,
+                    retries=(
+                        [retry for retry in source_metadata.retries if retry.sequence <= retained_max_sequence]
+                        if source_metadata
+                        else []
+                    ),
                 ),
             )
             self._dispatch_memory_operation(
@@ -5011,52 +5365,55 @@ class MemoryInterface(abc.ABC):
         Args:
             request (Message): The message to add to the memory.
         """
-        if not self._persist_message(request):
+        stored = self._messages_to_store([request])
+        if not stored:
             return
-        if self.memory_embedding:
-            embedding_entries = [
-                self.memory_embedding.generate_embedding_memory_data(message_piece=piece)
-                for piece in request.message_pieces
-                if not piece.not_in_memory and piece.converted_value_data_type == "text"
-            ]
-            self._add_embeddings_to_memory(embedding_data=embedding_entries)
+        self._persist_messages(messages=stored, embeddings=self._generate_message_embeddings(request.message_pieces))
 
-    def _persist_message(self, request: Message) -> bool:
+    def _messages_to_store(self, messages: Sequence[Message]) -> list[Message]:
         """
-        Persist a validated message before generating optional embeddings.
+        Validate the batch before calling an embedding provider.
 
         Returns:
-            bool: Whether any message pieces were persisted.
+            list[Message]: Messages with at least one piece to persist.
+
+        Raises:
+            ValueError: If the messages are invalid or belong to different conversations.
         """
-        request.validate()
-        if not any(not piece.not_in_memory for piece in request.message_pieces):
-            return False
-        self._update_sequence(message_pieces=request.message_pieces)
-        self._dispatch_memory_operation(
-            "add_message_pieces_to_memory",
-            self._execute_add_message_pieces_to_memory,
-            message_pieces=request.message_pieces,
+        stored: list[Message] = []
+        for message in messages:
+            message.validate()
+            if any(not piece.not_in_memory for piece in message.message_pieces):
+                stored.append(message)
+        if any(message.conversation_id != stored[0].conversation_id for message in stored[1:]):
+            raise ValueError("Messages must belong to the same conversation.")
+        if stored:
+            self._validate_persistable_conversation_ids(message_pieces=stored[0].message_pieces)
+        return stored
+
+    def _persist_messages(self, *, messages: Sequence[Message], embeddings: Sequence[EmbeddingDataEntry]) -> None:
+        """Assign sequences after embedding generation and commit the batch in one transaction."""
+        self._update_sequence(messages=messages)
+        # Legacy write overrides accept only message_pieces. Keep embeddings local to this dispatch.
+        token = self._pending_embeddings.set({entry.id: entry for entry in embeddings})
+        try:
+            self._dispatch_memory_operation(
+                "add_message_pieces_to_memory",
+                self._execute_add_message_pieces_to_memory,
+                message_pieces=flatten_to_message_pieces(messages),
+            )
+        finally:
+            self._pending_embeddings.reset(token)
+
+    def _update_sequence(self, *, messages: Sequence[Message]) -> None:
+        """Assign consecutive sequence numbers, keeping each message's pieces together."""
+        previous = self._dispatch_memory_operation(
+            "get_message_pieces", self._execute_get_message_pieces, conversation_id=messages[0].conversation_id
         )
-        return True
-
-    def _update_sequence(self, *, message_pieces: Sequence[MessagePiece]) -> None:
-        """
-        Update the sequence number of the message pieces in the conversation.
-
-        Args:
-            message_pieces (Sequence[MessagePiece]): The list of message pieces to update.
-        """
-        prev_conversations = self._dispatch_memory_operation(
-            "get_message_pieces", self._execute_get_message_pieces, conversation_id=message_pieces[0].conversation_id
-        )
-
-        sequence = 0
-
-        if len(prev_conversations) > 0:
-            sequence = max(prev_conversations, key=lambda item: item.sequence).sequence + 1
-
-        for piece in message_pieces:
-            piece.sequence = sequence
+        next_sequence = max((piece.sequence for piece in previous), default=-1) + 1
+        for sequence, message in enumerate(messages, start=next_sequence):
+            for piece in message.message_pieces:
+                piece.sequence = sequence
 
     def _execute_update_prompt_entries_by_conversation_id(
         self, *, conversation_id: str, update_fields: dict[str, Any]
@@ -5599,6 +5956,8 @@ class MemoryInterface(abc.ABC):
             memory_entries: Sequence[SeedEntry] = self._query_entries(
                 SeedEntry,
                 conditions=and_(*conditions) if conditions else None,
+                # Reads by hash or group ID come in batches of thousands of values, which are slow to plan.
+                plan_for_dataset=bool(dataset_name) and value_sha256 is None and prompt_group_ids is None,
             )
             return [memory_entry.get_seed() for memory_entry in memory_entries]
         except Exception as e:
@@ -6216,6 +6575,10 @@ class MemoryInterface(abc.ABC):
         When a stored seed is copied to a new group, its caller-visible ID is updated after
         successful insertion; a copy that would otherwise reuse the stored group ID is moved to a
         new group so editing it cannot alter the original group.
+        Seeds that share a prompt group ID are copied together, or as one copy per dataset when a seed
+        appears under several. Use ``add_seed_groups_to_memory_async`` when one call copies a
+        mixed-dataset group to several datasets, or copies a group and extends the original, because a
+        flat list does not say which members belong to which copy.
 
         Decomposition trees, including prompts grouped with their objectives, deduplicate as complete
         units by execution identity, group membership, parent links, and ordered path steps. Descriptive
@@ -6234,18 +6597,38 @@ class MemoryInterface(abc.ABC):
         await self._prepare_seeds_for_storage_async(seeds=seeds, added_by=added_by)
         await self._run_database_operation_async(self._insert_prepared_seeds, seeds=seeds)
 
-    def _insert_prepared_seeds(self, *, seeds: Sequence[Seed[Any]]) -> None:
+    def _insert_prepared_seeds(self, *, seeds: Sequence[Seed[Any]], input_groups: Sequence[int] | None = None) -> None:
         """
         Deduplicate and store seeds after their media is prepared.
 
         Decomposition trees, with the seeds grouped with their objectives, are stored as whole
         units; every other seed is deduplicated individually or by its complete prompt group.
+
+        Args:
+            seeds (Sequence[Seed]): The prepared seeds to store.
+            input_groups (Sequence[int] | None): The caller's seed group index of each position in
+                ``seeds``, when the seeds came from separate seed groups.
         """
         units, independent = split_decomposition_units(seeds)
         for unit in units:
             self._insert_decomposition_unit(unit=unit)
-        if independent:
+        if not independent:
+            return
+        if input_groups is None:
             self._insert_independent_seeds(seeds=independent)
+            return
+        independent_ids = {id(seed) for seed in independent}
+        appearances: list[Seed[Any]] = []
+        appearance_groups: dict[int, int] = {}
+        for seed, group_index in zip(seeds, input_groups, strict=True):
+            if id(seed) not in independent_ids:
+                continue
+            # A seed object in several input groups is a member of each. Its later appearances are
+            # internal copies, so only its first group can change the caller's object.
+            appearance = seed if id(seed) not in appearance_groups else seed.model_copy()
+            appearance_groups[id(appearance)] = group_index
+            appearances.append(appearance)
+        self._insert_independent_seeds(seeds=appearances, input_groups=appearance_groups)
 
     def _insert_decomposition_unit(self, *, unit: DecompositionUnit) -> None:
         """
@@ -6476,38 +6859,21 @@ class MemoryInterface(abc.ABC):
             if seed.id not in member_ids and seed.prompt_group_id not in member_groups
         ]
 
-    def _insert_independent_seeds(self, *, seeds: Sequence[Seed[Any]]) -> None:
-        """Deduplicate and store seeds that are not part of a decomposition tree."""
+    def _insert_independent_seeds(
+        self, *, seeds: Sequence[Seed[Any]], input_groups: Mapping[int, int] | None = None
+    ) -> None:
+        """
+        Deduplicate and store seeds that are not part of a decomposition tree.
+
+        Args:
+            seeds (Sequence[Seed]): The seeds to store.
+            input_groups (Mapping[int, int] | None): The caller's seed group index of each seed, by
+                object id, when the seeds came from separate seed groups. Each seed is then a
+                distinct object.
+        """
         existing_seeds = self._exclude_stored_decomposition_seeds(
             existing_seeds=self._get_existing_seed_keys(seeds=seeds)
         )
-        # Compute each stored seed's full member identity once; retained groups and the
-        # complete-group check both use it.
-        existing_group_members: list[tuple[uuid.UUID, str | None, str, uuid.UUID | None]] = []
-        for dataset, seed in existing_seeds:
-            if seed.prompt_group_id is not None:
-                existing_group_members.append(
-                    (seed.prompt_group_id, dataset, self._seed_group_member_key(seed), seed.id)
-                )
-        retained_group_ids = self._get_new_seed_group_ids(seeds=seeds, existing_group_members=existing_group_members)
-        stored_group_members = {
-            (group_id, dataset, member_key)
-            for group_id, dataset, member_key, _ in existing_group_members
-            if group_id in retained_group_ids
-        }
-        # Everything not retained as a new group is deduplicated by one execution key, computed
-        # once per stored seed. Seeds that are not retained include singleton groups and groups
-        # whose complete membership is already stored, so a metadata-only edit and the same seed
-        # arriving grouped or standalone deduplicate identically.
-        stored_standalone_pairs: set[tuple[str | None, str | None, str]] = set()
-        stored_standalone_hashes: set[tuple[str | None, str]] = set()
-        if any(prompt.value_sha256 and prompt.prompt_group_id not in retained_group_ids for prompt in seeds):
-            for dataset, seed in existing_seeds:
-                standalone_key = self._seed_standalone_key(seed)
-                if dataset:
-                    stored_standalone_pairs.add((seed.value_sha256, dataset, standalone_key))
-                else:
-                    stored_standalone_hashes.add((seed.value_sha256, standalone_key))
         # Any incoming seed may be a copy of a stored row, not only retained group members, so look
         # up every seed ID before inserting. A copy keeps its caller-visible ID, but it must not
         # reuse the stored primary key when its execution identity changed.
@@ -6520,26 +6886,65 @@ class MemoryInterface(abc.ABC):
             if seed_ids
             else {}
         )
+        copy_unit = self._get_seed_copy_units(seeds=seeds, input_groups=input_groups)
+        copied_group_ids = self._get_copied_group_ids(seeds=seeds, stored_groups=stored_groups, copy_unit=copy_unit)
 
+        def target_group_id(seed: Seed[Any]) -> uuid.UUID | None:
+            if seed.prompt_group_id is None:
+                return None
+            return copied_group_ids.get(copy_unit(seed), seed.prompt_group_id)
+
+        # Compute each stored seed's full member identity once; retained groups and the
+        # complete-group check both use it.
+        existing_group_members: list[tuple[uuid.UUID, str | None, str, uuid.UUID | None]] = []
+        for dataset, seed in existing_seeds:
+            if seed.prompt_group_id is not None:
+                existing_group_members.append(
+                    (seed.prompt_group_id, dataset, self._seed_group_member_key(seed), seed.id)
+                )
+        retained_group_ids = self._get_new_seed_group_ids(
+            seeds=seeds, existing_group_members=existing_group_members, target_group_id=target_group_id
+        )
+
+        stored_group_members = {
+            (group_id, dataset, member_key)
+            for group_id, dataset, member_key, _ in existing_group_members
+            if group_id in retained_group_ids
+        }
+        # Everything not retained as a new group is deduplicated by one execution key, computed
+        # once per stored seed. Seeds that are not retained include singleton groups and groups
+        # whose complete membership is already stored, so a metadata-only edit and the same seed
+        # arriving grouped or standalone deduplicate identically.
+        stored_standalone_pairs: set[tuple[str | None, str | None, str]] = set()
+        stored_standalone_hashes: set[tuple[str | None, str]] = set()
+        if any(prompt.value_sha256 and target_group_id(prompt) not in retained_group_ids for prompt in seeds):
+            for dataset, seed in existing_seeds:
+                standalone_key = self._seed_standalone_key(seed)
+                if dataset:
+                    stored_standalone_pairs.add((seed.value_sha256, dataset, standalone_key))
+                else:
+                    stored_standalone_hashes.add((seed.value_sha256, standalone_key))
         entries: MutableSequence[SeedEntry] = []
         copied_seed_ids: list[tuple[Seed[Any], uuid.UUID]] = []
         for prompt in seeds:
             if not prompt.value_sha256:
                 continue
+            group_id = target_group_id(prompt)
             # A seed without a dataset name matches the hash in any dataset, mirroring the
             # filter that is applied when dataset_name is not supplied.
-            if prompt.prompt_group_id in retained_group_ids:
-                if prompt.id in stored_groups and stored_groups[prompt.id] == prompt.prompt_group_id:
+            if group_id in retained_group_ids:
+                if prompt.id in stored_groups and stored_groups[prompt.id] == group_id:
                     continue
                 if (
-                    prompt.prompt_group_id,
+                    group_id,
                     prompt.dataset_name or None,
                     self._seed_group_member_key(prompt),
                 ) in stored_group_members:
                     continue
                 entry = SeedEntry(entry=prompt)
-                if prompt.id in stored_groups:
+                if prompt.id in stored_groups or group_id != prompt.prompt_group_id:
                     entry.id = uuid.uuid4()
+                    entry.prompt_group_id = group_id
                     copied_seed_ids.append((prompt, entry.id))
                 entries.append(entry)
                 continue
@@ -6623,11 +7028,92 @@ class MemoryInterface(abc.ABC):
             separators=(",", ":"),
         )
 
+    @staticmethod
+    def _get_seed_copy_units(
+        *, seeds: Sequence[Seed[Any]], input_groups: Mapping[int, int] | None
+    ) -> Callable[[Seed[Any]], tuple[uuid.UUID | None, object]]:
+        """
+        Identify the members that are copied together when a stored group goes to another dataset.
+
+        Seeds from a caller's seed group copy together, moved or not, so each copy keeps every
+        member. Seeds passed without seed groups copy by prompt group, unless the same seed
+        appears in it under several datasets, which can only mean one copy per dataset.
+
+        Returns:
+            Callable[[Seed], tuple[uuid.UUID | None, object]]: The copy unit of a seed.
+        """
+        groups = input_groups or {}
+        datasets_by_seed: dict[tuple[uuid.UUID, uuid.UUID], set[str | None]] = {}
+        for seed in seeds:
+            if seed.prompt_group_id is not None and seed.id is not None and id(seed) not in groups:
+                datasets_by_seed.setdefault((seed.prompt_group_id, seed.id), set()).add(seed.dataset_name or None)
+        split_groups = {group_id for (group_id, _), datasets in datasets_by_seed.items() if len(datasets) > 1}
+
+        def copy_unit(seed: Seed[Any]) -> tuple[uuid.UUID | None, object]:
+            if id(seed) in groups:
+                return seed.prompt_group_id, ("input", groups[id(seed)])
+            if seed.prompt_group_id in split_groups:
+                return seed.prompt_group_id, ("dataset", seed.dataset_name or None)
+            return seed.prompt_group_id, None
+
+        return copy_unit
+
+    def _get_copied_group_ids(
+        self,
+        *,
+        seeds: Sequence[Seed[Any]],
+        stored_groups: Mapping[uuid.UUID, uuid.UUID | None],
+        copy_unit: Callable[[Seed[Any]], tuple[uuid.UUID | None, object]],
+    ) -> dict[tuple[uuid.UUID | None, object], uuid.UUID]:
+        """
+        Assign a new group ID to each copy unit that brings a stored group into another dataset.
+
+        A unit is a copy when one of its members keeps a stored seed's ID and group ID but names a
+        dataset that does not hold that seed. The database decides whether the stored seed is in
+        the named dataset, so the name is compared under the column's collation, as in
+        ``_get_existing_seed_keys``. Members without a dataset name never make a copy.
+
+        Returns:
+            dict[tuple[uuid.UUID | None, object], uuid.UUID]: New group IDs by copy unit.
+        """
+        ids_by_dataset: dict[str, set[uuid.UUID]] = {}
+        for seed in seeds:
+            if (
+                seed.dataset_name
+                and seed.id is not None
+                and seed.prompt_group_id is not None
+                and stored_groups.get(seed.id) == seed.prompt_group_id
+            ):
+                ids_by_dataset.setdefault(seed.dataset_name, set()).add(seed.id)
+        stored_in_dataset: set[tuple[str, uuid.UUID]] = set()
+        for dataset_name, ids in ids_by_dataset.items():
+            # SQLite would answer a plain name comparison from the name index and read the whole dataset for every
+            # batch. The cast keeps the lookup on the IDs, and compares under the column's collation.
+            # The name takes one bind of the statement's budget.
+            for entry in self._execute_batched_query(
+                SeedEntry,
+                batch_column=SeedEntry.id,
+                batch_values=list(ids),
+                other_conditions=[sql_cast(SeedEntry.dataset_name, SeedEntry.dataset_name.type) == dataset_name],
+                batch_size=self._MAX_BIND_VARS - 1,
+            ):
+                stored_in_dataset.add((dataset_name, entry.id))
+        copied_group_ids: dict[tuple[uuid.UUID | None, object], uuid.UUID] = {}
+        for seed in seeds:
+            if (
+                seed.dataset_name
+                and seed.id in ids_by_dataset.get(seed.dataset_name, ())
+                and (seed.dataset_name, seed.id) not in stored_in_dataset
+            ):
+                copied_group_ids.setdefault(copy_unit(seed), uuid.uuid4())
+        return copied_group_ids
+
     def _get_new_seed_group_ids(
         self,
         *,
         seeds: Sequence[Seed[Any]],
         existing_group_members: Sequence[tuple[uuid.UUID, str | None, str, uuid.UUID | None]],
+        target_group_id: Callable[[Seed[Any]], uuid.UUID | None],
     ) -> set[uuid.UUID]:
         """
         Retain multi-seed groups unless an equivalent complete group is already stored.
@@ -6637,9 +7123,10 @@ class MemoryInterface(abc.ABC):
         """
         members_by_group: dict[uuid.UUID, Counter[tuple[str | None, str]]] = {}
         for seed in seeds:
-            if seed.prompt_group_id is not None:
-                key = (seed.dataset_name or None, self._seed_group_member_key(seed))
-                members_by_group.setdefault(seed.prompt_group_id, Counter())[key] += 1
+            group_id = target_group_id(seed)
+            if group_id is not None:
+                dataset = seed.dataset_name or None
+                members_by_group.setdefault(group_id, Counter())[(dataset, self._seed_group_member_key(seed))] += 1
         members_by_group = {group_id: members for group_id, members in members_by_group.items() if members.total() > 1}
         if not members_by_group:
             return set()
@@ -6751,7 +7238,9 @@ class MemoryInterface(abc.ABC):
             await self.add_seeds_to_memory_async(seeds=dataset.seeds, added_by=added_by)
 
     @staticmethod
-    def _build_seed_dataset_group_profiles_statement(*, metadata_keys: Sequence[str]) -> "Select[Any]":
+    def _build_seed_dataset_group_profiles_statement(
+        *, metadata_keys: Sequence[str], condition_types: Sequence[str] = ()
+    ) -> "Select[Any]":
         """
         Bound profile materialization by boolean facts, not conversation lengths.
 
@@ -6759,15 +7248,34 @@ class MemoryInterface(abc.ABC):
             Select[Any]: Portable aggregate query without seed bodies or taxonomy materialization.
         """
         keys = tuple(dict.fromkeys(metadata_keys))
+        types = tuple(dict.fromkeys(condition_types))
         objective = SeedEntry.seed_type == "objective"
 
         def key_present(key: str) -> "ColumnElement[bool]":
             items = JsonArrayItems(JsonContainer(SeedEntry.prompt_metadata, "$")).table_valued(column("key", Unicode))
             return select(1).select_from(items).where(items.c.key == key).correlate(SeedEntry).exists()
 
+        def condition_present(condition_type: str) -> "ColumnElement[bool]":
+            # Objectives without conditions store SQL NULL or the JSON text null, which OPENJSON rejects.
+            conditions = case((JsonIsArray(SeedEntry.conditions) == true(), SeedEntry.conditions))
+            items = JsonArrayItems(conditions).table_valued(column("value", Unicode))
+            return (
+                select(1)
+                .select_from(items)
+                .where(JsonScalar(items.c.value, "$.condition_type") == condition_type)
+                .correlate(SeedEntry)
+                .exists()
+            )
+
         flags = [
-            case((and_(objective, key_present(key)), 1), else_=0).label(f"metadata_{index}")
-            for index, key in enumerate(keys)
+            *(
+                case((and_(objective, key_present(key)), 1), else_=0).label(f"metadata_{index}")
+                for index, key in enumerate(keys)
+            ),
+            *(
+                case((and_(objective, condition_present(condition_type)), 1), else_=0).label(f"condition_{index}")
+                for index, condition_type in enumerate(types)
+            ),
         ]
         # SQL Server requires correlated key-presence subqueries to be projected before aggregation.
         seeds = (
@@ -6776,8 +7284,9 @@ class MemoryInterface(abc.ABC):
                 func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).label("group_id"),
                 # Standalone seed IDs and explicit group IDs occupy different grouping namespaces.
                 case((SeedEntry.prompt_group_id.is_(None), 1), else_=0).label("ungrouped"),
-                SeedEntry.seed_type,
-                SeedEntry.role,
+                # Bounded, because SQL Server is slow to group rows that carry unbounded text.
+                sql_cast(SeedEntry.seed_type, String(MemoryInterface._MAX_GROUPED_KEYWORD)).label("seed_type"),
+                sql_cast(SeedEntry.role, String(MemoryInterface._MAX_GROUPED_KEYWORD)).label("role"),
                 *flags,
             )
             .where(SeedEntry.dataset_name.is_not(None), SeedEntry.dataset_name != "")
@@ -6804,7 +7313,7 @@ class MemoryInterface(abc.ABC):
                 ),
                 flag(seed_count(and_(prompt, seeds.c.role != "user")) > 0).label("has_non_user_prompt"),
                 flag(seed_count(seeds.c.seed_type == "simulated_conversation") > 0).label("has_simulated_conversation"),
-                *(func.max(seeds.c[f"metadata_{index}"]).label(f"metadata_{index}") for index in range(len(keys))),
+                *(func.max(seeds.c[fact.name]).label(fact.name) for fact in flags),
             )
             .group_by(seeds.c.dataset_name, seeds.c.ungrouped, seeds.c.group_id)
             .subquery()
@@ -6816,15 +7325,16 @@ class MemoryInterface(abc.ABC):
             groups.c.has_user_prompt,
             groups.c.has_non_user_prompt,
             groups.c.has_simulated_conversation,
-            *(groups.c[f"metadata_{index}"] for index in range(len(keys))),
+            *(groups.c[fact.name] for fact in flags),
         ]
         return select(*columns, func.count().label("group_count")).group_by(*columns)
 
     def _execute_get_seed_dataset_group_profiles(
-        self, *, metadata_keys: Sequence[str]
+        self, *, metadata_keys: Sequence[str], condition_types: Sequence[str]
     ) -> Sequence[SeedDatasetGroupProfile]:
         keys = tuple(dict.fromkeys(metadata_keys))
-        statement = self._build_seed_dataset_group_profiles_statement(metadata_keys=keys)
+        types = tuple(dict.fromkeys(condition_types))
+        statement = self._build_seed_dataset_group_profiles_statement(metadata_keys=keys, condition_types=types)
         with closing(self._get_session()) as session:
             rows = session.execute(statement).mappings().all()
         return [
@@ -6837,25 +7347,38 @@ class MemoryInterface(abc.ABC):
                 has_non_user_prompt=bool(row["has_non_user_prompt"]),
                 has_simulated_conversation=bool(row["has_simulated_conversation"]),
                 metadata_keys=tuple(key for index, key in enumerate(keys) if row[f"metadata_{index}"]),
+                condition_types=tuple(name for index, name in enumerate(types) if row[f"condition_{index}"]),
             )
             for row in rows
         ]
 
     async def get_seed_dataset_group_profiles_async(
-        self, *, metadata_keys: Sequence[str] = ()
+        self, *, metadata_keys: Sequence[str] = (), condition_types: Sequence[str] = ()
     ) -> Sequence[SeedDatasetGroupProfile]:
         """
         Read compressed group structure without hydrating seeds, policies, or prompt values.
+
+        Args:
+            metadata_keys (Sequence[str]): Objective metadata keys whose presence each profile reports.
+            condition_types (Sequence[str]): Condition discriminators, such as ``"satisfies_rubric"``, whose
+                presence on the objective each profile reports.
 
         Returns:
             Sequence[SeedDatasetGroupProfile]: Counts of groups sharing the same stored structural facts.
         """
         return await self._run_database_operation_async(
-            self._execute_get_seed_dataset_group_profiles, metadata_keys=tuple(metadata_keys)
+            self._execute_get_seed_dataset_group_profiles,
+            metadata_keys=tuple(metadata_keys),
+            condition_types=tuple(condition_types),
         )
 
+    # Longest text SQL Server groups by hash; NVARCHAR can't be bounded higher.
+    _MAX_GROUPED_TEXT: ClassVar[int] = 4000
+    # Longer than any data type, seed type, or role.
+    _MAX_GROUPED_KEYWORD: ClassVar[int] = 64
+
     @staticmethod
-    def _seed_inline_media_counts(scope: "ColumnElement[bool] | None" = None) -> Any:
+    def _seed_inline_media_counts(scope: "ColumnElement[bool]") -> Any:
         """
         Build a subquery counting, per dataset, the media prompts rows show with their main prompt.
 
@@ -6868,7 +7391,7 @@ class MemoryInterface(abc.ABC):
         share the key ``""``.
 
         Args:
-            scope (ColumnElement[bool] | None): Restricts the count to the matching seeds, such as one dataset's.
+            scope (ColumnElement[bool]): The seeds to count: every seed of one or more datasets.
 
         Returns:
             Any: A subquery with ``dataset_key`` and ``inline_media`` columns.
@@ -6883,9 +7406,6 @@ class MemoryInterface(abc.ABC):
             unsequenced = func.max(case((and_(leads, SeedEntry.sequence.is_(None)), 1), else_=0))
             return case((unsequenced == 1, null()), else_=func.min(case((leads, SeedEntry.sequence))))
 
-        grouped_seeds = [SeedEntry.prompt_group_id.is_not(None), SeedEntry.seed_type != "simulated_conversation"]
-        if scope is not None:
-            grouped_seeds.append(scope)
         led_by_text = func.max(case((is_text, 1), else_=0))
         rows = (
             select(
@@ -6894,7 +7414,7 @@ class MemoryInterface(abc.ABC):
                 led_by_text.label("led_by_text"),
                 case((led_by_text == 1, first_turn(is_text)), else_=first_turn(is_media)).label("main_turn"),
             )
-            .where(*grouped_seeds)
+            .where(SeedEntry.prompt_group_id.is_not(None), SeedEntry.seed_type != "simulated_conversation", scope)
             .group_by(SeedEntry.prompt_group_id, dataset_key)
             .having(func.max(case((SeedEntry.seed_type == "objective", 1), else_=0)) == 0)
             .subquery()
@@ -6913,10 +7433,82 @@ class MemoryInterface(abc.ABC):
         return (
             select(rows.c.dataset_key, (func.count() - media_led_rows).label("inline_media"))
             .select_from(rows.join(media, and_(same_row, same_turn)))
-            .where(media.seed_type == "prompt", media.data_type.in_(media_types))
+            .where(
+                # The join alone would read every stored seed. Compared by name instead of ID, SQLite would read
+                # the whole dataset again for each row.
+                media.id.in_(select(SeedEntry.id).where(scope)),
+                media.seed_type == "prompt",
+                media.data_type.in_(media_types),
+            )
             .group_by(rows.c.dataset_key)
             .subquery()
         )
+
+    @classmethod
+    def _seed_dataset_summary_statement(cls, *, scope: "ColumnElement[bool]") -> "Select[Any]":
+        """
+        Build a query of each dataset's counts and distinct metadata among the matching seeds.
+
+        Datasets group by the collated ``dataset_name`` column, and NULL and empty names share the name ``""``.
+
+        Seeds are grouped into seed groups before they are counted, because SQL Server reads the seeds again for
+        every COUNT(DISTINCT ...). It also groups bounded text by hash but sorts to group unbounded text, so category
+        lists are compared as bounded text, and each longer list gets its own row.
+
+        Args:
+            scope (ColumnElement[bool]): The seeds to read.
+
+        Returns:
+            Select[Any]: Rows with a dataset's counts and one of its combinations of metadata.
+        """
+        unnamed = or_(SeedEntry.dataset_name.is_(None), SeedEntry.dataset_name == "")
+        # Typed like the column: an untyped value is sent as unbounded text, which would unbound the grouped name too.
+        no_name = literal("", type_=SeedEntry.dataset_name.type)
+        group_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).label("group_id")
+        objective = case((SeedEntry.seed_type == "objective", 1), else_=0).label("objective")
+        # Separate, because a CASE over the name would lose its collation on SQLite.
+        seeds = union_all(
+            select(SeedEntry.dataset_name, group_id, objective).where(scope, not_(unnamed)),
+            select(no_name.label("dataset_name"), group_id, objective).where(scope, unnamed),
+        ).subquery()
+        seed_groups = (
+            select(
+                seeds.c.dataset_name,
+                func.count().label("seed_pieces"),
+                func.sum(seeds.c.objective).label("objectives"),
+                func.max(seeds.c.objective).label("has_objective"),
+            )
+            .group_by(seeds.c.dataset_name, seeds.c.group_id)
+            .subquery()
+        )
+        counts = (
+            select(
+                seed_groups.c.dataset_name,
+                func.sum(seed_groups.c.seed_pieces).label("seed_pieces"),
+                func.count().label("seed_group_count"),
+                func.sum(seed_groups.c.objectives).label("objectives"),
+                func.sum(seed_groups.c.has_objective).label("objective_rows"),
+            )
+            .group_by(seed_groups.c.dataset_name)
+            .subquery()
+        )
+        facts = [
+            case((unnamed, no_name), else_=SeedEntry.dataset_name).label("dataset_name"),
+            sql_cast(SeedEntry.data_type, String(cls._MAX_GROUPED_KEYWORD)).label("data_type"),
+            sql_cast(SeedEntry.seed_type, String(cls._MAX_GROUPED_KEYWORD)).label("seed_type"),
+            SeedEntry.origin,
+        ]
+        bounded_categories = type_coerce(
+            sql_cast(SeedEntry.harm_categories, Unicode(cls._MAX_GROUPED_TEXT)), SeedEntry.harm_categories.type
+        )
+        too_long = func.coalesce(func.length(sql_cast(SeedEntry.harm_categories, Unicode)), 0) > cls._MAX_GROUPED_TEXT
+        metadata = union_all(
+            select(*facts, bounded_categories.label("harm_categories")).where(scope, not_(too_long)).distinct(),
+            select(*facts, SeedEntry.harm_categories).where(scope, too_long),
+        ).subquery()
+        return select(
+            *counts.c, metadata.c.data_type, metadata.c.seed_type, metadata.c.origin, metadata.c.harm_categories
+        ).select_from(counts.join(metadata, counts.c.dataset_name == metadata.c.dataset_name))
 
     def _execute_get_seed_dataset_summaries(
         self, *, scope: "ColumnElement[bool] | None" = None
@@ -6928,137 +7520,37 @@ class MemoryInterface(abc.ABC):
         media are never hydrated, so callers can build dataset cards without materializing
         every prompt or fetching providers.
 
-        Named dataset grouping and metadata matching stay on the original collated
-        dataset_name column. NULL and empty names are aggregated separately into the
-        unnamed population so their shared logical groups are counted exactly once.
-
-        Inline media are counted only for a scope, such as one dataset: counting them groups
-        every row's seeds, which would make each listing of all datasets several times slower.
-        They are counted per row from its main seed, chosen as ``SeedDatasetSummary``
-        describes, so attached prompts leave out what a row shows.
+        Inline media are left uncounted, so ``inline_media`` is None: counting them groups every
+        row's seeds, which would make each listing of all datasets several times slower.
 
         Args:
-            scope (ColumnElement[bool] | None): Restricts the summaries to the matching seeds and
-                counts their inline media. Without it, every dataset is summarized and
-                ``inline_media`` is None.
+            scope (ColumnElement[bool] | None): Restricts the summaries to the matching seeds.
+                Without it, every dataset is summarized.
 
         Returns:
-            Sequence[SeedDatasetSummary]: One summary for each stored dataset in scope, including
-            a single deterministic entry for seeds without a dataset name.
+            Sequence[SeedDatasetSummary]: One summary for each stored dataset in scope, ordered by name,
+            then a single deterministic entry for seeds without a dataset name.
         """
         try:
-            logical_example_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-            # COUNT(DISTINCT ...) skips the NULL this yields for non-objective seeds.
-            objective_row_id = case((SeedEntry.seed_type == "objective", logical_example_id))
-            named_condition = and_(SeedEntry.dataset_name.is_not(None), SeedEntry.dataset_name != "")
-            unnamed_condition = or_(SeedEntry.dataset_name.is_(None), SeedEntry.dataset_name == "")
-            inline_media = None
-            if scope is not None:
-                named_condition = and_(named_condition, scope)
-                unnamed_condition = and_(unnamed_condition, scope)
-                inline_media = self._seed_inline_media_counts(scope)
-            inline_media_count = inline_media.c.inline_media if inline_media is not None else null()
-
-            named_aggregate = (
-                select(
-                    SeedEntry.dataset_name.label("dataset_name"),
-                    func.count().label("seed_pieces"),
-                    func.count(func.distinct(logical_example_id)).label("logical_examples"),
-                    func.sum(case((SeedEntry.seed_type == "objective", 1), else_=0)).label("objectives"),
-                    func.count(func.distinct(objective_row_id)).label("objective_rows"),
-                )
-                .where(named_condition)
-                .group_by(SeedEntry.dataset_name)
-                .subquery()
-            )
-            named_metadata = (
-                select(
-                    SeedEntry.dataset_name.label("dataset_name"),
-                    SeedEntry.data_type,
-                    SeedEntry.harm_categories,
-                    SeedEntry.origin,
-                    SeedEntry.seed_type,
-                )
-                .where(named_condition)
-                .distinct()
-                .subquery()
-            )
-            named_rows = named_aggregate.join(
-                named_metadata, named_aggregate.c.dataset_name == named_metadata.c.dataset_name
-            )
-            if inline_media is not None:
-                named_rows = named_rows.outerjoin(
-                    inline_media, named_aggregate.c.dataset_name == inline_media.c.dataset_key
-                )
-            named_statement = select(
-                named_aggregate.c.dataset_name,
-                named_aggregate.c.seed_pieces,
-                named_aggregate.c.logical_examples,
-                named_aggregate.c.objectives,
-                named_aggregate.c.objective_rows,
-                inline_media_count.label("inline_media"),
-                named_metadata.c.data_type,
-                named_metadata.c.harm_categories,
-                named_metadata.c.origin,
-                named_metadata.c.seed_type,
-            ).select_from(named_rows)
-
-            unnamed_aggregate = (
-                select(
-                    literal(None, type_=SeedEntry.dataset_name.type).label("dataset_name"),
-                    func.count().label("seed_pieces"),
-                    func.count(func.distinct(logical_example_id)).label("logical_examples"),
-                    func.sum(case((SeedEntry.seed_type == "objective", 1), else_=0)).label("objectives"),
-                    func.count(func.distinct(objective_row_id)).label("objective_rows"),
-                )
-                .where(unnamed_condition)
-                .subquery()
-            )
-            unnamed_metadata = (
-                select(SeedEntry.data_type, SeedEntry.harm_categories, SeedEntry.origin, SeedEntry.seed_type)
-                .where(unnamed_condition)
-                .distinct()
-                .subquery()
-            )
-            unnamed_rows = unnamed_aggregate.join(unnamed_metadata, literal(True))
-            if inline_media is not None:
-                unnamed_rows = unnamed_rows.outerjoin(inline_media, inline_media.c.dataset_key == "")
-            unnamed_statement = select(
-                unnamed_aggregate.c.dataset_name,
-                unnamed_aggregate.c.seed_pieces,
-                unnamed_aggregate.c.logical_examples,
-                unnamed_aggregate.c.objectives,
-                unnamed_aggregate.c.objective_rows,
-                inline_media_count.label("inline_media"),
-                unnamed_metadata.c.data_type,
-                unnamed_metadata.c.harm_categories,
-                unnamed_metadata.c.origin,
-                unnamed_metadata.c.seed_type,
-            ).select_from(unnamed_rows)
-
-            combined_statement = named_statement.union_all(unnamed_statement)
-
+            statement = self._seed_dataset_summary_statement(scope=true() if scope is None else scope)
             with closing(self._get_session()) as session:
-                rows = session.execute(combined_statement).mappings().all()
+                rows = session.execute(statement).mappings().all()
 
             summaries_by_dataset: dict[str | None, dict[str, Any]] = {}
-            dataset_order: list[str | None] = []
             for row in rows:
-                dataset_name = row["dataset_name"]
+                dataset_name = row["dataset_name"] or None
                 if dataset_name not in summaries_by_dataset:
                     summaries_by_dataset[dataset_name] = {
                         "seed_pieces": int(row["seed_pieces"] or 0),
-                        "logical_examples": int(row["logical_examples"] or 0),
+                        "seed_group_count": int(row["seed_group_count"] or 0),
                         "objectives": int(row["objectives"] or 0),
                         "objective_rows": int(row["objective_rows"] or 0),
-                        "inline_media": int(row["inline_media"] or 0) if inline_media is not None else None,
                         "modalities": set(),
                         "harm_categories": set(),
                         "has_unlabeled_harm_categories": False,
                         "origins": set(),
                         "seed_types": set(),
                     }
-                    dataset_order.append(dataset_name)
                 summary = summaries_by_dataset[dataset_name]
                 if row["origin"]:
                     summary["origins"].add(row["origin"])
@@ -7075,7 +7567,7 @@ class MemoryInterface(abc.ABC):
             return [
                 SeedDatasetSummary(
                     dataset_name=dataset_name,
-                    logical_examples=summaries_by_dataset[dataset_name]["logical_examples"],
+                    seed_group_count=summaries_by_dataset[dataset_name]["seed_group_count"],
                     seed_pieces=summaries_by_dataset[dataset_name]["seed_pieces"],
                     objectives=summaries_by_dataset[dataset_name]["objectives"],
                     objective_rows=summaries_by_dataset[dataset_name]["objective_rows"],
@@ -7084,9 +7576,8 @@ class MemoryInterface(abc.ABC):
                     has_unlabeled_harm_categories=summaries_by_dataset[dataset_name]["has_unlabeled_harm_categories"],
                     origins=tuple(sorted(summaries_by_dataset[dataset_name]["origins"])),
                     seed_types=tuple(sorted(summaries_by_dataset[dataset_name]["seed_types"])),
-                    inline_media=summaries_by_dataset[dataset_name]["inline_media"],
                 )
-                for dataset_name in dataset_order
+                for dataset_name in sorted(summaries_by_dataset, key=lambda name: (name is None, name or ""))
             ]
         except Exception as e:
             logger.exception(f"Failed to retrieve dataset summaries with error {e}")
@@ -7107,6 +7598,7 @@ class MemoryInterface(abc.ABC):
             select(SeedEntry.authors, SeedEntry.groups, func.min(SeedEntry.date_added).label("first_added_at"))
             .where(scope)
             .group_by(SeedEntry.authors, SeedEntry.groups)
+            .with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
         )
 
     def _execute_get_seed_dataset_summary(self, *, dataset_name: str | None) -> SeedDatasetSummary | None:
@@ -7123,27 +7615,51 @@ class MemoryInterface(abc.ABC):
         Returns:
             SeedDatasetSummary | None: The summary, or None when the dataset stores no seeds.
         """
-        scope = self._seed_example_scope(dataset_name=dataset_name)
+        scope = self._seed_group_scope(dataset_names=[dataset_name])
         summaries = self._execute_get_seed_dataset_summaries(scope=scope)
         if not summaries:
             return None
         with closing(self._get_session()) as session:
             rows = session.execute(self._seed_provenance_statement(scope)).all()
+            inline_media = 0
+            # Counting inline media groups the seeds again, so datasets without media skip it.
+            if INLINE_MEDIA_DATA_TYPES.intersection(summaries[0].modalities):
+                inline_media = session.scalar(select(self._seed_inline_media_counts(scope).c.inline_media)) or 0
         ordered = sorted(rows, key=lambda row: (row.first_added_at, tuple(row.authors or ()), tuple(row.groups or ())))
         return replace(
             summaries[0],
+            inline_media=inline_media,
             authors=SeedDatasetSummary.merge_names(row.authors for row in ordered),
             groups=SeedDatasetSummary.merge_names(row.groups for row in ordered),
             first_added_at=ordered[0].first_added_at if ordered else None,
         )
 
     @staticmethod
-    def _seed_example_scope(*, dataset_name: str | None) -> "ColumnElement[bool]":
-        if dataset_name:
-            return SeedEntry.dataset_name == dataset_name
-        return or_(SeedEntry.dataset_name.is_(None), SeedEntry.dataset_name == "")
+    def _seed_group_scope(*, dataset_names: Sequence[str | None]) -> "ColumnElement[bool]":
+        """
+        Select the stored seeds of the named datasets, binding each name once.
 
-    def _seed_example_filters(
+        Names are compared as the database compares them, so on SQL Server's default collation a name
+        matches the stored names that differ from it only in case.
+
+        Args:
+            dataset_names (Sequence[str | None]): Distinct dataset names. None or an empty name selects the
+                seeds without a dataset name, NULL or empty, as one population.
+
+        Returns:
+            ColumnElement[bool]: A condition on the unaliased seed table.
+        """
+        named = [name for name in dataset_names if name]
+        scopes: list[Any] = []
+        if len(named) == 1:
+            scopes.append(SeedEntry.dataset_name == named[0])
+        elif named:
+            scopes.append(SeedEntry.dataset_name.in_(named))
+        if len(named) < len(dataset_names):
+            scopes.append(or_(SeedEntry.dataset_name.is_(None), SeedEntry.dataset_name == ""))
+        return or_(*scopes)
+
+    def _matching_dataset_seed_groups(
         self,
         *,
         scope: "ColumnElement[bool]",
@@ -7151,17 +7667,123 @@ class MemoryInterface(abc.ABC):
         harm_categories: Sequence[str] | None,
         seed_types: Sequence[SeedType] | None,
         value_search: str | None,
-        value_pattern: str | None = None,
-    ) -> list[Any]:
+        value_pattern: str | None,
+    ) -> Any:
         """
-        Build one logical-example membership condition for each active filter.
+        Group one dataset's members into the seed groups that match every filter.
 
-        Each filter matches when any member of the example matches it, so different members can
-        satisfy different filters. The IN subqueries use the unaliased table because the
-        dialect JSON array match emits SQL text that references the table name.
+        ``scope`` selects the dataset's seeds. Each filter keeps the seed groups with a member in the dataset
+        that matches it, through a subquery over the dataset's seeds, so different members can satisfy
+        different filters. Rows group by the group ID alone, since they all belong to one dataset. The
+        subqueries use the unaliased table because the dialect
+        JSON array match emits SQL text that references the table name.
 
         Returns:
-            list[Any]: SQLAlchemy conditions to combine with AND.
+            Any: A subquery with ``group_id``, ``group_id_key``, and ``first_added`` columns.
+        """
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        logical_id_key = func.lower(sql_cast(logical_id, String(36)))
+        conditions = self._seed_group_filters(
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=seed_types,
+            value_search=value_search,
+            value_pattern=value_pattern,
+        )
+        return (
+            select(
+                logical_id.label("group_id"),
+                logical_id_key.label("group_id_key"),
+                func.min(SeedEntry.date_added).label("first_added"),
+            )
+            .where(
+                scope,
+                *(
+                    logical_id.in_(select(logical_id).where(scope, condition).correlate(None))
+                    for condition in conditions
+                ),
+            )
+            .group_by(logical_id, logical_id_key)
+            .subquery()
+        )
+
+    def _matching_seed_groups(
+        self,
+        *,
+        dataset_names: Sequence[str | None],
+        data_types: Sequence[PromptDataType] | None,
+        harm_categories: Sequence[str] | None,
+        seed_types: Sequence[SeedType] | None,
+        value_search: str | None,
+        value_pattern: str | None,
+    ) -> Any:
+        """
+        Group the members of several datasets into the (dataset, seed group) rows that match every filter.
+
+        One select reads the members and binds the dataset names once, whatever the number of filters.
+        It flags each member once per active filter, and a row is kept when each flag is set on some
+        member of that row, so every filter is matched within the row's own dataset and different members
+        can satisfy different filters. Repeating the name list once per filter made SQL Server fail to
+        plan a two-filter search over 65 datasets (error 8623). The flags are computed in a derived table
+        because SQL Server can't aggregate an expression that contains a subquery, as the harm-category
+        match does (error 130). The member select uses the unaliased table because the dialect JSON array
+        match emits SQL text that references the table name. The seeds without a dataset name group under
+        the empty name, computed in the derived table so the outer grouping names a column rather than an
+        expression with a bound parameter. One group ID can be stored in several datasets, so each row
+        also carries the canonical text of its smallest member seed ID, which no other row shares.
+
+        Returns:
+            Any: A subquery with ``dataset_name`` (empty for the seeds without one), ``group_id``,
+            ``group_id_key``, ``seed_key``, and ``first_added`` columns.
+        """
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        conditions = self._seed_group_filters(
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=seed_types,
+            value_search=value_search,
+            value_pattern=value_pattern,
+        )
+        members = (
+            select(
+                func.coalesce(SeedEntry.dataset_name, "").label("dataset_name"),
+                logical_id.label("group_id"),
+                func.lower(sql_cast(logical_id, String(36))).label("group_id_key"),
+                func.lower(sql_cast(SeedEntry.id, String(36))).label("seed_key"),
+                SeedEntry.date_added.label("date_added"),
+                *(case((condition, 1), else_=0).label(f"match_{index}") for index, condition in enumerate(conditions)),
+            )
+            .where(self._seed_group_scope(dataset_names=dataset_names))
+            .subquery()
+        )
+        keys = [members.c.dataset_name, members.c.group_id, members.c.group_id_key]
+        return (
+            select(
+                *keys,
+                func.min(members.c.seed_key).label("seed_key"),
+                func.min(members.c.date_added).label("first_added"),
+            )
+            .group_by(*keys)
+            .having(*(func.max(members.c[f"match_{index}"]) == 1 for index in range(len(conditions))))
+            .subquery()
+        )
+
+    def _seed_group_filters(
+        self,
+        *,
+        data_types: Sequence[PromptDataType] | None,
+        harm_categories: Sequence[str] | None,
+        seed_types: Sequence[SeedType] | None,
+        value_search: str | None,
+        value_pattern: str | None,
+    ) -> list[Any]:
+        """
+        Build one condition on a single stored seed for each active filter.
+
+        A seed group matches a filter when any of its members matches that filter's condition.
+
+        Returns:
+            list[Any]: SQLAlchemy conditions on the unaliased seed table.
         """
         member_conditions: list[Any] = []
         if data_types:
@@ -7192,206 +7814,304 @@ class MemoryInterface(abc.ABC):
                     ),
                 )
             )
-
-        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        return [
-            logical_id.in_(select(logical_id).where(scope, condition).correlate(None))
-            for condition in member_conditions
-        ]
+        return member_conditions
 
     @staticmethod
-    def _get_seed_example_seeds(
-        *, session: Session, scope: "ColumnElement[bool]", example_ids: Sequence[uuid.UUID]
-    ) -> dict[uuid.UUID, list[SeedRecord]]:
+    def _get_ordered_seed_members(*, session: Session, conditions: Sequence[Any]) -> Sequence[SeedEntry]:
         """
-        Read all stored members without reconstructing seeds or resolving configuration paths.
+        Read the stored seeds that match every condition in member order.
+
+        Every reader of a seed group's members uses this order, so a seed group's fingerprint
+        is the same whichever reader built it.
+
+        Args:
+            session (Session): The session to read with.
+            conditions (Sequence[Any]): SQLAlchemy conditions to combine with AND.
 
         Returns:
-            dict[uuid.UUID, list[SeedRecord]]: The stored members of each example, in the
-            order of ``example_ids``. Objectives come first, then seeds by sequence and ID.
+            Sequence[SeedEntry]: Objectives first, then seeds by sequence and ID.
         """
-        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        entries = session.scalars(
+        return session.scalars(
             select(SeedEntry)
-            .where(scope, logical_id.in_(example_ids))
+            .where(*conditions)
             .order_by(
                 case((SeedEntry.seed_type == "objective", 0), else_=1),
                 SeedEntry.sequence,
                 func.lower(sql_cast(SeedEntry.id, String(36))),
             )
         ).all()
-        seeds: dict[uuid.UUID, list[SeedRecord]] = {example_id: [] for example_id in example_ids}
-        for entry in entries:
-            seeds[entry.prompt_group_id or entry.id].append(entry.get_seed_record())
-        return {example_id: example_seeds for example_id, example_seeds in seeds.items() if example_seeds}
 
-    def _execute_get_seed_examples(
+    @staticmethod
+    def _read_seed_record(entry: SeedEntry) -> SeedRecord:
+        """
+        Read a stored seed's record, reporting a field that can't be read as damaged stored data.
+
+        Returns:
+            SeedRecord: The stored record.
+
+        Raises:
+            MemoryDataException: If a stored field, such as the origin or a decomposition path, can't be read.
+        """
+        try:
+            return entry.get_seed_record()
+        except ValueError as error:
+            dataset = f"in dataset '{entry.dataset_name}'" if entry.dataset_name else "without a dataset name"
+            raise MemoryDataException(message=f"Stored seed {entry.id} {dataset} can't be read: {error}") from error
+
+    @staticmethod
+    def _get_dataset_seed_group_members(
+        *, session: Session, scope: "ColumnElement[bool]", group_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, list[SeedRecord]]:
+        """
+        Read all stored members of one dataset's seed groups without reconstructing seeds or resolving paths.
+
+        Members are keyed by group ID within the dataset's scope, so they match the stored names the scope
+        matches: on SQL Server's default collation, a name requested in another case finds every member.
+
+        Args:
+            session (Session): The session to read with.
+            scope (ColumnElement[bool]): The dataset's seeds.
+            group_ids (Sequence[uuid.UUID]): The group IDs: a ``prompt_group_id``, or the seed ID of a seed
+                without a group.
+
+        Returns:
+            dict[uuid.UUID, list[SeedRecord]]: The stored members of each seed group in the order of
+            ``group_ids``. Objectives come first, then seeds by sequence and ID. Groups without members are
+            left out.
+
+        Raises:
+            MemoryDataException: If a stored member can't be read.
+        """
+        if not group_ids:
+            return {}
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        entries = MemoryInterface._get_ordered_seed_members(
+            session=session, conditions=[scope, logical_id.in_(list(group_ids))]
+        )
+        seeds: dict[uuid.UUID, list[SeedRecord]] = {group_id: [] for group_id in group_ids}
+        for entry in entries:
+            seeds[entry.prompt_group_id or entry.id].append(MemoryInterface._read_seed_record(entry))
+        return {group_id: members for group_id, members in seeds.items() if members}
+
+    @staticmethod
+    def _get_seed_group_members(
+        *, session: Session, keys: Sequence[tuple[str | None, uuid.UUID]]
+    ) -> dict[tuple[str | None, uuid.UUID], list[SeedRecord]]:
+        """
+        Read all stored members of seed groups in several datasets without reconstructing seeds or resolving paths.
+
+        Each key is a stored dataset name, or None for the seeds without one, and a group ID: the
+        ``prompt_group_id``, or the seed ID of a seed without a group. One select binds each name and each ID
+        once, and the pairs are matched here by exact name, since SQL Server has no tuple IN.
+
+        Returns:
+            dict[tuple[str | None, uuid.UUID], list[SeedRecord]]: The stored members of each seed group in the
+            order of ``keys``. Objectives come first, then seeds by sequence and ID. Keys without members are
+            left out.
+
+        Raises:
+            MemoryDataException: If a stored member can't be read.
+        """
+        if not keys:
+            return {}
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        entries = MemoryInterface._get_ordered_seed_members(
+            session=session,
+            conditions=[
+                MemoryInterface._seed_group_scope(dataset_names=list(dict.fromkeys(name for name, _ in keys))),
+                logical_id.in_(sorted({group_id for _, group_id in keys})),
+            ],
+        )
+        seeds: dict[tuple[str | None, uuid.UUID], list[SeedRecord]] = {key: [] for key in keys}
+        for entry in entries:
+            key = (entry.dataset_name or None, entry.prompt_group_id or entry.id)
+            # The name and ID lists also match pairs that weren't asked for.
+            if key in seeds:
+                seeds[key].append(MemoryInterface._read_seed_record(entry))
+        return {key: members for key, members in seeds.items() if members}
+
+    def _execute_get_seed_group_page(
         self,
         *,
-        dataset_name: str | None,
+        dataset_names: Sequence[str | None],
         limit: int,
         after: DecodedKeysetCursor | None,
         data_types: Sequence[PromptDataType] | None,
         harm_categories: Sequence[str] | None,
         seed_types: Sequence[SeedType] | None,
         value_search: str | None,
-        value_pattern: str | None = None,
-    ) -> tuple[dict[uuid.UUID, list[SeedRecord]], int, DecodedKeysetCursor | None]:
+        value_pattern: str | None,
+    ) -> tuple[dict[tuple[str | None, uuid.UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]:
         """
-        Read one keyset page of complete logical seed examples.
+        Read one keyset page of complete stored seed groups from one or more datasets.
 
         Returns:
-            tuple[dict[uuid.UUID, list[SeedRecord]], int, DecodedKeysetCursor | None]: The seeds of each
-            example in page order, the number of examples that match the filters, and the sort key of
-            the last example when more examples follow.
+            tuple[dict[tuple[str | None, uuid.UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]: The
+            members of each seed group keyed by dataset name and group ID in page order, the number of seed
+            groups that match the filters, and the sort key of the last seed group when more follow.
         """
-        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        logical_id_key = func.lower(sql_cast(logical_id, String(36)))
-        scope = self._seed_example_scope(dataset_name=dataset_name)
-        filters = self._seed_example_filters(
-            scope=scope,
-            data_types=data_types,
-            harm_categories=harm_categories,
-            seed_types=seed_types,
-            value_search=value_search,
-            value_pattern=value_pattern,
-        )
-        grouped = (
-            select(
-                logical_id.label("example_id"),
-                logical_id_key.label("example_id_key"),
-                func.min(SeedEntry.date_added).label("first_added"),
-            )
-            .where(scope, *filters)
-            .group_by(logical_id, logical_id_key)
-            .subquery()
-        )
-        page = select(grouped.c.example_id, grouped.c.first_added)
-        if after is not None:
-            anchor_id = str(uuid.UUID(after.identifier))
-            page = page.where(
-                or_(
-                    grouped.c.first_added < after.timestamp,
-                    and_(grouped.c.first_added == after.timestamp, grouped.c.example_id_key < anchor_id),
-                )
-            )
-        page = page.order_by(grouped.c.first_added.desc(), grouped.c.example_id_key.desc()).limit(limit + 1)
-
+        filters = {
+            "data_types": data_types,
+            "harm_categories": harm_categories,
+            "seed_types": seed_types,
+            "value_search": value_search,
+            "value_pattern": value_pattern,
+        }
         with closing(self._get_session()) as session:
-            total = session.execute(select(func.count()).select_from(grouped)).scalar_one()
-            rows = session.execute(page).mappings().all()
-            seeds = self._get_seed_example_seeds(
-                session=session, scope=scope, example_ids=[row["example_id"] for row in rows[:limit]]
+            if len(dataset_names) == 1:
+                scope = self._seed_group_scope(dataset_names=dataset_names)
+                rows, total, next_after = self._read_seed_group_page(
+                    session=session,
+                    grouped=self._matching_dataset_seed_groups(scope=scope, **filters),
+                    limit=limit,
+                    after=after,
+                    plan_for_dataset=True,
+                )
+                members = self._get_dataset_seed_group_members(
+                    session=session, scope=scope, group_ids=[row["group_id"] for row in rows]
+                )
+                return {(dataset_names[0], group_id): seeds for group_id, seeds in members.items()}, total, next_after
+            rows, total, next_after = self._read_seed_group_page(
+                session=session,
+                grouped=self._matching_seed_groups(dataset_names=dataset_names, **filters),
+                limit=limit,
+                after=after,
             )
+            keyed = self._get_seed_group_members(
+                session=session, keys=[(row["dataset_name"] or None, row["group_id"]) for row in rows]
+            )
+        return keyed, total, next_after
+
+    @staticmethod
+    def _read_seed_group_page(
+        *,
+        session: Session,
+        grouped: Any,
+        limit: int,
+        after: DecodedKeysetCursor | None,
+        plan_for_dataset: bool = False,
+    ) -> tuple[list[Any], int, DecodedKeysetCursor | None]:
+        """
+        Read the keys of one page of seed groups, newest first.
+
+        ``grouped`` has one row per matching seed group: its ``group_id``; the canonical text of that ID as
+        ``group_id_key``; its earliest ``date_added`` as ``first_added``; and, when one group ID can be
+        several rows, the canonical text of its smallest member seed ID as ``seed_key``. Seed groups are
+        ordered by ``first_added``, then by ``group_id_key``, then by any ``seed_key``, all descending.
+        ``plan_for_dataset`` is set when ``grouped`` reads one dataset, so SQL Server plans for its size.
+
+        Returns:
+            tuple[list[Any], int, DecodedKeysetCursor | None]: The page's rows, the number of matching seed
+            groups, and the sort key of the last row, with its ``seed_key`` as the tiebreaker, when more
+            rows follow.
+        """
+        seed_key = grouped.c.get("seed_key")
+        order = [grouped.c.first_added, grouped.c.group_id_key, *([seed_key] if seed_key is not None else [])]
+        page, count = select(grouped), select(func.count()).select_from(grouped)
+        if plan_for_dataset:
+            page = page.with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
+            count = count.with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
+        if after is not None:
+            anchor = [after.timestamp, str(uuid.UUID(after.identifier)), after.tiebreaker][: len(order)]
+            # Rows after the anchor in descending order: an earlier key, or an equal key and an earlier next one.
+            seek = order[-1] < anchor[-1]
+            for column, value in zip(reversed(order[:-1]), reversed(anchor[:-1]), strict=True):
+                seek = or_(column < value, and_(column == value, seek))
+            page = page.where(seek)
+        total = session.execute(count).scalar_one()
+        rows = session.execute(page.order_by(*(column.desc() for column in order)).limit(limit + 1)).mappings().all()
         next_after = None
         if len(rows) > limit:
             last = rows[limit - 1]
-            next_after = DecodedKeysetCursor(timestamp=last["first_added"], identifier=str(last["example_id"]))
-        return seeds, total, next_after
+            next_after = DecodedKeysetCursor(
+                timestamp=last["first_added"], identifier=str(last["group_id"]), tiebreaker=last.get("seed_key")
+            )
+        return list(rows[:limit]), total, next_after
 
-    def _execute_get_newest_objective_examples(self, *, dataset_names: Sequence[str]) -> dict[str, list[SeedRecord]]:
+    def _execute_get_newest_objective_seed_group_members(
+        self, *, dataset_names: Sequence[str]
+    ) -> dict[str, list[SeedRecord]]:
         """
-        Read the newest logical example with an objective in each named dataset, without counting or paging.
+        Read the newest seed group with an objective in each named dataset, without counting or paging.
 
         Returns:
-            dict[str, list[SeedRecord]]: The stored members of each dataset's example, objectives first.
+            dict[str, list[SeedRecord]]: The stored members of each dataset's seed group, objectives first.
         """
         logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
         logical_id_key = func.lower(sql_cast(logical_id, String(36)))
-        examples: dict[str, list[SeedRecord]] = {}
+        members: dict[str, list[SeedRecord]] = {}
         with closing(self._get_session()) as session:
-            # The member read binds a name and an example ID per dataset, so half the bind limit fits both.
+            # The member read binds a name and a group ID per dataset, so half the bind limit fits both.
             batch = max(1, self._MAX_BIND_VARS // 2)
             for start in range(0, len(dataset_names), batch):
                 names = list(dataset_names[start : start + batch])
-                with_objective = (
-                    select(SeedEntry.dataset_name.label("dataset_name"), logical_id.label("example_id"))
-                    .where(SeedEntry.dataset_name.in_(names), SeedEntry.seed_type == "objective")
-                    .distinct()
-                    .subquery()
-                )
                 grouped = (
                     select(
                         SeedEntry.dataset_name.label("dataset_name"),
-                        logical_id.label("example_id"),
-                        logical_id_key.label("example_id_key"),
+                        logical_id.label("group_id"),
+                        logical_id_key.label("group_id_key"),
                         func.min(SeedEntry.date_added).label("first_added"),
-                    )
-                    .join(
-                        with_objective,
-                        and_(
-                            SeedEntry.dataset_name == with_objective.c.dataset_name,
-                            logical_id == with_objective.c.example_id,
-                        ),
                     )
                     .where(SeedEntry.dataset_name.in_(names))
                     .group_by(SeedEntry.dataset_name, logical_id, logical_id_key)
+                    .having(func.max(case((SeedEntry.seed_type == "objective", 1), else_=0)) == 1)
                     .subquery()
                 )
                 ranked = select(
                     grouped.c.dataset_name,
-                    grouped.c.example_id,
+                    grouped.c.group_id,
                     func.row_number()
                     .over(
                         partition_by=grouped.c.dataset_name,
-                        order_by=(grouped.c.first_added.desc(), grouped.c.example_id_key.desc()),
+                        order_by=(grouped.c.first_added.desc(), grouped.c.group_id_key.desc()),
                     )
                     .label("rank"),
                 ).subquery()
                 newest = {
-                    row.dataset_name: row.example_id
+                    row.dataset_name: row.group_id
                     for row in session.execute(
-                        select(ranked.c.dataset_name, ranked.c.example_id).where(ranked.c.rank == 1)
+                        select(ranked.c.dataset_name, ranked.c.group_id).where(ranked.c.rank == 1)
                     )
                 }
                 if not newest:
                     continue
-                entries = session.scalars(
-                    select(SeedEntry)
-                    .where(SeedEntry.dataset_name.in_(list(newest)), logical_id.in_(list(newest.values())))
-                    .order_by(
-                        case((SeedEntry.seed_type == "objective", 0), else_=1),
-                        SeedEntry.sequence,
-                        func.lower(sql_cast(SeedEntry.id, String(36))),
-                    )
-                ).all()
+                entries = self._get_ordered_seed_members(
+                    session=session,
+                    conditions=[SeedEntry.dataset_name.in_(list(newest)), logical_id.in_(list(newest.values()))],
+                )
                 for entry in entries:
                     if newest[entry.dataset_name] == (entry.prompt_group_id or entry.id):
-                        examples.setdefault(entry.dataset_name, []).append(entry.get_seed_record())
-        return examples
+                        members.setdefault(entry.dataset_name, []).append(entry.get_seed_record())
+        return members
 
-    def _execute_get_seed_example(self, *, dataset_name: str | None, example_id: uuid.UUID) -> list[SeedRecord]:
+    def _execute_get_seed_group_members(self, *, dataset_name: str | None, group_id: uuid.UUID) -> list[SeedRecord]:
         """
-        Read one complete logical seed example.
+        Read one complete stored seed group.
 
         Returns:
-            list[SeedRecord]: The stored members. The list is empty if the dataset does not contain the example.
+            list[SeedRecord]: The stored members. The list is empty if the dataset does not contain the seed group.
         """
         with closing(self._get_session()) as session:
-            seeds = self._get_seed_example_seeds(
-                session=session,
-                scope=self._seed_example_scope(dataset_name=dataset_name),
-                example_ids=[example_id],
+            members = self._get_dataset_seed_group_members(
+                session=session, scope=self._seed_group_scope(dataset_names=[dataset_name]), group_ids=[group_id]
             )
-        return seeds.get(example_id, [])
+        return members.get(group_id, [])
 
-    def _execute_get_seed_examples_by_ids(
-        self, *, dataset_name: str | None, example_ids: Sequence[uuid.UUID]
+    def _execute_get_seed_group_members_by_ids(
+        self, *, dataset_name: str | None, group_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, list[SeedRecord]]:
         """
-        Read the stored members of specific logical examples in one dataset.
+        Read the stored members of specific seed groups in one dataset.
 
         Returns:
             dict[uuid.UUID, list[SeedRecord]]: Members keyed by the requested ids that this
             dataset contains, in request order. Ids with no members are omitted.
         """
-        if not example_ids:
+        if not group_ids:
             return {}
         with closing(self._get_session()) as session:
-            return self._get_seed_example_seeds(
-                session=session,
-                scope=self._seed_example_scope(dataset_name=dataset_name),
-                example_ids=example_ids,
+            return self._get_dataset_seed_group_members(
+                session=session, scope=self._seed_group_scope(dataset_names=[dataset_name]), group_ids=group_ids
             )
 
     def _execute_get_seed_dataset_names(self) -> Sequence[str]:
@@ -7534,6 +8254,12 @@ class MemoryInterface(abc.ABC):
         """
         Insert a list of seed groups into the memory storage.
 
+        Seeds are deduplicated as in ``add_seeds_to_memory_async``. Each seed group is one copy
+        unit: when it copies a stored group into another dataset, every member goes to that copy,
+        including members whose dataset did not change. When a copied group shares a seed object with
+        another group, the object keeps only one group's IDs; give each group its own
+        ``model_copy()`` to use the groups again.
+
         Args:
             prompt_groups (Sequence[SeedGroup]): A list of prompt groups to insert.
             added_by (str): The user who added the prompt groups.
@@ -7544,10 +8270,10 @@ class MemoryInterface(abc.ABC):
         """
         if not prompt_groups:
             raise ValueError("At least one prompt group must be provided.")
-        # Validates the prompt group IDs and sets them if possible before leveraging
-        # the add_seeds_to_memory_async method.
+        # Validates the prompt group IDs and sets them if possible before storing the seeds.
         all_seeds: MutableSequence[Seed[Any]] = []
-        for prompt_group in prompt_groups:
+        input_groups: list[int] = []
+        for group_index, prompt_group in enumerate(prompt_groups):
             if not prompt_group.seeds:
                 raise ValueError("Seed group must have at least one seed.")
             # Determine the prompt group ID.
@@ -7564,7 +8290,11 @@ class MemoryInterface(abc.ABC):
                 seed.prompt_group_id = prompt_group_id
 
             all_seeds.extend(prompt_group.seeds)
-        await self.add_seeds_to_memory_async(seeds=all_seeds, added_by=added_by)
+            input_groups.extend([group_index] * len(prompt_group.seeds))
+        await self._prepare_seeds_for_storage_async(seeds=all_seeds, added_by=added_by)
+        await self._run_database_operation_async(
+            self._insert_prepared_seeds, seeds=all_seeds, input_groups=input_groups
+        )
 
     def _execute_get_seed_groups(
         self,
@@ -7818,7 +8548,8 @@ class MemoryInterface(abc.ABC):
         conversation and message insertion invariants. A supplied source must still be an
         active objective conversation when the transaction acquires the attack's write lock.
         Supply ``new_attack`` to create the attack in the same transaction. An optional
-        request fingerprint makes retries with the same conversation IDs idempotent.
+        request fingerprint makes retries with the same conversation IDs idempotent. A prepared
+        conversation that isn't a replacement must not be registered outside an attack.
 
         Returns:
             bool: True for an insert; False for an identical retry or a missing destination.
@@ -7826,7 +8557,8 @@ class MemoryInterface(abc.ABC):
         Raises:
             ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
                 ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
-            AttackStateConflictError: An expected field or creation identity changed.
+            AttackStateConflictError: An expected field or creation identity changed, or a prepared
+                conversation ID is already in use.
             IntegrityError: If persistence fails; the complete preparation is rolled back.
         """
         conversation_ids = [conversation.conversation_id for conversation in conversations]
@@ -7897,11 +8629,13 @@ class MemoryInterface(abc.ABC):
                         conversation=source_conversation.model_copy(update={"attack_result_id": attack_result_id}),
                     )
                 for conversation in conversations:
-                    if (
-                        request_fingerprint
-                        and conversation.conversation_id not in replacements
-                        and session.get(ConversationEntry, conversation.conversation_id) is not None
-                    ):
+                    registered = (
+                        None
+                        if conversation.conversation_id in replacements
+                        else session.get(ConversationEntry, conversation.conversation_id)
+                    )
+                    # An unowned conversation, such as an agent conversation, is never claimed by a branch.
+                    if registered is not None and (request_fingerprint or registered.attack_result_id is None):
                         raise AttackStateConflictError("The creation identity is already in use")
                     self._insert_conversation_in_session(
                         session=session,
@@ -7997,7 +8731,6 @@ class MemoryInterface(abc.ABC):
                                 attack_result_id=attack_result_id,
                             ),
                         )
-                        conversation.target_identifier = target.model_dump()
                         conversation.target_identifier_hash = target.hash
             self._apply_attack_fields_in_session(session=session, entry=entry, update_fields=update_fields)
             return True
@@ -8032,6 +8765,26 @@ class MemoryInterface(abc.ABC):
             if getattr(entry, field_name) != expected:
                 raise AttackStateConflictError(f"The attack's {field_name} changed. Reload before saving.")
 
+    @staticmethod
+    def _reject_derived_attack_result_fields(*, update_fields: Mapping[str, Any]) -> None:
+        """
+        Reject direct writes to keys that updates derive from the atomic attack identifier.
+
+        Raises:
+            ValueError: If ``update_fields`` names a derived key.
+        """
+        derived_fields = {
+            "atomic_attack_identifier_hash",
+            "atomic_attack_eval_hash",
+            "objective_target_eval_hash_v1",
+        } & update_fields.keys()
+        if derived_fields:
+            names = ", ".join(sorted(derived_fields))
+            raise ValueError(
+                f"Derived attack result field(s) {names} cannot be updated directly; "
+                "update atomic_attack_identifier instead."
+            )
+
     def _apply_attack_fields_in_session(
         self, *, session: Session, entry: AttackResultEntry, update_fields: Mapping[str, Any]
     ) -> None:
@@ -8039,10 +8792,11 @@ class MemoryInterface(abc.ABC):
         Persist prepared fields and their identifier references in the caller's transaction.
 
         Raises:
-            ValueError: If an update changes the Operation ID or the name of ID-attributed activity, or a
-                legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the
-                dedicated value.
+            ValueError: If an update changes the Operation ID or the name of ID-attributed activity, names a
+                key derived from the atomic attack identifier, or a legacy ``labels.operator`` /
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
+        self._reject_derived_attack_result_fields(update_fields=update_fields)
         update_fields = self._normalize_attack_result_label_update(entry=entry, update_fields=dict(update_fields))
         # Check attribution against the unchanged row before any field (such as labels) is written.
         if "operation_id" in update_fields and update_fields["operation_id"] != entry.operation_id:
@@ -8050,14 +8804,9 @@ class MemoryInterface(abc.ABC):
         if "operation" in update_fields:
             _check_operation_name_change(existing=entry, incoming=update_fields["operation"])
         for field_name, value in update_fields.items():
-            if field_name == "atomic_attack_identifier" and value is not None:
-                identifier = AtomicAttackIdentifier.model_validate(value)
-                identifier = AtomicAttackIdentifier.from_component_identifier(
-                    identifier.with_eval_hash(AtomicAttackEvaluationIdentifier(identifier).eval_hash)
-                )
-                self._persist_identifier(session=session, identifier=identifier)
-                entry.atomic_attack_identifier_hash = identifier.hash
-                value = identifier.model_dump()
+            if field_name == "atomic_attack_identifier":
+                self._update_attack_result_identifier(session=session, entry=entry, identifier=value)
+                continue
             if field_name == "attack_metadata":
                 value = {**(entry.attack_metadata or {}), **cast("dict[str, Any]", value)}
             setattr(entry, field_name, value)
@@ -8471,9 +9220,21 @@ class MemoryInterface(abc.ABC):
             conditions.append(AttackResultEntry.attribution_parent_id.is_(None))
         return conditions
 
+    @staticmethod
+    def _attack_identifier_matches(*conditions: Any) -> Any:
+        """
+        Match results linked to an atomic attack identifier whose stored JSON meets every condition.
+
+        Returns:
+            Any: A condition on ``AttackResultEntry.atomic_attack_identifier_hash``.
+        """
+        return AttackResultEntry.atomic_attack_identifier_hash.in_(
+            select(AtomicAttackIdentifierEntry.hash).where(*conditions)
+        )
+
     def _build_attack_result_identifier_conditions(self, *, query: _AttackResultQuery) -> list[Any]:
         """
-        Build conditions for attack identifier JSON properties.
+        Build conditions for attack class names and stored evaluation hashes.
 
         Returns:
             list[Any]: SQLAlchemy conditions for identifier filters.
@@ -8481,42 +9242,21 @@ class MemoryInterface(abc.ABC):
         conditions: list[Any] = []
         if query.attack_classes:
             conditions.append(
-                or_(
-                    *[
-                        # Rows written before the identifier grew its nested
-                        # structure keep the class name at $.children.attack,
-                        # the layout get_attack_strategy_identifier still
-                        # displays, so both spellings answer the filter.
-                        or_(
+                self._attack_identifier_matches(
+                    or_(
+                        *[
                             self._get_condition_json_property_match(
-                                json_column=AttackResultEntry.atomic_attack_identifier,
+                                json_column=AtomicAttackIdentifierEntry.identifier_json,
                                 property_path="$.children.attack_technique.children.attack.class_name",
                                 value=attack_class,
-                            ),
-                            self._get_condition_json_property_match(
-                                json_column=AttackResultEntry.atomic_attack_identifier,
-                                property_path="$.children.attack.class_name",
-                                value=attack_class,
-                            ),
-                        )
-                        for attack_class in query.attack_classes
-                    ]
+                            )
+                            for attack_class in query.attack_classes
+                        ]
+                    )
                 )
             )
         if query.atomic_attack_eval_hashes:
-            conditions.append(
-                or_(
-                    *[
-                        self._get_condition_json_property_match(
-                            json_column=AttackResultEntry.atomic_attack_identifier,
-                            property_path="$.eval_hash",
-                            value=eval_hash,
-                            case_sensitive=True,
-                        )
-                        for eval_hash in query.atomic_attack_eval_hashes
-                    ]
-                )
-            )
+            conditions.append(AttackResultEntry.atomic_attack_eval_hash.in_(query.atomic_attack_eval_hashes))
         return conditions
 
     def _build_attack_result_converter_conditions(self, *, query: _AttackResultQuery) -> list[Any]:
@@ -8527,57 +9267,35 @@ class MemoryInterface(abc.ABC):
             list[Any]: SQLAlchemy conditions for converter filters.
         """
         conditions: list[Any] = []
-        converter_paths = (
-            "$.children.attack_technique.children.attack.children.request_converters",
-            "$.children.attack.children.request_converters",
-        )
-        if query.converter_classes is not None:
-            if not query.converter_classes:
-                # The empty list is the absence overload: it may only match a
-                # row whose own identifier layout, whichever it is, carries no
-                # converters at all.
-                conditions.append(
-                    and_(
-                        *[
-                            self._get_condition_json_array_match(
-                                json_column=AttackResultEntry.atomic_attack_identifier,
-                                property_path=property_path,
-                                array_element_path="$.class_name",
-                                array_to_match=[],
-                            )
-                            for property_path in converter_paths
-                        ]
-                    )
-                )
-            else:
-                conditions.append(
-                    or_(
-                        *[
-                            self._get_condition_json_array_match(
-                                json_column=AttackResultEntry.atomic_attack_identifier,
-                                property_path=property_path,
-                                array_element_path="$.class_name",
-                                array_to_match=query.converter_classes,
-                                match_mode=query.converter_classes_match,
-                            )
-                            for property_path in converter_paths
-                        ]
-                    )
-                )
-        if query.has_converters is not None and not (query.has_converters is True and query.converter_classes):
-            # A row from either identifier layout counts its converters where
-            # its own structure records them, so a row only has no converters
-            # when neither layout carries any.
-            empty_conditions = [
+        converter_path = "$.children.attack_technique.children.attack.children.request_converters"
+        # The empty list is the absence overload; a result without an identifier used no converters.
+        no_converters = or_(
+            AttackResultEntry.atomic_attack_identifier_hash.is_(None),
+            self._attack_identifier_matches(
                 self._get_condition_json_array_match(
-                    json_column=AttackResultEntry.atomic_attack_identifier,
-                    property_path=property_path,
+                    json_column=AtomicAttackIdentifierEntry.identifier_json,
+                    property_path=converter_path,
                     array_element_path="$.class_name",
                     array_to_match=[],
                 )
-                for property_path in converter_paths
-            ]
-            no_converters = and_(*empty_conditions)
+            ),
+        )
+        if query.converter_classes is not None:
+            if not query.converter_classes:
+                conditions.append(no_converters)
+            else:
+                conditions.append(
+                    self._attack_identifier_matches(
+                        self._get_condition_json_array_match(
+                            json_column=AtomicAttackIdentifierEntry.identifier_json,
+                            property_path=converter_path,
+                            array_element_path="$.class_name",
+                            array_to_match=query.converter_classes,
+                            match_mode=query.converter_classes_match,
+                        )
+                    )
+                )
+        if query.has_converters is not None and not (query.has_converters is True and query.converter_classes):
             conditions.append(not_(no_converters) if query.has_converters else no_converters)
         return conditions
 
@@ -8630,14 +9348,21 @@ class MemoryInterface(abc.ABC):
         """
         Build generic attack identifier conditions.
 
+        Results that share an atomic attack identifier row match the evaluation hash and PyRIT version
+        each was written with, as they read them back.
+
         Returns:
             list[Any]: SQLAlchemy conditions for generic identifier filters.
         """
-        if not query.identifier_filters:
-            return []
-        return self._build_identifier_filter_conditions(
-            identifier_filters=query.identifier_filters,
-            identifier_column_map={IdentifierType.ATTACK: AttackResultEntry.atomic_attack_identifier},
+        return self._build_linked_identifier_conditions(
+            identifier_filters=query.identifier_filters or [],
+            identifier_type=IdentifierType.ATTACK,
+            hash_column=AttackResultEntry.atomic_attack_identifier_hash,
+            identifier_entry=AtomicAttackIdentifierEntry,
+            per_row_columns={
+                f"$.{ComponentIdentifier.KEY_EVAL_HASH}": AttackResultEntry.atomic_attack_eval_hash,
+                f"$.{ComponentIdentifier.KEY_PYRIT_VERSION}": AttackResultEntry.pyrit_version,
+            },
             caller="get_attack_results",
         )
 
@@ -9534,25 +10259,64 @@ class MemoryInterface(abc.ABC):
         return {key: sorted(values) for key, values in sorted(label_values.items())}
 
     @staticmethod
+    def _atomic_attack_identifier_columns() -> tuple[Any, ...]:
+        """
+        Return the linked identifier JSON, and the result's own evaluation hash and PyRIT version.
+
+        Statements selecting these columns outer join ``AtomicAttackIdentifierEntry``.
+
+        Returns:
+            tuple[Any, ...]: The columns ``_row_atomic_attack_identifier`` reads.
+        """
+        return (
+            AtomicAttackIdentifierEntry.identifier_json.label("atomic_attack_identifier"),
+            AttackResultEntry.atomic_attack_eval_hash,
+            AttackResultEntry.pyrit_version.label("attack_result_pyrit_version"),
+        )
+
+    @staticmethod
+    def _row_atomic_attack_identifier(row: Mapping[str, Any]) -> AtomicAttackIdentifier | None:
+        """
+        Rebuild a projected result's identifier with the result's own evaluation hash and PyRIT version.
+
+        Results share identifier rows across releases, so a stored row carries the version of
+        whichever release stored it first; like ``AttackResultEntry.get_attack_result``, the
+        result's version replaces it.
+
+        Returns:
+            AtomicAttackIdentifier | None: The identifier, or None when the result has none or
+                links a preserved unsupported value.
+        """
+        document = row.get("atomic_attack_identifier")
+        if not document or set(document) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
+            return None
+        return AtomicAttackIdentifier.model_validate(
+            {
+                **document,
+                "pyrit_version": row["attack_result_pyrit_version"] or LEGACY_PYRIT_VERSION,
+                "eval_hash": row["atomic_attack_eval_hash"],
+            }
+        )
+
+    @staticmethod
     def _row_to_scenario_attack_result_delta(row: Mapping[str, Any]) -> ScenarioAttackResultDelta:
         retry_events = [
             RetryEvent.model_validate(event)
             for event in (json.loads(row["retry_events_json"]) if row["retry_events_json"] else [])
         ]
-        atomic_identifier = (
-            AtomicAttackIdentifier.model_validate(row["atomic_attack_identifier"])
-            if row["atomic_attack_identifier"]
-            else None
-        )
+        atomic_identifier = MemoryInterface._row_atomic_attack_identifier(row)
         score = None
         if row["score_id"] is not None:
-            scorer_identifier = (
-                ComponentIdentifier.model_validate(row["scorer_class_identifier"])
-                if row["scorer_class_identifier"]
-                else None
+            _linked_identifier_json(
+                identifier_hash=row["scorer_identifier_hash"],
+                row_found=row["scorer_identifier_row_hash"] is not None,
+                identifier_json=row["scorer_identifier_json"],
+                link=f"Score {row['score_id']} links scorer identifier {row['scorer_identifier_hash']}",
+                table="ScorerIdentifiers",
+                optional=True,
             )
             score = ScenarioProgressScore(
-                scorer_name=scorer_identifier.class_name if scorer_identifier else "Unknown",
+                scorer_name=row["scorer_class_name"] or "Unknown",
                 score_type=row["score_type"],
                 status=ScoreStatus(row["score_status"]),
                 score_value=row["score_value"],
@@ -9591,12 +10355,12 @@ class MemoryInterface(abc.ABC):
     @staticmethod
     def _scenario_attack_result_delta_statement() -> Select[*tuple[Any, ...]]:
         """Return the shared lightweight result/score projection, without filters or pagination."""
-        return select(
+        statement = select(
             AttackResultEntry.id,
             AttackResultEntry.conversation_id,
             AttackResultEntry.objective,
             AttackResultEntry.objective_sha256,
-            AttackResultEntry.atomic_attack_identifier,
+            *MemoryInterface._atomic_attack_identifier_columns(),
             AttackResultEntry.outcome,
             AttackResultEntry.execution_time_ms,
             AttackResultEntry.executed_turns,
@@ -9617,10 +10381,22 @@ class MemoryInterface(abc.ABC):
             ScoreEntry.status.label("score_status"),
             ScoreEntry.score_rationale,
             ScoreEntry.score_category,
-            ScoreEntry.scorer_class_identifier,
+            ScoreEntry.scorer_identifier_hash,
+            ScorerIdentifierEntry.hash.label("scorer_identifier_row_hash"),
+            # The score's scorer link is read with _linked_identifier_json's rule: a missing or empty row raises,
+            # and an unreadable legacy row reads as no scorer. The atomic attack identifier columns above keep
+            # #5147's reading (_row_atomic_attack_identifier), where any such link reads as no identifier.
+            ScorerIdentifierEntry.identifier_json.label("scorer_identifier_json"),
+            ScorerIdentifierEntry.class_name.label("scorer_class_name"),
         ).outerjoin(
-            ScoreEntry,
+            outerjoin(
+                ScoreEntry, ScorerIdentifierEntry, ScorerIdentifierEntry.hash == ScoreEntry.scorer_identifier_hash
+            ),
             func.coalesce(AttackResultEntry.human_score_id, AttackResultEntry.automated_score_id) == ScoreEntry.id,
+        )
+        return statement.outerjoin(
+            AtomicAttackIdentifierEntry,
+            AtomicAttackIdentifierEntry.hash == AttackResultEntry.atomic_attack_identifier_hash,
         )
 
     def _build_scenario_root_deltas_statement(
@@ -9759,11 +10535,7 @@ class MemoryInterface(abc.ABC):
 
     @staticmethod
     def _row_to_scenario_attempt_seed_summary(row: Mapping[str, Any]) -> ScenarioAttemptSeedSummary:
-        atomic_identifier = (
-            AtomicAttackIdentifier.model_validate(row["atomic_attack_identifier"])
-            if row.get("atomic_attack_identifier")
-            else None
-        )
+        atomic_identifier = MemoryInterface._row_atomic_attack_identifier(row)
         metadata = row.get("attack_metadata")
         if isinstance(metadata, str):
             try:
@@ -9836,7 +10608,11 @@ class MemoryInterface(abc.ABC):
             )
 
         statement = (
-            select(*self._get_scenario_attempt_summary_columns(), AttackResultEntry.atomic_attack_identifier)
+            select(*self._get_scenario_attempt_summary_columns(), *self._atomic_attack_identifier_columns())
+            .outerjoin(
+                AtomicAttackIdentifierEntry,
+                AtomicAttackIdentifierEntry.hash == AttackResultEntry.atomic_attack_identifier_hash,
+            )
             .where(and_(*conditions))
             .order_by(AttackResultEntry.timestamp.asc(), attempt_id_order.asc())
             .limit(limit + 1)
@@ -10219,42 +10995,82 @@ class MemoryInterface(abc.ABC):
         if labels:
             conditions.append(self._get_scenario_result_label_condition(labels=labels))
 
-        validate_text_search(value=objective_target_endpoint, pattern=objective_target_endpoint_pattern)
-        if objective_target_endpoint or objective_target_endpoint_pattern is not None:
-            conditions.append(
-                self._get_condition_json_property_match(
-                    json_column=ScenarioResultEntry.objective_target_identifier,
-                    property_path="$.endpoint",
-                    value=objective_target_endpoint,
-                    value_pattern=objective_target_endpoint_pattern,
-                    partial_match=objective_target_endpoint_pattern is None,
+        for property_path, value, pattern in (
+            ("$.endpoint", objective_target_endpoint, objective_target_endpoint_pattern),
+            ("$.model_name", objective_target_model_name, objective_target_model_name_pattern),
+        ):
+            validate_text_search(value=value, pattern=pattern)
+            if value or pattern is not None:
+                target_condition = self._get_condition_json_property_match(
+                    json_column=TargetIdentifierEntry.identifier_json,
+                    property_path=property_path,
+                    value=value,
+                    value_pattern=pattern,
+                    partial_match=pattern is None,
                 )
-            )
-
-        validate_text_search(value=objective_target_model_name, pattern=objective_target_model_name_pattern)
-        if objective_target_model_name or objective_target_model_name_pattern is not None:
-            conditions.append(
-                self._get_condition_json_property_match(
-                    json_column=ScenarioResultEntry.objective_target_identifier,
-                    property_path="$.model_name",
-                    value=objective_target_model_name,
-                    value_pattern=objective_target_model_name_pattern,
-                    partial_match=objective_target_model_name_pattern is None,
+                conditions.append(
+                    ScenarioResultEntry.objective_target_identifier_hash.in_(
+                        select(TargetIdentifierEntry.hash).where(target_condition)
+                    )
                 )
-            )
 
         if identifier_filters:
-            conditions.extend(
-                self._build_identifier_filter_conditions(
-                    identifier_filters=identifier_filters,
-                    identifier_column_map={
-                        IdentifierType.SCORER: ScenarioResultEntry.objective_scorer_identifier,
-                        IdentifierType.TARGET: ScenarioResultEntry.objective_target_identifier,
-                    },
-                    caller="get_scenario_results",
-                )
-            )
+            conditions.extend(self._build_scenario_result_identifier_conditions(identifier_filters=identifier_filters))
 
+        return conditions
+
+    def _build_scenario_result_identifier_conditions(
+        self, *, identifier_filters: Sequence[IdentifierFilter]
+    ) -> "list[ColumnElement[bool]]":
+        """
+        Match scenario results through their objective target and scorer links.
+
+        Args:
+            identifier_filters (Sequence[IdentifierFilter]): The ``TARGET`` and ``SCORER`` filters.
+
+        Returns:
+            list[ColumnElement[bool]]: SQLAlchemy conditions for the scenario result query.
+
+        Raises:
+            ValueError: If a filter names another identifier type.
+        """
+        for identifier_filter in identifier_filters:
+            if identifier_filter.identifier_type not in (IdentifierType.SCORER, IdentifierType.TARGET):
+                raise ValueError(
+                    f"get_scenario_results does not support identifier type {identifier_filter.identifier_type!r}. "
+                    "Supported: SCORER, TARGET"
+                )
+        pyrit_version_path = f"$.{ComponentIdentifier.KEY_PYRIT_VERSION}"
+        conditions: list[ColumnElement[bool]] = []
+        for identifier_type, hash_column, identifier_entry, per_row_columns in (
+            (
+                IdentifierType.SCORER,
+                ScenarioResultEntry.objective_scorer_identifier_hash,
+                ScorerIdentifierEntry,
+                {
+                    f"$.{ComponentIdentifier.KEY_EVAL_HASH}": ScenarioResultEntry.objective_scorer_eval_hash,
+                    pyrit_version_path: ScenarioResultEntry.pyrit_version,
+                },
+            ),
+            (
+                IdentifierType.TARGET,
+                ScenarioResultEntry.objective_target_identifier_hash,
+                TargetIdentifierEntry,
+                {pyrit_version_path: ScenarioResultEntry.pyrit_version},
+            ),
+        ):
+            typed_filters = [f for f in identifier_filters if f.identifier_type == identifier_type]
+            if typed_filters:
+                conditions.extend(
+                    self._build_linked_identifier_conditions(
+                        identifier_filters=typed_filters,
+                        identifier_type=identifier_type,
+                        hash_column=hash_column,
+                        identifier_entry=identifier_entry,
+                        per_row_columns=per_row_columns,
+                        caller="get_scenario_results",
+                    )
+                )
         return conditions
 
     def _query_scenario_result_entries(
@@ -11117,7 +11933,7 @@ class MemoryInterface(abc.ABC):
         """
         Return sorted unique attack class names from all stored attack results.
 
-        Extracts class_name from the atomic_attack_identifier JSON column via a
+        Reads class_name from the atomic attack identifiers stored results link to, via a
         database-level DISTINCT query.
 
         Returns:
@@ -11146,9 +11962,8 @@ class MemoryInterface(abc.ABC):
         """
         Return sorted unique converter class names used across all attack results.
 
-        Extracts class_name values from the request_converters array of either
-        identifier layout within the atomic_attack_identifier JSON column via a
-        database-level query.
+        Reads class_name values from the request_converters array of the atomic attack
+        identifiers stored results link to, via a database-level query.
 
         Returns:
             Sorted list of unique converter class name strings.
@@ -11812,15 +12627,52 @@ class MemoryInterface(abc.ABC):
         Args:
             request (Message): The message to add to the memory.
         """
-        if not await self._run_database_operation_async(self._persist_message, request):
+        await self.add_messages_to_memory_async(messages=[request])
+
+    async def add_messages_to_memory_async(self, *, messages: Sequence[Message]) -> None:
+        """
+        Append messages to one conversation in order, with optional text embeddings.
+
+        Generate embeddings before the write. The pieces and their embeddings commit together.
+
+        Args:
+            messages (Sequence[Message]): Messages to append, each assigned the next sequence number.
+
+        Raises:
+            ValueError: If the messages are invalid or belong to different conversations.
+        """
+        stored = self._messages_to_store(messages)
+        if not stored:
             return
-        if self.memory_embedding:
-            entries = [
-                await asyncio.to_thread(self.memory_embedding.generate_embedding_memory_data, message_piece=piece)
-                for piece in request.message_pieces
-                if not piece.not_in_memory and piece.converted_value_data_type == "text"
-            ]
-            await self._run_database_operation_async(self._add_embeddings_to_memory, embedding_data=entries)
+        embeddings = await self._generate_message_embeddings_async(flatten_to_message_pieces(stored))
+        await self._run_database_operation_async(self._persist_messages, messages=stored, embeddings=embeddings)
+
+    async def _generate_message_embeddings_async(self, pieces: Sequence[MessagePiece]) -> list[EmbeddingDataEntry]:
+        """
+        Generate optional embeddings without holding a database transaction open.
+
+        Returns:
+            list[EmbeddingDataEntry]: Embeddings for the text pieces selected for storage.
+        """
+        if self.memory_embedding is None:
+            return []
+        return await asyncio.to_thread(self._generate_message_embeddings, pieces)
+
+    def _generate_message_embeddings(self, pieces: Sequence[MessagePiece]) -> list[EmbeddingDataEntry]:
+        """
+        Generate embeddings only for persisted text.
+
+        Returns:
+            list[EmbeddingDataEntry]: Each embedding keyed by its message piece ID.
+        """
+        embedding = self.memory_embedding
+        if embedding is None:
+            return []
+        return [
+            embedding.generate_embedding_memory_data(message_piece=piece)
+            for piece in pieces
+            if not piece.not_in_memory and piece.converted_value_data_type == "text"
+        ]
 
     def update_prompt_entries_by_conversation_id(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
         """
@@ -12507,9 +13359,8 @@ class MemoryInterface(abc.ABC):
         media are never hydrated, so callers can build dataset cards without materializing
         every prompt or fetching providers.
 
-        Named dataset grouping and metadata matching stay on the original collated
-        dataset_name column. NULL and empty names are aggregated separately into the
-        unnamed population so their shared logical groups are counted exactly once.
+        Datasets group by the collated ``dataset_name`` column. NULL and empty names form one
+        dataset, so a seed group stored under both is counted once.
 
         The media rows show beside their main prompt are not counted, so ``inline_media``
         and ``attached_prompts`` are None: counting them groups every row's seeds. Authors,
@@ -12517,8 +13368,8 @@ class MemoryInterface(abc.ABC):
         ``get_seed_dataset_summary_async`` counts and reads them for one dataset.
 
         Returns:
-            Sequence[SeedDatasetSummary]: One summary for each stored dataset, including
-            a single deterministic entry for seeds without a dataset name.
+            Sequence[SeedDatasetSummary]: One summary for each stored dataset, ordered by name,
+            then a single deterministic entry for seeds without a dataset name.
         """
         return await self._run_database_operation_async(self._execute_get_seed_dataset_summaries)
 
@@ -12532,7 +13383,7 @@ class MemoryInterface(abc.ABC):
 
         Args:
             dataset_name (str | None): The dataset. None or an empty name selects the seeds
-                without a dataset name, as in ``get_seed_examples_async``.
+                without a dataset name, as in ``get_seed_group_page_async``.
 
         Returns:
             SeedDatasetSummary | None: The summary with ``inline_media``, ``attached_prompts``,
@@ -12540,6 +13391,86 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(
             self._execute_get_seed_dataset_summary, dataset_name=dataset_name
+        )
+
+    async def get_seed_group_page_async(
+        self,
+        *,
+        dataset_names: Collection[str | None],
+        limit: int,
+        after: DecodedKeysetCursor | None = None,
+        data_types: Sequence[PromptDataType] | None = None,
+        harm_categories: Sequence[str] | None = None,
+        seed_types: Sequence[SeedType] | None = None,
+        value_search: str | None = None,
+        value_pattern: str | None = None,
+    ) -> tuple[dict[tuple[str | None, uuid.UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]:
+        """
+        Read one page of complete stored seed groups from one or more datasets.
+
+        A seed group is all seeds in one dataset that share a ``prompt_group_id``, or one seed without a
+        group, so a group ID stored in two datasets is two seed groups. Seed groups are ordered by their
+        earliest ``date_added``, then by group ID, then by their smallest member seed ID, all descending,
+        using the canonical textual UUID order on every backend. Values inside one filter use OR, different
+        filters use AND, and any member in the seed group's own dataset can satisfy a filter. Members are
+        stored-record projections: configurations remain raw text, and no templates are rendered or
+        referenced files loaded.
+
+        Dataset names are compared as the database compares them; SQL Server's default collation ignores
+        case. One dataset's seed groups are keyed by the name as given, and their members are read by group
+        ID within that dataset, so a name given in another case reads every member. The seed groups of
+        several datasets are keyed by their stored names. None or an empty name reads the seeds without a
+        dataset name, NULL or empty, as one population whose seed groups are keyed by None.
+
+        The count and page statements each bind every dataset name once, plus one parameter per filter value
+        and a few more. SQL Server accepts at most 2,100 parameters in a statement, so one read covers at most
+        1,500 datasets on every backend.
+
+        Args:
+            dataset_names: The datasets to read, at least one and at most 1,500. One dataset is a list of one.
+            limit: The maximum number of seed groups to return.
+            after: The sort key of the last seed group on the previous page. A page of several datasets
+                continues only from a cursor that carries that seed group's smallest member seed ID as its
+                tiebreaker, as a page of several datasets returns.
+            data_types: Match seeds with any of these data types.
+            harm_categories: Match seeds with any of these harm categories, as whole values that ignore case.
+            seed_types: Match seeds with any of these seed types.
+            value_search: Match text prompts and objectives whose stored value contains this literal
+                text, ignoring case. Simulated-conversation configurations are not searched.
+            value_pattern: Full case-insensitive LIKE pattern instead of value_search.
+                '%' and '_' are wildcards; '/' escapes the next character.
+
+        Returns:
+            tuple[dict[tuple[str | None, uuid.UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]: The
+            stored members of each seed group keyed by (dataset name, group ID) in page order, objectives first;
+            the number of seed groups that match the filters; and the sort key of the last seed group when more
+            follow.
+
+        Raises:
+            ValueError: If no dataset is given, more than 1,500 are, or a page of several datasets continues
+                from a cursor without a tiebreaker.
+            MemoryDataException: If a stored member can't be read.
+        """
+        names = list(dict.fromkeys(name or None for name in dataset_names))
+        if not names:
+            raise ValueError("Read seed groups from at least one dataset.")
+        most = self._MAX_SEED_SEARCH_DATASETS
+        if len(names) > most:
+            raise ValueError(
+                f"One search reads at most {most:,} datasets, not {len(names):,}; pass at most {most:,} dataset_names."
+            )
+        if len(names) > 1 and after is not None and after.tiebreaker is None:
+            raise ValueError("A page of several datasets continues only from a cursor with a tiebreaker.")
+        return await self._run_database_operation_async(
+            self._execute_get_seed_group_page,
+            dataset_names=names,
+            limit=limit,
+            after=after,
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=seed_types,
+            value_search=value_search,
+            value_pattern=value_pattern,
         )
 
     async def get_seed_examples_async(
@@ -12555,19 +13486,17 @@ class MemoryInterface(abc.ABC):
         value_pattern: str | None = None,
     ) -> tuple[dict[uuid.UUID, list[SeedRecord]], int, DecodedKeysetCursor | None]:
         """
-        Read one page of complete logical seed examples from one dataset.
+        Use ``get_seed_group_page_async`` with ``dataset_names=[dataset_name]``.
 
-        A logical example is all seeds in the dataset that share a ``prompt_group_id``, or one seed
-        without a group. Examples are ordered by their earliest ``date_added``, then by example ID,
-        both descending, using the canonical textual UUID order on every backend. Values inside
-        one filter use OR, different filters use AND, and any member can satisfy a filter.
-        Members are stored-record projections: configurations remain raw text, and no templates
-        are rendered or referenced files loaded.
+        This one-dataset form is deprecated. It reads the page as ``get_seed_group_page_async`` does and keys
+        each seed group by its group ID alone.
+
+        TODO(PyRIT 1.5): Remove this wrapper.
 
         Args:
             dataset_name: The dataset name. None or an empty string selects seeds without a dataset name.
-            limit: The maximum number of examples to return.
-            after: The sort key of the last example on the previous page.
+            limit: The maximum number of seed groups to return.
+            after: The sort key of the last seed group on the previous page.
             data_types: Match seeds with any of these data types.
             harm_categories: Match seeds with any of these harm categories, as whole values that
                 ignore case.
@@ -12579,12 +13508,16 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             tuple[dict[uuid.UUID, list[SeedRecord]], int, DecodedKeysetCursor | None]: The stored members of each
-            example keyed by example ID in page order, objectives first; the number of examples that
-            match the filters; and the sort key of the last example when more examples follow.
+            seed group keyed by group ID in page order, objectives first; the number of seed groups that
+            match the filters; and the sort key of the last seed group when more follow.
         """
-        return await self._run_database_operation_async(
-            self._execute_get_seed_examples,
-            dataset_name=dataset_name,
+        print_deprecation_message(
+            old_item="MemoryInterface.get_seed_examples_async",
+            new_item="MemoryInterface.get_seed_group_page_async",
+            removed_in="1.5.0",
+        )
+        groups, total, next_after = await self.get_seed_group_page_async(
+            dataset_names=[dataset_name],
             limit=limit,
             after=after,
             data_types=data_types,
@@ -12593,14 +13526,15 @@ class MemoryInterface(abc.ABC):
             value_search=value_search,
             value_pattern=value_pattern,
         )
+        return {group_id: members for (_, group_id), members in groups.items()}, total, next_after
 
-    async def get_newest_objective_examples_async(
+    async def get_newest_objective_seed_group_members_async(
         self, *, dataset_names: Collection[str]
     ) -> dict[str, list[SeedRecord]]:
         """
-        Read the newest logical example that contains an objective in each of several datasets, in one batch.
+        Read the newest seed group that contains an objective in each of several datasets, in one batch.
 
-        For each name, the example is the one ``get_seed_examples_async(dataset_name=name, limit=1,
+        For each name, the seed group is the one ``get_seed_group_page_async(dataset_names=[name], limit=1,
         seed_types=["objective"])`` returns first, with the same members in the same order, but nothing is
         counted or paged.
 
@@ -12608,54 +13542,54 @@ class MemoryInterface(abc.ABC):
             dataset_names (Collection[str]): Non-empty dataset names.
 
         Returns:
-            dict[str, list[SeedRecord]]: The stored members of each dataset's example, objectives first. A dataset
-                with no objective, or with no seeds, is left out.
+            dict[str, list[SeedRecord]]: The stored members of each dataset's seed group, objectives first. A
+                dataset with no objective, or with no seeds, is left out.
         """
         names = list(dict.fromkeys(dataset_names))
         if not names:
             return {}
         return await self._run_database_operation_async(
-            self._execute_get_newest_objective_examples, dataset_names=names
+            self._execute_get_newest_objective_seed_group_members, dataset_names=names
         )
 
-    async def get_seed_example_async(self, *, dataset_name: str | None, example_id: uuid.UUID) -> list[SeedRecord]:
+    async def get_seed_group_members_async(self, *, dataset_name: str | None, group_id: uuid.UUID) -> list[SeedRecord]:
         """
-        Read one complete logical seed example from one dataset.
+        Read one complete stored seed group from one dataset.
 
-        Seeds are read as in ``get_seed_examples_async``.
+        Seeds are read as in ``get_seed_group_page_async``.
 
         Args:
             dataset_name: The dataset name. None or an empty string selects seeds without a dataset name.
-            example_id: The ``prompt_group_id`` of the example, or the seed ID of a seed without a group.
+            group_id: The ``prompt_group_id`` of the seed group, or the seed ID of a seed without a group.
 
         Returns:
             list[SeedRecord]: The stored members, objectives first. The list is empty if the
             dataset does not contain it.
         """
         return await self._run_database_operation_async(
-            self._execute_get_seed_example, dataset_name=dataset_name, example_id=example_id
+            self._execute_get_seed_group_members, dataset_name=dataset_name, group_id=group_id
         )
 
-    async def get_seed_examples_by_ids_async(
-        self, *, dataset_name: str | None, example_ids: Sequence[uuid.UUID]
+    async def get_seed_group_members_by_ids_async(
+        self, *, dataset_name: str | None, group_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, list[SeedRecord]]:
         """
-        Read specific logical examples from one dataset in one query.
+        Read specific stored seed groups from one dataset in one query.
 
-        This is the batch form of ``get_seed_example_async``. The paginated reader keeps the
-        name ``get_seed_examples_async``. Ids are not looked up in any other dataset.
+        This is the batch form of ``get_seed_group_members_async``; ``get_seed_group_page_async`` reads
+        pages. Ids are not looked up in any other dataset.
 
         Args:
             dataset_name: The dataset name. None or an empty string selects seeds without a dataset name.
-            example_ids: Example ids to read. Each id is a ``prompt_group_id``, or a seed id when
+            group_ids: Group ids to read. Each id is a ``prompt_group_id``, or a seed id when
                 the seed has no group.
 
         Returns:
             dict[uuid.UUID, list[SeedRecord]]: Stored members for the ids this dataset contains,
-            in ``example_ids`` order, objectives first. Missing ids are omitted.
+            in ``group_ids`` order, objectives first. Missing ids are omitted.
         """
         return await self._run_database_operation_async(
-            self._execute_get_seed_examples_by_ids, dataset_name=dataset_name, example_ids=example_ids
+            self._execute_get_seed_group_members_by_ids, dataset_name=dataset_name, group_ids=group_ids
         )
 
     def get_seed_dataset_names(self) -> Sequence[str]:
@@ -12932,15 +13866,18 @@ class MemoryInterface(abc.ABC):
         conversation and message insertion invariants. A supplied source must still be an
         active objective conversation when the transaction acquires the attack's write lock.
         Supply ``new_attack`` to create the attack in the same transaction. An optional
-        request fingerprint makes retries with the same conversation IDs idempotent.
+        request fingerprint makes retries with the same conversation IDs idempotent. A prepared
+        conversation that isn't a replacement must not be registered outside an attack.
 
         Returns:
             bool: True for an insert; False for an identical retry or a missing destination.
 
         Raises:
-            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
-                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
-            AttackStateConflictError: An expected field or creation identity changed.
+            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, an update names a
+                key derived from the atomic attack identifier, or a legacy ``labels.operator`` /
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            AttackStateConflictError: An expected field or creation identity changed, or a prepared
+                conversation ID is already in use.
             SQLAlchemyError: If persistence fails; the complete preparation is rolled back.
         """
         return await self._run_database_operation_async(
@@ -12973,8 +13910,8 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
-            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts
-                with the dedicated value.
+            ValueError: If an update names a key derived from the atomic attack identifier, or a legacy
+                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_conditionally,
