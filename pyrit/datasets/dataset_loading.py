@@ -222,5 +222,6 @@ async def _fetch_datasets_async(
         ):
             raise ValueError(f"Provider for '{name}' must return non-empty seeds with that dataset name.")
         SeedDataset.group_seed_prompts_by_prompt_group_id(dataset.seeds)
+        dataset.get_decomposition_tree()
         fetched[name] = dataset
     return fetched

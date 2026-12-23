@@ -4,6 +4,7 @@
 """Loading missing datasets into memory, and reloading stored ones."""
 
 import asyncio
+import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -369,7 +370,7 @@ async def test_failed_reload_keeps_the_stored_copy_async(*, sqlite_instance: SQL
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("failure", ["fetch", "invalid", "prepare"])
+@pytest.mark.parametrize("failure", ["fetch", "invalid", "missing-parent", "prepare"])
 async def test_reload_checks_every_dataset_before_storing_any_async(
     *, sqlite_instance: SQLiteMemory, failure: str
 ) -> None:
@@ -383,6 +384,8 @@ async def test_reload_checks_every_dataset_before_storing_any_async(
     }
     if failure == "fetch":
         providers["last"].fetch_dataset_async.side_effect = RuntimeError("Last fetch failed")
+    elif failure == "missing-parent":
+        providers["last"].fetch_dataset_async.return_value.seeds[0].parent_objective_id = uuid.uuid4()
     prepare = sqlite_instance.prepare_seed_batch_async
 
     async def prepare_async(*, seeds: list[SeedObjective], added_by: str) -> PreparedSeedBatch:
@@ -392,7 +395,7 @@ async def test_reload_checks_every_dataset_before_storing_any_async(
 
     with (
         patch.object(sqlite_instance, "prepare_seed_batch_async", side_effect=prepare_async),
-        pytest.raises((RuntimeError, ValueError), match="Last .* failed|must return"),
+        pytest.raises((RuntimeError, ValueError), match="Last .* failed|must return|parent"),
     ):
         await load_datasets_async(names=["first", "last"], providers=providers, reload=True)
     for name in ("first", "last"):
