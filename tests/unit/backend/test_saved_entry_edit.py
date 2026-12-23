@@ -359,6 +359,20 @@ async def test_an_edit_of_a_running_target_a_test_request_shows_cant_be_used_cha
             {"percentage": 80.0, "seed": 2**53 + 1},
         ),
         (
+            "RandomCapitalLettersConverter",
+            "random_capital_letters_converter",
+            {"percentage": 80, "seed": 2**1100},
+            {"percentage": 50, "seed": None},
+            {"percentage": 50, "seed": 2**1100},
+        ),
+        (
+            "RandomCapitalLettersConverter",
+            "random_capital_letters_converter",
+            {"percentage": 80, "seed": 7},
+            {"percentage": 80, "seed": None},
+            {"percentage": 80, "seed": None},
+        ),
+        (
             "ROT13Converter",
             "rot13_converter",
             {"word_selection_strategy": {"type": "random", "parameters": {"proportion": 0.5, "seed": 2**53 + 1}}},
@@ -375,6 +389,8 @@ async def test_an_edit_of_a_running_target_a_test_request_shows_cant_be_used_cha
     ],
     ids=[
         "whole_float_beside_an_exact_change",
+        "seed_too_large_for_a_browser",
+        "cleared_seed",
         "rounded_seed_in_a_structured_setting",
         "rounded_index_in_a_longer_list",
     ],

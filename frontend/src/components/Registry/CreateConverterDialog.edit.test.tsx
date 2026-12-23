@@ -416,6 +416,31 @@ describe('CreateConverterDialog changing a saved converter', () => {
       expect(sentRecipe()).toEqual({ ...copy, params: { ...copy.params, suffix: '??' } })
     })
 
+    it("changes part of its source's structured setting and keeps the rest as its source has it", async () => {
+      const user = userEvent.setup()
+      const selection = parameter('selection', 'WordSelection', { variants: { keywords: [
+        parameter('keywords', 'list[str]', { is_list: true }), parameter('case_sensitive', 'bool'),
+      ] } })
+      const setting = (caseSensitive: boolean) => ({
+        type: 'keywords', parameters: { keywords: ['alpha,beta'], case_sensitive: caseSensitive },
+      })
+      mockConverterType('TextConverter', [...PARAMETERS, selection])
+      mockedConvertersApi.listConverters.mockResolvedValue({ items: [
+        { ...source, parameters: [...(source.parameters ?? []), { ...selection, default: setting(true) as never }] },
+      ] })
+      mockRecipe([copy, 'v1'])
+      renderEdit()
+
+      const caseSensitive = await screen.findByLabelText(/^case_sensitive/)
+      await user.selectOptions(caseSensitive, 'false')
+      await user.click(saveButton())
+      await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
+      expect(sentRecipe()).toEqual({ ...copy, params: { ...copy.params, selection: setting(false) } })
+      // Put back, it follows its source again, so there's nothing to save.
+      await user.selectOptions(caseSensitive, 'true')
+      expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
+    })
+
     it("shows its source's newer settings after looking again", async () => {
       const user = userEvent.setup()
       mockRecipe([copy, 'v1'], [copy, 'v2'])

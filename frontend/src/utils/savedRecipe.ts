@@ -3,7 +3,7 @@ export interface RecipeSettings {
   readonly params: Record<string, unknown>
 }
 
-/** A setting that has a type, and settings of its own for that type. */
+/** A setting that is only a type, and settings of its own for that type. */
 interface StructuredSetting {
   readonly type: string
   readonly parameters: object
@@ -17,12 +17,13 @@ export const LINKED_SETTINGS: ReadonlyArray<readonly string[]> = [
   ['endpoint', 'auth_mode', 'server_credential', 'api_key_header'],
 ]
 
-function sameJson(left: unknown, right: unknown): boolean {
+/** Whether two settings are saved alike. */
+export function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
 function isStructured(value: unknown): value is StructuredSetting {
-  return typeof value === 'object' && value !== null
+  return typeof value === 'object' && value !== null && Object.keys(value).length === 2
     && 'type' in value && typeof value.type === 'string'
     && 'parameters' in value && typeof value.parameters === 'object' && value.parameters !== null
 }
@@ -59,7 +60,7 @@ export function rebaseRecipe<Recipe extends RecipeSettings>(
     const result = new Map<string, unknown>(Object.entries(onto))
     for (const name of new Set([...before.keys(), ...after.keys(), ...kept])) {
       const [was, wanted, now] = [before.get(name), after.get(name), result.get(name)]
-      if (name === 'params' || (sameJson(was, wanted) && !kept.has(name)) || sameJson(wanted, now)) continue
+      if ((sameJson(was, wanted) && !kept.has(name)) || sameJson(wanted, now)) continue
       if (isStructured(was) && isStructured(wanted) && isStructured(now)
         && was.type === wanted.type && now.type === wanted.type) {
         result.set(name, { ...now, parameters: rebase(was.parameters, wanted.parameters, now.parameters) })
@@ -71,6 +72,10 @@ export function rebaseRecipe<Recipe extends RecipeSettings>(
     }
     return Object.fromEntries(result) as Settings
   }
-  const recipe = { ...rebase(opened, edited, latest), params: rebase(opened.params, edited.params, latest.params) }
+  const { params: openedParams, ...openedFields } = opened
+  const { params: editedParams, ...editedFields } = edited
+  const recipe = {
+    ...rebase(openedFields, editedFields, latest), params: rebase(openedParams, editedParams, latest.params),
+  }
   return { recipe, alsoChanged }
 }
