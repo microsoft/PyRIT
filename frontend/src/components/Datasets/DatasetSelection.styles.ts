@@ -80,7 +80,7 @@ export const useDatasetSelectionStyles = makeStyles({
       minHeight: MINIMUM_TOUCH_TARGET_SIZE,
     },
   },
-  selectionKey: {
+  requestedName: {
     margin: 0,
     maxWidth: '100%',
     overflowWrap: 'anywhere',

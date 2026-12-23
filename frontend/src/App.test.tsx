@@ -867,7 +867,7 @@ describe("App", () => {
     await user.click(within(loading).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Loading feedback" })).toBeNull());
 
-    await user.click(screen.getByRole("button", { name: "Open feedback" }));
+    await user.click(await screen.findByRole("button", { name: "Open feedback" }));
     expect(await screen.findByRole("dialog", { name: "Loading feedback" })).toBeInTheDocument();
     mockFeedbackPending = null;
     await act(async () => { load.resolve(); });
@@ -1342,7 +1342,7 @@ describe("App", () => {
   });
 
   it("keeps the dataset selection query on the datasets view", async () => {
-    renderApp("/datasets/detail?selection_key=dataset%3Aunnamed");
+    renderApp("/datasets/detail?dataset_name=");
 
     expect(screen.getByTestId("main-layout")).toHaveAttribute(
       "data-current-view",
@@ -1350,7 +1350,7 @@ describe("App", () => {
     );
     expect(await screen.findByTestId("dataset-selection")).toHaveAttribute(
       "data-location",
-      "/datasets/detail?selection_key=dataset%3Aunnamed"
+      "/datasets/detail?dataset_name="
     );
   });
 

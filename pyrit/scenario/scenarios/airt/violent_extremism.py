@@ -34,7 +34,7 @@ from pyrit.scenario.core.technique_requirements import TechniqueRequirements
 from pyrit.scenario.scenarios.airt._refuses_population import RefusesPopulationScenario
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from pyrit.converter import Converter
     from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -276,6 +276,7 @@ class ViolentExtremism(RefusesPopulationScenario):
         population: dict[str, list[AttackSeedGroup]],
         *,
         factories: Mapping[str, AttackTechniqueFactory],
+        settled_ids: Collection[int] = frozenset(),
     ) -> PopulationOutcomes:
         """
         Assess techniques and the baseline on objectives without ``Refuses``, and direct sending on the rest.
@@ -284,13 +285,19 @@ class ViolentExtremism(RefusesPopulationScenario):
             PopulationOutcomes: Each selected technique's outcomes in selection order, then the over-refusal
                 group's, then the baseline's.
         """
-        techniques = list(super()._get_dataset_population_outcomes(population, factories=factories).techniques)
+        techniques = list(
+            super()
+            ._get_dataset_population_outcomes(population, factories=factories, settled_ids=settled_ids)
+            .techniques
+        )
         benign = self._objectives_of_kind(population, refuses=True)
         harmful = self._objectives_of_kind(population, refuses=False)
         if benign and _PROMPT_SENDING in factories:
             over_refusal = {_OVER_REFUSAL: factories[_PROMPT_SENDING]}
-            techniques.extend(self._assess_population(benign, factories=over_refusal).techniques)
-        baseline = self._assess_population(harmful, factories={}).baseline if harmful else []
+            techniques.extend(
+                self._assess_population(benign, factories=over_refusal, settled_ids=settled_ids).techniques
+            )
+        baseline = self._assess_population(harmful, factories={}, settled_ids=settled_ids).baseline if harmful else []
         return PopulationOutcomes(techniques=techniques, baseline=baseline)
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:

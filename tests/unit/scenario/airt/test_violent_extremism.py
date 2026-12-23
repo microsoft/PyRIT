@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from unit.mocks import patch_resolved_attack_groups
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.converter import TranslationConverter
@@ -99,12 +100,7 @@ def scorer_target():
 
 
 async def _build_attacks_async(*, groups: dict[str, list[AttackSeedGroup]] | None = None, **args: object) -> list:
-    with patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value=groups or _dataset_groups(),
-    ):
+    with patch_resolved_attack_groups(groups or _dataset_groups()):
         scenario = ViolentExtremism()
         scenario.set_params_from_args(args={"objective_target": _mock_target("MockObjectiveTarget"), **args})
         await scenario.initialize_async()
@@ -245,12 +241,7 @@ async def test_prompt_sending_runs_untranslated_and_translated_alongside_the_bas
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
 async def test_run_size_estimate_counts_translated_runs_async() -> None:
     technique_class = _build_violent_extremism_technique()
-    with patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value=_dataset_groups(),
-    ):
+    with patch_resolved_attack_groups(_dataset_groups()):
         scenario = ViolentExtremism()
         scenario.set_params_from_args(
             args={
@@ -331,12 +322,7 @@ async def test_refuses_objectives_are_not_sent_without_prompt_sending_async() ->
     }
 
     attacks = await _build_attacks_async(groups=_mixed_dataset_groups(), **args)
-    with patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value=_mixed_dataset_groups(),
-    ):
+    with patch_resolved_attack_groups(_mixed_dataset_groups()):
         scenario = ViolentExtremism()
         scenario.set_params_from_args(args=args)
         estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)

@@ -188,23 +188,30 @@ def _check_shared_names(configurations: Sequence[DatasetConfiguration]) -> None:
         )
 
 
-async def check_configurations_async(*, configurations: Sequence[DatasetConfiguration]) -> None:
+async def check_configurations_async(*, configurations: Sequence[DatasetConfiguration]) -> list[str]:
     """
     Run the checks ``prepare_configurations_async`` makes before fetching, without fetching or writing.
 
     A run saved before its datasets are prepared uses this to reject sources that can never load, such as a
-    missing dataset with fetch ``never`` or one without a provider, before the run is stored.
+    missing dataset with fetch ``never`` or one without a provider, before the run is stored. Readiness
+    uses the result to leave alone stored copies that preparation replaces.
 
     Args:
         configurations (Sequence[DatasetConfiguration]): The configurations that will be prepared together.
+
+    Returns:
+        list[str]: The datasets preparation loads or refreshes, in configuration and source order.
 
     Raises:
         DatasetConstraintError: If a dataset is named by more than one configuration, or a source cannot
             be fetched.
     """
     _check_shared_names(configurations)
+    fetched: list[str] = []
     for config in configurations:
-        await config._plan_preparation_async(fetch=None)
+        plan = await config._plan_preparation_async(fetch=None)
+        fetched.extend(plan.providers)
+    return fetched
 
 
 async def prepare_configurations_async(
@@ -788,19 +795,6 @@ class DatasetConfiguration:
     def _preparation_sources(self) -> list[tuple[DatasetSource, DatasetFetchPolicy]]:
         return [(source, source.fetch or self.fetch) for source in self.sources]
 
-    async def get_missing_dataset_names_async(self) -> list[str]:
-        """
-        Check source availability without reading seed bodies or fetching providers.
-
-        Returns:
-            list[str]: Selected names that are not stored in this configuration's memory.
-        """
-        names = self.dataset_names
-        if not names:
-            return []
-        stored = set(await self._memory.get_seed_dataset_names_async())
-        return [name for name in names if name not in stored]
-
     async def prepare_async(
         self,
         *,
@@ -829,14 +823,17 @@ class DatasetConfiguration:
         """
         await prepare_configurations_async(configurations=[self], fetch=fetch, validate_assembly=validate_assembly)
 
-    async def check_preparation_async(self) -> None:
+    async def check_preparation_async(self) -> list[str]:
         """
         Run the checks ``prepare_async`` makes before fetching, without fetching or writing.
+
+        Returns:
+            list[str]: The datasets ``prepare_async`` loads or refreshes.
 
         Raises:
             DatasetConstraintError: If a source cannot be fetched.
         """
-        await check_configurations_async(configurations=[self])
+        return await check_configurations_async(configurations=[self])
 
     async def _plan_preparation_async(self, *, fetch: DatasetFetchPolicy | None) -> _PreparationPlan:
         """
@@ -1315,7 +1312,7 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         Return the passed ``seed_groups`` as attack groups, in the order given.
 
         Each group is converted on the first call and the same objects are returned on every call,
-        and in the dataset-keyed population, so an estimate can tell a passed group's position by
+        and in the dataset-keyed population, so readiness can tell a passed group's position by
         its identity.
 
         Returns:
@@ -1368,14 +1365,20 @@ class DatasetAttackConfiguration(DatasetConfiguration):
             return {INLINE_DATASET_NAME: inline}, resolved
 
         seeds_by_dataset = await self._collect_named_seeds_async()
-        groups_by_dataset = {}
-        for name, seeds in seeds_by_dataset.items():
-            try:
-                groups_by_dataset[name] = self._build_attack_groups(seeds)
-            except ValueError as exc:
-                raise DatasetConstraintError(
-                    f"Dataset '{name}' has seeds that can't form attack groups: {exc}"
-                ) from exc
+
+        def build_groups() -> dict[str, list[AttackSeedGroup]]:
+            groups_by_dataset = {}
+            for name, seeds in seeds_by_dataset.items():
+                try:
+                    groups_by_dataset[name] = self._build_attack_groups(seeds)
+                except ValueError as exc:
+                    raise DatasetConstraintError(
+                        f"Dataset '{name}' has seeds that can't form attack groups: {exc}"
+                    ) from exc
+            return groups_by_dataset
+
+        # Grouping runs over every selected seed; keep it off the event loop, which serves other requests.
+        groups_by_dataset = await asyncio.to_thread(build_groups)
         all_seeds = [seed for seeds in seeds_by_dataset.values() for seed in seeds]
         resolved = ResolvedDataset(
             seeds=all_seeds,
@@ -1478,7 +1481,8 @@ class DatasetAttackConfiguration(DatasetConfiguration):
     async def _resolve_attack_groups_async(self) -> _ResolvedAttackGroups:
         self.validate_configuration()
         groups, resolved = await self._build_groups_by_dataset_async()
-        self.validate(resolved)
+        # Validators run over every selected seed, so they run off the event loop too.
+        await asyncio.to_thread(self.validate, resolved)
         return _ResolvedAttackGroups(configuration=self, groups=groups)
 
     def _sample_groups_by_dataset(

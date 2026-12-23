@@ -15,12 +15,11 @@ import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.models import Refuses, ScenarioRunSizeEstimate, SeedGroupOutcome
+from pyrit.models import Refuses, ScenarioRunSizeEstimate
 from pyrit.scenario.core import (
     DatasetConstraintError,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
-    TechniqueResolutionError,
 )
 from pyrit.scenario.core.dataset_compatibility import GroupOutcome, PopulationOutcomes
 from pyrit.scenario.core.dataset_configuration import CompoundDatasetAttackConfiguration
@@ -92,12 +91,40 @@ class RefusesPopulationScenario(Scenario):
         Say why a technique runs nothing on the selected objectives.
 
         Returns:
-            str: The reason, shared by the estimate and launch.
+            str: The reason, shared by readiness and launch.
         """
         return (
             f"Technique '{technique_name}' has nothing to run: {type(self).__name__} gives it only objectives "
             "without the Refuses condition, and the selection has none."
         )
+
+    def _require_something_to_run(
+        self,
+        groups_by_dataset: Mapping[str, list[AttackSeedGroup]],
+        *,
+        technique_names: Iterable[str],
+        policy: IncompatibleTechniquePolicy,
+    ) -> None:
+        """
+        Under the RAISE policy, refuse a selection that leaves a technique nothing to run.
+
+        Techniques in ``_BENIGN_TECHNIQUES`` also run objectives that declare ``Refuses``, so they always have
+        something to run.
+
+        Raises:
+            IncompatibleTechniqueError: If every objective declares ``Refuses`` and another technique is selected.
+        """
+        if policy is not IncompatibleTechniquePolicy.RAISE or self._objectives_of_kind(
+            groups_by_dataset, refuses=False
+        ):
+            return
+        reasons = [
+            self._describe_nothing_to_run(technique_name=name)
+            for name in technique_names
+            if name not in self._BENIGN_TECHNIQUES
+        ]
+        if reasons:
+            raise IncompatibleTechniqueError(f"The incompatible technique policy is 'raise'. {' '.join(reasons)}")
 
     def _validate_runtime_configuration(self) -> None:
         # A compound configuration's own per-child sampling would bypass the coverage sampling.
@@ -114,7 +141,11 @@ class RefusesPopulationScenario(Scenario):
         )
 
     def _assess_population(
-        self, population: dict[str, list[AttackSeedGroup]], *, factories: Mapping[str, AttackTechniqueFactory]
+        self,
+        population: dict[str, list[AttackSeedGroup]],
+        *,
+        factories: Mapping[str, AttackTechniqueFactory],
+        settled_ids: Collection[int] = frozenset(),
     ) -> PopulationOutcomes:
         """
         Assess objectives with the base rules, without splitting them by ``Refuses``.
@@ -122,21 +153,22 @@ class RefusesPopulationScenario(Scenario):
         Returns:
             PopulationOutcomes: The base scenario's outcomes.
         """
-        return super()._get_dataset_population_outcomes(population, factories=factories)
+        return super()._get_dataset_population_outcomes(population, factories=factories, settled_ids=settled_ids)
 
     def _get_dataset_population_outcomes(
         self,
         population: dict[str, list[AttackSeedGroup]],
         *,
         factories: Mapping[str, AttackTechniqueFactory],
+        settled_ids: Collection[int] = frozenset(),
     ) -> PopulationOutcomes:
         """
         Assess each technique only on the objectives launch gives it.
 
         Techniques in ``_BENIGN_TECHNIQUES`` get every objective, and the others get only objectives without
         ``Refuses``, so no other technique skips an objective that declares ``Refuses``, even one the objective
-        target can't run: its skip covers only the objectives it gets. When no objective lacks ``Refuses``,
-        such a technique has nothing to run and skips every group.
+        target can't run: its skip covers only the objectives it gets. Each group's outcomes depend on that
+        group alone; ``_validate_dataset_assessment_population`` checks the selection as a whole.
 
         Returns:
             PopulationOutcomes: Each selected technique's outcomes, in selection order.
@@ -146,19 +178,33 @@ class RefusesPopulationScenario(Scenario):
         for name, factory in factories.items():
             groups = population if name in self._BENIGN_TECHNIQUES else harmful
             if not groups:
-                reason = self._describe_nothing_to_run(technique_name=name)
-                techniques.extend(
-                    GroupOutcome(technique=name, outcome=SeedGroupOutcome.SKIPPED, reason=reason, group=group)
-                    for rows in population.values()
-                    for group in rows
-                )
                 continue
-            for outcome in self._assess_population(groups, factories={name: factory}).techniques:
+            outcomes = self._assess_population(groups, factories={name: factory}, settled_ids=settled_ids)
+            for outcome in outcomes.techniques:
                 if outcome.group is None:
-                    techniques.extend(replace(outcome, group=group) for rows in groups.values() for group in rows)
+                    techniques.extend(
+                        replace(outcome, group=group)
+                        for rows in groups.values()
+                        for group in rows
+                        if id(group) not in settled_ids
+                    )
                 else:
                     techniques.append(outcome)
         return PopulationOutcomes(techniques=techniques, baseline=[])
+
+    def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+        """
+        Under the RAISE policy, refuse a selection that leaves a selected technique nothing to run.
+
+        Raises:
+            IncompatibleTechniqueError: If every objective declares ``Refuses`` and a technique outside
+                ``_BENIGN_TECHNIQUES`` is selected.
+        """
+        self._require_something_to_run(
+            population,
+            technique_names=[technique.value for technique in self._scenario_techniques],
+            policy=self._incompatible_technique_policy,
+        )
 
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
@@ -171,11 +217,9 @@ class RefusesPopulationScenario(Scenario):
         Returns:
             dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
         """
-        populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        sampled = self._sample_with_refuses_coverage(
-            populations, technique_usable_ids=self._get_technique_usable_group_ids(populations)
-        )
-        return sampled if apply_sampling else populations
+        checked = await self._read_checked_selection_async(warn_exclusions=apply_sampling)
+        sampled = self._sample_with_refuses_coverage(checked.eligible, technique_usable_ids=checked.coverage.usable_ids)
+        return sampled if apply_sampling else checked.eligible
 
     def _sample_with_refuses_coverage(
         self,
@@ -238,20 +282,6 @@ class RefusesPopulationScenario(Scenario):
             key=lambda _, group: kind(group),
         )
 
-    def _get_technique_usable_group_ids(self, population: dict[str, list[AttackSeedGroup]]) -> frozenset[int] | None:
-        """
-        Find the groups a selected technique can run, so sampling keeps one; launch reports any failure.
-
-        Returns:
-            frozenset[int] | None: The usable groups' ids, or None when the techniques can't be resolved.
-        """
-        try:
-            factories = self._get_dataset_technique_factories()
-        except TechniqueResolutionError:
-            return None
-        outcomes = self._get_dataset_population_outcomes(population, factories=factories)
-        return self._get_population_coverage(outcomes).usable_ids
-
     def _split_for_launch(
         self, *, context: ScenarioContext, technique_names: Iterable[str]
     ) -> tuple[dict[str, list[AttackSeedGroup]], dict[str, list[AttackSeedGroup]]]:
@@ -266,12 +296,15 @@ class RefusesPopulationScenario(Scenario):
         """
         benign = self._objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
         harmful = self._objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
+        names = list(technique_names)
+        # A resumed run hasn't checked its selection as a whole yet.
+        self._require_something_to_run(
+            context.seed_groups_by_dataset, technique_names=names, policy=context.incompatible_technique_policy
+        )
         if not harmful:
-            for name in technique_names:
-                message = self._describe_nothing_to_run(technique_name=name)
-                if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-                    raise IncompatibleTechniqueError(message)
-                logger.warning("Skipping %s", message)
+            for name in names:
+                if name not in self._BENIGN_TECHNIQUES:
+                    logger.warning("Skipping %s", self._describe_nothing_to_run(technique_name=name))
         return benign, harmful
 
     def _build_refuses_scorer_pool(self, *, question_path: Path) -> CompatibleScorers:
