@@ -5,11 +5,24 @@
 
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class _WorkItemPublicationModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class WorkItemPublisherInfo(_WorkItemPublicationModel):
+    """
+    How a surface presents a publisher: the tracker's name, and the destination input's label and the hint under it.
+
+    ``display_name`` names the tracker as users know it, such as "Azure DevOps", and ``destination_label`` names what
+    they paste, such as "Operation work item".
+    """
+
+    display_name: str = Field(min_length=1)
+    destination_label: str = Field(min_length=1)
+    destination_hint: str = Field(min_length=1)
 
 
 class WorkItemPublishDestination(_WorkItemPublicationModel):
@@ -105,8 +118,8 @@ class WorkItemPublishResult(_WorkItemPublicationModel):
     Every outcome of one publish run.
 
     Read in order, ``created``, ``failure`` and ``not_attempted`` list each planned finding exactly once, in plan
-    order. When ``failure`` is set, every planned finding after it is in ``not_attempted``. ``run_id`` is recorded
-    in each created item.
+    order. At most one of ``failure`` and ``stopped_reason`` is set; every planned finding after that point is in
+    ``not_attempted``. ``run_id`` is recorded in each created item.
     """
 
     run_id: str
@@ -114,4 +127,5 @@ class WorkItemPublishResult(_WorkItemPublicationModel):
     created: tuple[WorkItemPublishedItem, ...]
     skipped: tuple[WorkItemPublishSkip, ...]
     failure: WorkItemPublishFailure | None = None
+    stopped_reason: str | None = None
     not_attempted: tuple[WorkItemPublishReference, ...] = ()

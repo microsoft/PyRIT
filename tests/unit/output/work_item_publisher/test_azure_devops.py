@@ -28,6 +28,7 @@ from pyrit.models import (
     FindingFields,
     ResolvedFindingEvidence,
     WorkItemPublishDestination,
+    WorkItemPublisherInfo,
     WorkItemPublishRequester,
     WorkItemPublishResult,
 )
@@ -37,6 +38,7 @@ from pyrit.output import (
     WorkItemField,
     WorkItemFieldKind,
     WorkItemFieldMap,
+    WorkItemPublishDeadlineError,
     WorkItemPublishDestinationError,
     WorkItemPublisherConfigurationError,
     WorkItemPublisherUnavailableError,
@@ -50,6 +52,8 @@ WORK_ITEM_URL = f"{ORG}/_apis/wit/workitems/12345"
 CREATE_URL = f"{ORG}/Red%20Team/_apis/wit/workitems/$Finding"
 API_VERSION = {"api-version": "7.1"}
 TOKEN = "secret-token-value"
+CLOCK = "pyrit.output.work_item_publisher.azure_devops.monotonic"
+BASE_CLOCK = "pyrit.output.work_item_publisher.base.monotonic"
 DEFAULT_TOKEN_PROVIDER = "pyrit.output.work_item_publisher.azure_devops.get_azure_async_token_provider"
 # How long a test waits for a request it expects to reach the fake Azure DevOps before failing.
 TEST_BLOCK_SECONDS = 5.0
@@ -247,6 +251,22 @@ def test_init_rejects_a_blank_fixed_field_name() -> None:
 
 def test_item_format_is_html() -> None:
     assert isinstance(_publisher().item_format, HtmlFindingReportFormat)
+
+
+@pytest.mark.parametrize(
+    ("types", "hint"),
+    [
+        (("Operation",), f"Paste the ID or link of the Operation work item to publish under, in {ORG}/Red Team."),
+        (
+            ("Epic", "Feature"),
+            f"Paste the ID or link of the Epic or Feature work item to publish under, in {ORG}/Red Team.",
+        ),
+    ],
+)
+def test_info_asks_for_the_parent_work_item_in_the_configured_project(types: tuple[str, ...], hint: str) -> None:
+    assert _publisher(destination_work_item_types=types).info == WorkItemPublisherInfo(
+        display_name="Azure DevOps", destination_label="Parent work item", destination_hint=hint
+    )
 
 
 def test_construction_and_check_fields_get_no_token() -> None:
@@ -828,6 +848,24 @@ async def test_publish_reports_a_slow_synchronous_token_before_a_create_as_known
     assert not create_route.called
 
 
+async def test_preview_stops_before_the_token_when_less_than_a_request_timeout_is_left(ado: respx.MockRouter) -> None:
+    provider = AsyncMock(return_value=TOKEN)
+
+    with patch(BASE_CLOCK, return_value=100.0), patch(CLOCK, return_value=100.0):
+        with pytest.raises(WorkItemPublishDeadlineError):
+            await _preview(_publisher(token_provider=provider), deadline=129.9)
+
+    provider.assert_not_called()
+    assert not ado.calls
+
+
+async def test_preview_sends_a_request_when_exactly_a_request_timeout_is_left(destination_route: respx.Route) -> None:
+    with patch(BASE_CLOCK, return_value=100.0), patch(CLOCK, return_value=100.0):
+        await _preview(_publisher(), deadline=130.0)
+
+    assert destination_route.called
+
+
 async def test_default_token_provider_uses_the_azure_devops_scope_once(destination_route: respx.Route) -> None:
     with patch(DEFAULT_TOKEN_PROVIDER, return_value=AsyncMock(return_value=TOKEN)) as factory:
         publisher = _publisher(token_provider=None)
@@ -971,7 +1009,7 @@ async def test_publish_sends_one_json_patch_document_per_finding(
     assert [(item.external_id, item.url, item.parent_external_id) for item in result.created] == [
         ("501", f"{ORG}/_workitems/edit/501", None)
     ]
-    assert (result.failure, result.not_attempted) == (None, ())
+    assert (result.failure, result.stopped_reason, result.not_attempted) == (None, None, ())
     # The body is the base class's rendering, written as given: escaped, without mapped or unmapped values.
     [planned] = plan_work_item_publish(selection=_selection(finding), fields=FIELDS).items
     assert body == HtmlFindingReportFormat().render_finding(planned.entry, omit=FIELD_MAP.body_omit)
@@ -1373,6 +1411,35 @@ async def test_publish_reports_an_unexpected_error_after_the_first_create_as_unk
     assert "RuntimeError" in result.failure.message
     assert "Something broke" not in result.failure.message
     assert [item.title for item in result.not_attempted] == ["Third"]
+
+
+async def test_publish_stops_before_a_create_that_cannot_finish_in_time(
+    destination_route: respx.Route, create_route: respx.Route
+) -> None:
+    provider = AsyncMock(return_value=TOKEN)
+
+    with patch(BASE_CLOCK, return_value=100.0), patch(CLOCK, side_effect=[100.0, 150.0, 175.0]):
+        result = await _publish(
+            _publisher(token_provider=provider), _finding("First"), _finding("Second", minutes=1), deadline=200.0
+        )
+
+    assert [item.title for item in result.created] == ["First"]
+    assert result.failure is None
+    assert result.stopped_reason == AzureDevOpsWorkItemPublisher.STOPPED_FOR_TIME
+    assert [item.title for item in result.not_attempted] == ["Second"]
+    assert provider.await_count == 2
+    assert create_route.call_count == 1
+
+
+async def test_publish_raises_a_deadline_at_the_first_create(
+    destination_route: respx.Route, create_route: respx.Route
+) -> None:
+    with patch(BASE_CLOCK, return_value=100.0), patch(CLOCK, side_effect=[100.0, 175.0]):
+        with pytest.raises(WorkItemPublishDeadlineError):
+            await _publish(_publisher(), _finding("First"), _finding("Second", minutes=1), deadline=200.0)
+
+    assert destination_route.called
+    assert not create_route.called
 
 
 # Logs and privacy

@@ -395,7 +395,12 @@ publish_selection = FindingSelection(
 # without a tracker:
 
 # %%
-from pyrit.models import ComponentIdentifier, WorkItemPublishDestination, WorkItemPublishedItem
+from pyrit.models import (
+    ComponentIdentifier,
+    WorkItemPublishDestination,
+    WorkItemPublishedItem,
+    WorkItemPublisherInfo,
+)
 from pyrit.output import WorkItemPublisher
 from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
 
@@ -406,18 +411,24 @@ class InMemoryTrackerPublisher(WorkItemPublisher[str]):
         self.items: dict[str, dict[str, str | None]] = {}
 
     @property
+    def info(self) -> WorkItemPublisherInfo:
+        return WorkItemPublisherInfo(
+            display_name="In-memory tracker", destination_label="Board", destination_hint="Name a board."
+        )
+
+    @property
     def item_format(self) -> MarkdownFindingReportFormat:
         return MarkdownFindingReportFormat()
 
     def _build_identifier(self) -> ComponentIdentifier:
         return ComponentIdentifier.of(self, params={"field_map": self.field_map.identifier_params})
 
-    async def _open_destination_async(self, *, destination):
+    async def _open_destination_async(self, *, destination, deadline):
         board = WorkItemPublishDestination(id=destination, title=destination, url="", location="memory")
         # The board's name is the context that each create receives.
         return board, destination
 
-    async def _create_item_async(self, *, item, content, parent_external_id, context, run_id, requested_by):
+    async def _create_item_async(self, *, item, content, parent_external_id, context, run_id, requested_by, deadline):
         external_id = str(len(self.items) + 1)
         self.items[external_id] = {
             "board": context,

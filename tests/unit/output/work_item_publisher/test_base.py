@@ -3,9 +3,11 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -21,6 +23,7 @@ from pyrit.models import (
     ResolvedFindingEvidence,
     WorkItemPublishDestination,
     WorkItemPublishedItem,
+    WorkItemPublisherInfo,
     WorkItemPublishProblem,
     WorkItemPublishRequester,
     WorkItemPublishResult,
@@ -33,6 +36,7 @@ from pyrit.output import (
     WorkItemFieldMap,
     WorkItemFieldValue,
     WorkItemPublishCreateError,
+    WorkItemPublishDeadlineError,
     WorkItemPublisher,
     WorkItemPublisherConfigurationError,
     WorkItemPublisherUnavailableError,
@@ -62,6 +66,10 @@ DESTINATION = WorkItemPublishDestination(
     id="12345", title="Operation Contoso", url="https://example.com/12345", location="Example / Project"
 )
 REQUESTER = WorkItemPublishRequester(name="Ada Lovelace", email="ada@example.com")
+INFO = WorkItemPublisherInfo(
+    display_name="Fake tracker", destination_label="Parent", destination_hint="Paste the parent's ID."
+)
+CLOCK = "pyrit.output.work_item_publisher.base.monotonic"
 
 
 def _finding(title: str, *, parent: Finding | None = None, minutes: int = 0, **values: object) -> Finding:
@@ -100,6 +108,7 @@ class _FakePublisher(WorkItemPublisher[str]):
         nest: bool = True,
         outcomes: dict[str, BaseException] | None = None,
         open_error: Exception | None = None,
+        on_create: Callable[[], None] | None = None,
         plan_problems: dict[str, str] | None = None,
         destination_errors: list[str] | None = None,
         hang_on: str | None = None,
@@ -109,17 +118,22 @@ class _FakePublisher(WorkItemPublisher[str]):
         self.calls: list[str] = []
         self.contents: list[WorkItemContent] = []
         self.checked: list[WorkItemContent] = []
-        self.received: list[tuple[str, str | None, str, WorkItemPublishRequester | None]] = []
+        self.received: list[tuple[str, str | None, str, WorkItemPublishRequester | None, float | None]] = []
         self._nest = nest
         self._invalid_returns = invalid_returns or {}
         self._outcomes = outcomes or {}
         self._open_error = open_error
+        self._on_create = on_create
         self._plan_problems = plan_problems or {}
         self._destination_errors = destination_errors or []
         self._hang_on = hang_on
         self.hanging = asyncio.Event()
         self.links: list[str | None] = []
         self._next_id = 100
+
+    @property
+    def info(self) -> WorkItemPublisherInfo:
+        return INFO
 
     @property
     def item_format(self) -> TextFindingReportFormat:
@@ -135,7 +149,9 @@ class _FakePublisher(WorkItemPublisher[str]):
     def _build_identifier(self) -> ComponentIdentifier:
         return ComponentIdentifier.of(self, params={"field_map": self.field_map.identifier_params})
 
-    async def _open_destination_async(self, *, destination: str) -> tuple[WorkItemPublishDestination, str]:
+    async def _open_destination_async(
+        self, *, destination: str, deadline: float | None
+    ) -> tuple[WorkItemPublishDestination, str]:
         self.calls.append(f"open {destination}")
         if self._open_error is not None:
             raise self._open_error
@@ -160,11 +176,14 @@ class _FakePublisher(WorkItemPublisher[str]):
         context: str,
         run_id: str,
         requested_by: WorkItemPublishRequester | None,
+        deadline: float | None,
     ) -> WorkItemPublishedItem:
         self.calls.append(f"create {item.finding.title} under {parent_external_id or 'the top'}")
         self.contents.append(content)
-        self.received.append((context, parent_external_id, run_id, requested_by))
+        self.received.append((context, parent_external_id, run_id, requested_by, deadline))
         self.links.extend(evidence.link_url for evidence in item.entry.evidence)
+        if self._on_create is not None:
+            self._on_create()
         outcome = self._outcomes.get(item.finding.title)
         if outcome is not None:
             raise outcome
@@ -185,6 +204,19 @@ class _FakePublisher(WorkItemPublisher[str]):
         )
 
 
+class _Clock:
+    """A monotonic clock that each create advances by ten seconds."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self) -> None:
+        self.now += 10
+
+
 def _outcome_ids(result: WorkItemPublishResult) -> list[object]:
     failure = [result.failure.finding_id] if result.failure else []
     return [
@@ -196,6 +228,25 @@ def _outcome_ids(result: WorkItemPublishResult) -> list[object]:
 
 def _summaries(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [record.getMessage() for record in caplog.records if record.getMessage().startswith("Finding publish run")]
+
+
+def test_a_publisher_without_info_cannot_be_built() -> None:
+    class _NoInfoPublisher(_FakePublisher):
+        info = WorkItemPublisher.info  # type: ignore[assignment]
+
+    with pytest.raises(TypeError, match="info"):
+        _NoInfoPublisher()
+
+
+@pytest.mark.parametrize("blank", ["display_name", "destination_label", "destination_hint"])
+def test_info_requires_text_for_each_part(blank: str) -> None:
+    with pytest.raises(ValueError, match=blank):
+        WorkItemPublisherInfo(**{**INFO.model_dump(), blank: ""})
+
+
+def test_info_is_frozen() -> None:
+    with pytest.raises(ValueError, match="frozen"):
+        INFO.display_name = "Other"  # type: ignore[misc]
 
 
 async def test_preview_returns_the_destination_plan_and_digest() -> None:
@@ -286,16 +337,17 @@ async def test_publish_with_links_matches_the_digest_of_a_preview_without_them()
     assert [item.title for item in result.created] == ["Root A", "Child B"]
 
 
-async def test_publish_passes_the_context_run_id_and_requester_to_each_create() -> None:
+async def test_publish_passes_the_context_run_id_requester_and_deadline_to_each_create() -> None:
     publisher = _FakePublisher()
 
-    result = await publisher.publish_async(
-        selection=_selection(ROOT, CHILD), fields=FIELDS, destination="12345", requested_by=REQUESTER
-    )
+    with patch(CLOCK, return_value=0.0):
+        result = await publisher.publish_async(
+            selection=_selection(ROOT, CHILD), fields=FIELDS, destination="12345", requested_by=REQUESTER, deadline=60
+        )
 
     assert publisher.received == [
-        ("context", None, result.run_id, REQUESTER),
-        ("context", "101", result.run_id, REQUESTER),
+        ("context", None, result.run_id, REQUESTER, 60),
+        ("context", "101", result.run_id, REQUESTER, 60),
     ]
 
 
@@ -574,26 +626,29 @@ async def test_publish_creates_parents_first_and_nests_children_under_their_new_
     assert result.destination == DESTINATION
     assert [item.external_id for item in result.created] == ["101", "102", "103", "104"]
     assert [skip.finding_id for skip in result.skipped] == [SKIPPED.id]
-    assert (result.failure, result.not_attempted) == (None, ())
+    assert (result.failure, result.stopped_reason, result.not_attempted) == (None, None, ())
 
 
 @pytest.mark.parametrize(
-    ("failing", "outcome", "created", "failure"),
+    ("failing", "outcome", "created", "failure", "stopped"),
     [
-        (None, None, 4, None),
-        ("Child B", WorkItemPublishCreateError("Rejected.", outcome_unknown=False), 1, ("Rejected.", False)),
-        ("Child B", WorkItemPublishCreateError("No answer.", outcome_unknown=True), 1, ("No answer.", True)),
+        (None, None, 4, None, False),
+        ("Child B", WorkItemPublishCreateError("Rejected.", outcome_unknown=False), 1, ("Rejected.", False), False),
+        ("Child B", WorkItemPublishCreateError("No answer.", outcome_unknown=True), 1, ("No answer.", True), False),
+        ("Child B", WorkItemPublishDeadlineError("Too late."), 1, None, True),
         (
             "Child B",
             RuntimeError("Bug."),
             1,
             (WorkItemPublisher.UNEXPECTED_FAILURE.format(error_type="RuntimeError"), True),
+            False,
         ),
     ],
     ids=[
         "complete",
         "known failure",
         "unknown failure",
+        "adapter deadline",
         "unexpected error",
     ],
 )
@@ -602,6 +657,7 @@ async def test_publish_accounts_for_every_planned_finding_exactly_once(
     outcome: BaseException | None,
     created: int,
     failure: tuple[str, bool] | None,
+    stopped: bool,
 ) -> None:
     publisher = _FakePublisher(outcomes={failing: outcome} if failing and outcome else {})
 
@@ -612,6 +668,50 @@ async def test_publish_accounts_for_every_planned_finding_exactly_once(
     # Each attempted item is sent exactly once: a failed create, even one that might have succeeded, isn't retried.
     assert sum(call.startswith("create ") for call in publisher.calls) == created + (failing is not None)
     assert ((result.failure.message, result.failure.outcome_unknown) if result.failure else None) == failure
+    assert (result.stopped_reason == WorkItemPublisher.STOPPED_FOR_TIME) is stopped
+    assert not (result.failure and result.stopped_reason)
+
+
+async def test_publish_stops_within_the_deadline_and_lists_the_rest_as_not_attempted() -> None:
+    clock = _Clock()
+    publisher = _FakePublisher(on_create=clock.advance)
+
+    with patch(CLOCK, side_effect=clock):
+        result = await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345", deadline=15)
+
+    assert [item.title for item in result.created] == ["Root A", "Child B"]
+    assert result.stopped_reason == WorkItemPublisher.STOPPED_FOR_TIME
+    assert [item.title for item in result.not_attempted] == ["Root C", "Root D"]
+    assert _outcome_ids(result) == PLAN_ORDER
+
+
+async def test_publish_raises_a_deadline_before_opening_the_destination() -> None:
+    publisher = _FakePublisher()
+
+    with patch(CLOCK, return_value=20.0), pytest.raises(WorkItemPublishDeadlineError):
+        await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345", deadline=15)
+
+    assert publisher.calls == []
+
+
+async def test_publish_raises_a_deadline_that_passes_before_the_first_create() -> None:
+    publisher = _FakePublisher()
+
+    with patch(CLOCK, side_effect=[0.0, 20.0]), pytest.raises(WorkItemPublishDeadlineError):
+        await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345", deadline=15)
+
+    assert publisher.calls == ["open 12345"]
+
+
+async def test_publish_raises_a_deadline_that_the_first_create_raises() -> None:
+    error = WorkItemPublishDeadlineError("Too late.")
+    publisher = _FakePublisher(outcomes={"Root A": error})
+
+    with pytest.raises(WorkItemPublishDeadlineError) as raised:
+        await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345")
+
+    assert raised.value is error
+    assert publisher.calls == ["open 12345", "create Root A under the top"]
 
 
 async def test_publish_propagates_a_destination_error() -> None:

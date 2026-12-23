@@ -65,6 +65,16 @@ class WorkItemPublisherUnavailableError(WorkItemPublishError):
     """Raised before any item is created when the service rejects the credentials, has no token or can't be reached."""
 
 
+class WorkItemPublishDeadlineError(WorkItemPublishError):
+    """
+    Raised when the deadline passed, or too little time is left to send another request.
+
+    ``publish_async`` raises it whenever the time runs out before the first item is created, whether the deadline
+    passed before the first create or the first create raised it. Once an item is created, the run stops instead: the
+    result's ``stopped_reason`` says why and the rest are in ``not_attempted``. ``preview_async`` raises it too.
+    """
+
+
 class WorkItemPublishCreateError(WorkItemPublishError):
     """
     Raised by ``WorkItemPublisher._create_item_async`` when an item couldn't be created.

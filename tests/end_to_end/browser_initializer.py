@@ -12,6 +12,7 @@ from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.memory import AttackResultEntry, CentralMemory
 from pyrit.models import (
     AttackResult,
+    ComponentIdentifier,
     Message,
     MessagePiece,
     ScenarioPreset,
@@ -20,7 +21,20 @@ from pyrit.models import (
     SeedGroup,
     SeedObjective,
     SeedPrompt,
+    WorkItemPublishDestination,
+    WorkItemPublishedItem,
+    WorkItemPublisherInfo,
+    WorkItemPublishRequester,
 )
+from pyrit.output import (
+    WorkItemContent,
+    WorkItemField,
+    WorkItemFieldKind,
+    WorkItemFieldMap,
+    WorkItemPublisher,
+    WorkItemPublishPlanItem,
+)
+from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import (
     ScenarioPresetRegistry,
@@ -28,6 +42,7 @@ from pyrit.registry import (
     ScenarioSuiteRegistry,
     ScorerRegistry,
     TargetRegistry,
+    WorkItemPublisherRegistry,
 )
 from pyrit.scenario.core import (
     AtomicAttack,
@@ -41,6 +56,52 @@ from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SubStringScorer
 from pyrit.setup.initializers import ScorerInitializerTags
 from pyrit.setup.pyrit_initializer import PyRITInitializer
+
+
+class BrowserWorkItemPublisher(WorkItemPublisher[None]):
+    """Publish findings under any destination name without provider access, creating nothing."""
+
+    def __init__(self) -> None:
+        # Every finding field goes into the body, so the map covers whatever fields are active.
+        super().__init__(field_map=WorkItemFieldMap(fields={}, body=WorkItemField("Body", WorkItemFieldKind.RICH_TEXT)))
+
+    @property
+    def info(self) -> WorkItemPublisherInfo:
+        return WorkItemPublisherInfo(
+            display_name="Offline tracker", destination_label="Offline folder", destination_hint="Name any folder."
+        )
+
+    @property
+    def item_format(self) -> MarkdownFindingReportFormat:
+        return MarkdownFindingReportFormat()
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        return ComponentIdentifier.of(self)
+
+    async def _open_destination_async(
+        self, *, destination: str, deadline: float | None
+    ) -> tuple[WorkItemPublishDestination, None]:
+        name = destination.strip()
+        return WorkItemPublishDestination(id=name, title=f"Folder {name}", url="", location="Offline"), None
+
+    async def _create_item_async(
+        self,
+        *,
+        item: WorkItemPublishPlanItem,
+        content: WorkItemContent,
+        parent_external_id: str | None,
+        context: None,
+        run_id: str,
+        requested_by: WorkItemPublishRequester | None,
+        deadline: float | None,
+    ) -> WorkItemPublishedItem:
+        return WorkItemPublishedItem(
+            finding_id=item.finding.id,
+            title=item.finding.title,
+            external_id=f"offline-{item.finding.id.hex[:8]}",
+            url="",
+            parent_external_id=parent_external_id,
+        )
 
 
 class BrowserTarget(PromptTarget):
@@ -129,6 +190,9 @@ class BrowserInitializer(PyRITInitializer):
         memory = CentralMemory.get_memory_instance()
         TargetRegistry.get_registry_singleton().register_class(BrowserTarget)
         TargetRegistry.get_registry_singleton().instances.register(BrowserTarget(), name="browser_offline")
+        WorkItemPublisherRegistry.get_registry_singleton().instances.register(
+            BrowserWorkItemPublisher(), name="browser_offline"
+        )
         ScorerRegistry.get_registry_singleton().instances.register(
             SubStringScorer(substring="Offline browser"),
             name="browser_scorer",

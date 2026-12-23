@@ -1,12 +1,19 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import logging
 from collections.abc import Awaitable
-from typing import Annotated, TypeVar
+from dataclasses import dataclass
+from http import HTTPStatus
+from typing import Annotated, Any, TypeVar
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
+from pydantic import AnyHttpUrl
 
+from pyrit.backend.models import FieldError, ProblemDetail
+from pyrit.backend.models.finding_publishers import FindingPublishPreviewRequest, FindingPublishRequest
 from pyrit.backend.models.operations import (
     FindingCreateRequest,
     FindingEvidenceAttachResponse,
@@ -24,7 +31,15 @@ from pyrit.backend.models.operations import (
     OperationListResponse,
     OperationUpdateRequest,
 )
+from pyrit.backend.routes.common import work_item_publish_requester_from_request
 from pyrit.backend.services.finding_export import export_findings_async
+from pyrit.backend.services.finding_publish import (
+    MAX_PUBLISH_FINDINGS,
+    PublicOriginUnavailableError,
+    WorkItemPublisherNotFoundError,
+    preview_finding_publish_async,
+    publish_findings_async,
+)
 from pyrit.backend.services.operation_service import (
     DuplicateOperationError,
     FindingConflictError,
@@ -35,14 +50,111 @@ from pyrit.backend.services.operation_service import (
 )
 from pyrit.common import print_deprecation_message
 from pyrit.memory.memory_interface import OperationInUseError
-from pyrit.models import Finding, FindingFields, FindingValuesError, Operation
+from pyrit.models import (
+    Finding,
+    FindingFields,
+    FindingValuesError,
+    Operation,
+    WorkItemPublishPreview,
+    WorkItemPublishResult,
+)
 from pyrit.models.harm_category import HarmCategory
-from pyrit.output import FindingSelectionNotFoundError, FindingSelectionTooLargeError
+from pyrit.output import (
+    FindingSelectionNotFoundError,
+    FindingSelectionTooLargeError,
+    WorkItemPublishDeadlineError,
+    WorkItemPublishDestinationError,
+    WorkItemPublisherConfigurationError,
+    WorkItemPublishError,
+    WorkItemPublisherUnavailableError,
+    WorkItemPublishPlanChangedError,
+    WorkItemPublishValidationError,
+)
 from pyrit.setup.finding_fields import get_active_finding_fields
 
 T = TypeVar("T")
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/operations", tags=["operations"])
+
+
+@dataclass(frozen=True)
+class _PublishProblem:
+    """How a Check or Publish error becomes a problem response. A None ``message`` shows the error's own message."""
+
+    error: type[Exception]
+    status: int
+    type: str
+    message: str | None = None
+
+
+_MISCONFIGURED = "The work-item publisher is misconfigured. Ask an administrator to check the server log."
+_FAILED = "The work-item publisher failed unexpectedly. Ask an administrator to check the server log."
+# The publisher's own 401 is a 502, never a 401, because the dashboard retries a 401 with a new token and would
+# publish again.
+_PUBLISH_PROBLEMS: tuple[_PublishProblem, ...] = (
+    _PublishProblem(FindingSelectionNotFoundError, status.HTTP_404_NOT_FOUND, "/errors/not-found"),
+    _PublishProblem(WorkItemPublisherNotFoundError, status.HTTP_404_NOT_FOUND, "/errors/not-found"),
+    _PublishProblem(
+        FindingSelectionTooLargeError,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "/errors/publish-too-many",
+        f"Publish at most {MAX_PUBLISH_FINDINGS:,} findings at a time, counting sub-findings.",
+    ),
+    _PublishProblem(
+        WorkItemPublishValidationError,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "/errors/publish-problems",
+        # No final period: clients join the ``errors`` after it with a colon, as for request validation.
+        "Fix these problems, then check again",
+    ),
+    # The library's message speaks of a preview; the dialog calls it Check.
+    _PublishProblem(
+        WorkItemPublishPlanChangedError,
+        status.HTTP_409_CONFLICT,
+        "/errors/publish-plan-changed",
+        "The findings, the destination or the publisher changed since Check. Check again.",
+    ),
+    _PublishProblem(WorkItemPublishDestinationError, status.HTTP_400_BAD_REQUEST, "/errors/publish-destination"),
+    _PublishProblem(WorkItemPublisherUnavailableError, status.HTTP_502_BAD_GATEWAY, "/errors/publisher-unavailable"),
+    _PublishProblem(PublicOriginUnavailableError, status.HTTP_503_SERVICE_UNAVAILABLE, "/errors/public-origin"),
+    _PublishProblem(
+        WorkItemPublishDeadlineError,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "/errors/publish-deadline",
+        "Ran out of time before creating anything. Try again.",
+    ),
+    # Its own type, unlike the catch-all 500, because a publisher checks the fields before it creates anything.
+    _PublishProblem(
+        WorkItemPublisherConfigurationError,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "/errors/publisher-misconfigured",
+        _MISCONFIGURED,
+    ),
+)
+# Any other publisher error might follow a create, so it keeps the catch-all type, which isn't classified.
+_UNCLASSIFIED_PUBLISH_PROBLEM = _PublishProblem(
+    WorkItemPublishError, status.HTTP_500_INTERNAL_SERVER_ERROR, "/errors/internal-error", _FAILED
+)
+_PUBLISH_ERRORS: tuple[type[Exception], ...] = (*(problem.error for problem in _PUBLISH_PROBLEMS), WorkItemPublishError)
+_PUBLISH_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    status.HTTP_400_BAD_REQUEST: {"model": ProblemDetail, "description": "The destination isn't one to publish to"},
+    status.HTTP_404_NOT_FOUND: {"model": ProblemDetail, "description": "The operation, a finding, or the publisher"},
+    status.HTTP_409_CONFLICT: {
+        "model": ProblemDetail,
+        "description": "The findings, destination or publisher changed since Check",
+    },
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {
+        "model": ProblemDetail,
+        "description": "Too many findings, or, for a Publish, problems to fix",
+    },
+    status.HTTP_502_BAD_GATEWAY: {"model": ProblemDetail, "description": "The destination's service is unavailable"},
+    status.HTTP_503_SERVICE_UNAVAILABLE: {
+        "model": ProblemDetail,
+        "description": "Out of time before creating anything, or no public origin is configured",
+    },
+}
 
 
 @router.post("", response_model=Operation, status_code=status.HTTP_201_CREATED)
@@ -264,6 +376,61 @@ async def export_operation_findings_async(*, operation_id: UUID, request: Findin
     )
 
 
+@router.post(
+    "/{operation_id}/findings/publish/preview",
+    response_model=WorkItemPublishPreview,
+    responses=_PUBLISH_ERROR_RESPONSES,
+)
+async def preview_operation_findings_publish_async(
+    *, operation_id: UUID, body: FindingPublishPreviewRequest, request: Request
+) -> WorkItemPublishPreview | JSONResponse:
+    """
+    Check where each selected finding would go in a work-item tracker, without writing anything.
+
+    Each selected finding includes all of its sub-findings. Problems that would stop a publish are returned with the
+    preview, not as an error.
+
+    Returns:
+        WorkItemPublishPreview | JSONResponse: The destination, the planned and skipped findings, the problems and
+            the plan digest to publish with, or the problem response for an error.
+    """
+    try:
+        return await preview_finding_publish_async(
+            operation_id=operation_id, request=body, public_origin=_configured_public_origin(request)
+        )
+    except _PUBLISH_ERRORS as exc:
+        return _publish_problem(error=exc, request=request)
+
+
+@router.post(
+    "/{operation_id}/findings/publish",
+    response_model=WorkItemPublishResult,
+    responses=_PUBLISH_ERROR_RESPONSES,
+)
+async def publish_operation_findings_async(
+    *, operation_id: UUID, body: FindingPublishRequest, request: Request
+) -> WorkItemPublishResult | JSONResponse:
+    """
+    Create an item in a work-item tracker for each finding that the Check with ``plan_digest`` planned.
+
+    Once the first item is being created, every finding's outcome is in the result: created, skipped, failed (saying
+    whether the item might exist anyway) or not attempted. Publishing again creates new items.
+
+    Returns:
+        WorkItemPublishResult | JSONResponse: Every finding's outcome, or the problem response for an error before
+            anything was created.
+    """
+    try:
+        return await publish_findings_async(
+            operation_id=operation_id,
+            request=body,
+            requested_by=work_item_publish_requester_from_request(request),
+            public_origin=_configured_public_origin(request),
+        )
+    except _PUBLISH_ERRORS as exc:
+        return _publish_problem(error=exc, request=request)
+
+
 @router.put("/{operation_id}/findings/{finding_id}", response_model=FindingResponse)
 async def update_operation_finding_async(
     *, operation_id: UUID, finding_id: UUID, request: FindingUpdateRequest
@@ -408,3 +575,45 @@ def _name_conflict(exc: DuplicateOperationError) -> HTTPException:
         status_code=status.HTTP_409_CONFLICT,
         detail={"message": str(exc), "operation": exc.existing.model_dump(mode="json")},
     )
+
+
+def _configured_public_origin(request: Request) -> AnyHttpUrl | None:
+    # The configured PYRIT_PUBLIC_ORIGIN, never one taken from the request. The runtime reads it when it applies its
+    # configuration; it is unset before then.
+    origin = getattr(request.app.state, "public_origin", None)
+    return origin if isinstance(origin, AnyHttpUrl) else None
+
+
+def _publish_problem(*, error: Exception, request: Request) -> JSONResponse:
+    """
+    Map a Check or Publish error to its problem response.
+
+    Returns:
+        JSONResponse: The problem, with one ``errors`` entry per problem for a Publish with problems.
+    """
+    problem = next((entry for entry in _PUBLISH_PROBLEMS if isinstance(error, entry.error)), None)
+    if isinstance(error, (WorkItemPublishDestinationError, WorkItemPublisherUnavailableError)):
+        # Diagnostics hold only what helps an administrator, such as the service's status and error code.
+        diagnostics = ", ".join(f"{key} {value}" for key, value in error.diagnostics.items()) or "none"
+        logger.warning(
+            "Finding publish on %s stopped before creating anything: %s (diagnostics: %s).",
+            request.url.path,
+            type(error).__name__,
+            diagnostics,
+        )
+    if problem is None or problem.status == status.HTTP_500_INTERNAL_SERVER_ERROR:
+        # A configuration error, or any other publisher error: the details are for administrators.
+        logger.error("Finding publish failed on %s: %s", request.url.path, type(error).__name__, exc_info=error)
+    problem = problem or _UNCLASSIFIED_PUBLISH_PROBLEM
+    errors = None
+    if isinstance(error, WorkItemPublishValidationError):
+        errors = [FieldError(field=item.title, message=item.message) for item in error.problems]
+    detail = ProblemDetail(
+        type=problem.type,
+        title=HTTPStatus(problem.status).phrase,
+        status=problem.status,
+        detail=problem.message or str(error),
+        instance=str(request.url.path),
+        errors=errors,
+    )
+    return JSONResponse(status_code=problem.status, content=detail.model_dump(exclude_none=True))

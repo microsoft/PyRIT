@@ -32,6 +32,8 @@ if TYPE_CHECKING:
         SourceRegistry,
         TargetMetadata,
         TargetRegistry,
+        WorkItemPublisherMetadata,
+        WorkItemPublisherRegistry,
     )
     from pyrit.registry.discovery import discover_in_directory
     from pyrit.registry.instance_registry import (
@@ -158,6 +160,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SourceMetadata": "pyrit.registry.components",
     "TargetRegistry": "pyrit.registry.components",
     "TargetMetadata": "pyrit.registry.components",
+    "WorkItemPublisherRegistry": "pyrit.registry.components",
+    "WorkItemPublisherMetadata": "pyrit.registry.components",
     "TagQuery": "pyrit.registry.tag_query",
     "allows_credential_updates": "pyrit.registry.instance_registry",
     "creator_metadata": "pyrit.registry.instance_registry",

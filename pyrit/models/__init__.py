@@ -494,6 +494,7 @@ if TYPE_CHECKING:
     from pyrit.models.work_item_publication import (
         WorkItemPublishDestination,
         WorkItemPublishedItem,
+        WorkItemPublisherInfo,
         WorkItemPublishFailure,
         WorkItemPublishPreview,
         WorkItemPublishPreviewItem,
@@ -691,6 +692,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FindingValuesError": "pyrit.models.finding_fields",
     "WorkItemPublishDestination": "pyrit.models.work_item_publication",
     "WorkItemPublishedItem": "pyrit.models.work_item_publication",
+    "WorkItemPublisherInfo": "pyrit.models.work_item_publication",
     "WorkItemPublishFailure": "pyrit.models.work_item_publication",
     "WorkItemPublishPreview": "pyrit.models.work_item_publication",
     "WorkItemPublishPreviewItem": "pyrit.models.work_item_publication",
