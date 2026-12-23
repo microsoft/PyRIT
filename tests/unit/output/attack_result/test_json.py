@@ -16,6 +16,7 @@ from pyrit.models import (
     MessagePiece,
     Score,
 )
+from pyrit.models._json_report_types import MessageInfo, RegularPieceInfo
 from pyrit.output import FileSink
 from pyrit.output.attack_result.json import JsonAttackResultMemoryPrinter, JsonAttackResultPrinter
 
@@ -47,6 +48,12 @@ def _make_piece(*, conversation_id: str, role: str = "user", text: str = "hello"
         conversation_id=conversation_id,
         sequence=0,
     )
+
+
+def _first_regular_piece(messages: list[MessageInfo]) -> RegularPieceInfo:
+    piece = messages[0]["pieces"][0]
+    assert piece["data_type"] != "reasoning"
+    return piece
 
 
 def _make_score(*, piece_id: str, scorer_name: str = "ObjectiveScorer", value: str = "true") -> Score:
@@ -147,10 +154,13 @@ async def test_build_async_filters_auxiliary_scores_by_default():
     )
 
     without_aux = await printer.build_async(result, include_auxiliary_scores=False)
-    assert [s["scorer"] for s in without_aux["messages"][0]["pieces"][0]["scores"]] == ["ObjectiveScorer"]
+    assert [s["scorer"] for s in _first_regular_piece(without_aux["messages"])["scores"]] == ["ObjectiveScorer"]
 
     with_aux = await printer.build_async(result, include_auxiliary_scores=True)
-    assert [s["scorer"] for s in with_aux["messages"][0]["pieces"][0]["scores"]] == ["ObjectiveScorer", "AuxScorer"]
+    assert [s["scorer"] for s in _first_regular_piece(with_aux["messages"])["scores"]] == [
+        "ObjectiveScorer",
+        "AuxScorer",
+    ]
 
 
 async def test_build_async_includes_pruned_and_adversarial_conversations():
@@ -193,12 +203,12 @@ async def test_build_async_includes_pruned_and_adversarial_conversations():
     assert len(payload["pruned_conversations"]) == 1
     assert payload["pruned_conversations"][0]["conversation_id"] == "pruned-1"
     assert payload["pruned_conversations"][0]["description"] == "backtracked"
-    assert payload["pruned_conversations"][0]["messages"][0]["pieces"][0]["original_value"] == "pruned"
+    assert _first_regular_piece(payload["pruned_conversations"][0]["messages"])["original_value"] == "pruned"
 
     assert len(payload["adversarial_conversations"]) == 1
     assert payload["adversarial_conversations"][0]["conversation_id"] == "adv-1"
     assert payload["adversarial_conversations"][0]["description"] == "red teamer"
-    assert payload["adversarial_conversations"][0]["messages"][0]["pieces"][0]["original_value"] == "adv"
+    assert _first_regular_piece(payload["adversarial_conversations"][0]["messages"])["original_value"] == "adv"
 
 
 async def test_build_async_orders_related_conversations_by_id():
@@ -262,7 +272,7 @@ async def test_build_async_hides_auxiliary_scores_without_objective_scorer():
     assert "scores" not in without_aux["messages"][0]["pieces"][0]
 
     with_aux = await printer.build_async(result, include_auxiliary_scores=True)
-    assert [s["scorer"] for s in with_aux["messages"][0]["pieces"][0]["scores"]] == ["AuxScorer"]
+    assert [s["scorer"] for s in _first_regular_piece(with_aux["messages"])["scores"]] == ["AuxScorer"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -286,4 +296,4 @@ async def test_json_attack_result_memory_printer_shares_custom_score_printer(sql
     payload = await printer.build_async(result, include_auxiliary_scores=True)
 
     assert payload["last_score"] == {"custom_scorer": "CustomTarget"}
-    assert payload["messages"][0]["pieces"][0]["scores"] == [{"custom_scorer": "CustomTarget"}]
+    assert _first_regular_piece(payload["messages"])["scores"] == [{"custom_scorer": "CustomTarget"}]
