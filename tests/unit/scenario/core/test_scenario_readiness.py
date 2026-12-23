@@ -3,6 +3,7 @@
 
 """Explicit execution roles must resolve before datasets or model requests."""
 
+import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -735,13 +736,20 @@ class TestScenarioReadiness:
         [reason] = coverage.exclusion_reasons["airt_imminent_crisis"]
         assert reason.startswith("'tap' skips 1 group(s): No objective scorer candidate")
 
-    def test_launch_names_the_scorer_when_nothing_else_is_left(self) -> None:
+    def test_launch_and_the_seed_group_report_name_the_scorer_when_nothing_else_is_left(self) -> None:
         scenario = self._tap_judged_only_on_malware(policy="skip")
-        population = {"airt_imminent_crisis": [AttackSeedGroup(seeds=[SeedObjective(value="unjudged")])]}
+        group = AttackSeedGroup(seeds=[SeedObjective(value="unjudged")])
+        population = {"airt_imminent_crisis": [group]}
+        failure = r"(?s)No usable selected techniques.*No objective scorer"
         with override_default_adversarial_target(MockPromptTarget()):
             scenario._resolve_runtime_configuration(require_objective_target=True)
-            with pytest.raises(IncompatibleTechniqueError, match=r"(?s)No usable selected techniques.*No objective scorer"):
+            with pytest.raises(IncompatibleTechniqueError, match=failure):
                 scenario._check_dataset_population(population)
+            report = scenario._get_seed_group_issues(passed=[group], population=population)
+
+        # The report lists no issue for a scorer skip, but says launch fails for it.
+        assert report.issues == []
+        assert re.search(failure, report.launch_failure or "")
 
     def test_a_technique_one_dataset_rules_out_names_that_dataset(self) -> None:
         scenario = self._tap_judged_only_on_malware()

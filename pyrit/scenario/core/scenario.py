@@ -1644,7 +1644,8 @@ class Scenario(ABC):
             factories, unresolved = self._get_assessment_technique_factories()
             outcomes = self._get_dataset_population_outcomes(accepted, factories=factories)
             if launch_failure is None and not unresolved:
-                launch_failure = self._get_population_coverage(outcomes).failure
+                judged = self._skip_unjudged_datasets(accepted, outcomes=outcomes, factories=factories)
+                launch_failure = self._get_population_coverage(judged).failure
             found.extend(self._get_accepted_group_outcomes(accepted, outcomes=outcomes))
         positions: dict[int, list[int]] = {}
         for index, group in enumerate(passed):
