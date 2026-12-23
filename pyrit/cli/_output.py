@@ -19,6 +19,8 @@ if TYPE_CHECKING:
     from pyrit.cli.api_client import PyRITApiClient
     from pyrit.models import (
         Operation,
+        RequirementSummary,
+        ScenarioRequirementsSummary,
         ScenarioResult,
         ScenarioRunListItem,
     )
@@ -107,6 +109,27 @@ def _wrap(*, text: str, indent: str, width: int = 78) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _requirement_roles(*, requirements: ScenarioRequirementsSummary) -> list[tuple[str, list[RequirementSummary]]]:
+    """
+    Pair each role's requirements with the label the scenario listing shows for it.
+
+    Adversarial chat needs apply to every run of some scenarios and only to certain techniques of others.
+    The summary doesn't say which, so that label allows for both. Groups that fail the baseline's needs
+    only stay out of the baseline, so its label says so.
+
+    Returns:
+        list[tuple[str, list[RequirementSummary]]]: Each role's label and requirements, in display order.
+    """
+    return [
+        ("Objective target", requirements.objective_target),
+        ("Datasets", requirements.seed_group),
+        ("Baseline datasets (others only skip the baseline)", requirements.baseline_seed_group),
+        ("Objective scorer", requirements.objective_scorer),
+        ("Adversarial chat (may depend on the selected techniques)", requirements.adversarial_chat),
+        ("Techniques", requirements.required_techniques),
+    ]
+
+
 def print_scenario_list(*, items: list[RegisteredScenario]) -> None:
     """
     Print scenarios with required parameters distinguished from defaulted ones.
@@ -149,6 +172,15 @@ def print_scenario_list(*, items: list[RegisteredScenario]) -> None:
         )
         for source in defaults.sources:
             print(f"      {source.name}: limit={source.max_size}, fetch={source.fetch.value}")
+        requirement_lines = [
+            f"{label}: " + "; ".join(entry.description for entry in entries)
+            for label, entries in _requirement_roles(requirements=sc.requirements)
+            if entries
+        ]
+        if requirement_lines:
+            print("    Requirements:")
+            for line in requirement_lines:
+                print(_wrap(text=line, indent="      "))
         if sc.supported_parameters:
             print("    Supported Parameters:")
             for p in sc.supported_parameters:
@@ -239,18 +271,58 @@ def print_target_list(*, items: list[TargetInstance]) -> None:
         print(f"    Account: {'Yours' if tgt.private else 'Shared'}")
         if tgt.allow_credential_updates:
             print("    Credential updates: allowed")
-        if tgt.credentials_rejected and tgt.allow_credential_updates:
-            print(
-                "    Credentials rejected by the provider on the last request; update them with "
-                f"'pyrit_scan set-target-credential {tgt.target_registry_name}'"
-            )
-        elif tgt.credentials_rejected:
-            print(
-                "    Credentials rejected by the provider on the last request; this target doesn't allow "
-                "credential updates, so ask whoever set it up"
-            )
+        if tgt.health is not None:
+            print(f"    Health: {tgt.health.status.value}. {tgt.health.reason}")
+            if _credentials_rejected(target=tgt):
+                print(f"    {_rejected_credentials_hint(target=tgt)}")
     print("\n" + "=" * 80)
     print(f"\nTotal targets: {len(items)}")
+
+
+def print_target_health(*, target: TargetInstance) -> None:
+    """
+    Print the result of a target's health check.
+
+    Args:
+        target: The target from ``POST /api/targets/{name}/check-health``.
+    """
+    name = target.target_registry_name
+    if target.health is None:
+        print(f"Target '{name}' has no health check result.")
+        return
+    print(f"Target '{name}' is {target.health.status.value}. {target.health.reason}")
+    if _credentials_rejected(target=target):
+        print(_rejected_credentials_hint(target=target))
+
+
+def _credentials_rejected(*, target: TargetInstance) -> bool:
+    """
+    Check whether the provider rejected the target's credentials.
+
+    Args:
+        target: The target.
+
+    Returns:
+        bool: True when the target is unhealthy because its credentials were rejected.
+    """
+    from pyrit.models import TargetHealthProblem
+
+    return target.health is not None and target.health.problem is TargetHealthProblem.CREDENTIALS_REJECTED
+
+
+def _rejected_credentials_hint(*, target: TargetInstance) -> str:
+    """
+    Say how to replace a target's rejected credentials.
+
+    Args:
+        target: The target.
+
+    Returns:
+        str: The command that updates them, or who to ask when the target doesn't allow updates.
+    """
+    if target.allow_credential_updates:
+        return f"Update its credentials with 'pyrit_scan set-target-credential {target.target_registry_name}'."
+    return "It doesn't allow credential updates, so ask whoever set it up."
 
 
 # ---------------------------------------------------------------------------
@@ -421,6 +493,13 @@ def print_scenario_run_summary(*, run: ScenarioRunSummary) -> None:
 
     if run.error:
         print(f"  Error:          {run.error}")
+
+    if run.error_type == "TargetUnhealthyError":
+        print(
+            "  Hint:           A target this scan uses can't be used, so the scan stopped instead of failing every "
+            "objective. Check a target with 'pyrit_scan check-target <name>', and replace a rejected key with "
+            "'pyrit_scan set-target-credential <name>'."
+        )
 
     if run.techniques_used:
         print(f"  Techniques:     {', '.join(run.techniques_used)}")

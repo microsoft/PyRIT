@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 from pyrit.common import print_deprecation_message
@@ -18,7 +20,35 @@ from pyrit.models import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from pyrit.memory import MemoryInterface
+
+
+_CURRENT_CONTENT_MESSAGE: ContextVar[tuple[ContentScorable, Message] | None] = ContextVar(
+    "current_content_message", default=None
+)
+
+
+@contextmanager
+def _in_hand_content(*, scorable: ContentScorable, message: Message) -> Generator[None, None, None]:
+    """Preserve an in-hand message while wrappers forward its exact content object."""
+    token = _CURRENT_CONTENT_MESSAGE.set((scorable, message))
+    try:
+        yield
+    finally:
+        _CURRENT_CONTENT_MESSAGE.reset(token)
+
+
+def _bound_message(scorable: ContentScorable) -> Message | None:
+    """
+    Read the in-hand message bound to this exact input, not equal-valued content.
+
+    Returns:
+        Message | None: The bound message, if the caller supplied one for this object.
+    """
+    bound = _CURRENT_CONTENT_MESSAGE.get()
+    return bound[1] if bound is not None and bound[0] is scorable else None
 
 
 class MessageScorableResolver:
@@ -51,7 +81,8 @@ class MessageScorableResolver:
         if isinstance(scorable, ContentEntryScorable):
             return self._adapt_content(scorable=self._resolve_content_reference(scorable=scorable, memory=memory))
         if isinstance(scorable, ContentScorable):
-            return self._adapt_content(scorable=scorable)
+            bound = _bound_message(scorable)
+            return bound if bound is not None else self._adapt_content(scorable=scorable)
         raise TypeError(
             f"Message scorers cannot score {type(scorable).__name__}. Pass a MessageScorable or a ContentScorable."
         )
@@ -81,7 +112,8 @@ class MessageScorableResolver:
                 scorable=(await self._resolve_content_reference_async(scorable=scorable, memory=memory))
             )
         if isinstance(scorable, ContentScorable):
-            return self._adapt_content(scorable=scorable)
+            bound = _bound_message(scorable)
+            return bound if bound is not None else self._adapt_content(scorable=scorable)
         raise TypeError(
             f"Message scorers cannot score {type(scorable).__name__}. Pass a MessageScorable or a ContentScorable."
         )

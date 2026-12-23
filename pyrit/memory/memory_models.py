@@ -1,11 +1,12 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import hashlib
 import json
 import logging
 import uuid
 from abc import abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar, Generic, Literal, Self, TypeVar, get_args, get_origin
@@ -37,6 +38,7 @@ from sqlalchemy.types import Uuid
 
 import pyrit
 from pyrit.common.utils import to_sha256
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory.analytics_identity_v1 import ObjectiveTargetAnalyticsIdentityV1
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
@@ -56,6 +58,7 @@ from pyrit.models import (
     ConversationRetry,
     ConversationType,
     ConverterIdentifier,
+    CoPyRITAgentConversation,
     DecompositionPath,
     EvaluationIdentifier,
     Finding,
@@ -89,6 +92,7 @@ from pyrit.models import (
     scorable_from_dict,
 )
 from pyrit.models.operation import operation_name_key
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 from pyrit.models.results.attack_result import normalize_legacy_attack_attribution
 from pyrit.models.seeds.seed_record import _build_seed
 
@@ -126,6 +130,33 @@ def _bounded_conversation_id(  # pyrit-keyword-only-exempt SQLAlchemy @validates
     return conversation_id
 
 
+def _bounded_dataset_name(  # pyrit-keyword-only-exempt SQLAlchemy @validates callback
+    _entry: object, _key: str, dataset_name: str | None
+) -> str | None:
+    """
+    Reject a dataset name that SQL Server can't store.
+
+    Returns:
+        str | None: The unchanged name.
+
+    Raises:
+        ValueError: If the name is longer than ``MAX_DATASET_NAME_LENGTH``.
+    """
+    # NVARCHAR counts UTF-16 units, so characters such as emoji count twice.
+    length = len(dataset_name.encode("utf-16-le")) // 2 if dataset_name else 0
+    if dataset_name and length > MAX_DATASET_NAME_LENGTH:
+        raise ValueError(
+            f"dataset_name is {length} characters; the most memory stores is "
+            f"{MAX_DATASET_NAME_LENGTH}: {dataset_name[:MAX_DATASET_NAME_LENGTH]}..."
+        )
+    return dataset_name
+
+
+# SQL Server otherwise reuses one plan for every dataset name. A small dataset's plan looks up each seed through
+# the name index, which is slow for a large dataset, so a read of a whole dataset or a page is planned each time.
+PLAN_FOR_EACH_DATASET = "OPTION (RECOMPILE)"
+
+
 def _load_identifier(
     stored: dict[str, Any] | None,
     *,
@@ -142,8 +173,9 @@ def _load_identifier(
 
     Args:
         stored (dict[str, Any] | None): The stored identifier dict, or None.
-        pyrit_version (str | None): If provided, injected as the identifier's ``pyrit_version``
-            so the reconstructed object reflects the version that created the row.
+        pyrit_version (str | None): If provided, injected as the ``pyrit_version`` of the identifier
+            and of every identifier nested in it, so the reconstructed tree reflects the version that
+            wrote the owning row rather than the first writer of a shared identifier row.
         eval_identifier_cls (type[EvaluationIdentifier] | None): If provided, the
             ``EvaluationIdentifier`` subclass used to recompute and re-stamp the
             identifier's ``eval_hash`` on reload.
@@ -155,31 +187,146 @@ def _load_identifier(
         return None
     if set(stored) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}:
         return None
-    if pyrit_version is not None:
-        stored = {**stored, "pyrit_version": pyrit_version}
     identifier = ComponentIdentifier.model_validate(stored)
+    if pyrit_version is not None:
+        identifier = _with_pyrit_version(identifier, pyrit_version=pyrit_version)
     if eval_identifier_cls is not None:
         identifier = identifier.with_eval_hash(eval_identifier_cls(identifier).eval_hash)
     return identifier
 
 
-def _load_identifiers(
-    stored: Sequence[dict[str, Any] | None] | None, *, pyrit_version: str | None = None
-) -> list[ComponentIdentifier] | None:
+def _with_pyrit_version(identifier: ComponentIdentifier, *, pyrit_version: str) -> ComponentIdentifier:
     """
-    Reconstruct a list of ``ComponentIdentifier`` objects from their stored representation.
+    Stamp ``pyrit_version`` on an identifier and every identifier nested in it.
+
+    The version is not part of the content hash, so each hash stays the same.
 
     Args:
-        stored (Sequence[dict[str, Any] | None] | None): The stored identifier dicts, or None.
-        pyrit_version (str | None): If provided, injected as each identifier's ``pyrit_version``.
+        identifier (ComponentIdentifier): The loaded identifier tree.
+        pyrit_version (str): The version that wrote the row that owns the tree.
 
     Returns:
-        list[ComponentIdentifier] | None: The reconstructed identifiers, or None if
-            ``stored`` is falsy.
+        ComponentIdentifier: A copy of the tree with every node stamped.
     """
-    if not stored:
+    children = {
+        name: (
+            [_with_pyrit_version(item, pyrit_version=pyrit_version) for item in child]
+            if isinstance(child, list)
+            else _with_pyrit_version(child, pyrit_version=pyrit_version)
+        )
+        for name, child in identifier.children.items()
+    }
+    return ComponentIdentifier(
+        class_name=identifier.class_name,
+        class_module=identifier.class_module,
+        params=identifier.params,
+        children=children,
+        attributes=identifier.attributes,
+        pyrit_version=pyrit_version,
+        eval_hash=identifier.eval_hash,
+    )
+
+
+def _stored_scorer_identifier(scorer: ComponentIdentifier) -> ScorerIdentifier:
+    """
+    Project a scorer identifier into the row ``ScorerIdentifiers`` stores for it.
+
+    The typed projection can hash differently from the plain identifier, for example when it
+    coerces an integer ``temperature`` to a float, so a score links this projection's hash.
+
+    Args:
+        scorer (ComponentIdentifier): The scorer identifier a score records.
+
+    Returns:
+        ScorerIdentifier: The projection, stamped with the eval hash computed now.
+    """
+    eval_hash = ScorerEvaluationIdentifier(scorer).eval_hash
+    return ScorerIdentifier.from_component_identifier(scorer.with_eval_hash(eval_hash))
+
+
+def _is_unreadable_legacy_identifier(identifier_json: object) -> bool:
+    """
+    Report whether an identifier row holds only the legacy sentinel key.
+
+    The migrations keep each inline value no identifier model can read in such a row, so no stored
+    text is lost, whichever hash they key it by.
+
+    Args:
+        identifier_json (object): The row's stored identifier JSON.
+
+    Returns:
+        bool: True for a JSON object whose only key is the legacy sentinel key.
+    """
+    return isinstance(identifier_json, dict) and set(identifier_json) == {_LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY}
+
+
+def _is_preserved_legacy_identifier(*, identifier_hash: str, identifier_json: object) -> bool:
+    """
+    Report whether a migration stored this row for a value that records no usable identifier hash.
+
+    Such rows keep unreadable values (holding only the legacy sentinel key, under any hash) and
+    identifiers written before PyRIT recorded a hash (keyed by the SHA-256 of their sorted JSON), so the
+    rows citing them stay linked. They are never listed, and no identifier reads back under their hash.
+
+    Args:
+        identifier_hash (str): The row's hash.
+        identifier_json (object): The row's stored identifier JSON.
+
+    Returns:
+        bool: True for a sentinel row, or for a row without a 64-character recorded hash that is keyed
+        by the SHA-256 of its JSON.
+    """
+    if not isinstance(identifier_json, dict):
+        return False
+    if _is_unreadable_legacy_identifier(identifier_json):
+        return True
+    recorded_hash = identifier_json.get("hash")
+    if isinstance(recorded_hash, str) and len(recorded_hash) == 64:
+        return False
+    document = json.dumps(identifier_json, sort_keys=True)
+    return identifier_hash == hashlib.sha256(document.encode("utf-8")).hexdigest()
+
+
+def _linked_identifier_json(
+    *, identifier_hash: str | None, row_found: bool, identifier_json: object, link: str, table: str, optional: bool
+) -> dict[str, Any] | None:
+    """
+    Return the identifier JSON of the row an owning row links, refusing a link memory cannot read.
+
+    Scores, conversations, message pieces, observations, and scenario results read their links with this
+    rule. An owning row that links no hash records no identifier. A link to a missing row or to a row without
+    identifier JSON is damaged stored data, never "no identifier". A link to a row holding an unreadable
+    legacy value reads as no identifier where the owning model allows none and raises where the model needs
+    one. An attack result's atomic attack identifier keeps #5147's reading through ``_load_identifier``
+    alone, where each of these links reads as no identifier.
+
+    Args:
+        identifier_hash (str | None): The hash the owning row links, or None when it links none.
+        row_found (bool): Whether the linked identifier row exists.
+        identifier_json (object): The linked row's stored identifier JSON.
+        link (str): The owning row and the hash it links, for the error message.
+        table (str): The identifier table holding the row.
+        optional (bool): Whether the owning model allows no identifier here.
+
+    Returns:
+        dict[str, Any] | None: The stored JSON, or None when the owning row links no identifier or, where the
+            identifier is optional, links an unreadable legacy identifier.
+
+    Raises:
+        MemoryDataException: If the linked row is missing or has no identifier JSON, or, where the identifier
+            is required, holds an unreadable legacy identifier.
+    """
+    if identifier_hash is None:
         return None
-    return [identifier for item in stored if (identifier := _load_identifier(item, pyrit_version=pyrit_version))]
+    if not row_found:
+        raise MemoryDataException(message=f"{link}, but that {table} row is missing.")
+    if not isinstance(identifier_json, dict) or not identifier_json:
+        raise MemoryDataException(message=f"{link}, but that {table} row has no identifier JSON.")
+    if _is_unreadable_legacy_identifier(identifier_json):
+        if optional:
+            return None
+        raise MemoryDataException(message=f"{link}, but that {table} row holds an unreadable legacy identifier.")
+    return identifier_json
 
 
 class CustomUUID(TypeDecorator[uuid.UUID]):
@@ -302,7 +449,8 @@ class DatasetLifecycleEntry(Base):
 
     __tablename__ = "DatasetLifecycleEntries"
     id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
-    dataset_name: Mapped[str] = mapped_column(Unicode(256), nullable=False)
+    dataset_name: Mapped[str] = mapped_column(Unicode(MAX_DATASET_NAME_LENGTH), nullable=False)
+    _validate_dataset_name = validates("dataset_name")(_bounded_dataset_name)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     deleted_seeds: Mapped[int] = mapped_column(INTEGER, nullable=False, default=0)
@@ -335,7 +483,7 @@ class PromptGenerationEntry(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
     generator: Mapped[str] = mapped_column(String(64), nullable=False)
-    dataset_name: Mapped[str] = mapped_column(Unicode(256), nullable=False)
+    dataset_name: Mapped[str] = mapped_column(Unicode(MAX_DATASET_NAME_LENGTH), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     execution_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
     request: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
@@ -587,6 +735,48 @@ class FindingEvidenceEntry(Base):
         )
 
 
+class AgentConversationEntry(Base):
+    """
+    A saved Co-PyRIT agent conversation's header. Its messages are ``PromptMemoryEntry`` rows with its ID as their
+    conversation ID.
+    """
+
+    __tablename__ = "AgentConversationEntries"
+    __table_args__ = (
+        # Serve the conversation list's operator filter and recency order, as attacks page by operator.
+        Index("ix_AgentConversationEntries_operator_updated_at_id", "operator", "updated_at", "id"),
+        Index("ix_AgentConversationEntries_updated_at_id", "updated_at", "id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    operator: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
+    owner_principal: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
+    title: Mapped[str] = mapped_column(Unicode(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    pyrit_version: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    def __init__(self, conversation: CoPyRITAgentConversation) -> None:
+        """Store a validated conversation header."""
+        validated = CoPyRITAgentConversation.model_validate(conversation.model_dump())
+        self.id = validated.id
+        self.operator = validated.operator
+        self.owner_principal = validated.owner_principal
+        self.title = validated.title
+        self.created_at = validated.created_at.astimezone(UTC)
+        self.updated_at = validated.updated_at.astimezone(UTC)
+        self.pyrit_version = pyrit.__version__
+
+    def get_copyrit_agent_conversation(self) -> CoPyRITAgentConversation:
+        """
+        Rebuild the conversation header.
+
+        Returns:
+            CoPyRITAgentConversation: The stored header.
+        """
+        return CoPyRITAgentConversation.model_validate(self, from_attributes=True)
+
+
 class PromptMemoryEntry(Base):
     """
     Represents the prompt data.
@@ -605,9 +795,8 @@ class PromptMemoryEntry(Base):
         prompt_metadata (JSON): The metadata associated with the prompt. This can be specific to any scenarios.
             Because memory is how components talk with each other, this can be component specific.
             e.g. the URI from a file uploaded to a blob store, or a document type you want to upload.
-        converter_identifiers (list[dict[str, str]] | None): The serialized identifiers of the applied converters.
-        converter_identifier_links (list[PromptConverterIdentifierEntry]): The ordered associations
-            to applied converters.
+        converter_identifier_links (list[PromptConverterIdentifierEntry]): The ordered links to the
+            applied converters' identifiers in ``ConverterIdentifiers``.
         original_value_data_type (PromptDataType): The data type of the original prompt (text, image)
         original_value (str): The text of the original prompt. If prompt is an image, it's a link.
         original_value_sha256 (str): The SHA256 hash of the original prompt data.
@@ -641,7 +830,6 @@ class PromptMemoryEntry(Base):
     sequence = mapped_column(INTEGER, nullable=False)
     timestamp = mapped_column(UTCDateTime, nullable=False)
     prompt_metadata: Mapped[dict[str, str | int]] = mapped_column(JSON)
-    converter_identifiers: Mapped[list[dict[str, str]] | None] = mapped_column(JSON)
     response_error: Mapped[Literal["blocked", "none", "processing", "unknown"]] = mapped_column(String, nullable=True)
 
     original_value_data_type: Mapped[PromptDataType] = mapped_column(String, nullable=False)
@@ -676,6 +864,7 @@ class PromptMemoryEntry(Base):
         foreign_keys="PromptConverterIdentifierEntry.prompt_memory_entry_id",
         order_by="PromptConverterIdentifierEntry.position",
         cascade="all, delete-orphan",
+        lazy="selectin",
     )
 
     def __init__(self, *, entry: MessagePiece) -> None:
@@ -691,7 +880,15 @@ class PromptMemoryEntry(Base):
         self.sequence = entry.sequence
         self.timestamp = entry.timestamp
         self.prompt_metadata = entry.prompt_metadata
-        self.converter_identifiers = [identifier.model_dump() for identifier in entry.converter_identifiers]
+        # Each converter is stored once in ConverterIdentifiers as its typed projection, whose hash can
+        # differ from the plain identifier's; the piece links those rows in the order applied.
+        self.converter_identifier_links = [
+            PromptConverterIdentifierEntry(
+                position=position,
+                converter_identifier_hash=ConverterIdentifier.from_component_identifier(identifier).hash,
+            )
+            for position, identifier in enumerate(entry.converter_identifiers)
+        ]
 
         self.original_value = entry.original_value
         self.original_value_data_type = entry.original_value_data_type
@@ -713,10 +910,6 @@ class PromptMemoryEntry(Base):
         Returns:
             MessagePiece: The reconstructed message piece with all its data.
         """
-        # Reconstruct ComponentIdentifiers with the stored pyrit_version
-        stored_version = self.pyrit_version or LEGACY_PYRIT_VERSION
-        converter_ids = _load_identifiers(self.converter_identifiers, pyrit_version=stored_version)
-
         return MessagePiece(
             role=self.role,
             original_value=self.original_value,
@@ -727,13 +920,44 @@ class PromptMemoryEntry(Base):
             conversation_id=self.conversation_id,
             sequence=self.sequence,
             prompt_metadata=self.prompt_metadata,
-            converter_identifiers=converter_ids or [],
+            converter_identifiers=self._load_converter_identifiers(),
             original_value_data_type=self.original_value_data_type,
             converted_value_data_type=self.converted_value_data_type,
             response_error=self.response_error or "none",
             original_prompt_id=self.original_prompt_id,
             timestamp=self.timestamp,
         )
+
+    def _load_converter_identifiers(self) -> list[ComponentIdentifier]:
+        """
+        Load the linked converter identifiers in the order applied, with the PyRIT version that wrote this piece.
+
+        Returns:
+            list[ComponentIdentifier]: The applied converters.
+
+        Raises:
+            MemoryDataException: If a linked ConverterIdentifiers row is missing, has no identifier JSON, or
+                holds an unreadable legacy identifier.
+        """
+        stored_version = self.pyrit_version or LEGACY_PYRIT_VERSION
+        converters: list[ComponentIdentifier] = []
+        for link in self.converter_identifier_links:
+            row = link.converter_identifier
+            stored = _linked_identifier_json(
+                identifier_hash=link.converter_identifier_hash,
+                row_found=row is not None,
+                identifier_json=row.identifier_json if row is not None else None,
+                link=(
+                    f"Message piece {self.id} links converter identifier {link.converter_identifier_hash} at "
+                    f"position {link.position}"
+                ),
+                table="ConverterIdentifiers",
+                optional=False,
+            )
+            converter = _load_identifier(stored, pyrit_version=stored_version)
+            if converter is not None:
+                converters.append(converter)
+        return converters
 
     def __str__(self) -> str:
         """
@@ -1071,9 +1295,11 @@ class PromptConverterIdentifierEntry(Base):
         ForeignKey(f"{ConverterIdentifierEntry.__tablename__}.hash"),
         nullable=False,
     )
-    converter_identifier: Mapped["ConverterIdentifierEntry"] = relationship(
+    #: A page of links loads the distinct converters it names in one query, each converter once.
+    converter_identifier: Mapped["ConverterIdentifierEntry | None"] = relationship(
         "ConverterIdentifierEntry",
         foreign_keys=[converter_identifier_hash],
+        lazy="selectin",
     )
 
 
@@ -1370,6 +1596,18 @@ class AtomicAttackSeedIdentifierEntry(Base):
     )
 
 
+class ObservationSourceIdentifierEntry(ComponentIdentifierEntry[ComponentIdentifier]):
+    """
+    Content-addressed store of observation source identifiers.
+
+    A source is an ``ObservationSource`` or the judging scorer for the judgments it retains. No
+    filter or listing reads a source's settings or children, so each is stored as it is.
+    """
+
+    __tablename__ = "ObservationSourceIdentifiers"
+    __table_args__ = {"extend_existing": True}
+
+
 class ConversationEntry(Base):
     """
     Conversation-scoped metadata, persisted once per ``conversation_id``.
@@ -1380,9 +1618,8 @@ class ConversationEntry(Base):
     the conversation's pieces are written and read back via
     ``MemoryInterface._get_conversation`` (it is not stamped onto individual pieces).
 
-    The target is dual-written: the full identifier stays in the ``target_identifier``
-    JSON column (still the read source), and ``target_identifier_hash`` references the
-    deduped ``TargetIdentifierEntry`` row keyed by the identifier's content hash.
+    The target identifier itself is stored once in ``TargetIdentifiers``, and
+    ``target_identifier_hash`` links the conversation to that row by content hash.
     """
 
     __tablename__ = "Conversations"
@@ -1390,11 +1627,15 @@ class ConversationEntry(Base):
 
     conversation_id = mapped_column(String(CONVERSATION_ID_MAX_LENGTH), primary_key=True, nullable=False)
     _validate_conversation_id = validates("conversation_id")(_bounded_conversation_id)
-    target_identifier: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
     #: Foreign key to the content-addressed ``TargetIdentifiers`` row. Nullable:
     #: a conversation may be registered without a known target.
     target_identifier_hash: Mapped[str | None] = mapped_column(
         String(64), ForeignKey(f"{TargetIdentifierEntry.__tablename__}.hash"), nullable=True
+    )
+    target_identifier_entry: Mapped["TargetIdentifierEntry | None"] = relationship(
+        "TargetIdentifierEntry",
+        foreign_keys=[target_identifier_hash],
+        lazy="selectin",
     )
 
     # JSON-serialized list of ConversationRetry records (turns that were retried in
@@ -1418,8 +1659,13 @@ class ConversationEntry(Base):
             conversation (Conversation): The conversation metadata to persist.
         """
         self.conversation_id = conversation.conversation_id
-        self.target_identifier = conversation.target_identifier.model_dump() if conversation.target_identifier else None
-        self.target_identifier_hash = conversation.target_identifier.hash if conversation.target_identifier else None
+        # The target is stored once in TargetIdentifiers as its typed projection, whose hash can differ
+        # from the plain identifier's.
+        self.target_identifier_hash = (
+            TargetIdentifier.from_component_identifier(conversation.target_identifier).hash
+            if conversation.target_identifier
+            else None
+        )
         self.retries = [retry.model_dump(mode="json") for retry in conversation.retries] or None
         self.attack_result_id = uuid.UUID(conversation.attack_result_id) if conversation.attack_result_id else None
         self.pyrit_version = pyrit.__version__
@@ -1431,15 +1677,35 @@ class ConversationEntry(Base):
         Returns:
             Conversation: The reconstructed conversation metadata.
         """
-        stored_version = self.pyrit_version or LEGACY_PYRIT_VERSION
-        target_id = _load_identifier(self.target_identifier, pyrit_version=stored_version)
         retries = [ConversationRetry.model_validate(retry) for retry in self.retries or []]
         return Conversation(
             conversation_id=self.conversation_id,
-            target_identifier=target_id,
+            target_identifier=self.get_target_identifier(),
             attack_result_id=str(self.attack_result_id) if self.attack_result_id else None,
             retries=retries,
         )
+
+    def get_target_identifier(self) -> ComponentIdentifier | None:
+        """
+        Load the linked target identifier with the PyRIT version that wrote this conversation.
+
+        Returns:
+            ComponentIdentifier | None: The target, or None when the conversation links no target or links an
+                unreadable legacy target.
+
+        Raises:
+            MemoryDataException: If the linked TargetIdentifiers row is missing or has no identifier JSON.
+        """
+        row = self.target_identifier_entry if self.target_identifier_hash is not None else None
+        stored = _linked_identifier_json(
+            identifier_hash=self.target_identifier_hash,
+            row_found=row is not None,
+            identifier_json=row.identifier_json if row is not None else None,
+            link=f"Conversation {self.conversation_id} links target identifier {self.target_identifier_hash}",
+            table="TargetIdentifiers",
+            optional=True,
+        )
+        return _load_identifier(stored, pyrit_version=self.pyrit_version or LEGACY_PYRIT_VERSION)
 
 
 class EmbeddingDataEntry(Base):
@@ -1510,7 +1776,9 @@ class ObservationEntry(Base):
     )
 
     id = mapped_column(CustomUUID, nullable=False, primary_key=True)
-    source_identifier: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    source_identifier_hash: Mapped[str] = mapped_column(
+        String(64), ForeignKey(f"{ObservationSourceIdentifierEntry.__tablename__}.hash"), nullable=False
+    )
     acquisition = mapped_column(String(16), nullable=False)
     observed_at = mapped_column(UTCDateTime, nullable=False)
     scorable: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
@@ -1527,6 +1795,11 @@ class ObservationEntry(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     metadata_json: Mapped[dict[str, str]] = mapped_column("metadata", JSON, nullable=False)
     pyrit_version = mapped_column(String, nullable=True)
+    source_identifier_entry: Mapped["ObservationSourceIdentifierEntry | None"] = relationship(
+        "ObservationSourceIdentifierEntry",
+        foreign_keys=[source_identifier_hash],
+        lazy="selectin",
+    )
     message_piece_links: Mapped[list["ObservationMessagePieceEntry"]] = relationship(
         "ObservationMessagePieceEntry",
         back_populates="observation",
@@ -1544,7 +1817,8 @@ class ObservationEntry(Base):
         """Initialize a persisted observation from its canonical model."""
         entry = Observation.model_validate(entry.model_dump())
         self.id = entry.id
-        self.source_identifier = entry.source_identifier.model_dump(mode="json")
+        # The identifier itself is stored once in ObservationSourceIdentifiers.
+        self.source_identifier_hash = entry.source_identifier.hash
         self.acquisition = entry.acquisition.value
         self.observed_at = entry.observed_at
         self.scorable = entry.scorable.model_dump(mode="json")
@@ -1562,12 +1836,21 @@ class ObservationEntry(Base):
             Observation: The reconstructed observation.
 
         Raises:
-            ValueError: If the stored observation has no source identifier.
+            MemoryDataException: If the observation links no source, or the linked ObservationSourceIdentifiers
+                row is missing, has no identifier JSON, or holds an unreadable legacy identifier.
         """
-        stored_version = self.pyrit_version or LEGACY_PYRIT_VERSION
-        source_identifier = _load_identifier(self.source_identifier, pyrit_version=stored_version)
+        row = self.source_identifier_entry
+        stored = _linked_identifier_json(
+            identifier_hash=self.source_identifier_hash,
+            row_found=row is not None,
+            identifier_json=row.identifier_json if row is not None else None,
+            link=f"Observation {self.id} links source identifier {self.source_identifier_hash}",
+            table="ObservationSourceIdentifiers",
+            optional=False,
+        )
+        source_identifier = _load_identifier(stored, pyrit_version=self.pyrit_version or LEGACY_PYRIT_VERSION)
         if source_identifier is None:
-            raise ValueError(f"Observation {self.id} has no source identifier.")
+            raise MemoryDataException(message=f"Observation {self.id} links no source identifier.")
         return Observation.model_validate(
             {
                 "id": self.id,
@@ -1629,7 +1912,6 @@ class ScoreEntry(Base):
     score_rationale = mapped_column(String, nullable=True)
     score_metadata: Mapped[dict[str, str | int | float]] = mapped_column(JSON)
     snapshot_participation: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
-    scorer_class_identifier: Mapped[dict[str, Any]] = mapped_column(JSON)
     # What the score is about, in the shape the Scorable owns. Always a reference once stored.
     scorable: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     #: Foreign key to the loose content a ``ContentEntryScorable`` anchor names. Promoted out
@@ -1640,6 +1922,9 @@ class ScoreEntry(Base):
     scorer_identifier_hash: Mapped[str | None] = mapped_column(
         String(64), ForeignKey(f"{ScorerIdentifierEntry.__tablename__}.hash"), nullable=True
     )
+    #: Eval hash under the rules of the PyRIT version that wrote this score. Kept per score, because
+    #: one identifier row serves scores that versions with different evaluation rules wrote.
+    scorer_eval_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     prompt_request_response_id = mapped_column(
         CustomUUID, ForeignKey(f"{PromptMemoryEntry.__tablename__}.id"), index=True
     )
@@ -1651,6 +1936,11 @@ class ScoreEntry(Base):
     # Nullable for backwards compatibility with existing databases
     pyrit_version = mapped_column(String, nullable=True)
     prompt_request_piece: Mapped["PromptMemoryEntry"] = relationship("PromptMemoryEntry", back_populates="all_scores")
+    scorer_identifier_entry: Mapped["ScorerIdentifierEntry | None"] = relationship(
+        "ScorerIdentifierEntry",
+        foreign_keys=[scorer_identifier_hash],
+        lazy="selectin",
+    )
     observation_links: Mapped[list["ScoreObservationEntry"]] = relationship(
         "ScoreObservationEntry",
         back_populates="score",
@@ -1685,15 +1975,12 @@ class ScoreEntry(Base):
         self.scorable_content_id = (
             entry.scorable.content_id if isinstance(entry.scorable, ContentEntryScorable) else None
         )
-        normalized_scorer = entry.scorer_class_identifier
-        # Always recompute eval_hash before dumping so the stored JSON carries the
-        # freshly computed value for DB-level filtering (never a value from storage).
-        if normalized_scorer is not None:
-            normalized_scorer = normalized_scorer.with_eval_hash(
-                ScorerEvaluationIdentifier(normalized_scorer).eval_hash
-            )
-        self.scorer_class_identifier = normalized_scorer.model_dump() if normalized_scorer else {}
-        self.scorer_identifier_hash = normalized_scorer.hash if normalized_scorer else None
+        # The scorer is stored once in ScorerIdentifiers as its typed projection, whose hash can differ
+        # from the plain identifier's; the score keeps its link and the eval hash computed now (never one
+        # from storage) for eval-hash filters.
+        scorer = entry.scorer_class_identifier
+        self.scorer_identifier_hash = _stored_scorer_identifier(scorer).hash if scorer else None
+        self.scorer_eval_hash = ScorerEvaluationIdentifier(scorer).eval_hash if scorer else None
         self.prompt_request_response_id = entry.message_piece_id if entry.message_piece_id else None
         self.timestamp = entry.timestamp
         self.scored_expectation = entry.scored_expectation.model_dump(mode="json") if entry.scored_expectation else None
@@ -1706,11 +1993,11 @@ class ScoreEntry(Base):
         Returns:
             Score: The reconstructed score object with all its data.
         """
-        # Convert dict back to ComponentIdentifier with the stored pyrit_version;
+        # Load the linked identifier with the score's pyrit_version;
         # eval_hash is recomputed on reload via ScorerEvaluationIdentifier.
         stored_version = self.pyrit_version or LEGACY_PYRIT_VERSION
         scorer_identifier = _load_identifier(
-            self.scorer_class_identifier,
+            self._scorer_identifier_json(),
             pyrit_version=stored_version,
             eval_identifier_cls=ScorerEvaluationIdentifier,
         )
@@ -1737,6 +2024,27 @@ class ScoreEntry(Base):
         score._snapshot_participation = self.snapshot_participation
         return score
 
+    def _scorer_identifier_json(self) -> dict[str, Any] | None:
+        """
+        Return the linked scorer identifier's stored JSON.
+
+        Returns:
+            dict[str, Any] | None: The identifier JSON, or None when the score names no scorer or links an
+                unreadable legacy scorer.
+
+        Raises:
+            MemoryDataException: If the linked ScorerIdentifiers row is missing or has no identifier JSON.
+        """
+        row = self.scorer_identifier_entry if self.scorer_identifier_hash is not None else None
+        return _linked_identifier_json(
+            identifier_hash=self.scorer_identifier_hash,
+            row_found=row is not None,
+            identifier_json=row.identifier_json if row is not None else None,
+            link=f"Score {self.id} links scorer identifier {self.scorer_identifier_hash}",
+            table="ScorerIdentifiers",
+            optional=True,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         """
         Convert this database entry to a dictionary.
@@ -1744,6 +2052,17 @@ class ScoreEntry(Base):
         Returns:
             dict: The dictionary representation of the score entry.
         """
+        # Scores share one identifier row per scorer, so stamp this score's own eval hash and version on a copy.
+        scorer_identifier = self._scorer_identifier_json()
+        exported_scorer_identifier = (
+            {
+                **scorer_identifier,
+                "eval_hash": self.scorer_eval_hash,
+                "pyrit_version": self.pyrit_version or LEGACY_PYRIT_VERSION,
+            }
+            if scorer_identifier
+            else {}
+        )
         return {
             "id": str(self.id),
             "is_intermediate": self.is_intermediate,
@@ -1754,7 +2073,7 @@ class ScoreEntry(Base):
             "score_category": self.score_category,
             "score_rationale": self.score_rationale,
             "score_metadata": self.score_metadata,
-            "scorer_class_identifier": self.scorer_class_identifier,
+            "scorer_class_identifier": exported_scorer_identifier,
             "scorable": self.scorable,
             "scorable_content_id": str(self.scorable_content_id) if self.scorable_content_id else None,
             "prompt_request_response_id": str(self.prompt_request_response_id),
@@ -1868,13 +2187,30 @@ class SeedEntry(Base):
     """
 
     __tablename__ = "SeedPromptEntries"
-    __table_args__ = {"extend_existing": True}
+    __table_args__ = (
+        # The included columns answer dataset lists, summaries, and pages, so SQL Server doesn't read whole seeds.
+        Index(
+            "ix_SeedPromptEntries_dataset_name",
+            "dataset_name",
+            mssql_include=[
+                "prompt_group_id",
+                "seed_type",
+                "role",
+                "data_type",
+                "origin",
+                "harm_categories",
+                "date_added",
+            ],
+        ),
+        {"extend_existing": True},
+    )
     id = mapped_column(CustomUUID, nullable=False, primary_key=True)
     value = mapped_column(Unicode, nullable=False)
     value_sha256 = mapped_column(Unicode, nullable=True)
     data_type: Mapped[PromptDataType] = mapped_column(String, nullable=False)
     name = mapped_column(String, nullable=True)
-    dataset_name = mapped_column(Unicode, nullable=True)
+    dataset_name = mapped_column(Unicode(MAX_DATASET_NAME_LENGTH), nullable=True)
+    _validate_dataset_name = validates("dataset_name")(_bounded_dataset_name)
     harm_categories: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     description = mapped_column(String, nullable=True)
     authors: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
@@ -1953,7 +2289,7 @@ class SeedEntry(Base):
             self.role = entry.role
         elif isinstance(entry, SeedSimulatedConversation):
             # The simulated conversation occupies its own sequence slot in the
-            # group, and the seed example ordering reads the column, so the
+            # group, and the seed group ordering reads the column, so the
             # declared sequence persists instead of silently becoming NULL.
             self.parameters = None
             self.sequence = entry.sequence
@@ -2579,16 +2915,21 @@ class ScenarioResultEntry(Base):
         scenario_description (str): Optional detailed description of the scenario.
         scenario_version (int): Version number of the scenario definition (default: 1).
         pyrit_version (str): Version of PyRIT framework used during scenario execution.
-        scenario_identifier (dict): Canonical scenario identity (class name, version,
-            techniques, datasets, resolved params, objective target / scorer children).
-        objective_target_identifier (dict): Identifier for the target being evaluated in the scenario.
-            Required: this is the denormalized filter key that target-based queries match on, so a
-            scenario result without one could never be retrieved by target.
-        objective_scorer_identifier (dict): Optional identifier for the scorer used to evaluate results.
+        scenario_identifier_hash (str): Link to the canonical scenario identity (class name, version,
+            techniques, datasets, resolved params, objective target / scorer children) in
+            ``ScenarioIdentifiers``. Null only for results written before v1.0 without one.
+        objective_target_identifier_hash (str): Link to the target being evaluated in
+            ``TargetIdentifiers``, which target-based queries match on. Results written before v1.0
+            record their target only here.
+        objective_scorer_identifier_hash (str): Optional link to the scorer used to evaluate results
+            in ``ScorerIdentifiers``.
+        objective_scorer_eval_hash (str): The scorer's eval hash under the rules of the PyRIT version
+            that wrote this result, which eval-hash filters match on.
         scenario_run_state (str): Current execution state of the scenario
             (one of CREATED, IN_PROGRESS, COMPLETED, FAILED, CANCELLED).
         labels (dict): Optional key-value pairs for categorization and filtering.
-        number_tries (int): Number of times run_async has been called on this scenario (incremented at each run).
+        number_tries (int): Number of execution passes started for this scenario run, counted across
+            retries and resumes (incremented at the start of each pass).
         completion_time (DateTime): When the scenario execution completed.
         timestamp (DateTime): When this database entry was created.
 
@@ -2616,18 +2957,27 @@ class ScenarioResultEntry(Base):
     scenario_description = mapped_column(Unicode, nullable=True)
     scenario_version = mapped_column(INTEGER, nullable=False, default=1)
     pyrit_version = mapped_column(String, nullable=False)
-    #: Canonical scenario identity (class name, version, techniques, datasets,
-    #: resolved params, objective target / scorer children) with its eval hash.
-    scenario_identifier: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    #: Canonical scenario identity (class name, version, techniques, datasets, resolved params,
+    #: objective target / scorer children), stored once in ScenarioIdentifiers.
     scenario_identifier_hash: Mapped[str | None] = mapped_column(
         String(64), ForeignKey(f"{ScenarioIdentifierEntry.__tablename__}.hash"), nullable=True
     )
     scenario_identifier_entry: Mapped["ScenarioIdentifierEntry | None"] = relationship(
         "ScenarioIdentifierEntry",
         foreign_keys=[scenario_identifier_hash],
+        lazy="selectin",
     )
-    objective_target_identifier: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
-    objective_scorer_identifier: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    #: The scenario's objective target and scorer. Since v1.0 they are the scenario identifier's
+    #: children; results written before v1.0 record them only through these links.
+    objective_target_identifier_hash: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey(f"{TargetIdentifierEntry.__tablename__}.hash"), nullable=True
+    )
+    objective_scorer_identifier_hash: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey(f"{ScorerIdentifierEntry.__tablename__}.hash"), nullable=True
+    )
+    #: Eval hash under the rules of the PyRIT version that wrote this result. Kept per result, because
+    #: one scorer identifier row serves results that versions with different evaluation rules wrote.
+    objective_scorer_eval_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     scenario_run_state: Mapped[str] = mapped_column(String(32), nullable=False, default="CREATED")
     display_group_map_json: Mapped[str | None] = mapped_column(Unicode, nullable=True)
     labels: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
@@ -2655,9 +3005,9 @@ class ScenarioResultEntry(Base):
             entry (ScenarioResult): The scenario result object to convert into a database entry.
 
         Raises:
-            ValueError: If ``entry`` has no ``objective_target_identifier``. The denormalized target
-                column is the key that target-based queries filter on, so a result without one would
-                be persisted as a row those queries could never return.
+            ValueError: If ``entry`` has no ``objective_target_identifier``. Target-based queries
+                filter on the target link, so a result without one would be persisted as a row
+                those queries could never return.
         """
         self.id = entry.id
         self.scenario_name = entry.scenario_name
@@ -2665,18 +3015,9 @@ class ScenarioResultEntry(Base):
         self.scenario_version = entry.scenario_version
         self.pyrit_version = entry.pyrit_version
 
-        # Stamp the canonical scenario identifier's eval_hash fresh and store it.
-        # The denormalized target / scorer columns are populated from the same
-        # identifier for DB-level filtering (never a value trusted from storage).
-        scenario_identifier = entry.scenario_identifier.with_eval_hash(
-            ScenarioEvaluationIdentifier(entry.scenario_identifier).eval_hash
-        )
-        self.scenario_identifier = scenario_identifier.model_dump()
-        self.scenario_identifier_hash = scenario_identifier.hash
-
-        # Convert ComponentIdentifier to dict for JSON storage. The target is required: it is the
-        # denormalized key that target-based queries filter on, so persisting a result without one
-        # would write a row that those queries can never return.
+        # The identifiers themselves are stored once in their identifier tables, which the
+        # caller persists with the scenario identifier graph; the result keeps the links.
+        self.scenario_identifier_hash = entry.scenario_identifier.hash
         target_identifier = entry.objective_target_identifier
         if target_identifier is None:
             raise ValueError(
@@ -2684,15 +3025,13 @@ class ScenarioResultEntry(Base):
                 f"Scenario '{entry.scenario_name}' produced a result with no objective target; "
                 "a scenario must declare and resolve objective_target before its result is stored."
             )
-        self.objective_target_identifier = target_identifier.model_dump()
-        # Always recompute eval_hash before dumping so the stored JSON carries the
-        # freshly computed value for DB-level filtering (never a value from storage).
+        self.objective_target_identifier_hash = target_identifier.hash
+        # The eval hash computed now (never one from storage), for eval-hash filters.
         scorer_identifier = entry.objective_scorer_identifier
-        if scorer_identifier:
-            scorer_identifier = scorer_identifier.with_eval_hash(
-                ScorerEvaluationIdentifier(scorer_identifier).eval_hash
-            )
-        self.objective_scorer_identifier = scorer_identifier.model_dump() if scorer_identifier else None
+        self.objective_scorer_identifier_hash = scorer_identifier.hash if scorer_identifier else None
+        self.objective_scorer_eval_hash = (
+            ScorerEvaluationIdentifier(scorer_identifier).eval_hash if scorer_identifier else None
+        )
         self.scenario_run_state = entry.scenario_run_state.value
         self.labels = entry.labels
         self.operation_id = entry.operation_id
@@ -2720,26 +3059,43 @@ class ScenarioResultEntry(Base):
             ScenarioResult object with scenario metadata but empty attack_results
         """
         # The canonical scenario identity (name / version / techniques / datasets /
-        # params / target / scorer children) is stored as one JSON column and
-        # reconstructed here as a typed ScenarioIdentifier. eval_hash is recomputed
-        # on reload (never trusted from storage). The denormalized target / scorer
-        # columns exist only for DB-level filtering, so they aren't read back here.
+        # params / target / scorer children) is the linked identifier row, reconstructed
+        # here as a typed ScenarioIdentifier. eval_hash is recomputed on reload (never
+        # trusted from storage). The objective target / scorer links are read only by
+        # scenario-result filters and the history page, not here, so a result written before
+        # v1.0 is still rebuilt from its name and version alone.
         stored_version = self.pyrit_version or LEGACY_PYRIT_VERSION
 
         # Return empty attack_results - will be populated by memory_interface
         attack_results: dict[str, list[AttackResult]] = {}
 
         # Rows from v0.13 and v0.14 kept scenario_init_data, which was always null for built-in
-        # scenarios, and the v1.0 rename carried that null over into scenario_identifier. The
-        # denormalized scenario_version column survives the upgrade, so carry it into the
-        # reconstructed identifier rather than letting the version default to 1.
-        stored_identifier = self.scenario_identifier or {
-            "class_name": self.scenario_name,
-            "version": self.scenario_version,
-        }
-        base_identifier = ComponentIdentifier.model_validate({**stored_identifier, "pyrit_version": stored_version})
+        # scenarios, so they link no scenario identifier. The denormalized scenario_version column
+        # survives the upgrade, so carry it into the reconstructed identifier rather than letting
+        # the version default to 1.
+        base_identifier = _load_identifier(
+            self._scenario_identifier_json(), pyrit_version=stored_version
+        ) or ComponentIdentifier.model_validate(
+            {"class_name": self.scenario_name, "version": self.scenario_version, "pyrit_version": stored_version}
+        )
+        scenario_eval_hash = ScenarioEvaluationIdentifier(base_identifier).eval_hash
+        # Results that share one identifier row each keep the objective scorer eval hash they were written
+        # with, as scores do, so the scorer reads back the value $.eval_hash filters match.
+        objective_scorer = base_identifier.children.get("objective_scorer")
+        if self.objective_scorer_eval_hash and isinstance(objective_scorer, ComponentIdentifier):
+            base_identifier = ComponentIdentifier(
+                class_name=base_identifier.class_name,
+                class_module=base_identifier.class_module,
+                params=base_identifier.params,
+                children={
+                    **base_identifier.children,
+                    "objective_scorer": objective_scorer.with_eval_hash(self.objective_scorer_eval_hash),
+                },
+                attributes=base_identifier.attributes,
+                pyrit_version=base_identifier.pyrit_version,
+            )
         scenario_identifier = ScenarioIdentifier.from_component_identifier(
-            base_identifier.with_eval_hash(ScenarioEvaluationIdentifier(base_identifier).eval_hash)
+            base_identifier.with_eval_hash(scenario_eval_hash)
         )
 
         # Deserialize display_group_map if stored
@@ -2762,6 +3118,27 @@ class ScenarioResultEntry(Base):
             error_message=self.error_message,
             error_type=self.error_type,
             metadata=dict(self.scenario_metadata) if self.scenario_metadata else {},
+        )
+
+    def _scenario_identifier_json(self) -> dict[str, Any] | None:
+        """
+        Return the linked scenario identifier's stored JSON.
+
+        Returns:
+            dict[str, Any] | None: The identifier JSON, or None when the result links no scenario identifier.
+
+        Raises:
+            MemoryDataException: If the linked ScenarioIdentifiers row is missing, has no identifier JSON, or
+                holds an unreadable legacy identifier.
+        """
+        row = self.scenario_identifier_entry if self.scenario_identifier_hash is not None else None
+        return _linked_identifier_json(
+            identifier_hash=self.scenario_identifier_hash,
+            row_found=row is not None,
+            identifier_json=row.identifier_json if row is not None else None,
+            link=f"Scenario result {self.id} links scenario identifier {self.scenario_identifier_hash}",
+            table="ScenarioIdentifiers",
+            optional=False,
         )
 
     def __str__(self) -> str:

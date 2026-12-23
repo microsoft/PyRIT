@@ -195,7 +195,7 @@ async def test_output_scenario_suite_async_pretty(mock_cls):
     mock_printer.write_async.assert_called_once_with(execution)
 
 
-@pytest.mark.parametrize("fmt", ["markdown", "html"])
+@pytest.mark.parametrize("fmt", ["html", "jsno"])
 async def test_output_scenario_suite_async_rejects_unsupported_format(fmt):
     with (
         patch("pyrit.output.helpers.PrettyScenarioSuiteResultMemoryPrinter") as pretty_cls,
@@ -405,6 +405,19 @@ async def test_output_scenario_suite_async_json(mock_cls):
     mock_printer.write_async.assert_awaited_once()
 
 
+@patch("pyrit.output.helpers.MarkdownScenarioSuiteResultMemoryPrinter")
+async def test_output_scenario_suite_async_markdown(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_scenario_suite_async(MagicMock(), format="markdown")
+
+    mock_cls.assert_called_once()
+    assert isinstance(mock_cls.call_args[1]["sink"], StdoutSink)
+    mock_printer.write_async.assert_awaited_once()
+
+
 @pytest.mark.parametrize("fmt", ["markdown", "html", "jsno"])
 async def test_output_scenario_attacks_async_rejects_unsupported_format_before_writing_async(fmt, tmp_path) -> None:
     path = tmp_path / "attacks.txt"
@@ -484,6 +497,18 @@ async def test_output_conversation_async_json(mock_cls):
     mock_cls.return_value = mock_printer
 
     await output_conversation_async([MagicMock()], format="json")
+
+    mock_cls.assert_called_once()
+    mock_printer.write_async.assert_awaited_once()
+
+
+@patch("pyrit.output.helpers.HtmlConversationMemoryPrinter")
+async def test_output_conversation_async_html(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_conversation_async([MagicMock()], format="html")
 
     mock_cls.assert_called_once()
     mock_printer.write_async.assert_awaited_once()

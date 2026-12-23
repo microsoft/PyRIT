@@ -69,7 +69,7 @@ export default function SuiteMemberRow({
       runSize={estimatesLoading ? (
         <Spinner size="tiny" label="Calculating..." labelPosition="after" />
       ) : runSize ? (
-        <ScenarioRunEstimateSummary state={mapScenarioRunEstimate(runSize, 'request')} compact />
+        <ScenarioRunEstimateSummary state={mapScenarioRunEstimate(runSize)} compact />
       ) : (
         <Text size={200} className={styles.secondaryText}>—</Text>
       )}
