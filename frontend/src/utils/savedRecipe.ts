@@ -9,7 +9,8 @@ interface StructuredSetting {
   readonly parameters: object
 }
 
-function sameJson(left: unknown, right: unknown): boolean {
+/** Whether two settings are saved alike. */
+export function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
