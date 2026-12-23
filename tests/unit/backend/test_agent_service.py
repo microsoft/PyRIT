@@ -18,7 +18,7 @@ from pyrit.backend.main import app
 from pyrit.backend.models.agent import AgentCallView, AgentConversationResponse
 from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.routes import scenarios
-from pyrit.backend.services import ScenarioRunService
+from pyrit.backend.services import ScenarioRunService, ScenarioService
 from pyrit.backend.services.agent_approval import AgentProposalConflictError, AgentProposalError
 from pyrit.backend.services.agent_service import (
     AgentService,
@@ -40,6 +40,8 @@ from pyrit.models import (
     CoPyRITPageReference,
     Message,
     MessagePiece,
+    ScenarioRunSizeComponent,
+    ScenarioRunSizeEstimate,
     ToolExecutionMetadata,
     ToolLoopStopReason,
     construct_response_from_request,
@@ -983,7 +985,7 @@ _PROPOSED_SCAN = {
 async def _propose_scan_async(
     service: AgentService,
     agent_target: MockAgentTarget,
-    toolset: MockRestToolset,
+    toolset: AgentRestToolset,
     *,
     operator: str | None = "alice",
     request: dict[str, Any] = _PROPOSED_SCAN,
@@ -1040,6 +1042,32 @@ async def test_a_start_scenario_run_call_without_approval_starts_no_scan(
     told = json.loads(json.loads(json.loads(saved[2].get_value())["output"])["content"][0]["text"])
     assert told == {"status": "awaiting_approval", "call_id": str(proposal_id)}
     assert read.pending_calls[0].sequence == saved[2].sequence
+
+
+async def test_a_scan_proposal_reviews_an_estimate_too_large_for_a_lookup_and_the_routes_concurrency(
+    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    components = [ScenarioRunSizeComponent(label=f"Technique {index} {'x' * 200}", count=1) for index in range(300)]
+    scenario_service = MagicMock(spec=ScenarioService)
+    scenario_service.estimate_scenario_run_size_async = AsyncMock(
+        return_value=ScenarioRunSizeEstimate(total_attack_count=300, components=components)
+    )
+
+    with patch.object(scenarios, "get_scenario_service", return_value=scenario_service):
+        conversation, _, _ = await _propose_scan_async(service, agent_target, AgentRestToolset(app=app))
+
+    (proposal,) = (await _read_async(service, conversation.id)).pending_calls
+    assert proposal.review == {
+        "estimate": {
+            "status": "exact",
+            "estimated_attack_count": 300,
+            "minimum_attack_count": 300,
+            "maximum_attack_count": 300,
+            "note": None,
+        },
+        "max_concurrency": 10,
+    }
 
 
 async def test_a_scan_the_estimate_refuses_is_saved_as_a_call_that_never_ran_and_proposes_nothing(

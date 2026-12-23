@@ -186,9 +186,14 @@ class AgentToolProvider:
             estimated = request.model_dump(
                 mode="json", exclude_unset=True, include=set(ScenarioRunSizeEstimateRequest.model_fields)
             )
+            # Only the fields the card shows, so an estimate with many components or datasets still fits a response.
             text, failed = await self._lookup_async(
                 name="estimate_scenario_run_size",
-                arguments={"scenario_name": request.scenario_name, "body": estimated},
+                arguments={
+                    "scenario_name": request.scenario_name,
+                    "body": estimated,
+                    RestToolset.RESPONSE_FIELDS: list(CoPyRITScanEstimate.model_fields),
+                },
             )
             if failed:
                 failure = _json_object(text)
@@ -214,9 +219,13 @@ class AgentToolProvider:
             labels["operator"] = self._operator
         if labels or "labels" in body:
             body["labels"] = labels
+        review: dict[str, Any] = {"estimate": estimate.model_dump(mode="json")} if estimate else {}
         if not request.scenario_result_id:
             body["prepare_in_background"] = True
-        return {"body": body}, {"estimate": estimate.model_dump(mode="json")} if estimate else {}
+            # A new scan whose scenario declares concurrency, as every built-in one does, runs at the route's default.
+            if "max_concurrency" not in request.model_fields_set:
+                review["max_concurrency"] = request.max_concurrency
+        return {"body": body}, review
 
     @classmethod
     def _refusal(cls, *, reason: dict[str, Any], errors: list[Any]) -> ToolInputError:

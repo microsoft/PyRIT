@@ -551,8 +551,11 @@ export interface AgentCall {
   readonly sequence: number
   readonly operation: string
   readonly arguments: Record<string, unknown>
-  /** What a specialized review shows, such as a scan's estimate; empty for a write approved as saved. */
-  readonly review: { readonly estimate?: AgentScanEstimate | null }
+  /**
+   * What a specialized review shows, such as a scan's estimate and the concurrency the route runs a new scan at when
+   * the request leaves it out; empty for a write approved as saved.
+   */
+  readonly review: { readonly estimate?: AgentScanEstimate | null, readonly max_concurrency?: number }
   readonly revises_proposal_id: string | null
   readonly superseded_by: string | null
   readonly status: AgentCallStatus

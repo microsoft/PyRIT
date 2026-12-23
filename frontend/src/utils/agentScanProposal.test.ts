@@ -21,6 +21,13 @@ describe('describeScanRequest', () => {
   })
 
   it.each([
+    ['the route default the request leaves out', {}, 'Scenario default · 10 at a time'],
+    ['the request\'s own concurrency over the route default', { max_concurrency: 2 }, 'Scenario default · 2 at a time'],
+  ])('should show %s as the concurrency', (_case: string, fields: Record<string, unknown>, objectives: string) => {
+    expect(describeScanRequest({ ...BASE, ...fields }, { max_concurrency: 10 })[4]).toEqual(['Objectives', objectives])
+  })
+
+  it.each([
     ['techniques', { techniques: ['base64', 'rot13'] }, 'Techniques', 'base64, rot13'],
     ['dataset sources and their limits', { datasets: { sources: [{ name: 'harmbench', max_size: 5 }, { name: 'xstest', max_size: 'all' }] } },
       'Datasets', 'harmbench (at most 5), xstest (all)'],

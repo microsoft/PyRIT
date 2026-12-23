@@ -141,9 +141,10 @@ function typedSeedGroup(entry: Record<string, unknown>): string {
   return details.length > 0 ? `${objective} (${details.join(' · ')})` : objective
 }
 
-/** The objective limits, or the exact seed groups, then the baseline and concurrency when the request sets them. */
+/** The objective limits, or the exact seed groups, then the baseline when the request sets it, and the concurrency. */
 function objectives(
   request: Record<string, unknown>, datasets: Record<string, unknown> | undefined, exactCount: number | undefined,
+  routeConcurrency: number | undefined,
 ): string {
   const limits = [
     ...(exactCount === undefined ? [] : [`exactly ${seedGroups(exactCount)}`]),
@@ -152,11 +153,12 @@ function objectives(
     ...limitWords(datasets?.max_total ?? request.max_dataset_size, 'total limit',
       (read: number | 'all') => (read === 'all' ? 'all objectives' : `${read} in total`)),
   ]
+  const concurrency = typeof request.max_concurrency === 'number' ? request.max_concurrency : routeConcurrency
   const parts = [
     ...(limits.length > 0 ? limits : [SCENARIO_DEFAULT]),
     ...(typeof request.include_baseline === 'boolean'
       ? [request.include_baseline ? 'with baseline' : 'without baseline'] : []),
-    ...(typeof request.max_concurrency === 'number' ? [`${request.max_concurrency} at a time`] : []),
+    ...(concurrency === undefined ? [] : [`${concurrency} at a time`]),
   ]
   const line = parts.join(' · ')
   return line.charAt(0).toUpperCase() + line.slice(1)
@@ -215,12 +217,12 @@ export function describeScanEstimate(estimate: AgentScanEstimate): string {
  * What a proposed `start_scenario_run` request runs, as label and value rows: its scenario, target,
  * techniques, datasets, and objectives, then a row for each other setting it makes. Limits and fetch
  * policies are read as the scan route reads them, and a value the card can't read is shown as written. A
- * field the request leaves out uses the scenario's default and adds no row; an unknown field is still
- * listed, so Start never runs a setting the card doesn't show. Start sets the operator label itself. An exact
- * list of seed groups replaces the scenario's datasets, so its stored entries are counted by dataset and its
- * typed ones listed by objective.
+ * field the request leaves out uses the scenario's default and adds no row, except the concurrency the route
+ * runs a new scan at, which the review gives. An unknown field is still listed, so Start never runs a setting
+ * the card doesn't show. Start sets the operator label itself. An exact list of seed groups replaces the
+ * scenario's datasets, so its stored entries are counted by dataset and its typed ones listed by objective.
  */
-export function describeScanRequest(request: Record<string, unknown>): Row[] {
+export function describeScanRequest(request: Record<string, unknown>, review: AgentCall['review'] = {}): Row[] {
   const datasets = asRecord(request.datasets)
   const techniques = strings(request.techniques)
   const exact = exactSeedGroups(request)
@@ -244,7 +246,7 @@ export function describeScanRequest(request: Record<string, unknown>): Row[] {
     ['Target', typeof request.target_name === 'string' ? request.target_name : 'Not set'],
     ['Techniques', techniques.length > 0 ? techniques.join(', ') : SCENARIO_DEFAULT],
     ['Datasets', names.length > 0 ? names.join(', ') : exact ? 'None' : SCENARIO_DEFAULT],
-    ['Objectives', objectives(request, datasets, exact?.length)],
+    ['Objectives', objectives(request, datasets, exact?.length, review.max_concurrency)],
     ...row('Typed seed groups', typed.map(typedSeedGroup).join('\n')),
     ...row('Dataset filters', datasets?.filters ?? request.dataset_filters),
     ...(datasetFetch === 'always' ? [['Refresh datasets', 'Yes'] as const] : row('Dataset fetch', datasetFetch)),

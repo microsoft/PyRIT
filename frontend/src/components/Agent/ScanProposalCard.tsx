@@ -80,7 +80,7 @@ export default function ScanProposalCard({ proposal, current, actions, activeDec
         approval: { action: 'start', label: 'Start', busyLabel: 'Starting…', approve: () => actions.start(proposal.id) },
       } : undefined}>
       <dl className={styles.details}>
-        {describeScanRequest(request).map(([label, value]: readonly [string, string]) => (
+        {describeScanRequest(request, proposal.review).map(([label, value]: readonly [string, string]) => (
           <div key={label} className={styles.row}>
             <dt className={styles.label}>{label}</dt>
             <dd className={styles.value}>{value}</dd>

@@ -1396,7 +1396,8 @@ the reason. The backend logs failures with their tracebacks, including failures 
 registered, the agent can propose it but cannot run it or call its own approval endpoints.
 The pane registers `start_scenario_run`. A scan proposal is the validated request with the conversation's
 operator label and background preparation. A new scan without initializers is checked by its read-only size
-estimate first, and the card shows the estimate. Validation and estimate failures produce no proposal. Approval
+estimate first, and the card shows the estimate. A new scan that leaves `max_concurrency` out shows the route's
+default instead. Validation and estimate failures produce no proposal. Approval
 starts the scan with the call ID as its `client_request_id`, so a repeated or lost start never starts a second scan.
 Valid requests return `awaiting_approval` and a server-generated `call_id`. The owner can
 review the arguments, **Execute**, **Dismiss**, or **Ask for changes**. A revision uses the
