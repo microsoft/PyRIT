@@ -13,7 +13,7 @@ from typing import Annotated, Any, Self, cast
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from pydantic.main import IncEx
 
-from pyrit.models import DatasetExampleProblem, DatasetExampleSelectionErrorCode
+from pyrit.models import SeedGroupSelectionErrorCode, SeedGroupSelectionProblem
 from pyrit.models.request_limits import (
     MAX_CURSOR_LENGTH,
     MAX_IDENTIFIER_LENGTH,
@@ -172,15 +172,16 @@ class ProblemDetail(BaseModel):
 ENTRY_CHANGED_PROBLEM_TYPE = "/errors/entry-changed"
 
 
-class DatasetExampleSelectionProblemDetail(ProblemDetail):
-    """A problem response for an exact dataset example selection that cannot be resolved."""
+class SeedGroupSelectionProblemDetail(ProblemDetail):
+    """A problem response for an exact seed-group selection that cannot be resolved."""
 
-    code: DatasetExampleSelectionErrorCode = Field(..., description="Stable selection error code")
-    problems: list[DatasetExampleProblem] | None = Field(
+    code: SeedGroupSelectionErrorCode = Field(..., description="Stable selection error code")
+    problems: list[SeedGroupSelectionProblem] | None = Field(
         None,
         description=(
-            "Every offending entry by its position in example_selection.examples, with the stored row's "
-            "selection_key and example_id, when the error is about entries; code is the first entry's"
+            "Every offending entry by its position in seed_group_selection.seed_groups, with the stored row's "
+            "group_id and dataset_name (left out for the seeds stored without a dataset name), when the error is "
+            "about entries; code is the first entry's"
         ),
     )
 

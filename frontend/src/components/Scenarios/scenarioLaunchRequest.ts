@@ -1,4 +1,3 @@
-import { exampleSelectionProblem } from '@/components/Datasets/seedExampleSelection'
 import { buildParametersFromForm, type ParameterFormValue } from '@/components/Parameters/parameterForm'
 import type {
   DatasetExampleSelection,
@@ -181,7 +180,7 @@ export interface ScenarioLaunchInput {
 }
 
 /** The launch form section a problem's Go to link moves to. */
-export type LaunchProblemField = 'target' | 'techniques' | 'datasets'
+export type LaunchProblemField = 'target' | 'scorer' | 'techniques' | 'datasets' | 'adversarialTarget'
 
 /** One reason the form can't launch; a null field has no section to go to. */
 export interface LaunchProblem {
@@ -202,10 +201,12 @@ export type BuildRunRequestResult =
   | { ok: true, request: RunScenarioRequest }
   | { ok: false, problems: LaunchProblem[] }
 
-const PROBLEM_FIELD_ORDER: readonly (LaunchProblemField | null)[] = ['target', 'techniques', 'datasets', null]
+const PROBLEM_FIELD_ORDER: readonly (LaunchProblemField | null)[] = [
+  'target', 'scorer', 'techniques', 'datasets', 'adversarialTarget', null,
+]
 
 /** Problems grouped by field in the list's order, keeping the order checks found them within each field. */
-function orderedProblems(problems: LaunchProblem[]): LaunchProblem[] {
+export function orderedProblems(problems: LaunchProblem[]): LaunchProblem[] {
   return [...problems].sort((left, right) =>
     PROBLEM_FIELD_ORDER.indexOf(left.field) - PROBLEM_FIELD_ORDER.indexOf(right.field))
 }
@@ -258,7 +259,7 @@ export function buildEstimateRequest({
   }
   addProblem(null, linkedDatasetError)
   addProblem(null, techniqueEditError)
-  addProblem(null, scorerError)
+  addProblem('scorer', scorerError)
 
   let scenarioParams: Record<string, unknown> | null = null
   if (dynamicParameters.length > 0) {
@@ -283,8 +284,6 @@ export function buildEstimateRequest({
   }
 
   if (exampleSelection) {
-    const selectionError = exampleSelectionProblem(exampleSelection)
-    if (selectionError) problems.push({ field: 'datasets', message: selectionError })
     if (Object.keys(datasetEdits).length > 0) problems.push({ field: 'datasets', message: EXACT_SELECTION_DATASET_CONFLICT })
   }
   if (problems.length > 0) return { ok: false, problems: orderedProblems(problems) }

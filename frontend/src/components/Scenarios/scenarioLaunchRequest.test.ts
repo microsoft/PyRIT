@@ -84,11 +84,6 @@ describe('exact example selection requests', () => {
     expect(result).toEqual({ ok: false, problems: [{ field: 'datasets', message: EXACT_SELECTION_DATASET_CONFLICT }] })
   })
 
-  it('refuses an empty selection instead of falling back to the scenario datasets', () => {
-    expect(buildRunRequest(makeInput({ exampleSelection: { examples: [] } })))
-      .toEqual({ ok: false, problems: [{ field: 'datasets', message: 'Select at least one example.' }] })
-  })
-
   it('ignores a dataset table error that the selection replaced', () => {
     const result = buildEstimateRequest(makeInput({ exampleSelection: EXAMPLE_SELECTION, datasetProblems: [{ message: 'Bad limit.', limitKey: 'total' }] }))
 

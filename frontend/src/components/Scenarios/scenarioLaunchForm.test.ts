@@ -138,6 +138,24 @@ describe('scenario launch form', () => {
     expect(next).toBe(current)
   })
 
+  it('clears every technique, preset tokens included, and a baseline the user can uncheck', () => {
+    const next = reduce(state({ selectedTechniques: ['a', 'preset:token'], baselineChecked: true }), [
+      { type: 'clearTechniques', includesBaseline: true },
+    ], { ...RULES, presetTokens: new Set(['preset:token']) })
+
+    expect(next.selectedTechniques).toEqual([])
+    expect(next.baselineChecked).toBe(false)
+  })
+
+  it('clears every technique and leaves a locked baseline alone', () => {
+    const next = reduce(state({ selectedTechniques: ['a', 'b'], baselineChecked: true }), [
+      { type: 'clearTechniques', includesBaseline: false },
+    ])
+
+    expect(next.selectedTechniques).toEqual([])
+    expect(next.baselineChecked).toBe(true)
+  })
+
   it('drops techniques that are no longer offered', () => {
     const next = reduce(state({ selectedTechniques: ['a', 'removed'] }), [{ type: 'keepAvailableTechniques' }])
 

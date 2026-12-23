@@ -77,7 +77,7 @@ def test_get_scorer_info_excludes_abstract_and_non_scorers():
     assert "TrueFalseScorer" not in names
     assert "FloatScaleScorer" not in names
     assert "ConversationScorer" not in names
-    assert "BatchScorer" not in names
+    assert "ScorerPromptValidator" not in names
 
 
 def test_get_scorer_info_includes_scorers_outside_the_message_families():

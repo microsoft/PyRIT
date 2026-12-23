@@ -1,7 +1,7 @@
 import type { ScenarioDatasetRequest, ScenarioDatasetSettings } from '@/types'
 
 import {
-  datasetCanRefresh, datasetLoadingChoice, datasetNameWithOrigin, datasetRegenerates, datasetTotalLimit,
+  datasetCanRefresh, datasetLoadingChoice, datasetNameWithOrigin, datasetRegenerates, datasetSize, datasetTotalLimit,
   withScanLevelLoading,
 } from './datasetPresentation'
 
@@ -30,14 +30,26 @@ describe('datasetNameWithOrigin', () => {
     ['local', 'Local files'], ['remote', 'Remote provider'], ['generated', 'Generated'], ['user', 'User'],
   ])('displays recorded %s origin with the catalog label', (origin, label) => {
     expect(datasetNameWithOrigin('sample', {
-      name: 'sample', selection_key: 'dataset:named:sample', loaded: true, provider_available: false,
-      origins: [origin], logical_examples: 1, seed_pieces: 1, objectives: 1, objective_rows: 1, prompt_rows: 0,
+      name: 'sample', dataset_name: 'sample', loaded: true, provider_available: false,
+      origins: [origin], seed_group_count: 1, seed_pieces: 1, objectives: 1, objective_rows: 1, prompt_rows: 0,
       attached_prompts: null, seed_types: ['objective'], modalities: [], harm_categories: [],
       has_unlabeled_harm_categories: false,
     })).toBe(`sample (${label})`)
   })
   it('does not guess the origin of an unloaded dataset', () => {
     expect(datasetNameWithOrigin('sample', undefined)).toBe('sample (Unknown)')
+  })
+})
+
+describe('datasetSize', () => {
+  const dataset = {
+    name: 'sample', dataset_name: 'sample', loaded: true, provider_available: false,
+    seed_group_count: 1, seed_pieces: 1, objectives: 1, objective_rows: 1, prompt_rows: 0, attached_prompts: null,
+    seed_types: ['objective' as const], modalities: [], harm_categories: [], has_unlabeled_harm_categories: false,
+  }
+  it('counts a loaded dataset in seed groups without a limit', () => {
+    expect(datasetSize(dataset, 'all')).toBe('1 seed group')
+    expect(datasetSize({ ...dataset, seed_group_count: 1200 }, 'all')).toBe('1,200 seed groups')
   })
 })
 
@@ -85,8 +97,8 @@ describe('withScanLevelLoading', () => {
 
 describe('datasetCanRefresh', () => {
   const dataset = {
-    name: 'sample', selection_key: 'dataset:named:sample', loaded: true, provider_available: false,
-    logical_examples: 1, seed_pieces: 1, objectives: 1, objective_rows: 1, prompt_rows: 0, attached_prompts: null,
+    name: 'sample', dataset_name: 'sample', loaded: true, provider_available: false,
+    seed_group_count: 1, seed_pieces: 1, objectives: 1, objective_rows: 1, prompt_rows: 0, attached_prompts: null,
     seed_types: ['objective' as const], modalities: [], harm_categories: [], has_unlabeled_harm_categories: false,
   }
   it('needs a registered or configured provider, or saved generation settings', () => {

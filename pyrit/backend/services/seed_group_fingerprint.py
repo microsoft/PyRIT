@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Selection-key parsing and the dataset-example content fingerprint."""
+"""The stored seed-group content fingerprint."""
 
 from __future__ import annotations
 
@@ -15,31 +15,10 @@ if TYPE_CHECKING:
 
     from pyrit.models import SeedRecord
 
-_NAMED_PREFIX = "dataset:named:"
-_UNNAMED_KEY = "dataset:unnamed"
 
-
-def parse_dataset_selection_key(selection_key: str) -> str | None:
+def seed_group_fingerprint(*, dataset_name: str | None, group_id: UUID, members: Sequence[SeedRecord]) -> str:
     """
-    Return the dataset name for a browse selection key.
-
-    Returns:
-        str | None: The dataset name, or None for the unnamed population.
-
-    Raises:
-        ValueError: If the key is not ``dataset:unnamed`` or ``dataset:named:<non-empty>``.
-    """
-    if selection_key == _UNNAMED_KEY:
-        return None
-    name = selection_key.removeprefix(_NAMED_PREFIX)
-    if not name or name == selection_key:
-        raise ValueError(f"Invalid dataset selection key: {selection_key}")
-    return name
-
-
-def dataset_example_fingerprint(*, selection_key: str, example_id: UUID, members: Sequence[SeedRecord]) -> str:
-    """
-    Hash one logical example's browse identity and stored inspection records.
+    Hash one stored seed group's browse identity and stored inspection records.
 
     Member order is the memory order. The digest changes when members are added or removed
     and when any stored ``SeedRecord`` field changes, including values, roles, sequence,
@@ -52,13 +31,18 @@ def dataset_example_fingerprint(*, selection_key: str, example_id: UUID, members
     content whose stored shape the client never saw. ``v`` versions intentional changes
     to this document format itself.
 
+    Args:
+        dataset_name: The seed group's dataset, or None for the seeds stored without a dataset name.
+        group_id: The seed group's ID.
+        members: The seed group's stored records, in memory order.
+
     Returns:
         str: Lowercase SHA-256 hex digest, 64 characters.
     """
     document: dict[str, Any] = {
-        "v": 1,
-        "selection_key": selection_key,
-        "example_id": str(example_id).lower(),
+        "v": 2,
+        "dataset_name": dataset_name or None,
+        "group_id": str(group_id).lower(),
         "members": [member.model_dump(mode="json") for member in members],
     }
     payload = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")

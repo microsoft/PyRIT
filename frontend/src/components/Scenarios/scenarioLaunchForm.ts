@@ -78,6 +78,7 @@ export type ScenarioLaunchFormAction =
   | { type: 'keepAvailableTechniques' }
   | { type: 'setBaseline', checked: boolean }
   | { type: 'toggleTag', memberNames: string[], includesBaseline: boolean, select: boolean }
+  | { type: 'clearTechniques', includesBaseline: boolean }
   | { type: 'setDatasetEdits', edits: ScenarioDatasetRequest }
   | { type: 'setDatasetProblems', problems: DatasetSettingProblem[] }
   | { type: 'clearExampleSelection' }
@@ -218,6 +219,12 @@ export function reduceScenarioLaunchForm(
         baselineChecked: action.includesBaseline ? action.select : state.baselineChecked,
       }
     }
+    case 'clearTechniques':
+      return {
+        ...state,
+        selectedTechniques: [],
+        baselineChecked: action.includesBaseline ? false : state.baselineChecked,
+      }
     case 'setDatasetEdits':
       return { ...state, datasetEdits: action.edits }
     case 'setDatasetProblems':

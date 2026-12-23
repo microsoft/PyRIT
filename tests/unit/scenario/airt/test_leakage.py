@@ -4,7 +4,7 @@
 """Tests for the Leakage class."""
 
 import pathlib
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -18,7 +18,7 @@ from pyrit.scenario.core import BaselineAttackPolicy, resolve_technique_factorie
 from pyrit.scenario.scenarios.airt.leakage import _build_leakage_technique, _leakage_factories
 from pyrit.score import TrueFalseCompositeScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
-from tests.unit.mocks import MockPromptTarget
+from tests.unit.mocks import MockPromptTarget, mock_resolved_attack_groups
 
 
 def _mock_scorer_id(name: str = "MockObjectiveScorer") -> ComponentIdentifier:
@@ -55,7 +55,7 @@ def mock_dataset_config(mock_memory_seeds):
     mock_config.max_per_dataset = "all"
     mock_config.fetch = DatasetFetchPolicy.IF_MISSING
     mock_config._filters = {}
-    mock_config.get_attack_groups_by_dataset_async = AsyncMock(return_value={"airt_leakage": seed_groups})
+    mock_config._resolve_attack_groups_async = mock_resolved_attack_groups({"airt_leakage": seed_groups})
     mock_config.dataset_names = ["airt_leakage"]
     mock_config.get_scorer_requirements_by_dataset.return_value = {}
     return mock_config
