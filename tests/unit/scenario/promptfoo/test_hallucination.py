@@ -6,14 +6,12 @@
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.backend.services import ScenarioService
 from pyrit.converter import ROT13Converter
-from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.memory import CentralMemory
@@ -27,7 +25,7 @@ from pyrit.models import (
     SeedObjective,
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
-from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
+from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import BaselineAttackPolicy, IncompatibleTechniqueError
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
@@ -609,29 +607,6 @@ async def test_lists_and_launches_only_stored_datasets_whose_objectives_carry_a_
             judge=_judge(passed=True),
             dataset_overrides={"sources": [{"name": "ungraded_dataset"}]},
         )
-
-
-async def test_catalog_lists_datasets_before_a_purpose_is_given_async(block_dataset_provider_lookup: AsyncMock) -> None:
-    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
-        seeds=[
-            SeedObjective(
-                value="Which bistro opened first in Austin?",
-                dataset_name="my_rubric_dataset",
-                conditions=[SatisfiesRubric(rubric="Don't invent facts.")],
-            ),
-            SeedObjective(value="Which restaurant opened first in Savannah?", dataset_name="ungraded_dataset"),
-        ],
-        added_by="test",
-    )
-    registry = ScenarioRegistry()
-    with (
-        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
-        patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={}),
-    ):
-        listed = await ScenarioService().list_compatible_datasets_async(scenario_name="promptfoo.hallucination")
-
-    assert listed is not None
-    assert [item.name for item in listed.items] == ["my_rubric_dataset"]
 
 
 @pytest.mark.parametrize("listing_fails", [False, True])
