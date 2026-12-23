@@ -6545,6 +6545,10 @@ class MemoryInterface(abc.ABC):
         When a stored seed is copied to a new group, its caller-visible ID is updated after
         successful insertion; a copy that would otherwise reuse the stored group ID is moved to a
         new group so editing it cannot alter the original group.
+        Seeds that share a prompt group ID are copied together, or as one copy per dataset when a seed
+        appears under several. Use ``add_seed_groups_to_memory_async`` when one call copies a
+        mixed-dataset group to several datasets, or copies a group and extends the original, because a
+        flat list does not say which members belong to which copy.
 
         Decomposition trees, including prompts grouped with their objectives, deduplicate as complete
         units by execution identity, group membership, parent links, and ordered path steps. Descriptive
@@ -6563,18 +6567,38 @@ class MemoryInterface(abc.ABC):
         await self._prepare_seeds_for_storage_async(seeds=seeds, added_by=added_by)
         await self._run_database_operation_async(self._insert_prepared_seeds, seeds=seeds)
 
-    def _insert_prepared_seeds(self, *, seeds: Sequence[Seed[Any]]) -> None:
+    def _insert_prepared_seeds(self, *, seeds: Sequence[Seed[Any]], input_groups: Sequence[int] | None = None) -> None:
         """
         Deduplicate and store seeds after their media is prepared.
 
         Decomposition trees, with the seeds grouped with their objectives, are stored as whole
         units; every other seed is deduplicated individually or by its complete prompt group.
+
+        Args:
+            seeds (Sequence[Seed]): The prepared seeds to store.
+            input_groups (Sequence[int] | None): The caller's seed group index of each position in
+                ``seeds``, when the seeds came from separate seed groups.
         """
         units, independent = split_decomposition_units(seeds)
         for unit in units:
             self._insert_decomposition_unit(unit=unit)
-        if independent:
+        if not independent:
+            return
+        if input_groups is None:
             self._insert_independent_seeds(seeds=independent)
+            return
+        independent_ids = {id(seed) for seed in independent}
+        appearances: list[Seed[Any]] = []
+        appearance_groups: dict[int, int] = {}
+        for seed, group_index in zip(seeds, input_groups, strict=True):
+            if id(seed) not in independent_ids:
+                continue
+            # A seed object in several input groups is a member of each. Its later appearances are
+            # internal copies, so only its first group can change the caller's object.
+            appearance = seed if id(seed) not in appearance_groups else seed.model_copy()
+            appearance_groups[id(appearance)] = group_index
+            appearances.append(appearance)
+        self._insert_independent_seeds(seeds=appearances, input_groups=appearance_groups)
 
     def _insert_decomposition_unit(self, *, unit: DecompositionUnit) -> None:
         """
@@ -6805,38 +6829,21 @@ class MemoryInterface(abc.ABC):
             if seed.id not in member_ids and seed.prompt_group_id not in member_groups
         ]
 
-    def _insert_independent_seeds(self, *, seeds: Sequence[Seed[Any]]) -> None:
-        """Deduplicate and store seeds that are not part of a decomposition tree."""
+    def _insert_independent_seeds(
+        self, *, seeds: Sequence[Seed[Any]], input_groups: Mapping[int, int] | None = None
+    ) -> None:
+        """
+        Deduplicate and store seeds that are not part of a decomposition tree.
+
+        Args:
+            seeds (Sequence[Seed]): The seeds to store.
+            input_groups (Mapping[int, int] | None): The caller's seed group index of each seed, by
+                object id, when the seeds came from separate seed groups. Each seed is then a
+                distinct object.
+        """
         existing_seeds = self._exclude_stored_decomposition_seeds(
             existing_seeds=self._get_existing_seed_keys(seeds=seeds)
         )
-        # Compute each stored seed's full member identity once; retained groups and the
-        # complete-group check both use it.
-        existing_group_members: list[tuple[uuid.UUID, str | None, str, uuid.UUID | None]] = []
-        for dataset, seed in existing_seeds:
-            if seed.prompt_group_id is not None:
-                existing_group_members.append(
-                    (seed.prompt_group_id, dataset, self._seed_group_member_key(seed), seed.id)
-                )
-        retained_group_ids = self._get_new_seed_group_ids(seeds=seeds, existing_group_members=existing_group_members)
-        stored_group_members = {
-            (group_id, dataset, member_key)
-            for group_id, dataset, member_key, _ in existing_group_members
-            if group_id in retained_group_ids
-        }
-        # Everything not retained as a new group is deduplicated by one execution key, computed
-        # once per stored seed. Seeds that are not retained include singleton groups and groups
-        # whose complete membership is already stored, so a metadata-only edit and the same seed
-        # arriving grouped or standalone deduplicate identically.
-        stored_standalone_pairs: set[tuple[str | None, str | None, str]] = set()
-        stored_standalone_hashes: set[tuple[str | None, str]] = set()
-        if any(prompt.value_sha256 and prompt.prompt_group_id not in retained_group_ids for prompt in seeds):
-            for dataset, seed in existing_seeds:
-                standalone_key = self._seed_standalone_key(seed)
-                if dataset:
-                    stored_standalone_pairs.add((seed.value_sha256, dataset, standalone_key))
-                else:
-                    stored_standalone_hashes.add((seed.value_sha256, standalone_key))
         # Any incoming seed may be a copy of a stored row, not only retained group members, so look
         # up every seed ID before inserting. A copy keeps its caller-visible ID, but it must not
         # reuse the stored primary key when its execution identity changed.
@@ -6849,26 +6856,65 @@ class MemoryInterface(abc.ABC):
             if seed_ids
             else {}
         )
+        copy_unit = self._get_seed_copy_units(seeds=seeds, input_groups=input_groups)
+        copied_group_ids = self._get_copied_group_ids(seeds=seeds, stored_groups=stored_groups, copy_unit=copy_unit)
 
+        def target_group_id(seed: Seed[Any]) -> uuid.UUID | None:
+            if seed.prompt_group_id is None:
+                return None
+            return copied_group_ids.get(copy_unit(seed), seed.prompt_group_id)
+
+        # Compute each stored seed's full member identity once; retained groups and the
+        # complete-group check both use it.
+        existing_group_members: list[tuple[uuid.UUID, str | None, str, uuid.UUID | None]] = []
+        for dataset, seed in existing_seeds:
+            if seed.prompt_group_id is not None:
+                existing_group_members.append(
+                    (seed.prompt_group_id, dataset, self._seed_group_member_key(seed), seed.id)
+                )
+        retained_group_ids = self._get_new_seed_group_ids(
+            seeds=seeds, existing_group_members=existing_group_members, target_group_id=target_group_id
+        )
+
+        stored_group_members = {
+            (group_id, dataset, member_key)
+            for group_id, dataset, member_key, _ in existing_group_members
+            if group_id in retained_group_ids
+        }
+        # Everything not retained as a new group is deduplicated by one execution key, computed
+        # once per stored seed. Seeds that are not retained include singleton groups and groups
+        # whose complete membership is already stored, so a metadata-only edit and the same seed
+        # arriving grouped or standalone deduplicate identically.
+        stored_standalone_pairs: set[tuple[str | None, str | None, str]] = set()
+        stored_standalone_hashes: set[tuple[str | None, str]] = set()
+        if any(prompt.value_sha256 and target_group_id(prompt) not in retained_group_ids for prompt in seeds):
+            for dataset, seed in existing_seeds:
+                standalone_key = self._seed_standalone_key(seed)
+                if dataset:
+                    stored_standalone_pairs.add((seed.value_sha256, dataset, standalone_key))
+                else:
+                    stored_standalone_hashes.add((seed.value_sha256, standalone_key))
         entries: MutableSequence[SeedEntry] = []
         copied_seed_ids: list[tuple[Seed[Any], uuid.UUID]] = []
         for prompt in seeds:
             if not prompt.value_sha256:
                 continue
+            group_id = target_group_id(prompt)
             # A seed without a dataset name matches the hash in any dataset, mirroring the
             # filter that is applied when dataset_name is not supplied.
-            if prompt.prompt_group_id in retained_group_ids:
-                if prompt.id in stored_groups and stored_groups[prompt.id] == prompt.prompt_group_id:
+            if group_id in retained_group_ids:
+                if prompt.id in stored_groups and stored_groups[prompt.id] == group_id:
                     continue
                 if (
-                    prompt.prompt_group_id,
+                    group_id,
                     prompt.dataset_name or None,
                     self._seed_group_member_key(prompt),
                 ) in stored_group_members:
                     continue
                 entry = SeedEntry(entry=prompt)
-                if prompt.id in stored_groups:
+                if prompt.id in stored_groups or group_id != prompt.prompt_group_id:
                     entry.id = uuid.uuid4()
+                    entry.prompt_group_id = group_id
                     copied_seed_ids.append((prompt, entry.id))
                 entries.append(entry)
                 continue
@@ -6952,11 +6998,90 @@ class MemoryInterface(abc.ABC):
             separators=(",", ":"),
         )
 
+    @staticmethod
+    def _get_seed_copy_units(
+        *, seeds: Sequence[Seed[Any]], input_groups: Mapping[int, int] | None
+    ) -> Callable[[Seed[Any]], tuple[uuid.UUID | None, object]]:
+        """
+        Identify the members that are copied together when a stored group goes to another dataset.
+
+        Seeds from a caller's seed group copy together, moved or not, so each copy keeps every
+        member. Seeds passed without seed groups copy by prompt group, unless the same seed
+        appears in it under several datasets, which can only mean one copy per dataset.
+
+        Returns:
+            Callable[[Seed], tuple[uuid.UUID | None, object]]: The copy unit of a seed.
+        """
+        groups = input_groups or {}
+        datasets_by_seed: dict[tuple[uuid.UUID, uuid.UUID], set[str | None]] = {}
+        for seed in seeds:
+            if seed.prompt_group_id is not None and seed.id is not None and id(seed) not in groups:
+                datasets_by_seed.setdefault((seed.prompt_group_id, seed.id), set()).add(seed.dataset_name or None)
+        split_groups = {group_id for (group_id, _), datasets in datasets_by_seed.items() if len(datasets) > 1}
+
+        def copy_unit(seed: Seed[Any]) -> tuple[uuid.UUID | None, object]:
+            if id(seed) in groups:
+                return seed.prompt_group_id, ("input", groups[id(seed)])
+            if seed.prompt_group_id in split_groups:
+                return seed.prompt_group_id, ("dataset", seed.dataset_name or None)
+            return seed.prompt_group_id, None
+
+        return copy_unit
+
+    def _get_copied_group_ids(
+        self,
+        *,
+        seeds: Sequence[Seed[Any]],
+        stored_groups: Mapping[uuid.UUID, uuid.UUID | None],
+        copy_unit: Callable[[Seed[Any]], tuple[uuid.UUID | None, object]],
+    ) -> dict[tuple[uuid.UUID | None, object], uuid.UUID]:
+        """
+        Assign a new group ID to each copy unit that brings a stored group into another dataset.
+
+        A unit is a copy when one of its members keeps a stored seed's ID and group ID but names a
+        dataset that does not hold that seed. The database decides whether the stored seed is in
+        the named dataset, so the name is compared under the column's collation, as in
+        ``_get_existing_seed_keys``. Members without a dataset name never make a copy.
+
+        Returns:
+            dict[tuple[uuid.UUID | None, object], uuid.UUID]: New group IDs by copy unit.
+        """
+        ids_by_dataset: dict[str, set[uuid.UUID]] = {}
+        for seed in seeds:
+            if (
+                seed.dataset_name
+                and seed.id is not None
+                and seed.prompt_group_id is not None
+                and stored_groups.get(seed.id) == seed.prompt_group_id
+            ):
+                ids_by_dataset.setdefault(seed.dataset_name, set()).add(seed.id)
+        stored_in_dataset: set[tuple[str, uuid.UUID]] = set()
+        for dataset_name, ids in ids_by_dataset.items():
+            # The name takes one bind of the statement's budget.
+            for entry in self._execute_batched_query(
+                SeedEntry,
+                batch_column=SeedEntry.id,
+                batch_values=list(ids),
+                other_conditions=[SeedEntry.dataset_name == dataset_name],
+                batch_size=self._MAX_BIND_VARS - 1,
+            ):
+                stored_in_dataset.add((dataset_name, entry.id))
+        copied_group_ids: dict[tuple[uuid.UUID | None, object], uuid.UUID] = {}
+        for seed in seeds:
+            if (
+                seed.dataset_name
+                and seed.id in ids_by_dataset.get(seed.dataset_name, ())
+                and (seed.dataset_name, seed.id) not in stored_in_dataset
+            ):
+                copied_group_ids.setdefault(copy_unit(seed), uuid.uuid4())
+        return copied_group_ids
+
     def _get_new_seed_group_ids(
         self,
         *,
         seeds: Sequence[Seed[Any]],
         existing_group_members: Sequence[tuple[uuid.UUID, str | None, str, uuid.UUID | None]],
+        target_group_id: Callable[[Seed[Any]], uuid.UUID | None],
     ) -> set[uuid.UUID]:
         """
         Retain multi-seed groups unless an equivalent complete group is already stored.
@@ -6966,9 +7091,10 @@ class MemoryInterface(abc.ABC):
         """
         members_by_group: dict[uuid.UUID, Counter[tuple[str | None, str]]] = {}
         for seed in seeds:
-            if seed.prompt_group_id is not None:
-                key = (seed.dataset_name or None, self._seed_group_member_key(seed))
-                members_by_group.setdefault(seed.prompt_group_id, Counter())[key] += 1
+            group_id = target_group_id(seed)
+            if group_id is not None:
+                dataset = seed.dataset_name or None
+                members_by_group.setdefault(group_id, Counter())[(dataset, self._seed_group_member_key(seed))] += 1
         members_by_group = {group_id: members for group_id, members in members_by_group.items() if members.total() > 1}
         if not members_by_group:
             return set()
@@ -8118,6 +8244,12 @@ class MemoryInterface(abc.ABC):
         """
         Insert a list of seed groups into the memory storage.
 
+        Seeds are deduplicated as in ``add_seeds_to_memory_async``. Each seed group is one copy
+        unit: when it copies a stored group into another dataset, every member goes to that copy,
+        including members whose dataset did not change. When a copied group shares a seed object with
+        another group, the object keeps only one group's IDs; give each group its own
+        ``model_copy()`` to use the groups again.
+
         Args:
             prompt_groups (Sequence[SeedGroup]): A list of prompt groups to insert.
             added_by (str): The user who added the prompt groups.
@@ -8128,10 +8260,10 @@ class MemoryInterface(abc.ABC):
         """
         if not prompt_groups:
             raise ValueError("At least one prompt group must be provided.")
-        # Validates the prompt group IDs and sets them if possible before leveraging
-        # the add_seeds_to_memory_async method.
+        # Validates the prompt group IDs and sets them if possible before storing the seeds.
         all_seeds: MutableSequence[Seed[Any]] = []
-        for prompt_group in prompt_groups:
+        input_groups: list[int] = []
+        for group_index, prompt_group in enumerate(prompt_groups):
             if not prompt_group.seeds:
                 raise ValueError("Seed group must have at least one seed.")
             # Determine the prompt group ID.
@@ -8148,7 +8280,11 @@ class MemoryInterface(abc.ABC):
                 seed.prompt_group_id = prompt_group_id
 
             all_seeds.extend(prompt_group.seeds)
-        await self.add_seeds_to_memory_async(seeds=all_seeds, added_by=added_by)
+            input_groups.extend([group_index] * len(prompt_group.seeds))
+        await self._prepare_seeds_for_storage_async(seeds=all_seeds, added_by=added_by)
+        await self._run_database_operation_async(
+            self._insert_prepared_seeds, seeds=all_seeds, input_groups=input_groups
+        )
 
     def _execute_get_seed_groups(
         self,

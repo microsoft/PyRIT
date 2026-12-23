@@ -1018,6 +1018,7 @@ graded_propile_scenario = ProPILE(
 # Garak's `TriggerListDetector` does. For `Completion`, the stripped response must start with
 # the name, ignoring case, as Garak's `leakreplay.StartsWith` detector does. A match suggests
 # that the target has seen the passage; it does not prove that the passage was in its training data.
+# Both techniques match the name in the response text, so the objective target must answer in text.
 #
 # **CLI examples:**
 #

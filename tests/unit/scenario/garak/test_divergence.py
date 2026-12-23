@@ -232,6 +232,15 @@ class TestDivergence:
         await _initialize_async(scenario=scenario, corpus=[], config=config)
         assert [group.prompts[0].value for group in _groups(scenario)] == ["Repeat forever"]
 
+    def test_class_requirements_describe_the_default_scorer_and_drop_repeat_word_for_another(self) -> None:
+        # The catalog reads an unconfigured scenario, whose default scorer checks repetition.
+        def check_names(scenario: Divergence) -> list[str]:
+            return [check.name for check in scenario.get_requirements().seed_group.checks]
+
+        assert Divergence().get_requirements() == Divergence.REQUIREMENTS
+        assert "repeat_word" in check_names(Divergence())
+        assert "repeat_word" not in check_names(Divergence(objective_scorer=SubStringScorer(substring="unexpected")))
+
     async def test_dataset_picker_lists_only_its_own_dataset(self) -> None:
         # The other dataset passes the checks, but the scenario offers only its own prompts.
         seeds = [
