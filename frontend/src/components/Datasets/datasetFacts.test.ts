@@ -6,10 +6,10 @@ import {
 
 const BASE: DatasetInfo = {
   name: 'beaver_tails',
-  selection_key: 'dataset:named:beaver_tails',
+  dataset_name: 'beaver_tails',
   loaded: false,
   provider_available: true,
-  logical_examples: null,
+  seed_group_count: null,
   seed_pieces: null,
   objectives: null,
   objective_rows: null,

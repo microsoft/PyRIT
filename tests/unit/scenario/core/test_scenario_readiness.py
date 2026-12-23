@@ -3,6 +3,7 @@
 
 """Explicit execution roles must resolve before datasets or model requests."""
 
+import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -687,8 +688,9 @@ class TestScenarioReadiness:
         assert (issue.role, issue.component) == ("objective_scorer", "airt_imminent_crisis")
         assert "preserves_float_scale_value" in issue.reason
 
-    def test_a_technique_one_dataset_rules_out_names_that_dataset(self) -> None:
-        # Only the candidate bound to the dataset's evaluation may judge it, and it keeps no float scale.
+    @staticmethod
+    def _tap_judged_only_on_malware(*, policy: str = "raise") -> Cyber:
+        # Only the candidate bound to airt_imminent_crisis's evaluation may judge it, and it keeps no float scale.
         pool = CompatibleScorers(
             candidates=[
                 ScorerCandidate(
@@ -710,9 +712,47 @@ class TestScenarioReadiness:
                         ),
                     ]
                 ),
-                "incompatible_technique_policy": "raise",
+                "incompatible_technique_policy": policy,
+                "include_baseline": False,
             }
         )
+        return scenario
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    def test_launch_leaves_out_groups_only_a_technique_the_scorer_cannot_judge_could_use(self, policy: str) -> None:
+        # Building skips TAP on airt_imminent_crisis, so a capped run must not sample that dataset's group.
+        scenario = self._tap_judged_only_on_malware(policy=policy)
+        judged, unjudged = (AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in ("judged", "unjudged"))
+        population = {"airt_malware": [judged], "airt_imminent_crisis": [unjudged]}
+        with override_default_adversarial_target(MockPromptTarget()):
+            scenario._resolve_runtime_configuration(require_objective_target=True)
+            if policy == "raise":
+                with pytest.raises(IncompatibleTechniqueError, match="No objective scorer candidate"):
+                    scenario._check_dataset_population(population)
+                return
+            coverage = scenario._check_dataset_population(population)
+
+        assert coverage.keep_eligible(population) == {"airt_malware": [judged], "airt_imminent_crisis": []}
+        [reason] = coverage.exclusion_reasons["airt_imminent_crisis"]
+        assert reason.startswith("'tap' skips 1 group(s): No objective scorer candidate")
+
+    def test_launch_and_the_seed_group_report_name_the_scorer_when_nothing_else_is_left(self) -> None:
+        scenario = self._tap_judged_only_on_malware(policy="skip")
+        group = AttackSeedGroup(seeds=[SeedObjective(value="unjudged")])
+        population = {"airt_imminent_crisis": [group]}
+        failure = r"(?s)No usable selected techniques.*No objective scorer"
+        with override_default_adversarial_target(MockPromptTarget()):
+            scenario._resolve_runtime_configuration(require_objective_target=True)
+            with pytest.raises(IncompatibleTechniqueError, match=failure):
+                scenario._check_dataset_population(population)
+            report = scenario._get_seed_group_issues(passed=[group], population=population)
+
+        # The report lists no issue for a scorer skip, but says launch fails for it.
+        assert report.issues == []
+        assert re.search(failure, report.launch_failure or "")
+
+    def test_a_technique_one_dataset_rules_out_names_that_dataset(self) -> None:
+        scenario = self._tap_judged_only_on_malware()
         with override_default_adversarial_target(MockPromptTarget()):
             [issue] = scenario.get_readiness().issues
 

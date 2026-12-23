@@ -3,9 +3,10 @@
 
 """RapidResponse with an objective scorer pool: selection, readiness, identity, run plan, and resume."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.mocks import patch_resolved_attack_groups
 
 from pyrit.models import (
     AttackSeedGroup,
@@ -109,12 +110,7 @@ GROUPS = {
 async def _initialize(scenario: RapidResponse, *, target, dataset_config, groups=None) -> RapidResponse:
     from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 
-    with patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value=groups or GROUPS,
-    ):
+    with patch_resolved_attack_groups(groups or GROUPS):
         scenario.set_params_from_args(
             args={
                 "objective_target": target,
@@ -145,9 +141,7 @@ async def test_scenarios_that_do_not_check_dataset_scorer_requirements_reject_th
 async def test_opted_in_scenarios_judge_each_dataset_with_its_bound_scorer(scenario_class, objective_target, judges):
     hate, violence = judges
     scenario = scenario_class(objective_scorer=_pool(hate, violence))
-    with patch.object(
-        DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", new_callable=AsyncMock, return_value=GROUPS
-    ):
+    with patch_resolved_attack_groups(GROUPS):
         scenario.set_params_from_args(
             args={"objective_target": objective_target, "dataset_config": _dataset_config(), "include_baseline": True}
         )

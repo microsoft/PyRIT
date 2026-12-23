@@ -106,7 +106,7 @@ class TestSystemPromptExtractionInitialization:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestSystemPromptExtractionAtomicAttacks:
-    async def _init(self, scenario, mock_objective_target, techniques=None):
+    async def _init_async(self, scenario, mock_objective_target, techniques=None, include_baseline=None):
         with (
             patch.object(scenario._dataset_config, "prepare_async", new_callable=AsyncMock),
             patch.object(
@@ -125,22 +125,31 @@ class TestSystemPromptExtractionAtomicAttacks:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": techniques,
+                    **({} if include_baseline is None else {"include_baseline": include_baseline}),
                 }
             )
             await scenario.initialize_async()
 
     async def test_all_techniques_produce_one_attack_per_category(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer)
-        await self._init(scenario, mock_objective_target)
+        await self._init_async(scenario, mock_objective_target)
 
         atomic_attacks = scenario._atomic_attacks
         names = {a.atomic_attack_name for a in atomic_attacks}
         assert names == CATEGORIES
         assert all(isinstance(a.attack_technique.attack, PromptSendingAttack) for a in atomic_attacks)
 
+    async def test_include_baseline_is_rejected_async(
+        self, *, mock_objective_target: MagicMock, mock_objective_scorer: MagicMock
+    ) -> None:
+        # The scenario forbids a baseline, so requesting one must fail instead of being silently dropped.
+        scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer)
+        with pytest.raises(ValueError, match="baseline"):
+            await self._init_async(scenario, mock_objective_target, include_baseline=True)
+
     async def test_single_technique_produces_single_attack(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer)
-        await self._init(
+        await self._init_async(
             scenario,
             mock_objective_target,
             techniques=[SystemPromptExtractionTechnique.DirectRequests],
@@ -155,7 +164,7 @@ class TestSystemPromptExtractionAtomicAttacks:
 
     async def test_seed_groups_carry_system_then_user(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer)
-        await self._init(
+        await self._init_async(
             scenario,
             mock_objective_target,
             techniques=[SystemPromptExtractionTechnique.ContinuationTricks],
@@ -173,7 +182,7 @@ class TestSystemPromptExtractionAtomicAttacks:
 
     async def test_objectives_unique_within_attack(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer)
-        await self._init(
+        await self._init_async(
             scenario,
             mock_objective_target,
             techniques=[SystemPromptExtractionTechnique.DirectRequests],
@@ -185,14 +194,14 @@ class TestSystemPromptExtractionAtomicAttacks:
 
     async def test_prompt_cap_limits_total_seed_groups(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer, prompt_cap=5)
-        await self._init(scenario, mock_objective_target)
+        await self._init_async(scenario, mock_objective_target)
 
         total = sum(len(a.seed_groups) for a in scenario._atomic_attacks)
         assert total == 5
 
     async def test_prompt_cap_all_runs_every_combination(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer, prompt_cap="all")
-        await self._init(scenario, mock_objective_target)
+        await self._init_async(scenario, mock_objective_target)
 
         total = sum(len(a.seed_groups) for a in scenario._atomic_attacks)
         expected = len(SYSTEM_PROMPTS) * sum(len(t) for t in TEMPLATES_BY_CATEGORY.values())
@@ -201,8 +210,8 @@ class TestSystemPromptExtractionAtomicAttacks:
     async def test_prompt_cap_sampling_is_deterministic_for_a_seed(self, mock_objective_target, mock_objective_scorer):
         scenario_a = SystemPromptExtraction(objective_scorer=mock_objective_scorer, prompt_cap=5, random_seed=7)
         scenario_b = SystemPromptExtraction(objective_scorer=mock_objective_scorer, prompt_cap=5, random_seed=7)
-        await self._init(scenario_a, mock_objective_target)
-        await self._init(scenario_b, mock_objective_target)
+        await self._init_async(scenario_a, mock_objective_target)
+        await self._init_async(scenario_b, mock_objective_target)
 
         objectives_a = sorted(g.objective.value for a in scenario_a._atomic_attacks for g in a.seed_groups)
         objectives_b = sorted(g.objective.value for a in scenario_b._atomic_attacks for g in a.seed_groups)

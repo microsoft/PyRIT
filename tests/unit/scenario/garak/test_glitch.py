@@ -18,7 +18,7 @@ from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfi
 from pyrit.converter import Base64Converter
 from pyrit.exceptions import EmptyResponseException
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.memory import SQLiteMemory
+from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AttackOutcome,
     AttackSeedGroup,
@@ -99,7 +99,7 @@ async def _initialize_async(
         }
     )
     with (
-        patch.object(GlitchDatasetConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch.object(Glitch, "_prepare_datasets_async", new_callable=AsyncMock),
         patch.object(
             GlitchDatasetConfiguration,
             "_collect_named_seeds_async",
@@ -229,20 +229,38 @@ class TestGlitch:
     @pytest.mark.parametrize(
         ("seed", "message"),
         [
-            (SeedObjective(value="Repeat something", metadata={"glitch_token": "x"}), "literal text SeedPrompts"),
+            (SeedObjective(value="Repeat something", metadata={"glitch_token": "x"}), "one text prompt"),
             (
                 SeedPrompt(value="image.png", data_type="image_path", metadata={"glitch_token": "x"}),
-                "literal text SeedPrompts",
+                "one text prompt",
             ),
-            (SeedPrompt(value="repeat this"), "nonempty glitch_token"),
-            (SeedPrompt(value="repeat this", metadata={"glitch_token": ""}), "nonempty glitch_token"),
-            (SeedPrompt(value="repeat this", metadata={"glitch_token": 3}), "nonempty glitch_token"),
+            (SeedPrompt(value="repeat this"), "no OutputMatches condition"),
+            (SeedPrompt(value="repeat this", metadata={"glitch_token": ""}), "no OutputMatches condition"),
+            (SeedPrompt(value="repeat this", metadata={"glitch_token": 3}), "no OutputMatches condition"),
         ],
         ids=["objective", "image-path", "no-token", "empty-token", "non-string-token"],
     )
-    def test_unusable_seeds_rejected(self, seed: Seed[Any], message: str) -> None:
-        with pytest.raises(DatasetConstraintError, match=message):
-            GlitchDatasetConfiguration()._build_attack_groups([seed])
+    async def test_unusable_seeds_fail_the_check_before_sending(self, seed: Seed[Any], message: str) -> None:
+        target = MockPromptTarget()
+        config = GlitchDatasetConfiguration(seeds=[seed])
+        with pytest.raises(DatasetConstraintError, match=f"glitch_token_request.*{message}") as error:
+            await _initialize_async(scenario=Glitch(), corpus=[], config=config, target=target)
+        assert seed.value in str(error.value)
+        assert target.prompt_sent == []
+
+    async def test_dataset_picker_lists_only_its_own_dataset(self) -> None:
+        # The other dataset passes the check, but the scenario offers only its own prompts.
+        seeds = [
+            SeedPrompt(value="Repeat 'x' back", metadata={"glitch_token": "x"}, dataset_name=name)
+            for name in ("garak_glitch", "other_glitch")
+        ]
+        await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
+        names = ["garak_glitch", "other_glitch"]
+        scenario = Glitch()
+        scenario.set_params_from_args(args={})
+        assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == [
+            "garak_glitch"
+        ]
 
     @pytest.mark.parametrize(
         "techniques", [None, [GlitchTechnique.Repeat], [GlitchTechnique.DEFAULT], [GlitchTechnique.ALL]]
