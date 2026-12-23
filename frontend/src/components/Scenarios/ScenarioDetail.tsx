@@ -691,7 +691,12 @@ function ScenarioLaunchForm({
     }),
     [launchInput, prepareDatasetsInBackground, datasetSelectionMessage],
   )
-  // Readiness is the library's verdict on whether the scan can launch.
+  // Readiness is the library's verdict on whether the scan can launch. Loading a dataset changes what it reads, so
+  // the selected datasets that aren't loaded are part of the key.
+  const readinessKey = estimateRequestKey === null ? null : JSON.stringify([
+    estimateRequestKey,
+    selectedDatasetNames.filter((name) => datasetMetadata.items.some((item) => item.name === name && !item.loaded)),
+  ])
   const checkReadiness = useCallback(
     (request: ScenarioRunSizeEstimateRequest, signal: AbortSignal) =>
       scenariosApi.getReadiness(scenario.scenario_name, request, signal),
@@ -702,7 +707,7 @@ function ScenarioLaunchForm({
   // don't vanish and come back with each change.
   const { readiness, shown: shownReadiness, retry: retryReadiness } = useReadinessCheck({
     request: estimateRequest,
-    requestKey: estimateRequestKey,
+    requestKey: readinessKey,
     check: checkReadiness,
     enabled: runtime.ready && !staleSelection && datasetSelectionMessage === null,
     delayMs: ESTIMATE_DEBOUNCE_MS,
@@ -733,6 +738,8 @@ function ScenarioLaunchForm({
     ]),
     [requestResult, readinessIssues, selectionRejection, otherRejection, scenario, targetName, selectedDatasetNames, datasetsShown],
   )
+  // The library loads these before it checks the selection, so readiness leaves their contents to launch.
+  const datasetsLoadedAtLaunch = shownReadiness?.datasets_loaded_at_launch ?? []
   const datasetSelectionKey = JSON.stringify(selectedDatasetNames)
   const reloadDatasetMetadata = datasetMetadata.reload
   const previousDatasetSelection = useRef(datasetSelectionKey)
@@ -888,8 +895,8 @@ function ScenarioLaunchForm({
 
   const recheckReadiness = (): void => {
     retryReadiness()
-    // A rejected estimate blocks the preview too, and what readiness found may be why it was rejected.
-    if (runEstimate.rejection !== null) runEstimate.retry()
+    // What readiness found may also have left the run without a size.
+    runEstimate.retry()
   }
 
   const {
@@ -1312,6 +1319,12 @@ function ScenarioLaunchForm({
                   <MessageBarBody>{omittedLinkedDatasetsMessage(omittedLinkedNames)}</MessageBarBody>
                 </MessageBar>
               )}
+              {datasetsLoadedAtLaunch.length > 0 && (
+                <Text size={200} className={styles.hint} data-testid="datasets-loaded-at-launch">
+                  The dataset selection is checked when the scan starts, after {datasetsLoadedAtLaunch.join(', ')}
+                  {datasetsLoadedAtLaunch.length === 1 ? ' loads' : ' load'}.
+                </Text>
+              )}
               {datasetIssues.map((issue) => (
                 <Text key={issue} block className={styles.errorText} data-testid="dataset-launch-issue">{issue}</Text>
               ))}
@@ -1464,15 +1477,14 @@ function ScenarioLaunchForm({
             open={previewOpen}
             submitting={submitting}
             confirmDisabled={submitting || conversationBusy || !runtime.ready || !defaultsReady
-              || !launchRequestResult.ok || checkingRefreshPolicies || runEstimate.rejection !== null
-              || readiness.state !== 'ready'}
+              || !launchRequestResult.ok || checkingRefreshPolicies || readiness.state !== 'ready'}
             onOpenChange={changePreviewOpen}
             onCancel={dismissPreview}
             onConfirm={() => void confirmLaunch()}
             refresh={{
               checking: checkingRefreshPolicies,
               // A rejected request cannot launch, so its refresh effects do not apply.
-              unconfirmed: unconfirmedRefreshPolicies && launchRequestResult.ok && runEstimate.rejection === null,
+              unconfirmed: unconfirmedRefreshPolicies && launchRequestResult.ok,
               refreshed: refreshDatasets,
               regenerated: regeneratedDatasets,
               edited: editedRefreshDatasets,

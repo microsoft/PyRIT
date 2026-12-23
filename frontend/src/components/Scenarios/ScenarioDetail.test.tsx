@@ -4351,7 +4351,7 @@ describe('ScenarioDetail', () => {
     ])('should check again when Launch scan is pressed on a list showing %s fixed outside the form', async (_, refuse) => {
       const user = userEvent.setup()
       refuse()
-      // The estimate can be rejected for the same reason, and it blocks the preview too.
+      // The estimate can be rejected for the same reason, so the press asks for it again too.
       mockEstimateRun.mockRejectedValue({
         isAxiosError: true, response: { status: 400, data: { detail: 'adversarial_chat is not registered.' } },
       })
@@ -4504,6 +4504,59 @@ describe('ScenarioDetail', () => {
 
       await waitFor(() => expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument())
       expect(screen.queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
+    })
+
+    it('should keep the note of the datasets the scan loads first while readiness checks an edit', async () => {
+      const user = userEvent.setup()
+      jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
+      jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => undefined))
+      mockGetReadiness.mockResolvedValue({ ...READY, datasets_loaded_at_launch: ['harmbench'] })
+      renderDetail(LAUNCH_PATH)
+      const datasets = await screen.findByRole('region', { name: 'Datasets' })
+      expect(await within(datasets).findByTestId('datasets-loaded-at-launch')).toBeInTheDocument()
+      const callsBeforeEdit = mockGetReadiness.mock.calls.length
+
+      const answerEdit = deferReadiness()
+      await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
+
+      // Readiness hasn't answered the edit, so the note from its last answer stays.
+      expect(within(datasets).getByTestId('datasets-loaded-at-launch')).toHaveTextContent('after harmbench loads.')
+      await answerEdit(READY)
+      await waitFor(() => expect(within(datasets).queryByTestId('datasets-loaded-at-launch')).not.toBeInTheDocument())
+    })
+
+    it('should note by the dataset picker the datasets the scan loads before checking them, until they load', async () => {
+      const user = userEvent.setup()
+      let finishLoad: () => void = () => undefined
+      jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
+      jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise((resolve) => {
+        finishLoad = () => resolve({
+          items: [], settings: { sources: [], max_per_dataset: 5, max_total: 'all', fetch: 'if_missing', filters: {} },
+        })
+      }))
+      mockGetReadiness.mockResolvedValue({ ...READY, datasets_loaded_at_launch: ['harmbench'] })
+      renderDetail(LAUNCH_PATH)
+
+      const datasets = await screen.findByRole('region', { name: 'Datasets' })
+      expect(await within(datasets).findByTestId('datasets-loaded-at-launch')).toHaveTextContent(
+        'The dataset selection is checked when the scan starts, after harmbench loads.')
+      expect(screen.getAllByText(/checked when the scan starts/)).toHaveLength(1)
+      const callsBeforeLoad = mockGetReadiness.mock.calls.length
+
+      // Loading harmbench changes nothing in the request, but readiness reads it now, so the form asks again.
+      mockGetReadiness.mockResolvedValue(READY)
+      jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [{
+        ...MISSING_HARMBENCH, loaded: true, seed_group_count: 8, objective_rows: 8, prompt_rows: 0,
+        seed_types: ['objective'], modalities: ['text'],
+      }] })
+      await act(async () => { finishLoad() })
+
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeLoad))
+      expect(mockGetReadiness.mock.calls.at(-1)?.[1]).toEqual(mockGetReadiness.mock.calls[callsBeforeLoad - 1]?.[1])
+      await openRunPreview(user)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(screen.queryByTestId('datasets-loaded-at-launch')).not.toBeInTheDocument()
     })
   })
 
@@ -4676,7 +4729,7 @@ describe('ScenarioDetail', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
 
-    it('should not offer Launch scan in the preview for a request the server rejected', async () => {
+    it('should let readiness, not a rejected estimate, decide whether the preview offers Launch scan', async () => {
       const user = userEvent.setup()
       mockGetScenario.mockResolvedValue(policyScenario())
       mockEstimateRun.mockRejectedValue({
@@ -4687,9 +4740,7 @@ describe('ScenarioDetail', () => {
       const dialog = await openRunPreview(user)
       await waitFor(() => expect(dialog).toHaveTextContent('max_turns must be at least 1.'))
       expect(dialog).toHaveTextContent('Fix the configuration to request an estimate.')
-      expect(dialog).not.toHaveTextContent('Could not check which datasets Regenerate replaces')
-      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
-      expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled()
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
     })
 
     it('should open Browse datasets in a new tab and the ASSERT generator from the Datasets header', async () => {

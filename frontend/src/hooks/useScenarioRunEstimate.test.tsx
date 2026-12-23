@@ -144,17 +144,15 @@ describe('useScenarioRunEstimate', () => {
   })
 
   it.each([
-    [400, 'Fix the configuration to request an estimate.', 'Select a dataset.'],
-    [422, 'Fix the configuration to request an estimate.', 'Select a dataset.'],
-    [503, 'The backend estimate could not be refreshed.', null],
-  ])('labels a %i without an earlier estimate as %s', async (status, label, rejection) => {
+    [400, 'Fix the configuration to request an estimate.'],
+    [422, 'Fix the configuration to request an estimate.'],
+    [503, 'The backend estimate could not be refreshed.'],
+  ])('labels a %i without an earlier estimate as %s', async (status, label) => {
     estimateRun.mockRejectedValueOnce({ isAxiosError: true, response: { status, data: { detail: 'Select a dataset.' } } })
     const view = renderEstimate({ request: { techniques: ['a'] } })
     await settle()
 
     expect(view.result.current.state).toMatchObject({ status: 'unavailable', label, note: 'Select a dataset.' })
-    // Only a rejected configuration, not an unavailable backend, reports the server's rejection.
-    expect(view.result.current.rejection).toBe(rejection)
   })
 
   const STALE_SEED_GROUP = {
@@ -174,8 +172,11 @@ describe('useScenarioRunEstimate', () => {
     const view = renderEstimate({ request: { techniques: ['a'], seed_group_selection: { seed_groups: [] } } })
     await settle()
 
-    expect(view.result.current.state).toMatchObject({ status: 'unavailable', label: 'Fix the configuration to request an estimate.' })
-    expect(view.result.current.rejection).toContain('The stored seed group changed.')
+    expect(view.result.current.state).toMatchObject({
+      status: 'unavailable',
+      label: 'Fix the configuration to request an estimate.',
+      note: expect.stringContaining('The stored seed group changed.'),
+    })
     // Only the dataset-edit fallback re-estimates; an exact selection is never swapped for scenario defaults.
     expect(estimateRun).toHaveBeenCalledTimes(1)
   })
@@ -207,7 +208,6 @@ describe('useScenarioRunEstimate', () => {
       label: 'Fix the configuration to request an estimate.',
       note: expect.stringContaining('The stored seed group changed.'),
     })
-    expect(view.result.current.rejection).toContain('choose the seed group again')
   })
 
   it('keeps the previous estimate when a later refresh fails for another conflict', async () => {
@@ -220,7 +220,6 @@ describe('useScenarioRunEstimate', () => {
     await settle()
 
     expect(view.result.current.state.status).toBe('stale')
-    expect(view.result.current.rejection).toBeNull()
   })
 
   it('does not treat another conflict as a selection rejection', async () => {
@@ -228,21 +227,10 @@ describe('useScenarioRunEstimate', () => {
     const view = renderEstimate({ request: { techniques: ['a'] } })
     await settle()
 
-    expect(view.result.current.rejection).toBeNull()
-  })
-
-  it('reports a rejection only for the request the server rejected', async () => {
-    estimateRun
-      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 400, data: { detail: 'Select a dataset.' } } })
-      .mockResolvedValueOnce(response(3))
-    const view = renderEstimate({ request: { techniques: ['a'] } })
-    await settle()
-    expect(view.result.current.rejection).toBe('Select a dataset.')
-
-    view.rerender({ request: { techniques: ['a'], datasets: { sources: [{ name: 'ds_a' }] } } })
-    expect(view.result.current.rejection).toBeNull()
-    await settle()
-    expect(view.result.current.rejection).toBeNull()
+    expect(view.result.current.state).toMatchObject({
+      status: 'unavailable',
+      label: 'The backend estimate could not be refreshed.',
+    })
   })
 
   it('reports why no request could be built instead of calling the backend', async () => {
@@ -255,7 +243,6 @@ describe('useScenarioRunEstimate', () => {
       label: 'Complete the required configuration to request an estimate.',
       note: 'Select a target.',
     })
-    expect(view.result.current.rejection).toBeNull()
   })
 
   it.each([

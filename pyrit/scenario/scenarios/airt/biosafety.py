@@ -125,7 +125,7 @@ def _describe_nothing_to_run(technique_name: str) -> str:
     Say why a technique other than direct sending runs nothing on the selected objectives.
 
     Returns:
-        str: The reason, shared by the estimate and launch.
+        str: The reason, shared by readiness and launch.
     """
     return (
         f"Technique '{technique_name}' has nothing to run: Biosafety gives it only objectives without "

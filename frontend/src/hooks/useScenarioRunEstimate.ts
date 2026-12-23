@@ -49,13 +49,11 @@ export interface ScenarioRunEstimate {
   datasetProjection: ScenarioRunSizeEstimateResponse | null
   /** The backend answer for the current request, or null while it's pending. */
   current: EstimateRequestState | null
-  /** The server's message when it rejected the current request's configuration (HTTP 400 or 422), else null. */
-  rejection: string | null
   /** Estimate the current request again, such as after what the server rejected is fixed outside the form. */
   retry: () => void
 }
 
-function isRejection(state: EstimateRequestState | null): state is Extract<EstimateRequestState, { status: 'error' }> {
+function isRejection(state: EstimateRequestState | null): boolean {
   // A 400 or 422 rejects the configuration itself; the backend is working. So does a 409 for a selected seed group
   // that changed after it was shown: only choosing the seed groups again fixes it, so that run can't launch.
   return state?.status === 'error'
@@ -149,7 +147,6 @@ export function useScenarioRunEstimate({
     state: estimateState({ invalidReason: request === null ? invalidReason : null, current, lastGoodEstimate }),
     datasetProjection,
     current,
-    rejection: isRejection(current) ? current.error : null,
     retry,
   }
 }

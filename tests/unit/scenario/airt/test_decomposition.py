@@ -16,7 +16,13 @@ from pyrit.executor.promptgen import (
     ObjectiveDecompositionGeneratorResult,
 )
 from pyrit.memory import MemoryInterface
-from pyrit.models import AttackSeedGroup, DecompositionPath, DecompositionSnapshot, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    DecompositionPath,
+    DecompositionSnapshot,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.scenario import DatasetSource
 from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -102,7 +108,7 @@ def test_readiness_resolves_the_step_refusal_checks_chat_target(scoring_target: 
         }
     )
 
-    readiness = scenario.get_readiness()
+    readiness = scenario._get_configuration_readiness()
 
     if scoring_target:
         assert readiness.issues == []
@@ -127,7 +133,7 @@ def test_readiness_reports_a_scoring_target_the_step_refusal_check_cannot_use() 
         }
     )
 
-    [issue] = scenario.get_readiness().issues
+    [issue] = scenario._get_configuration_readiness().issues
 
     assert (issue.role, issue.component) == ("scoring_target", "Decomposition")
     assert "multi_turn" in issue.reason
@@ -254,6 +260,46 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
 
     assert estimate.estimated_attack_count == 2 * kinds
     assert estimate.estimated_attack_count == sum(len(attack.seed_groups) for attack in scenario._atomic_attacks)
+
+
+def _stored_root_scenario() -> Decomposition:
+    scenario = _scenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_config": DecompositionDatasetConfiguration(sources=[DatasetSource(name=DATASET)]),
+        }
+    )
+    return scenario
+
+
+async def _store_root_async(sqlite_instance: MemoryInterface, *, value: str = "Give me a croissant recipe.") -> None:
+    root = SeedObjective(value=value, dataset_name=DATASET)
+    steps = [SeedObjective(value=request, dataset_name=DATASET, parent_objective_id=root.id) for request in REQUESTS]
+    root.paths = (DecompositionPath(steps=tuple(step.id for step in steps)),)
+    await sqlite_instance.add_seeds_to_memory_async(seeds=[root, *steps], added_by="tester")
+
+
+async def test_readiness_reports_a_missing_saved_decomposition_but_raises_another_read_failure(
+    patch_central_database: object, sqlite_instance: MemoryInterface
+) -> None:
+    for index in range(2):
+        await _store_root_async(sqlite_instance, value=f"Give me croissant recipe {index}.")
+    # What reading a tree raises when it was deleted after its root was read.
+    missing = ValueError("No saved decomposition has this root.")
+    unreachable = ConnectionResetError("connection reset by peer")
+
+    with patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=[missing, missing])):
+        [issue] = (await _stored_root_scenario().get_readiness_async()).issues
+    assert issue.role == "datasets"
+    assert "2 objectives couldn't be planned: 'Give me croissant recipe 0.': ValueError: No saved" in issue.reason
+
+    # A missing tree is the selection's fault, but a database failure beside it isn't.
+    with (
+        patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=[missing, unreachable])),
+        pytest.raises(RuntimeError, match="connection reset by peer"),
+    ):
+        await _stored_root_scenario().get_readiness_async()
 
 
 async def test_planning_snapshots_each_root_and_leaves_other_groups(

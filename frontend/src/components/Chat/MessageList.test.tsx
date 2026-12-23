@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FluentProvider, webLightTheme } from "@fluentui/react-components";
+import { FluentProvider, tokens, webLightTheme } from "@fluentui/react-components";
 import MessageList from "./MessageList";
 import { BackendMessage, BackendScore, Message } from "../../types";
 import { backendMessageToFrontend } from "@/utils/messageMapper";
@@ -2171,7 +2171,8 @@ describe("MessageList", () => {
     expect(screen.queryByRole("button", { name: /edit in clean conversation/i })).not.toBeInTheDocument();
   });
 
-  it("should show the full error without a duplicate recovery panel", () => {
+  it("should collapse multi-line error traceback without a duplicate recovery panel", async () => {
+    const user = userEvent.setup();
     const messages: Message[] = [
       {
         role: "assistant",
@@ -2188,14 +2189,31 @@ describe("MessageList", () => {
       <TestWrapper>
         <MessageList
           messages={messages}
+          targetEndpoint="http://localhost:11434/v1"
           onCopyToInput={jest.fn()}
         />
       </TestWrapper>
     );
 
-    expect(
-      screen.getByText(/RuntimeError: target failed.*Traceback.*Full error details/)
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("message-bubble-0")).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+    });
+    expect(screen.getByText(/RuntimeError: target failed/)).toBeInTheDocument();
+    expect(screen.getByTestId("message-0-error-endpoint")).toHaveTextContent(
+      "Target endpoint: http://localhost:11434/v1"
+    );
+    expect(screen.queryByText(/Full error details/)).not.toBeInTheDocument();
+
+    const tracebackToggle = screen.getByRole("button", { name: /Show traceback/i });
+    expect(tracebackToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(tracebackToggle);
+
+    expect(screen.getByRole("button", { name: /Hide traceback/i })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/Traceback \(most recent call last\):/)).toBeInTheDocument();
+    expect(screen.getByText(/Full error details/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Hide traceback/i }));
+    expect(screen.queryByText(/Full error details/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Continue in a clean conversation/i)).not.toBeInTheDocument();
     expect(screen.queryByTestId("message-actions-0")).not.toBeInTheDocument();
 

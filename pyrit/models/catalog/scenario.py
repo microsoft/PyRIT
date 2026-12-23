@@ -347,13 +347,6 @@ class ScenarioRunSizeEstimate(BaseModel):
         description="Scenario parameter values used by this estimate, including implicit runtime defaults.",
     )
     note: str | None = Field(default=None, validation_alias=AliasChoices("note", "caveat"))
-    seed_group_issues: list[SeedGroupIssue] = Field(
-        default_factory=list,
-        description=(
-            "Passed seed groups that a technique or the baseline skips or adapts, or that the scenario rejects, "
-            "ordered by position. Empty for named datasets."
-        ),
-    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -624,7 +617,7 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
     """
     Find stored seed groups for an exact list for a scenario, across several datasets.
 
-    The scan settings are the estimate's, so each found row is marked with the issues an exact
+    The scan settings are the estimate's, and each found row is marked with the issues an exact
     list of the page's rows would report. Unknown keys are refused, so a misspelled filter doesn't
     run a different search.
     """
