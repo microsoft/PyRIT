@@ -39,7 +39,7 @@ import { useRunTechniqueEditor } from '@/hooks/useRunTechniqueEditor'
 import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { useScenarioDetail } from '@/hooks/useScenarioDetail'
 import { useScenarioPreset } from '@/hooks/useScenarioPreset'
-import { useReadinessCheck } from '@/hooks/useReadinessCheck'
+import { readinessErrorMessage, readinessRetryable, useReadinessCheck } from '@/hooks/useReadinessCheck'
 import { useScenarioLaunch } from '@/hooks/useScenarioLaunch'
 import { ESTIMATE_DEBOUNCE_MS, useScenarioRunEstimate } from '@/hooks/useScenarioRunEstimate'
 import ParameterField from '@/components/Parameters/ParameterField'
@@ -698,11 +698,18 @@ function ScenarioLaunchForm({
   })
   const datasetsShown = supportsDatasets || datasetDefaults.sources.length > 0
   const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
+  // A rejected request is one more problem, since another try fails the same way; a server or network failure is not,
+  // because Retry may pass.
+  const readinessRejection = readiness.state === 'error' && !readinessRetryable(readiness)
+    ? readinessErrorMessage(readiness, 'this scan') : null
   const launchRequestResult = useMemo(
-    () => withReadinessProblems(requestResult, readinessIssues === null ? [] : readinessProblems({
-      scenario, issues: readinessIssues, targetName, datasetNames: selectedDatasetNames, datasetsShown,
-    })),
-    [requestResult, readinessIssues, scenario, targetName, selectedDatasetNames, datasetsShown],
+    () => withReadinessProblems(requestResult, [
+      ...(readinessIssues === null ? [] : readinessProblems({
+        scenario, issues: readinessIssues, targetName, datasetNames: selectedDatasetNames, datasetsShown,
+      })),
+      ...(readinessRejection === null ? [] : [{ field: null, message: readinessRejection }]),
+    ]),
+    [requestResult, readinessIssues, readinessRejection, scenario, targetName, selectedDatasetNames, datasetsShown],
   )
   const datasetSelectionKey = JSON.stringify(selectedDatasetNames)
   const reloadDatasetMetadata = datasetMetadata.reload

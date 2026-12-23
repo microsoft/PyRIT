@@ -65,8 +65,8 @@ export async function checkPresets(
     item,
     estimate: settle(scenariosApi.estimateRun(item.preset.scenario_name, presetRequest(item), signal)),
   }))
-  // Each readiness check reads its datasets under the server's shared bound, so they run one at a time, as a suite's
-  // entries do; the estimates only size, so they run together.
+  // The readiness checks run one at a time, as a suite's entries do, so a page of presets doesn't send them all at
+  // once; the estimates only size, so they run together.
   const answered: (typeof pending[number] & { readiness: PromiseSettledResult<ScenarioReadiness> })[] = []
   for (const entry of pending) {
     const { item } = entry

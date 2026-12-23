@@ -4154,12 +4154,13 @@ describe('ScenarioDetail', () => {
       // says it is being checked again.
       const datasets = screen.getByRole('region', { name: 'Datasets' })
       expect(screen.getByTestId('launch-problems')).toHaveTextContent(message)
-      expect(within(screen.getByTestId('launch-problems')).getByRole('status'))
-        .toHaveTextContent('Checking whether this scan can launch...')
+      // The status sits beside the alert, not inside it, so an edit's check isn't announced as the list again.
+      expect(screen.getByText('Checking whether this scan can launch...')).toHaveAttribute('role', 'status')
+      expect(screen.getByTestId('launch-problems')).not.toHaveTextContent('Checking whether this scan can launch...')
       expect(within(datasets).getByTestId('dataset-launch-issue')).toHaveTextContent(message)
       await answerEdit(refused)
 
-      expect(within(screen.getByTestId('launch-problems')).queryByRole('status')).not.toBeInTheDocument()
+      expect(screen.queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
       expect(screen.getByTestId('launch-problems')).toHaveTextContent(message)
       expect(within(datasets).getByTestId('dataset-launch-issue')).toHaveTextContent(message)
       expect(mockStartRun).not.toHaveBeenCalled()
@@ -4202,6 +4203,44 @@ describe('ScenarioDetail', () => {
 
       const dialog = await openRunPreview(user)
       await waitFor(() => expect(dialog).toHaveTextContent('Could not check whether this scan can launch: Try again later.'))
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      mockGetReadiness.mockResolvedValue(READY)
+      await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
+
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(dialog).not.toHaveTextContent('Could not check whether this scan can launch')
+    })
+
+    it('should list a request readiness rejects, with no Retry, and keep it in the list after the preview closes', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockRejectedValue({
+        isAxiosError: true, response: { status: 400, data: { detail: 'This scenario cannot run on the selected target.' } },
+      })
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      await waitFor(() => expect(dialog).toHaveTextContent('This scenario cannot run on the selected target.'))
+      // Another try fails the same way, so it is an issue, not a failed check.
+      expect(dialog).not.toHaveTextContent('Could not check whether this scan can launch')
+      expect(within(dialog).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+      // Closing the preview leaves the rejection in Launch scan's list, as it leaves a readiness issue.
+      expect(await screen.findByTestId('launch-problems'))
+        .toHaveTextContent('This scenario cannot run on the selected target.')
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should offer Retry when readiness could not be reached', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockRejectedValue(new Error('Network Error'))
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      await waitFor(() => expect(dialog).toHaveTextContent('Could not check whether this scan can launch: Network Error'))
       expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
       mockGetReadiness.mockResolvedValue(READY)
       await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
