@@ -595,8 +595,7 @@ describe('FindingPublishDialog', () => {
     expect(within(dialog).queryByText(/no longer exists/)).not.toBeInTheDocument()
   })
 
-  // A missing finding drops the Check instead; the tests above cover it.
-  it.each(contract.problem_types.publish_again.filter(type => type !== '/errors/not-found'))(
+  it.each(contract.problem_types.publish_again)(
     'keeps the Check without warning after %s, which the backend returns before creating anything',
     async (type) => {
       const user = userEvent.setup()

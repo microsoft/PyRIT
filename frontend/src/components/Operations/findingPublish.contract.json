@@ -88,6 +88,7 @@
   },
   "problem_types": {
     "check_again": [
+      "/errors/not-found",
       "/errors/publish-plan-changed",
       "/errors/publish-problems",
       "/errors/publish-too-many",
@@ -95,7 +96,6 @@
     ],
     "publish_again": [
       "/errors/memory-data",
-      "/errors/not-found",
       "/errors/public-origin",
       "/errors/publish-deadline",
       "/errors/publish-destination",

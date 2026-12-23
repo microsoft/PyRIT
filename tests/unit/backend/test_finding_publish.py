@@ -970,6 +970,7 @@ def test_contract_fixture_classifies_every_problem_a_publish_can_return() -> Non
     assert {"/errors/internal-error", "/errors/bad-request"}.isdisjoint(classified)
     # These need a different selection or a new Check; the rest can be published again once the cause is fixed.
     assert check_again == {
+        "/errors/not-found",
         "/errors/publish-plan-changed",
         "/errors/publish-problems",
         "/errors/publish-too-many",

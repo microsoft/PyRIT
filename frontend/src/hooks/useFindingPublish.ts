@@ -104,7 +104,7 @@ export function useFindingPublish(operationId: string, onNotFound?: () => void):
       const apiError = toApiError(cause)
       const publishAgain = apiError.type !== undefined && PUBLISH_AGAIN_TYPES.has(apiError.type)
       const missing = apiError.type === NOT_FOUND_TYPE
-      if (!publishAgain || missing) setCheck(null)
+      if (!publishAgain) setCheck(null)
       const nothingCreated = publishAgain || (apiError.type !== undefined && CHECK_AGAIN_TYPES.has(apiError.type))
       const message = apiErrorMessage(apiError)
       setError({ action: 'publish', message: nothingCreated ? message : `${message} ${OUTCOME_UNKNOWN}` })
