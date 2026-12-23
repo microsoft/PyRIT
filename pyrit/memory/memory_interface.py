@@ -7312,16 +7312,13 @@ class MemoryInterface(abc.ABC):
         unnamed = or_(SeedEntry.dataset_name.is_(None), SeedEntry.dataset_name == "")
         # Typed like the column: an untyped value is sent as unbounded text, which would unbound the grouped name too.
         no_name = literal("", type_=SeedEntry.dataset_name.type)
-        dataset_name = case((unnamed, no_name), else_=SeedEntry.dataset_name)
-        seeds = (
-            select(
-                dataset_name.label("dataset_name"),
-                func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).label("group_id"),
-                case((SeedEntry.seed_type == "objective", 1), else_=0).label("objective"),
-            )
-            .where(scope)
-            .subquery()
-        )
+        group_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).label("group_id")
+        objective = case((SeedEntry.seed_type == "objective", 1), else_=0).label("objective")
+        # Separate, because a CASE over the name would lose its collation on SQLite.
+        seeds = union_all(
+            select(SeedEntry.dataset_name, group_id, objective).where(scope, not_(unnamed)),
+            select(no_name.label("dataset_name"), group_id, objective).where(scope, unnamed),
+        ).subquery()
         seed_groups = (
             select(
                 seeds.c.dataset_name,
@@ -7344,7 +7341,7 @@ class MemoryInterface(abc.ABC):
             .subquery()
         )
         facts = [
-            dataset_name.label("dataset_name"),
+            case((unnamed, no_name), else_=SeedEntry.dataset_name).label("dataset_name"),
             sql_cast(SeedEntry.data_type, String(cls._MAX_GROUPED_KEYWORD)).label("data_type"),
             sql_cast(SeedEntry.seed_type, String(cls._MAX_GROUPED_KEYWORD)).label("seed_type"),
             SeedEntry.origin,
