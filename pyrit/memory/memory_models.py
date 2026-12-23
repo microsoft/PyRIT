@@ -153,7 +153,7 @@ def _bounded_dataset_name(  # pyrit-keyword-only-exempt SQLAlchemy @validates ca
 
 
 # SQL Server otherwise reuses one plan for every dataset name. A small dataset's plan looks up each seed through
-# the name index, which is slow for a large dataset, so a read of whole seeds is planned for the dataset it names.
+# the name index, which is slow for a large dataset, so a read of a whole dataset or a page is planned each time.
 PLAN_FOR_EACH_DATASET = "OPTION (RECOMPILE)"
 
 

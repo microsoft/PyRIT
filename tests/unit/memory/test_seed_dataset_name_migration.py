@@ -29,6 +29,8 @@ _PREVIOUS_REVISION = "d5446ff64bef"
 _REVISION = "a3d5c7e9f1b2"
 _INDEX = "ix_SeedPromptEntries_dataset_name"
 _LONGEST_NAME = "n" * MAX_DATASET_NAME_LENGTH
+# Each emoji takes two of SQL Server's characters.
+_TOO_MANY_EMOJI = "\N{GRINNING FACE}" * (MAX_DATASET_NAME_LENGTH // 2 + 1)
 
 
 @pytest.fixture
@@ -66,7 +68,7 @@ def _schema(connection: sa.Connection) -> tuple[Any, ...]:
 
 
 def test_migration_round_trips_the_limit_and_index_and_keeps_every_seed(connection: sa.Connection) -> None:
-    seeds = _add_seeds(connection, "stored", None, "", "trailing ", _LONGEST_NAME)
+    seeds = _add_seeds(connection, "stored", None, "", "trailing ", _LONGEST_NAME, _TOO_MANY_EMOJI[1:])
     config = _make_config(connection=connection)
     before = _schema(connection)
     assert before[0] is None
@@ -89,8 +91,8 @@ def test_migration_round_trips_the_limit_and_index_and_keeps_every_seed(connecti
     check_schema_migrations(engine=connection.engine)
 
 
-def test_migration_refuses_to_shorten_a_stored_name(connection: sa.Connection) -> None:
-    too_long = _LONGEST_NAME + "x"
+@pytest.mark.parametrize("too_long", [_LONGEST_NAME + "x", _TOO_MANY_EMOJI])
+def test_migration_refuses_to_shorten_a_stored_name(connection: sa.Connection, too_long: str) -> None:
     seeds = _add_seeds(connection, "stored", too_long, too_long)
 
     with pytest.raises(ValueError, match=f"1 stored dataset name.*Rename or delete.*'{too_long}'"):
@@ -123,7 +125,7 @@ def test_sql_server_migration_shortens_the_column_and_keeps_its_collation() -> N
     assert positions == sorted(positions)
 
 
-@pytest.mark.parametrize("name", [_LONGEST_NAME + "x", "\N{GRINNING FACE}" * (MAX_DATASET_NAME_LENGTH // 2 + 1)])
+@pytest.mark.parametrize("name", [_LONGEST_NAME + "x", _TOO_MANY_EMOJI])
 async def test_memory_rejects_a_dataset_name_it_cannot_store(sqlite_instance: MemoryInterface, name: str) -> None:
     with pytest.raises(ValueError, match="dataset_name is 25[78] characters; the most memory stores is 256"):
         await sqlite_instance.add_seeds_to_memory_async(
@@ -149,6 +151,19 @@ def test_reading_one_dataset_uses_the_index(connection: sa.Connection) -> None:
     assert any(_INDEX in row[-1] for row in plan)
 
 
+@pytest.fixture
+def statements() -> Iterator[list[sa.Executable]]:
+    """Every statement that memory sessions run during the test."""
+    captured: list[sa.Executable] = []
+
+    def capture(state: ORMExecuteState) -> None:
+        captured.append(state.statement)
+
+    event.listen(MemorySession, "do_orm_execute", capture)
+    yield captured
+    event.remove(MemorySession, "do_orm_execute", capture)
+
+
 @pytest.mark.parametrize(
     ("filters", "planned_for_dataset"),
     [
@@ -160,18 +175,23 @@ def test_reading_one_dataset_uses_the_index(connection: sa.Connection) -> None:
     ],
 )
 async def test_sql_server_plans_each_whole_dataset_read_for_that_dataset(
-    sqlite_instance: MemoryInterface, filters: dict[str, Any], planned_for_dataset: bool
+    *,
+    sqlite_instance: MemoryInterface,
+    statements: list[sa.Executable],
+    filters: dict[str, Any],
+    planned_for_dataset: bool,
 ) -> None:
-    statements: list[sa.Executable] = []
-
-    def capture(state: ORMExecuteState) -> None:
-        statements.append(state.statement)
-
-    event.listen(MemorySession, "do_orm_execute", capture)
-    try:
-        await sqlite_instance.get_seeds_async(dataset_name="stored", **filters)
-    finally:
-        event.remove(MemorySession, "do_orm_execute", capture)
+    await sqlite_instance.get_seeds_async(dataset_name="stored", **filters)
     [read] = statements
     assert str(read.compile(dialect=mssql.dialect())).endswith("OPTION (RECOMPILE)") is planned_for_dataset
     assert "RECOMPILE" not in str(read.compile(dialect=sqlite.dialect()))
+
+
+async def test_sql_server_plans_each_page_read_for_its_dataset(
+    sqlite_instance: MemoryInterface, statements: list[sa.Executable]
+) -> None:
+    await sqlite_instance.get_seed_group_page_async(dataset_names=["stored"], limit=5, harm_categories=["any"])
+    await sqlite_instance.get_seed_group_page_async(dataset_names=["stored", "other"], limit=5)
+    planned = [str(read.compile(dialect=mssql.dialect())).endswith("OPTION (RECOMPILE)") for read in statements]
+    # A page across datasets can name thousands of them, which SQL Server is slow to plan each time.
+    assert planned == [True, True, False, False]

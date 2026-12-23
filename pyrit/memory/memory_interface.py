@@ -7813,6 +7813,7 @@ class MemoryInterface(abc.ABC):
                     grouped=self._matching_dataset_seed_groups(scope=scope, **filters),
                     limit=limit,
                     after=after,
+                    plan_for_dataset=True,
                 )
                 members = self._get_dataset_seed_group_members(
                     session=session, scope=scope, group_ids=[row["group_id"] for row in rows]
@@ -7831,7 +7832,12 @@ class MemoryInterface(abc.ABC):
 
     @staticmethod
     def _read_seed_group_page(
-        *, session: Session, grouped: Any, limit: int, after: DecodedKeysetCursor | None
+        *,
+        session: Session,
+        grouped: Any,
+        limit: int,
+        after: DecodedKeysetCursor | None,
+        plan_for_dataset: bool = False,
     ) -> tuple[list[Any], int, DecodedKeysetCursor | None]:
         """
         Read the keys of one page of seed groups, newest first.
@@ -7840,6 +7846,7 @@ class MemoryInterface(abc.ABC):
         ``group_id_key``; its earliest ``date_added`` as ``first_added``; and, when one group ID can be
         several rows, the canonical text of its smallest member seed ID as ``seed_key``. Seed groups are
         ordered by ``first_added``, then by ``group_id_key``, then by any ``seed_key``, all descending.
+        ``plan_for_dataset`` is set when ``grouped`` reads one dataset, so SQL Server plans for its size.
 
         Returns:
             tuple[list[Any], int, DecodedKeysetCursor | None]: The page's rows, the number of matching seed
@@ -7848,7 +7855,10 @@ class MemoryInterface(abc.ABC):
         """
         seed_key = grouped.c.get("seed_key")
         order = [grouped.c.first_added, grouped.c.group_id_key, *([seed_key] if seed_key is not None else [])]
-        page = select(grouped)
+        page, count = select(grouped), select(func.count()).select_from(grouped)
+        if plan_for_dataset:
+            page = page.with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
+            count = count.with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
         if after is not None:
             anchor = [after.timestamp, str(uuid.UUID(after.identifier)), after.tiebreaker][: len(order)]
             # Rows after the anchor in descending order: an earlier key, or an equal key and an earlier next one.
@@ -7856,7 +7866,7 @@ class MemoryInterface(abc.ABC):
             for column, value in zip(reversed(order[:-1]), reversed(anchor[:-1]), strict=True):
                 seek = or_(column < value, and_(column == value, seek))
             page = page.where(seek)
-        total = session.execute(select(func.count()).select_from(grouped)).scalar_one()
+        total = session.execute(count).scalar_one()
         rows = session.execute(page.order_by(*(column.desc() for column in order)).limit(limit + 1)).mappings().all()
         next_after = None
         if len(rows) > limit:
