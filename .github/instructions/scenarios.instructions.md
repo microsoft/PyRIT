@@ -170,6 +170,9 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   doesn't change the population, so it needs no bump. Requirements stay out of run identity. A
   scenario-level `TARGET_REQUIREMENTS` is deprecated: a definition is moved into `REQUIREMENTS.objective_target`,
   and a read returns that requirement with a warning.
+- The catalog shows what a scenario needs before launch: the registry calls `get_requirements()` on an
+  unconfigured scenario, so an override must work before `initialize_async()`, and each requirement type's
+  `describe()` names and words its own requirements. Technique requirements stay out of the catalog.
 
 ## Dataset Loading
 

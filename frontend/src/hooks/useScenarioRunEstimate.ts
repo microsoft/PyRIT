@@ -88,7 +88,7 @@ export function useScenarioRunEstimate({
         .estimateRun(scenarioName, request, controller.signal)
         .then((response) => {
           if (isStale()) return
-          const result = mapScenarioRunEstimate(response, 'request')
+          const result = mapScenarioRunEstimate(response)
           setDatasetProjection(response)
           setRequestState({ status: 'resolved', requestKey, result, datasetSettings: response.effective_datasets })
           if (result.status === 'available' || result.status === 'conditional') {
@@ -143,7 +143,6 @@ function estimateState({
   if (invalidReason !== null) {
     return {
       status: 'unavailable',
-      scope: 'request',
       label: REQUIRED_CONFIGURATION_LABEL,
       note: invalidReason,
     }
@@ -161,7 +160,6 @@ function estimateState({
         }
       : {
           status: 'unavailable',
-          scope: 'request',
           label: isRejection(current) ? REJECTED_CONFIGURATION_LABEL : 'The backend estimate could not be refreshed.',
           note: current.error,
         }
@@ -173,5 +171,5 @@ function estimateState({
       label: 'Updating for the current configuration…',
     }
   }
-  return { status: 'loading', scope: 'request' }
+  return { status: 'loading' }
 }
