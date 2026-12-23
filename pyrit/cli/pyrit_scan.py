@@ -1083,11 +1083,17 @@ async def _poll_until_terminal_async(
     from pyrit.models import ScenarioRunState
 
     terminal_states = {ScenarioRunState.COMPLETED, ScenarioRunState.FAILED, ScenarioRunState.CANCELLED}
+    # The summary printed for a failed or cancelled run lists every failed attack, so their last poll doesn't
+    # stream them again; a completed run's results don't, so its last poll does.
+    summarized_states = {ScenarioRunState.FAILED, ScenarioRunState.CANCELLED}
 
     seen_retry_attack_ids: set[str] = set()
+    seen_failed_attack_ids: set[str] = set()
     while True:
         run: ScenarioRunSummary = await client.get_scenario_run_async(scenario_result_id=scenario_result_id)
         _output.print_scenario_retry_warnings(run=run, seen_attack_ids=seen_retry_attack_ids)
+        if run.status not in summarized_states:
+            _output.print_scenario_failure_warnings(run=run, seen_attack_ids=seen_failed_attack_ids)
         _output.print_scenario_run_progress(run=run)
         if run.status in terminal_states:
             return run

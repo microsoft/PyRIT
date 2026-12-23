@@ -702,6 +702,9 @@ class AttackErrorSummary(BaseModel):
     error_type: str | None = Field(None, description="Exception class name")
     error_message: str | None = Field(None, description="Exception message")
     total_retries: int = Field(0, ge=0, description="Retry attempts recorded for this attack")
+    attack_result_id: str | None = Field(
+        None, description="Stable ID of the errored attack result (used to de-duplicate), when known"
+    )
 
 
 class AttackRetrySummary(BaseModel):

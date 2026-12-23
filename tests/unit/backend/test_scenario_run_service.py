@@ -5391,6 +5391,7 @@ class TestScenarioRunServiceFailedAttackReporting:
         errored.error_type = "RateLimitError"
         errored.error_message = "429 Too Many Requests"
         errored.total_retries = 4
+        errored.attack_result_id = "ar-errored"
 
         db_result = _make_db_scenario_result(
             result_id="sr-mixed",
@@ -5411,6 +5412,7 @@ class TestScenarioRunServiceFailedAttackReporting:
         assert failed.error_type == "RateLimitError"
         assert failed.error_message == "429 Too Many Requests"
         assert failed.total_retries == 4
+        assert failed.attack_result_id == "ar-errored"
 
     async def test_negative_error_attack_retries_are_clamped(self, mock_memory) -> None:
         from pyrit.models import AttackOutcome

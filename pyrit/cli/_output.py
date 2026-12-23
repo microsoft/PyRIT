@@ -436,9 +436,66 @@ def print_scenario_retry_warnings(*, run: ScenarioRunSummary, seen_attack_ids: s
                 exc = f"{exc}: {_truncate_text(message[0], max_length=160)}"
             location = _format_retry_location(retry)
             _cprint(
-                f"  ! retry #{retry.attempt_number} [{attack.atomic_attack_name}]{location}: {exc}",
+                _console_safe(f"  ! retry #{retry.attempt_number} [{attack.atomic_attack_name}]{location}: {exc}"),
                 color="yellow",
             )
+
+
+def print_scenario_failure_warnings(*, run: ScenarioRunSummary, seen_attack_ids: set[str]) -> None:
+    """
+    Print failed attacks seen for the first time.
+
+    Called during polling so failures stream to the console as each errored attack result
+    lands, while the run keeps going. ``seen_attack_ids`` is mutated to de-duplicate across
+    polls. Failures without an attack-result ID can't be de-duplicated, so they're left to the
+    final summary.
+
+    Args:
+        run: ``ScenarioRunSummary`` from ``GET /api/scenarios/runs/{id}``.
+        seen_attack_ids: Attack-result IDs already printed; updated in place.
+    """
+    new_failures = [
+        (attack_id, failed)
+        for failed in run.failed_attacks
+        if (attack_id := failed.attack_result_id) is not None and attack_id not in seen_attack_ids
+    ]
+    if not new_failures:
+        return
+
+    # Finalize the in-place progress line, as the retry warnings do.
+    print()
+    for attack_id, failed in new_failures:
+        seen_attack_ids.add(attack_id)
+        error = failed.error_type or "Error"
+        message = (failed.error_message or "").strip().splitlines()
+        if message:
+            error = f"{error}: {_truncate_text(message[0], max_length=160)}"
+        _cprint(_console_safe(f"  x failed [{failed.atomic_attack_name}]: {error}"), color="red")
+
+
+def _console_safe(text: str) -> str:
+    """
+    Escape terminal control characters and replace what the console's encoding can't show, so a live warning can't
+    act on the terminal or abort polling.
+
+    Args:
+        text (str): The text to print.
+
+    Returns:
+        str: The text, with control characters escaped and unencodable characters replaced.
+    """
+    from pyrit.common.text_helper import escape_control_characters
+
+    text = escape_control_characters(text)
+    encoding = sys.stdout.encoding or "utf-8"
+    try:
+        text.encode(encoding)
+    except UnicodeEncodeError:
+        return text.encode(encoding, errors="replace").decode(encoding)
+    except LookupError:
+        # A stream that names an encoding Python doesn't know does its own encoding.
+        return text
+    return text
 
 
 def print_scenario_run_progress(*, run: ScenarioRunSummary) -> None:

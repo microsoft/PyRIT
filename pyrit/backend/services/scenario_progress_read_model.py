@@ -1260,6 +1260,7 @@ class ScenarioProgressReadModel:
                         error_type=result.error_type,
                         error_message=result.error_message,
                         total_retries=result.total_retries,
+                        attack_result_id=result.attack_result_id,
                     )
                 )
             if result.retries or (result.total_retries and result.total_retries > 0):
