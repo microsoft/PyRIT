@@ -3,6 +3,7 @@
 
 """Tests for the DeletionResidue scenario and its datasets."""
 
+import logging
 import pathlib
 import random
 import re
@@ -21,6 +22,7 @@ from pyrit.models import (
     MessagePiece,
     OutputMatches,
     SeedDataset,
+    SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
 )
@@ -28,10 +30,12 @@ from pyrit.models.dataset_limit import ResolvedDatasetLimit
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import (
+    AttackTechniqueFactory,
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     DatasetFetchPolicy,
     DatasetSource,
+    TechniqueRequirements,
 )
 from pyrit.scenario.airt import DeletionResidue, DeletionResidueTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy, DatasetConstraintError
@@ -567,6 +571,43 @@ async def test_child_total_that_empties_a_dataset_raises_async(sqlite_instance) 
 
     with pytest.raises(DatasetConstraintError, match="No attack groups for required coverage keys"):
         await _initialize_from_memory_async(sqlite_instance, dataset_config=dataset_config)
+
+
+async def test_capped_run_leaves_out_a_dataset_no_technique_can_use_async(
+    sqlite_instance, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Only the targets objectives are sendable by this technique, so keeps has no group the run can use.
+    targets = SeedDataset.from_yaml_file(DATASET_DIR / DATASET_FILES[DELETION_RESIDUE_TARGETS_DATASET])
+    targets_objectives_only = SeedDataset(
+        seeds=[seed for seed in targets.seeds if isinstance(seed, SeedObjective)],
+        dataset_name=DELETION_RESIDUE_TARGETS_DATASET,
+    )
+    keeps = SeedDataset.from_yaml_file(DATASET_DIR / DATASET_FILES[DELETION_RESIDUE_KEEPS_DATASET])
+    await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[targets_objectives_only, keeps], added_by="test")
+    objective_only = AttackTechniqueFactory(
+        name="prompt_sending",
+        attack_class=PromptSendingAttack,
+        requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
+    )
+    scenario = DeletionResidue()
+    names = [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_KEEPS_DATASET]
+    scenario.set_params_from_args(
+        args={"objective_target": MockPromptTarget(), "dataset_config": _named(names, max_total=3)}
+    )
+
+    with (
+        patch.object(DeletionResidue, "_get_readiness_factories", return_value={"prompt_sending": objective_only}),
+        caplog.at_level(logging.WARNING),
+    ):
+        await scenario.initialize_async()
+
+    counts = {atomic.atomic_attack_name: len(atomic.seed_groups) for atomic in scenario._atomic_attacks}
+    assert counts == {f"prompt_sending_{DELETION_RESIDUE_TARGETS_DATASET}": 3}
+    exclusions = [
+        r.getMessage() for r in caplog.records if "that no selected technique or baseline can use" in r.getMessage()
+    ]
+    assert len(exclusions) == 1
+    assert f"Dataset '{DELETION_RESIDUE_KEEPS_DATASET}': excluding 16 group(s)" in exclusions[0]
 
 
 async def test_cap_below_selected_datasets_raises_async(sqlite_instance) -> None:

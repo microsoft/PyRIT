@@ -248,21 +248,6 @@ async def test_technique_that_cannot_run_an_inline_group_raises_under_the_raise_
         await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY, policy=IncompatibleTechniquePolicy.RAISE)
 
 
-@pytest.mark.usefixtures("patch_central_database")
-async def test_scenario_with_dataset_requirements_excludes_an_inline_group_no_technique_can_use(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    config = DatasetAttackConfiguration(seed_groups=[_objective("goal"), _conversation("conversation goal")])
-
-    with caplog.at_level(logging.WARNING):
-        scenario = await _initialize(
-            dataset_config=config, factory=_OBJECTIVE_ONLY, scenario_class=_UserPromptsOnlyScenario
-        )
-
-    assert _planned(scenario) == [[("goal", 0)]]
-    assert "Dataset 'inline': excluding 1 group(s) that no selected technique or baseline can use" in caplog.text
-
-
 async def _estimate_issues(
     *,
     dataset_config: DatasetAttackConfiguration,

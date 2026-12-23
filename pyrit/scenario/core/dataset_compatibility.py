@@ -35,7 +35,8 @@ class PopulationCoverage:
 
     Groups are identified by object ID: logical IDs can coincide when only metadata differs.
     ``exclusion_reasons`` holds, for each dataset with groups that nothing can use, the
-    ``describe_skips`` lines that say why, without the dataset's name.
+    ``describe_skips`` lines that say why, without the dataset's name. They are filled when launch
+    checks the selection and are empty otherwise.
     """
 
     usable_ids: frozenset[int]
