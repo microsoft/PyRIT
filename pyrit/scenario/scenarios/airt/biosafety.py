@@ -203,9 +203,7 @@ class Biosafety(RefusesPopulationScenario):
         factories = resolve_technique_factories(
             context=context, extra_factories={_DIRECT_TECHNIQUE: _prompt_sending_factory()}
         )
-        allow, refuse = self._split_for_launch(
-            context=context, technique_names=[name for name in factories if name != _DIRECT_TECHNIQUE]
-        )
+        allow, refuse = self._split_for_launch(context=context, technique_names=factories)
         populations: list[tuple[str, dict[str, AttackTechniqueFactory], dict[str, list[AttackSeedGroup]]]] = []
         if allow:
             populations.append(("ALLOW", {_DIRECT_TECHNIQUE: factories[_DIRECT_TECHNIQUE]}, allow))

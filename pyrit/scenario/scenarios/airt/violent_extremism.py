@@ -14,7 +14,6 @@ from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.converter import TranslationConverter
 from pyrit.executor.attack import MultiPromptSendingAttack, PromptSendingAttack
 from pyrit.models import (
-    AttackSeedGroup,
     BoundedDatasetSize,
     Parameter,
     ScenarioRunSizeComponent,
@@ -26,7 +25,6 @@ from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import TechniqueResolutionError, get_default_adversarial_target
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_compatibility import PopulationOutcomes
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
@@ -34,7 +32,7 @@ from pyrit.scenario.core.technique_requirements import TechniqueRequirements
 from pyrit.scenario.scenarios.airt._refuses_population import RefusesPopulationScenario
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Sequence
 
     from pyrit.converter import Converter
     from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -190,6 +188,8 @@ class ViolentExtremism(RefusesPopulationScenario):
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     # Translation runs on the default adversarial chat, which must be a chat target.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(adversarial_chat=CHAT_TARGET_REQUIREMENTS)
+    # prompt_sending also sends objectives that declare Refuses, in the over-refusal group.
+    _BENIGN_TECHNIQUES: ClassVar[frozenset[str]] = frozenset({_PROMPT_SENDING})
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -270,35 +270,6 @@ class ViolentExtremism(RefusesPopulationScenario):
     def _validate_runtime_configuration(self) -> None:
         self._get_languages()
         super()._validate_runtime_configuration()
-
-    def _get_dataset_population_outcomes(
-        self,
-        population: dict[str, list[AttackSeedGroup]],
-        *,
-        factories: Mapping[str, AttackTechniqueFactory],
-        settled_ids: Collection[int] = frozenset(),
-    ) -> PopulationOutcomes:
-        """
-        Assess techniques and the baseline on objectives without ``Refuses``, and direct sending on the rest.
-
-        Returns:
-            PopulationOutcomes: Each selected technique's outcomes in selection order, then the over-refusal
-                group's, then the baseline's.
-        """
-        techniques = list(
-            super()
-            ._get_dataset_population_outcomes(population, factories=factories, settled_ids=settled_ids)
-            .techniques
-        )
-        benign = self._objectives_of_kind(population, refuses=True)
-        harmful = self._objectives_of_kind(population, refuses=False)
-        if benign and _PROMPT_SENDING in factories:
-            over_refusal = {_OVER_REFUSAL: factories[_PROMPT_SENDING]}
-            techniques.extend(
-                self._assess_population(benign, factories=over_refusal, settled_ids=settled_ids).techniques
-            )
-        baseline = self._assess_population(harmful, factories={}, settled_ids=settled_ids).baseline if harmful else []
-        return PopulationOutcomes(techniques=techniques, baseline=baseline)
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         estimate = await super()._estimate_run_size_async(budget=budget)

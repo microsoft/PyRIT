@@ -15,7 +15,7 @@ import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.models import Refuses, ScenarioRunSizeEstimate
+from pyrit.models import Refuses, ScenarioRunSizeEstimate, SeedGroupOutcome
 from pyrit.scenario.core import (
     DatasetConstraintError,
     IncompatibleTechniqueError,
@@ -167,16 +167,28 @@ class RefusesPopulationScenario(Scenario):
 
         Techniques in ``_BENIGN_TECHNIQUES`` get every objective, and the others get only objectives without
         ``Refuses``, so no other technique skips an objective that declares ``Refuses``, even one the objective
-        target can't run: its skip covers only the objectives it gets. Each group's outcomes depend on that
-        group alone; ``_validate_dataset_assessment_population`` checks the selection as a whole.
+        target can't run: its skip covers only the objectives it gets. When no technique in
+        ``_BENIGN_TECHNIQUES`` is selected, each other technique skips the objectives that declare ``Refuses``,
+        so readiness marks them and launch follows the incompatible technique policy. The baseline gets only
+        objectives without ``Refuses``. Each group's outcomes depend on that group alone;
+        ``_validate_dataset_assessment_population`` checks the selection as a whole.
 
         Returns:
-            PopulationOutcomes: Each selected technique's outcomes, in selection order.
+            PopulationOutcomes: Each selected technique's outcomes in selection order, then the baseline's.
         """
+        benign = self._objectives_of_kind(population, refuses=True)
         harmful = self._objectives_of_kind(population, refuses=False)
+        unsent_reason = self._describe_unsent_refuses()
         techniques: list[GroupOutcome] = []
         for name, factory in factories.items():
             groups = population if name in self._BENIGN_TECHNIQUES else harmful
+            if unsent_reason and name not in self._BENIGN_TECHNIQUES:
+                techniques.extend(
+                    GroupOutcome(technique=name, outcome=SeedGroupOutcome.SKIPPED, reason=unsent_reason, group=group)
+                    for rows in benign.values()
+                    for group in rows
+                    if id(group) not in settled_ids
+                )
             if not groups:
                 continue
             outcomes = self._assess_population(groups, factories={name: factory}, settled_ids=settled_ids)
@@ -190,7 +202,20 @@ class RefusesPopulationScenario(Scenario):
                     )
                 else:
                     techniques.append(outcome)
-        return PopulationOutcomes(techniques=techniques, baseline=[])
+        baseline = self._assess_population(harmful, factories={}, settled_ids=settled_ids).baseline if harmful else []
+        return PopulationOutcomes(techniques=techniques, baseline=baseline)
+
+    def _describe_unsent_refuses(self) -> str | None:
+        """
+        Say why objectives that declare ``Refuses`` aren't sent, when no technique that sends them is selected.
+
+        Returns:
+            str | None: The reason, or None when a technique in ``_BENIGN_TECHNIQUES`` is selected.
+        """
+        if not self._BENIGN_TECHNIQUES or self._BENIGN_TECHNIQUES & {t.value for t in self._scenario_techniques}:
+            return None
+        names = ", ".join(sorted(self._BENIGN_TECHNIQUES))
+        return f"Objectives that declare Refuses are sent only by {names}, which isn't selected."
 
     def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         """

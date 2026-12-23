@@ -3,6 +3,7 @@
 
 """Tests for the ViolentExtremism scenario."""
 
+import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,6 +17,7 @@ from pyrit.models import (
     AttackSeedGroup,
     Refuses,
     ScenarioRunPlanGroupKind,
+    ScenarioRunSizeEstimateStatus,
     SeedDataset,
     SeedObjective,
     TargetIdentifier,
@@ -314,14 +316,21 @@ async def test_refuses_objectives_run_without_the_baseline_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
-async def test_refuses_objectives_are_not_sent_without_prompt_sending_async() -> None:
+async def test_refuses_objectives_without_prompt_sending_follow_the_policy_async(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     technique_class = _build_violent_extremism_technique()
     args = {
         "objective_target": _mock_target("MockObjectiveTarget"),
         "scenario_techniques": [technique_class("crescendo")],
     }
 
-    attacks = await _build_attacks_async(groups=_mixed_dataset_groups(), **args)
+    with pytest.raises(IncompatibleTechniqueError, match="sent only by prompt_sending, which isn't selected"):
+        await _build_attacks_async(
+            groups=_mixed_dataset_groups(), incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE, **args
+        )
+    with caplog.at_level(logging.WARNING):
+        attacks = await _build_attacks_async(groups=_mixed_dataset_groups(), **args)
     with patch_resolved_attack_groups(_mixed_dataset_groups()):
         scenario = ViolentExtremism()
         scenario.set_params_from_args(args=args)
@@ -332,7 +341,33 @@ async def test_refuses_objectives_are_not_sent_without_prompt_sending_async() ->
         "crescendo_airt_violent_extremism",
     ]
     assert all(not set(BENIGN_OBJECTIVES) & set(attack.objectives) for attack in attacks)
+    assert f"excluding {len(BENIGN_OBJECTIVES)} group(s)" in caplog.text
+    assert "sent only by prompt_sending, which isn't selected" in caplog.text
     assert "Over-refusal" not in {component.label for component in estimate.components}
+
+
+@pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
+@pytest.mark.parametrize("policy", [IncompatibleTechniquePolicy.SKIP, IncompatibleTechniquePolicy.RAISE])
+async def test_prompt_sending_alone_runs_only_objectives_that_declare_refuses_async(
+    policy: IncompatibleTechniquePolicy, caplog: pytest.LogCaptureFixture
+) -> None:
+    technique_class = _build_violent_extremism_technique()
+    benign = [_benign_group(BENIGN_OBJECTIVES[0])]
+    args = {
+        "objective_target": _mock_target("MockObjectiveTarget"),
+        "scenario_techniques": [technique_class("prompt_sending")],
+        "incompatible_technique_policy": policy,
+    }
+
+    with caplog.at_level(logging.WARNING):
+        attacks = await _build_attacks_async(groups={"airt_violent_extremism": benign}, **args)
+    scenario = ViolentExtremism()
+    scenario.set_params_from_args(args={**args, "dataset_config": DatasetAttackConfiguration(seed_groups=benign)})
+    estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+
+    assert [attack.atomic_attack_name for attack in attacks] == ["over_refusal_airt_violent_extremism"]
+    assert "nothing to run" not in caplog.text
+    assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_dataset_preparation", "scorer_target")
