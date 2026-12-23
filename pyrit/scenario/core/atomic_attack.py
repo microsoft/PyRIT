@@ -287,8 +287,12 @@ class AtomicAttack:
         """Check each group's messages against the converters the built attack holds."""
         attack = self._attack_technique.attack
         configurations = attack.get_request_converters()
-        # An attack with other parameters may read the group in its own way, so what it sends isn't known here.
-        if not configurations or attack.params_type not in (AttackParameters, PromptSendingAttackParameters):
+        # What gets sent isn't known here if the attack reads the group in its own way, or each group has overrides.
+        if (
+            not configurations
+            or attack.params_type not in (AttackParameters, PromptSendingAttackParameters)
+            or self._attack_execute_params.get("field_overrides")
+        ):
             return
         for prepared in self._prepared_seed_groups.values():
             validate_request_converters(

@@ -24,6 +24,7 @@ from pyrit.executor.attack import (
 )
 from pyrit.memory import CentralMemory
 from pyrit.models import (
+    AdversarialPrompts,
     AttackOutcome,
     AttackSeedGroup,
     AttackTechniqueSeedGroup,
@@ -36,6 +37,7 @@ from pyrit.models import (
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
+    SeedSimulatedConversation,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
@@ -331,8 +333,13 @@ def test_the_techniques_own_seeds_count_too() -> None:
 
 
 def test_the_old_factory_check_still_works_and_points_to_the_new_one() -> None:
-    with pytest.warns(DeprecationWarning, match="validate_group"):
-        _factory().validate_group_adversarial_prompts(_group())
+    named = _group()
+    named.adversarial_prompts = AdversarialPrompts(system_prompt=SeedPrompt(value="named"))
+    with (
+        pytest.warns(DeprecationWarning, match=r"AttackTechniqueFactory\.validate_group\b"),
+        pytest.raises(IncompatibleTechniqueError),
+    ):
+        _factory().validate_group_adversarial_prompts(named)
 
 
 def _prompt_message(data_type: PromptDataType) -> Message:
@@ -369,15 +376,24 @@ def test_a_built_attack_takes_every_group_whose_refused_data_is_not_converted() 
     text_only = ConverterConfiguration(converters=[_converter("text", "text")])
     audio = _group(_prompt("audio_path"))
     history = _group(_prompt("audio_path"), _prompt("text", role="assistant", sequence=1), _prompt("text", sequence=2))
-    prefix = _group(_prompt("text"), _prompt("audio_path", role="assistant", sequence=1))
+    audio_only = ConverterConfiguration(converters=[_converter("audio_path", "audio_path")])
+    prefix = _group(_prompt("audio_path"), _prompt("text", role="assistant", sequence=1))
     prefix.continue_final_assistant_message = True
+    simulated = AttackSeedGroup(
+        seeds=[
+            *audio.seeds,
+            SeedSimulatedConversation(adversarial_chat_system_prompt=SeedPrompt(value="prompt"), sequence=1),
+        ]
+    )
     keeps_history = PrependedConversationConfig(apply_converters_to_roles=[])
 
     _atomic(audio, group_kind=ScenarioRunPlanGroupKind.BASELINE)
     _atomic(audio, next_message=None)
     _atomic(history, prepended_conversation=[])
     _atomic(history, attack=_attack(PromptSendingAttack, text_only, prepended_conversation_config=keeps_history))
-    _atomic(prefix)
+    _atomic(simulated, attack=_attack(PromptSendingAttack, text_only, prepended_conversation_config=keeps_history))
+    _atomic(prefix, attack=_attack(PromptSendingAttack, audio_only))
+    _atomic(audio, field_overrides=[{"next_message": _prompt_message("text")}])
     # These attacks take only the objective from a group, or read it in their own way.
     _atomic(audio, attack=_attack(SkeletonKeyAttack, text_only))
     _atomic(audio, attack=_attack(MultiPromptSendingAttack, text_only))
