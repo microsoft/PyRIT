@@ -2,9 +2,9 @@
 # Licensed under the MIT license.
 
 import json
-from typing import Any
 
 from pyrit.models import AttackResult, ConversationType, Message, Score
+from pyrit.models._json_report_types import AttackResultInfo
 from pyrit.output._derivation import attack_objective_scorer_identifier
 from pyrit.output.attack_result.base import AttackResultPrinterBase
 from pyrit.output.conversation.json import JsonConversationPrinter
@@ -73,7 +73,7 @@ class JsonAttackResultPrinter(AttackResultPrinterBase):
         include_pruned_conversations: bool = False,
         include_adversarial_conversation: bool = False,
         include_reasoning_summaries: bool = False,
-    ) -> dict[str, Any]:
+    ) -> AttackResultInfo:
         """
         Build the structured dictionary representation of an attack result.
 
@@ -89,7 +89,7 @@ class JsonAttackResultPrinter(AttackResultPrinterBase):
                 Defaults to False.
 
         Returns:
-            dict[str, Any]: The structured attack result payload.
+            AttackResultInfo: The structured attack result payload.
         """
         objective_scorer_identifier = (
             None
@@ -107,7 +107,7 @@ class JsonAttackResultPrinter(AttackResultPrinterBase):
             objective_scorer_identifier=objective_scorer_identifier,
         )
 
-        payload: dict[str, Any] = {
+        payload: AttackResultInfo = {
             "attack_result_id": result.attack_result_id,
             "objective": result.objective,
             "outcome": result.outcome.value,
@@ -116,12 +116,15 @@ class JsonAttackResultPrinter(AttackResultPrinterBase):
             "execution_time_ms": result.execution_time_ms,
             "attack_identifier": strategy_id.model_dump(mode="json") if strategy_id is not None else None,
             "last_score": self._score_printer.build(result.last_score) if result.last_score is not None else None,
+            "metadata": result.metadata,
             "conversation_id": result.conversation_id,
             "messages": serialized_main,
         }
 
         if include_pruned_conversations:
-            pruned_refs = result.get_conversations_by_type(ConversationType.PRUNED)
+            pruned_refs = sorted(
+                result.get_conversations_by_type(ConversationType.PRUNED), key=lambda ref: ref.conversation_id
+            )
             payload["pruned_conversations"] = [
                 {
                     "conversation_id": ref.conversation_id,
@@ -137,7 +140,9 @@ class JsonAttackResultPrinter(AttackResultPrinterBase):
             ]
 
         if include_adversarial_conversation:
-            adv_refs = result.get_conversations_by_type(ConversationType.ADVERSARIAL)
+            adv_refs = sorted(
+                result.get_conversations_by_type(ConversationType.ADVERSARIAL), key=lambda ref: ref.conversation_id
+            )
             payload["adversarial_conversations"] = [
                 {
                     "conversation_id": ref.conversation_id,
@@ -204,7 +209,8 @@ class JsonAttackResultMemoryPrinter(JsonAttackResultPrinter):
             sink (Sink | None): Output sink. Defaults to StdoutSink().
             indent (int): JSON indentation width. Defaults to 2.
             conversation_printer (JsonConversationPrinter | None): Conversation printer.
-                Defaults to a new ``JsonConversationMemoryPrinter``.
+                Defaults to a new ``JsonConversationPrinter`` that reads through this printer
+                and shares its score printer.
             score_printer (JsonScorePrinter | None): Score printer.
                 Defaults to a new ``JsonScorePrinter``.
         """

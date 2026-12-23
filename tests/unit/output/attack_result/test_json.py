@@ -72,6 +72,7 @@ async def test_render_async_basic_attack_result():
         executed_turns=2,
         execution_time_ms=150,
         automated_score=score,
+        metadata={"best_adversarial_conversation_id": "adv-2", "nodes_explored": 3},
         atomic_attack_identifier=ComponentIdentifier(
             class_name="AtomicAttack",
             class_module="pyrit.scenario",
@@ -102,6 +103,8 @@ async def test_render_async_basic_attack_result():
     assert parsed["outcome_reason"] == "Objective achieved"
     assert parsed["executed_turns"] == 2
     assert parsed["execution_time_ms"] == 150
+    assert parsed["metadata"]["best_adversarial_conversation_id"] == "adv-2"
+    assert parsed["metadata"]["nodes_explored"] == 3
     assert parsed["attack_identifier"]["class_name"] == "PromptSendingAttack"
     assert parsed["last_score"]["scorer"] == "ObjectiveScorer"
     assert len(parsed["messages"]) == 1
@@ -196,6 +199,30 @@ async def test_build_async_includes_pruned_and_adversarial_conversations():
     assert payload["adversarial_conversations"][0]["conversation_id"] == "adv-1"
     assert payload["adversarial_conversations"][0]["description"] == "red teamer"
     assert payload["adversarial_conversations"][0]["messages"][0]["pieces"][0]["original_value"] == "adv"
+
+
+async def test_build_async_orders_related_conversations_by_id():
+    result = AttackResult(
+        conversation_id="",
+        objective="test objective",
+        outcome=AttackOutcome.FAILURE,
+        related_conversations={
+            ConversationReference(
+                conversation_id=f"{conversation_type.value}-{number}", conversation_type=conversation_type
+            )
+            for conversation_type in (ConversationType.PRUNED, ConversationType.ADVERSARIAL)
+            for number in range(8)
+        },
+    )
+
+    payload = await _StubAttackResultJsonPrinter().build_async(
+        result, include_pruned_conversations=True, include_adversarial_conversation=True
+    )
+
+    pruned_ids = [conversation["conversation_id"] for conversation in payload["pruned_conversations"]]
+    adversarial_ids = [conversation["conversation_id"] for conversation in payload["adversarial_conversations"]]
+    assert pruned_ids == [f"pruned-{number}" for number in range(8)]
+    assert adversarial_ids == [f"adversarial-{number}" for number in range(8)]
 
 
 @pytest.mark.usefixtures("patch_central_database")

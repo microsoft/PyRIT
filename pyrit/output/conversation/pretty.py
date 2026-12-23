@@ -89,12 +89,12 @@ class PrettyConversationPrinter(_PrettyPrinterMixin, ConversationPrinterBase):
         if not messages:
             return self._format_colored(f"{self._indent} No messages to display.", Fore.YELLOW)
 
-        objective_scores = (
-            await self._select_objective_scores_async(
+        scores_by_piece = (
+            await self._get_scores_by_piece_async(
                 messages=messages, objective_scorer_identifier=objective_scorer_identifier
             )
             if include_scores
-            else None
+            else {}
         )
         lines: list[str] = []
         image_pieces: list[MessagePiece] = []
@@ -177,12 +177,11 @@ class PrettyConversationPrinter(_PrettyPrinterMixin, ConversationPrinterBase):
 
                 image_pieces.append(piece)
 
-                if include_scores:
-                    scores = await self._get_piece_scores_async(piece=piece, objective_scores=objective_scores)
-                    if scores:
-                        lines.append("\n")
-                        lines.append(self._format_colored(f"{self._indent}📊 Scores:", Style.DIM, Fore.MAGENTA))
-                        lines.extend(self._score_printer._render_score(score=score) for score in scores)
+                scores = scores_by_piece.get(str(piece.id))
+                if scores:
+                    lines.append("\n")
+                    lines.append(self._format_colored(f"{self._indent}📊 Scores:", Style.DIM, Fore.MAGENTA))
+                    lines.extend(self._score_printer._render_score(score=score) for score in scores)
 
         lines.append("\n")
         lines.append(self._format_colored("─" * self._width, Fore.BLUE))

@@ -4,7 +4,7 @@
 import pytest
 
 from pyrit.memory import MemoryInterface
-from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
+from pyrit.models import ComponentIdentifier, Message, MessagePiece, MessageScorable, Score
 from pyrit.output.conversation.json import JsonConversationMemoryPrinter, JsonConversationPrinter
 from pyrit.output.conversation.markdown import MarkdownConversationMemoryPrinter, MarkdownConversationPrinter
 from pyrit.output.conversation.pretty import PrettyConversationMemoryPrinter, PrettyConversationPrinter
@@ -59,13 +59,14 @@ async def test_render_async_with_objective_scorer_shows_only_its_score(printer_c
     assert "RefusalScorer rationale" not in rendered
 
 
+@pytest.mark.parametrize("objective_scorer", [OBJECTIVE_SCORER, None])
 @pytest.mark.parametrize("printer_class", PRINTERS)
-async def test_render_async_with_objective_scorer_reads_scores_once(printer_class):
+async def test_render_async_reads_scores_once(printer_class, objective_scorer):
     messages, scores = _conversation()
     source = _RecordingSource(scores)
 
     await printer_class(source=source).render_async(
-        messages, include_scores=True, objective_scorer_identifier=OBJECTIVE_SCORER
+        messages, include_scores=True, objective_scorer_identifier=objective_scorer
     )
 
     assert source.score_reads == [[str(message.get_piece().id) for message in messages]]
@@ -107,3 +108,36 @@ async def test_memory_printer_render_async_with_objective_scorer_shows_only_its_
 
     assert "ObjectiveScorer rationale" in rendered
     assert "RefusalScorer rationale" not in rendered
+
+
+async def test_memory_printer_build_async_attaches_every_score_to_the_pieces_it_covers(
+    sqlite_instance: MemoryInterface, patch_central_database
+):
+    pieces = [
+        MessagePiece(role="assistant", original_value=text, conversation_id="c1", sequence=0)
+        for text in ("first", "second", "unscored")
+    ]
+    message = Message(message_pieces=pieces)
+    await sqlite_instance.add_message_to_memory_async(request=message)
+    message_score = Score(
+        score_type="true_false",
+        score_value="true",
+        score_rationale="whole message",
+        message_piece_id=pieces[0].id,
+        scorable=MessageScorable(message_piece_ids=(pieces[0].id, pieces[1].id)),
+        scorer_class_identifier=OBJECTIVE_SCORER,
+    )
+    await sqlite_instance.add_scores_to_memory_async(
+        scores=[message_score, _score(piece=pieces[1], scorer=REFUSAL_SCORER)]
+    )
+    duplicate = message.duplicate()
+    await sqlite_instance.add_message_to_memory_async(request=duplicate)
+
+    structured = await JsonConversationMemoryPrinter().build_async([message, duplicate], include_scores=True)
+
+    rationales = [
+        [sorted(score["score_rationale"] for score in piece.get("scores", [])) for piece in info["pieces"]]
+        for info in structured
+    ]
+    expected = [["whole message"], ["RefusalScorer rationale", "whole message"], []]
+    assert rationales == [expected, expected]

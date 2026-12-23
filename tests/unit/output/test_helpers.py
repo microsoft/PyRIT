@@ -99,6 +99,7 @@ async def test_output_attack_async_markdown_auto_detects_sink(mock_cls):
     call_kwargs = mock_cls.call_args[1]
     # Outside a notebook, auto-detect falls back to StdoutSink
     assert isinstance(call_kwargs["sink"], StdoutSink)
+    mock_printer.write_async.assert_called_once()
 
 
 @patch("pyrit.output.helpers.JsonAttackResultMemoryPrinter")
@@ -114,7 +115,6 @@ async def test_output_attack_async_json(mock_cls):
     call_kwargs = mock_cls.call_args[1]
     assert isinstance(call_kwargs["sink"], StdoutSink)
     mock_printer.write_async.assert_awaited_once()
-    mock_printer.write_async.assert_called_once()
 
 
 @patch("pyrit.output.helpers.PrettyAttackResultMemoryPrinter")

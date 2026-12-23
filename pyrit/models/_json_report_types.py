@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from typing import Literal, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from pyrit.models.literals import ChatMessageRole, PromptDataType, PromptResponseError
 from pyrit.models.score.score import ScoreType
@@ -69,6 +69,32 @@ class MessageInfo(TypedDict):
     role: ChatMessageRole
     is_simulated: bool
     pieces: list[ReasoningPieceInfo | RegularPieceInfo]
+
+
+class RelatedConversationInfo(TypedDict):
+    """A pruned or adversarial conversation recorded alongside an attack's main conversation."""
+
+    conversation_id: str
+    description: str | None
+    messages: list[MessageInfo]
+
+
+class AttackResultInfo(TypedDict):
+    """Single-attack report; related conversations are present only when requested."""
+
+    attack_result_id: str
+    objective: str
+    outcome: str
+    outcome_reason: str | None
+    executed_turns: int
+    execution_time_ms: int
+    attack_identifier: dict[str, Any] | None
+    last_score: ScoreInfo | None
+    metadata: dict[str, Any]
+    conversation_id: str
+    messages: list[MessageInfo]
+    pruned_conversations: NotRequired[list[RelatedConversationInfo]]
+    adversarial_conversations: NotRequired[list[RelatedConversationInfo]]
 
 
 class ScenarioInfo(TypedDict):

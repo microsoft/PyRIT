@@ -24,7 +24,7 @@ from pyrit.analytics.scenario_statistics import (
     recorded_objective_scorer_identifier,
     select_execution_attack_result_ids,
 )
-from pyrit.models import ScenarioObjectiveScorerAttribution
+from pyrit.models import MessageScorable, ScenarioObjectiveScorerAttribution
 
 if TYPE_CHECKING:
     from pyrit.models import (
@@ -344,6 +344,36 @@ def resolve_scorer_name(score: Score, *, none_value: str | None = None) -> str |
     """
     identifier = score.scorer_class_identifier
     return identifier.class_name if identifier else none_value
+
+
+def group_scores_by_piece(*, pieces: list[MessagePiece], scores: list[Score]) -> dict[str, list[Score]]:
+    """
+    Group scores under every message piece they cover, matching how memory looks up a piece's scores.
+
+    A score covers the piece it is stored on and every piece its ``MessageScorable`` names. A
+    duplicated piece has its original's scores.
+
+    Args:
+        pieces (list[MessagePiece]): The pieces to group scores for.
+        scores (list[Score]): The scores read for those pieces.
+
+    Returns:
+        dict[str, list[Score]]: The scores of each piece that has any, keyed by piece id.
+    """
+    scores_by_owner: dict[str, dict[str, Score]] = {}
+    for score in scores:
+        owner_ids = {str(score.message_piece_id)} if score.message_piece_id is not None else set()
+        if isinstance(score.scorable, MessageScorable):
+            owner_ids.update(str(piece_id) for piece_id in score.scorable.message_piece_ids)
+        for owner_id in owner_ids:
+            scores_by_owner.setdefault(owner_id, {})[str(score.id)] = score
+
+    grouped: dict[str, list[Score]] = {}
+    for piece in pieces:
+        piece_scores = scores_by_owner.get(str(piece.original_prompt_id or piece.id))
+        if piece_scores:
+            grouped[str(piece.id)] = list(piece_scores.values())
+    return grouped
 
 
 def select_objective_scores(

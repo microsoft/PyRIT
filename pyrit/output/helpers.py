@@ -70,7 +70,7 @@ async def output_attack_async(
     Args:
         result (AttackResult): The attack result to print.
         format (OutputFormat): Output format — "pretty", "markdown", or "json". Defaults to "pretty".
-        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty"; auto-detects
+        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty" and "json"; auto-detects
             (IPythonMarkdownSink in notebooks, StdoutSink otherwise) for "markdown".
         include_auxiliary_scores (bool): Whether to include auxiliary scores. Defaults to False.
         include_pruned_conversations (bool): Whether to include pruned conversations. Defaults to False.
@@ -86,9 +86,10 @@ async def output_attack_async(
             If blurring fails for any reason (I/O error, decode error, etc.), a warning
             is logged and a plain-text link to the original is emitted instead of an
             inline image — the original is not silently rendered.
+            Ignored for "json" output, which keeps the original image paths.
             Defaults to False.
         blur_radius (int): Gaussian blur radius applied when ``blur_images`` is True.
-            Defaults to 20.
+            Ignored for "json" output. Defaults to 20.
         blurred_dir (str | PathLike | None): For "markdown" output, directory to write
             blurred copies into. Defaults to None (sibling of the original). Ignored
             when ``format != "markdown"``.
