@@ -1642,7 +1642,7 @@ class Scenario(ABC):
         Return the catalog datasets this scenario may be able to run, independently of launch-form settings.
 
         No dataset's contents are read and no provider is fetched, so a listed dataset can still fail
-        the scenario's checks: the estimate and launch read a selected dataset and report why. Names
+        the scenario's checks: readiness and launch read a selected dataset and report why. Names
         outside a subset or fixed selection are dropped. Without scenario requirements every remaining
         name qualifies. Otherwise required ingredient datasets are kept, stored datasets are kept
         unless their stored structure facts rule them out, and datasets that aren't stored are kept

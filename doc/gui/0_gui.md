@@ -167,7 +167,7 @@ limits and filters, stay. A scenario that can't take the linked datasets won't
 launch with them and offers a link to open it without them. A scenario with dataset
 requirements, such as `foundry.assert_policy`, leaves out linked names it doesn't
 offer, such as a dataset that isn't stored or that stored facts rule out, and says so
-in the Datasets section. The run estimate and the launch check the contents of the
+in the Datasets section. The check before launch and the launch itself read the contents of the
 rest.
 
 **Unselect all** in the Techniques section clears every selected technique,

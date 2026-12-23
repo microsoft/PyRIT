@@ -216,7 +216,7 @@ class AudioAchillesHeel(Scenario):
         seed_group=SeedGroupRequirements(checks=(_TEXT_AND_AUDIO_REQUEST,)),
     )
     # Only the scenario's own clips are candidates. Stored facts can't tell whether they hold audio, so the
-    # estimate and launch check that.
+    # readiness and launch check that.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_audio_achilles_heel"]
     )
