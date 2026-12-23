@@ -24,6 +24,7 @@ import type {
   ScenarioDatasetSettings,
   ScenarioPreset,
   ScenarioPresetResponse,
+  ScenarioReadiness,
   ScenarioRunSizeEstimateRequest,
   ScenarioRunSizeEstimateResponse,
   TargetInstance,
@@ -50,6 +51,7 @@ jest.mock('@/services/api', () => ({
     listCompatibleDatasets: jest.fn(),
     loadDatasets: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn(),
     getScenario: jest.fn(),
     startRun: jest.fn(),
   },
@@ -61,6 +63,7 @@ jest.mock('@/services/api', () => ({
 const mockGetPreset = scenarioPresetsApi.get as jest.Mock
 const mockGetScenario = scenariosApi.getScenario as jest.Mock
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
+const mockGetReadiness = scenariosApi.getReadiness as jest.Mock
 const mockStartRun = scenariosApi.startRun as jest.Mock
 const mockListTargets = targetsApi.listTargets as jest.Mock
 const mockUseRuntime = jest.mocked(useRuntime)
@@ -225,6 +228,30 @@ async function openRunPreview(user: ReturnType<typeof userEvent.setup>): Promise
   const dialog = await screen.findByRole('dialog', { hidden: true }, { timeout: 5_000 })
   expect(within(dialog).getByText('Run preview')).toBeInTheDocument()
   return dialog
+}
+
+/** Holds readiness's answer until the test gives it, so the run preview can open first. */
+function deferReadiness(): (readiness: ScenarioReadiness) => Promise<void> {
+  let answer: (readiness: ScenarioReadiness) => void = () => undefined
+  mockGetReadiness.mockReturnValue(new Promise<ScenarioReadiness>((resolve) => { answer = resolve }))
+  return async (readiness) => {
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+    await act(async () => { answer(readiness) })
+  }
+}
+
+/**
+ * Holds readiness's rejection until the test gives it, so the run preview opens first: once a request is rejected,
+ * Launch scan lists the rejection instead of opening the preview.
+ */
+function deferReadinessRejection(): (error: unknown) => Promise<void> {
+  let reject: (error: unknown) => void = () => undefined
+  mockGetReadiness.mockReturnValue(new Promise<ScenarioReadiness>((_resolve, fail) => { reject = fail }))
+  return async (error) => {
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+    mockGetReadiness.mockRejectedValue(error)
+    await act(async () => { reject(error) })
+  }
 }
 
 async function confirmRunPreview(user: ReturnType<typeof userEvent.setup>): Promise<void> {
@@ -402,6 +429,7 @@ describe('ScenarioDetail', () => {
       items: [], settings: { sources: [], max_per_dataset: 5, max_total: 'all', fetch: 'if_missing', filters: {} },
     })
     mockEstimateRun.mockResolvedValue(makeEstimate(8))
+    mockGetReadiness.mockReset().mockResolvedValue({ bindings: [], issues: [] })
     mockStartRun.mockResolvedValue({ scenario_result_id: 'sr-default' })
     mockTechniques.getConfiguration.mockReset()
     mockTechniques.getConfiguration.mockImplementation(async (name: string) => techniqueConfiguration(name))
@@ -1455,7 +1483,13 @@ describe('ScenarioDetail', () => {
     await user.click(screen.getByTestId('technique-default_technique'))
     expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
 
-    // A later problem waits for the next Launch scan.
+    // Once readiness confirms the fix, a later problem waits for the next Launch scan.
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenLastCalledWith(
+      'foundry.red_team_agent',
+      expect.objectContaining({ target_name: 'target-a', techniques: ['default_technique'] }),
+      expect.any(AbortSignal),
+    ))
+    await act(async () => { await Promise.resolve() })
     await user.click(screen.getByTestId('technique-default_technique'))
     expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
   })
@@ -4004,6 +4038,343 @@ describe('ScenarioDetail', () => {
     })
   })
 
+  describe('readiness', () => {
+    const LAUNCH_PATH = '/scanner/launch/foundry.red_team_agent'
+    const READY: ScenarioReadiness = { bindings: [], issues: [] }
+
+    it('should keep Confirm disabled until readiness answers for the request the estimate sizes', async () => {
+      const user = userEvent.setup()
+      const answerReadiness = deferReadiness()
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('Checking whether this scan can launch...')).toBeInTheDocument()
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      await answerReadiness(READY)
+
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(within(dialog).queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
+      expect(mockGetReadiness).toHaveBeenLastCalledWith(
+        'foundry.red_team_agent', mockEstimateRun.mock.calls.at(-1)?.[1], expect.any(AbortSignal),
+      )
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+      await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+    })
+
+    it('should list readiness issues in the preview and by role after Launch scan', async () => {
+      const user = userEvent.setup()
+      const answerReadiness = deferReadiness()
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      await answerReadiness({ bindings: [], issues: [
+        { role: 'objective_scorer', component: 'foundry.red_team_agent', reason: 'No scorer can judge this run.',
+          remediation: 'Select another scorer.' },
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.',
+          remediation: 'Select another dataset.' },
+        { role: 'objective_target', component: 'crescendo',
+          reason: "Technique 'crescendo' is incompatible: needs a multi-turn target.",
+          remediation: 'Select a compatible target or technique.' },
+        { role: 'objective_target', component: 'target-a', reason: 'The target does not accept images.',
+          remediation: 'Select another target.' },
+      ] })
+      await waitFor(() => expect(dialog).toHaveTextContent('harmbench: No seed group can run. Select another dataset.'))
+      expect(dialog).toHaveTextContent('No scorer can judge this run. Select another scorer.')
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+      // Closing the preview leaves its issues in Launch scan's list, beside the fields that fix them.
+      const problems = await screen.findByTestId('launch-problems')
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toHaveFocus())
+      expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+        'The target does not accept images. Select another target.Go to Objective Target',
+        "Technique 'crescendo' is incompatible: needs a multi-turn target. Select a compatible target or technique."
+          + 'Go to techniques',
+        'harmbench: No seed group can run. Select another dataset.Go to datasets',
+        'No scorer can judge this run. Select another scorer.',
+      ])
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should show each readiness issue at its field and in the Launch scan list', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      const crescendo = "Technique 'crescendo' is incompatible: needs a multi-turn target. "
+        + 'Select a compatible target or technique.'
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+        { role: 'adversarial_target', component: 'adversarial_chat', reason: 'The attacker model is not multi-turn.',
+          remediation: 'Select another adversarial target.' },
+        { role: 'objective_scorer', component: 'foundry.red_team_agent', reason: 'No scorer can judge this run.',
+          remediation: 'Select another scorer.' },
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.',
+          remediation: 'Select another dataset.' },
+        { role: 'objective_target', component: 'crescendo',
+          reason: "Technique 'crescendo' is incompatible: needs a multi-turn target.",
+          remediation: 'Select a compatible target or technique.' },
+      ] })
+      renderDetail(LAUNCH_PATH)
+
+      const scorer = await screen.findByRole('combobox', { name: 'Objective scorer' })
+      const attacker = screen.getByRole('combobox', { name: 'Adversarial Target' })
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      expect(scorer).not.toHaveAttribute('aria-invalid', 'true')
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      const problems = await screen.findByTestId('launch-problems')
+      expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+        'No scorer can judge this run. Select another scorer.Go to Objective scorer',
+        `${crescendo}Go to techniques`,
+        'harmbench: No seed group can run. Select another dataset.Go to datasets',
+        'The attacker model is not multi-turn. Select another adversarial target.Go to Adversarial Target',
+      ])
+      expect(scorer).toHaveAttribute('aria-invalid', 'true')
+      expect(scorer).toHaveAccessibleDescription(expect.stringContaining('No scorer can judge this run.'))
+      expect(attacker).toHaveAccessibleDescription(expect.stringContaining('The attacker model is not multi-turn.'))
+      expect(screen.getByTestId('technique-launch-issue')).toHaveTextContent(crescendo)
+      expect(within(screen.getByRole('region', { name: 'Datasets' })).getByTestId('dataset-launch-issue'))
+        .toHaveTextContent('harmbench: No seed group can run. Select another dataset.')
+      // Launch scan's list stays the one live announcement.
+      expect(screen.getAllByRole('alert')).toHaveLength(1)
+
+      await user.click(within(problems).getByRole('button', { name: 'Go to Objective scorer' }))
+      expect(scorer).toHaveFocus()
+      await user.click(within(problems).getByRole('button', { name: 'Go to Adversarial Target' }))
+      expect(attacker).toHaveFocus()
+    })
+
+    it('should keep readiness issues listed and at their field while readiness checks an edit it still refuses', async () => {
+      const user = userEvent.setup()
+      const refused: ScenarioReadiness = { bindings: [], issues: [
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.', remediation: 'Select another dataset.' },
+      ] }
+      const message = 'harmbench: No seed group can run. Select another dataset.'
+      mockGetReadiness.mockResolvedValue(refused)
+      renderDetail(LAUNCH_PATH)
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent(message)
+      const callsBeforeEdit = mockGetReadiness.mock.calls.length
+
+      const answerEdit = deferReadiness()
+      await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
+
+      // Readiness hasn't answered the edit yet, so what it last found stays in the list and at the field, and the list
+      // says it is being checked again.
+      const datasets = screen.getByRole('region', { name: 'Datasets' })
+      expect(screen.getByTestId('launch-problems')).toHaveTextContent(message)
+      // The status sits beside the alert, not inside it, so an edit's check isn't announced as the list again.
+      expect(screen.getByText('Checking whether this scan can launch...')).toHaveAttribute('role', 'status')
+      expect(screen.getByTestId('launch-problems')).not.toHaveTextContent('Checking whether this scan can launch...')
+      expect(within(datasets).getByTestId('dataset-launch-issue')).toHaveTextContent(message)
+      await answerEdit(refused)
+
+      expect(screen.queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
+      expect(screen.getByTestId('launch-problems')).toHaveTextContent(message)
+      expect(within(datasets).getByTestId('dataset-launch-issue')).toHaveTextContent(message)
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should open the preview while readiness checks an edit, beside the issues it found before', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.', remediation: 'Select another dataset.' },
+      ] })
+      renderDetail(LAUNCH_PATH)
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent('No seed group can run.')
+      const callsBeforeEdit = mockGetReadiness.mock.calls.length
+
+      const answerEdit = deferReadiness()
+      await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
+      // The edit may have fixed what readiness found, so Launch scan opens the preview, which waits for the answer.
+      const dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('Checking whether this scan can launch...')).toBeInTheDocument()
+      // The preview lists only what the current answer finds.
+      expect(dialog).not.toHaveTextContent('No seed group can run.')
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      await answerEdit(READY)
+
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(within(dialog).queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
+      expect(dialog).not.toHaveTextContent('No seed group can run.')
+    })
+
+    it.each([
+      ['an issue', () => mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+        { role: 'adversarial_target', component: 'foundry.red_team_agent', reason: 'adversarial_chat is not registered.',
+          remediation: 'Register it.' },
+      ] })],
+      ['a rejected request', () => mockGetReadiness.mockRejectedValue({
+        isAxiosError: true, response: { status: 400, data: { detail: 'adversarial_chat is not registered.' } },
+      })],
+    ])('should check again when Launch scan is pressed on a list showing %s fixed outside the form', async (_, refuse) => {
+      const user = userEvent.setup()
+      refuse()
+      // The estimate can be rejected for the same reason, and it blocks the preview too.
+      mockEstimateRun.mockRejectedValue({
+        isAxiosError: true, response: { status: 400, data: { detail: 'adversarial_chat is not registered.' } },
+      })
+      renderDetail(LAUNCH_PATH)
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await act(async () => { await Promise.resolve() })
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent('adversarial_chat is not registered.')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      // Still refused: the preview shows the new answer, and closing it returns to the list.
+      let dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('Checking whether this scan can launch...')).toBeInTheDocument()
+      await waitFor(() => expect(within(dialog).queryByText('Checking whether this scan can launch...'))
+        .not.toBeInTheDocument())
+      expect(within(dialog).getByLabelText('Scan configuration issues'))
+        .toHaveTextContent('adversarial_chat is not registered.')
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(screen.getByTestId('launch-problems')).toHaveTextContent('adversarial_chat is not registered.')
+
+      // Fixed in another tab: the form is unchanged, and one press gets to a scan that can launch.
+      mockGetReadiness.mockResolvedValue(READY)
+      mockEstimateRun.mockResolvedValue(makeEstimate(8))
+      dialog = await openRunPreview(user)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(dialog).not.toHaveTextContent('adversarial_chat is not registered.')
+      expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
+    })
+
+    it('should check once and open one preview for quick repeated presses, and wait for the answer to launch', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.', remediation: 'Select another dataset.' },
+      ] })
+      renderDetail(LAUNCH_PATH)
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      const launch = await screen.findByRole('button', { name: 'Launch scan' })
+      await waitFor(() => expect(launch).toBeEnabled())
+      await user.click(launch)
+      await screen.findByTestId('launch-problems')
+      const callsBeforePress = mockGetReadiness.mock.calls.length
+      const answerPress = deferReadiness()
+
+      // Both presses land before React renders the first, and the third while its check waits.
+      act(() => {
+        fireEvent.click(launch)
+        fireEvent.click(launch)
+      })
+      fireEvent.click(launch)
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforePress))
+
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      await answerPress(READY)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(mockGetReadiness).toHaveBeenCalledTimes(callsBeforePress + 1)
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should show why readiness could not check and check again on Retry', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockRejectedValue({
+        isAxiosError: true, response: { status: 503, data: { detail: 'Try again later.' } },
+      })
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      await waitFor(() => expect(dialog).toHaveTextContent('Could not check whether this scan can launch: Try again later.'))
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      mockGetReadiness.mockResolvedValue(READY)
+      await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
+
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(dialog).not.toHaveTextContent('Could not check whether this scan can launch')
+    })
+
+    it('should list a request readiness rejects, with no Retry, and keep it in the list after the preview closes', async () => {
+      const user = userEvent.setup()
+      const rejectRequest = deferReadinessRejection()
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      await rejectRequest({
+        isAxiosError: true, response: { status: 400, data: { detail: 'This scenario cannot run on the selected target.' } },
+      })
+      await waitFor(() => expect(dialog).toHaveTextContent('This scenario cannot run on the selected target.'))
+      // Another try fails the same way, so it is an issue, not a failed check.
+      expect(within(dialog).getAllByText('This scenario cannot run on the selected target.')).toHaveLength(1)
+      expect(dialog).not.toHaveTextContent('Could not check whether this scan can launch')
+      expect(within(dialog).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+      // Closing the preview leaves the rejection in Launch scan's list, as it leaves a readiness issue.
+      expect(await screen.findByTestId('launch-problems'))
+        .toHaveTextContent('This scenario cannot run on the selected target.')
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should offer Retry when readiness could not be reached', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockRejectedValue(new Error('Network Error'))
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      await waitFor(() => expect(dialog).toHaveTextContent('Could not check whether this scan can launch: Network Error'))
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      mockGetReadiness.mockResolvedValue(READY)
+      // A failure Retry may pass is not a problem with the scan, so closing the preview leaves nothing in the list.
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
+
+      const retryDialog = await openRunPreview(user)
+      await waitFor(() => expect(retryDialog).toHaveTextContent('Network Error'))
+      mockGetReadiness.mockResolvedValue(READY)
+      await user.click(within(retryDialog).getByRole('button', { name: 'Retry' }))
+
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(retryDialog).not.toHaveTextContent('Could not check whether this scan can launch')
+    })
+
+    it('should keep a rejection listed while an edit is checked', async () => {
+      const user = userEvent.setup()
+      const rejection = 'This scenario cannot run on the selected target.'
+      const rejectRequest = deferReadinessRejection()
+      renderDetail(LAUNCH_PATH)
+      const dialog = await openRunPreview(user)
+      await rejectRequest({ isAxiosError: true, response: { status: 400, data: { detail: rejection } } })
+      await waitFor(() => expect(dialog).toHaveTextContent(rejection))
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent(rejection)
+
+      const callsBeforeEdit = mockGetReadiness.mock.calls.length
+
+      const answerEdit = deferReadiness()
+      await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
+
+      // The edit's check hasn't answered, so the list keeps the rejection and says it is being checked again.
+      expect(screen.getByTestId('launch-problems')).toHaveTextContent(rejection)
+      expect(screen.getByText('Checking whether this scan can launch...')).toHaveAttribute('role', 'status')
+      await answerEdit(READY)
+
+      await waitFor(() => expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument())
+      expect(screen.queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
+    })
+  })
+
   describe('scenarios without default datasets', () => {
     const POLICY_PATH = '/scanner/launch/foundry.assert_policy'
 
@@ -4308,6 +4679,23 @@ describe('ScenarioDetail', () => {
         )
         expect(screen.getByRole('button', { name: 'Remove ds_a' })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Remove other_b' })).not.toBeInTheDocument()
+      })
+
+      it('keeps and launches a linked dataset the listing includes before it is stored', async () => {
+        const user = userEvent.setup()
+        jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
+          { ...MISSING_HARMBENCH, name: 'own_set', selection_key: 'dataset:named:own_set' },
+        ] })
+        renderDetail(`${ASSERT_PATH}?dataset=own_set`)
+
+        expect(await screen.findByText('Not stored in memory')).toBeInTheDocument()
+        expect(screen.queryByTestId('omitted-linked-datasets')).not.toBeInTheDocument()
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+        await confirmRunPreview(user)
+
+        await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+        expect(mockStartRun.mock.calls[0][0].datasets).toEqual({ sources: [{ name: 'own_set' }] })
+        expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
       })
 
       it('keeps every linked dataset the compatible listing includes, without a warning', async () => {

@@ -2031,7 +2031,7 @@ export interface ScenarioDatasetOptions {
   supports_overrides: boolean
   filters: boolean
   source_settings?: boolean
-  /** Only stored datasets whose contents pass the scenario's checks can be selected. */
+  /** Only the scenario's own datasets and stored datasets that may pass its checks are offered. */
   compatible_only?: boolean
 }
 

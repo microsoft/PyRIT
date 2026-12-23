@@ -295,7 +295,7 @@ class AdversarialBenchmark(Scenario):
         if not apply_sampling:
             return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
 
-        groups_by_dataset = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+        groups_by_dataset = (await self._read_checked_selection_async(warn_exclusions=True)).eligible
         if self._dataset_config.sources:
             for name, groups in groups_by_dataset.items():
                 limit = self._dataset_config.source_limit(name)

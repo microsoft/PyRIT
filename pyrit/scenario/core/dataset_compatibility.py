@@ -34,11 +34,26 @@ class PopulationCoverage:
     The selected source groups a technique or the baseline can use, and why launch fails when it can't run.
 
     Groups are identified by object ID: logical IDs can coincide when only metadata differs.
+    ``exclusion_reasons`` holds, for each dataset with groups that nothing can use, the
+    ``describe_skips`` lines that say why, without the dataset's name. The dataset check fills them;
+    a coverage built from outcomes alone leaves them empty, even when it leaves groups out.
     """
 
     usable_ids: frozenset[int]
     eligible_ids: frozenset[int]
     failure: str | None = None
+    exclusion_reasons: dict[str, list[str]] = field(default_factory=dict)
+
+    def keep_eligible(self, population: dict[str, list[AttackSeedGroup]]) -> dict[str, list[AttackSeedGroup]]:
+        """
+        Leave out the groups that no selected technique or the baseline can use.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: The remaining groups, keeping every dataset's key.
+        """
+        return {
+            name: [group for group in groups if id(group) in self.eligible_ids] for name, groups in population.items()
+        }
 
 
 @dataclass(frozen=True)
@@ -162,7 +177,8 @@ def assess_candidate_profiles(
     """
     Use stored structure only to rule a dataset out; it never proves the contents valid.
 
-    Only seed group checks that name an objective metadata key or condition type can rule a dataset out here.
+    Every group needs exactly one objective. A check can rule a dataset out here only if it names an objective
+    metadata key or condition type.
 
     Returns:
         list[str]: Why the dataset can't comply, or nothing when its contents still need checking.
@@ -174,12 +190,8 @@ def assess_candidate_profiles(
     ]
     failures: Counter[str] = Counter()
     for profile in profiles:
-        if hinted_checks and not profile.single_objective:
-            logger.debug(
-                "Checks %s rule out stored groups of dataset '%s': not every group has exactly one objective.",
-                ", ".join(repr(check.name) for check in hinted_checks),
-                profile.dataset_name,
-            )
+        if not profile.single_objective:
+            logger.debug("Stored groups of dataset '%s' don't have exactly one objective.", profile.dataset_name)
             failures["Each attack seed group needs exactly one objective."] += profile.group_count
         for check in hinted_checks:
             key = check.objective_metadata_key
