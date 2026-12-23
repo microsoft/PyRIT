@@ -489,8 +489,10 @@ test('merges bounded piece pages and preserves the complete transcript when addi
   }
   const score = turn.getByRole('button', { name: /^Score 0\.75 from / })
   await expect(score).toHaveCount(1)
+  await expect(turn.getByRole('button', { name: /Show more|Show less/ })).toHaveCount(0)
   await score.click()
   await expect(page.getByText('Locally stored score for the converted saved image.', { exact: true })).toBeVisible()
+  await expect(turn.getByRole('button', { name: /Show more|Show less/ })).toHaveCount(0)
   await expect(page.getByText('Supporting score', { exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('scenario-saved-multimodal-desktop.png'), animations: 'disabled' })
   await page.keyboard.press('Escape')

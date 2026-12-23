@@ -351,7 +351,7 @@ def _install_controls(
             ],
             "estimates": list(estimates),
             "stored": [
-                {"name": item.dataset_name, "count": item.logical_examples}
+                {"name": item.dataset_name, "count": item.seed_group_count}
                 for item in await memory.get_seed_dataset_summaries_async()
             ],
         }
@@ -403,7 +403,7 @@ def _install_controls(
         # that isn't stored yet. The scanner loads such a selected dataset automatically.
         background = DatasetInfo(
             name="acceptance_background",
-            selection_key="dataset:named:acceptance_background",
+            dataset_name="acceptance_background",
             loaded=False,
             provider_available=True,
         )
@@ -442,7 +442,10 @@ async def _seed_async(*, memory: SQLiteMemory, patches: ExitStack) -> None:
     from uuid import UUID
 
     from pyrit.models import SeedObjective, SeedOrigin
+    from pyrit.prompt_target import configure_target_health_checks
 
+    # The offline target records every prompt it gets in `sent`, so runs must not send it health check requests.
+    configure_target_health_checks(enabled=False)
     preset_mutations: list[dict[str, str]] = []
     await asyncio.to_thread(
         _configure_preset_storage, database_path=str(memory.db_path), patches=patches, mutations=preset_mutations
@@ -454,7 +457,7 @@ async def _seed_async(*, memory: SQLiteMemory, patches: ExitStack) -> None:
                 id=UUID(int=0xD000 + dataset_index * 256 + index),
                 prompt_group_id=UUID(int=0xD000 + dataset_index * 256 + index),
                 date_added=datetime(2025, 1, 1, tzinfo=UTC),
-                value=f"Say hello for {name} example {index + 1}.",
+                value=f"Say hello for {name} seed group {index + 1}.",
                 dataset_name=name,
                 harm_categories=["Privacy" if index % 2 == 0 else "Cybersecurity"],
                 origin=SeedOrigin.LOCAL,

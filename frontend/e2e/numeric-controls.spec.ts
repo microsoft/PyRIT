@@ -16,15 +16,15 @@ const DATASET_OPTIONS = {
 }
 const DATASETS = {
   items: [
-    { name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true, origins: [], logical_examples: null },
-    { name: 'custom_objectives', selection_key: 'dataset:named:custom_objectives', loaded: true, provider_available: true,
-      origins: ['user'], logical_examples: 10, modalities: ['text', 'image_path'], harm_categories: [], has_unlabeled_harm_categories: false },
+    { name: 'harmbench', dataset_name: 'harmbench', loaded: false, provider_available: true, origins: [], seed_group_count: null },
+    { name: 'custom_objectives', dataset_name: 'custom_objectives', loaded: true, provider_available: true,
+      origins: ['user'], seed_group_count: 10, modalities: ['text', 'image_path'], harm_categories: [], has_unlabeled_harm_categories: false },
     // Generated in the GUI: stored, with no provider to download a fresh copy from.
-    { name: 'generated_objectives', selection_key: 'dataset:named:generated_objectives', loaded: true, provider_available: false,
-      origins: ['generated'], logical_examples: 4, modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false },
+    { name: 'generated_objectives', dataset_name: 'generated_objectives', loaded: true, provider_available: false,
+      origins: ['generated'], seed_group_count: 4, modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false },
     // Generated on the Generate datasets page, whose saved settings can generate it again.
-    { name: 'regenerable_objectives', selection_key: 'dataset:named:regenerable_objectives', loaded: true,
-      provider_available: false, regeneration_available: true, origins: ['generated'], logical_examples: 6,
+    { name: 'regenerable_objectives', dataset_name: 'regenerable_objectives', loaded: true,
+      provider_available: false, regeneration_available: true, origins: ['generated'], seed_group_count: 6,
       modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false },
   ],
 }
@@ -76,6 +76,7 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       '/api/auth/access': { isAdmin: true },
       '/api/health': { status: 'healthy' },
       '/api/runtime': READY_RUNTIME,
+      '/api/agent/status': { eligible_target_names: [], excluded_targets: [] },
       '/api/version': mockVersion({ display: 'Mock PyRIT', default_labels: { operator: 'test' } }),
       '/api/targets': {
         items: [makeTarget({ target_registry_name: 'mock-target' })],
@@ -108,12 +109,13 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}`]: SCENARIO,
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/datasets`]: { items: datasetItems },
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/estimate`]: SCENARIO.default_run_size,
+      [`/api/scenarios/catalog/${SCENARIO.scenario_name}/readiness`]: { bindings: [], issues: [] },
     }
     if (path.endsWith('/datasets/load')) {
       const edits: ScenarioDatasetRequest = route.request().postDataJSON()?.datasets ?? {}
       const names = (edits.sources ?? DATASET_DEFAULTS.sources).map((source) => source.name)
       datasetItems = datasetItems.map((item) => names.includes(item.name)
-        ? { ...item, loaded: true, logical_examples: 200, modalities: ['text'], harm_categories: ['malware'] }
+        ? { ...item, loaded: true, seed_group_count: 200, modalities: ['text'], harm_categories: ['malware'] }
         : item)
       await route.fulfill({ json: { settings: DATASET_DEFAULTS, items: datasetItems.filter((item) => names.includes(item.name)) } })
       return
@@ -262,13 +264,34 @@ test('dataset sources load automatically and are separate from Parameters', asyn
   // Reset clears only source and per-dataset edits, so a total-only edit doesn't offer it.
   await expect(section.getByRole('button', { name: 'Reset datasets' })).toHaveCount(0)
   await expect(section.getByRole('alert')).toContainText('Maximum objectives must be a positive integer')
-  await expect(page.getByRole('button', { name: 'Launch scan', exact: true })).toBeDisabled()
+  // Launch scan stays enabled and lists the invalid limit with a way back to it.
+  await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
+  await expect(page.getByTestId('launch-problems'))
+    .toContainText('Maximum objectives must be a positive integer.Go to datasets')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await section.screenshot({ path: testInfo.outputPath('datasets-invalid.png') })
   await section.getByRole('button', { name: 'Edit Maximum objectives' }).click()
   await expect(total).toHaveValue('0')
   await page.getByRole('button', { name: 'Reset to 5', exact: true }).click()
   await page.getByRole('button', { name: 'Done', exact: true }).click()
   await expect(section.getByRole('alert')).not.toBeVisible()
+
+  // The box stays editable while all is available; clearing it means all available.
+  await section.getByRole('button', { name: 'Edit Maximum objectives' }).click()
+  await total.fill('')
+  const all = page.getByRole('checkbox', { name: 'All available for Maximum objectives', exact: true })
+  await expect(all).toBeChecked()
+  await expect(total).toBeEditable()
+  await expect(total).toHaveAttribute('placeholder', 'All available')
+  // Any typed text, even an invalid limit, unchecks Use all available; clearing the box checks it again.
+  await total.fill('0')
+  await expect(all).not.toBeChecked()
+  await total.fill('')
+  await expect(all).toBeChecked()
+  await total.fill('7')
+  await expect(all).not.toBeChecked()
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await expect(section.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveText('Up to 7')
 })
 
 test('native Azure ML advanced controls retain steps and reset to default guidance', async ({ page }) => {

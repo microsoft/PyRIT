@@ -984,6 +984,17 @@ class TestGetConversationMessages:
 class TestCreateAttack:
     """Tests for create_attack method."""
 
+    async def test_branches_from_standalone_library_history_async(self, *, sqlite_instance: SQLiteMemory) -> None:
+        source_id = "library-history"
+        await sqlite_instance.add_message_to_memory_async(
+            request=MessagePiece(role="user", conversation_id=source_id, original_value="Hello").to_message()
+        )
+        created = await AttackService().create_attack_async(
+            request=CreateAttackRequest(source_conversation_id=source_id, cutoff_index=0)
+        )
+        copied = await sqlite_instance.get_conversation_messages_async(conversation_id=created.conversation_id)
+        assert [message.get_value() for message in copied] == ["Hello"]
+
     @pytest.mark.parametrize("reference", [False, True])
     @pytest.mark.parametrize("field", ["original_value", "converted_value"])
     async def test_rejects_unmanaged_prepended_media_async(
@@ -3031,14 +3042,16 @@ class TestCreateRelatedConversation:
                         select(ConversationEntry).where(ConversationEntry.conversation_id == branch.conversation_id)
                     )
                 ).all()
-            expected_rows.append((branch.conversation_id, rows[0].pyrit_version, rows[0].target_identifier))
+            expected_rows.append(
+                (branch.conversation_id, rows[0].pyrit_version, rows[0].get_target_identifier().model_dump())
+            )
             pieces = await sqlite_instance.get_message_pieces_async(conversation_id=branch.conversation_id)
             assert [piece.original_prompt_id for piece in pieces] == [original.id]
             source_id = branch.conversation_id
 
         async with await sqlite_instance.get_session_async() as session:
             rows = (await session.scalars(select(ConversationEntry))).all()
-        assert {row.conversation_id: (row.pyrit_version, row.target_identifier) for row in rows} == {
+        assert {row.conversation_id: (row.pyrit_version, row.get_target_identifier().model_dump()) for row in rows} == {
             conversation_id: (version, identifier) for conversation_id, version, identifier in expected_rows
         }
         assert all(row.target_identifier_hash == target.hash for row in rows)

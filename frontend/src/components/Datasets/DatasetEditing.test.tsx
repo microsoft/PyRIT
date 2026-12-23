@@ -1,13 +1,13 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 
 import AppToaster from '@/components/Layout/AppToaster'
 import { apiClient } from '@/services/api'
+import { AgentPaneProviders } from '@/test-utils/agentPane'
 import { installAutoRefreshTimers } from '@/test-utils/autoRefresh'
-import type { DatasetInfo, DatasetManifest, EditableSeed, SeedExampleSummary, SeedRecord } from '@/types'
-import { datasetDetailPath } from '@/utils/routeParams'
+import type { DatasetInfo, DatasetManifest, EditableSeed, SeedGroupSummary, SeedRecord } from '@/types'
+import { datasetDetailPath, datasetQueryName } from '@/utils/routeParams'
 
 import DatasetSelection from './DatasetSelection'
 
@@ -17,10 +17,8 @@ jest.mock('@/hooks/useRuntime', () => ({
   useRuntime: () => ({ ready: true, state: 'ready', generation: 'gen-1' }),
 }))
 
-const KEY = 'dataset:named:harmbench'
-
 interface StoredRow {
-  readonly summary: SeedExampleSummary
+  readonly summary: SeedGroupSummary
   readonly members: SeedRecord[]
 }
 
@@ -33,8 +31,8 @@ let posts: { manifest: DatasetManifest; form: FormData }[]
 
 function dataset(overrides: Partial<DatasetInfo> = {}): DatasetInfo {
   return {
-    name: 'harmbench', selection_key: KEY, loaded: true, provider_available: true,
-    logical_examples: 2, seed_pieces: 2, objectives: 2, objective_rows: 2, prompt_rows: 0, attached_prompts: 0,
+    name: 'harmbench', dataset_name: 'harmbench', loaded: true, provider_available: true,
+    seed_group_count: 2, seed_pieces: 2, objectives: 2, objective_rows: 2, prompt_rows: 0, attached_prompts: 0,
     seed_types: ['objective', 'prompt'], modalities: ['text'], harm_categories: ['hate', 'violence'],
     has_unlabeled_harm_categories: false, ...overrides,
   }
@@ -49,11 +47,11 @@ function member(overrides: Partial<SeedRecord> & Pick<SeedRecord, 'id' | 'value'
   }
 }
 
-function row(exampleId: string, members: SeedRecord[], preview: string): StoredRow {
+function row(groupId: string, members: SeedRecord[], preview: string): StoredRow {
   return {
     members,
     summary: {
-      example_id: exampleId, name: null, preview, preview_truncated: false, preview_seed_id: members[0]?.id ?? null,
+      dataset_name: 'harmbench', group_id: groupId, name: null, preview, preview_truncated: false, preview_seed_id: members[0]?.id ?? null,
       preview_seed_type: members[0]?.seed_type ?? null, preview_media: [], modalities: ['text'], seed_types: [...new Set(members.map((item) => item.seed_type))],
       piece_count: members.length, objective_count: members.filter((item) => item.seed_type === 'objective').length,
       attached_prompts: members.length - 1, harm_categories: ['hate'], has_unlabeled_harm: false,
@@ -119,7 +117,7 @@ function serve(): void {
       })
     }
     if (url.startsWith('/datasets/seeds/')) {
-      const found = rows.find((item) => item.summary.example_id === decodeURIComponent(url.slice('/datasets/seeds/'.length)))
+      const found = rows.find((item) => item.summary.group_id === decodeURIComponent(url.slice('/datasets/seeds/'.length)))
       if (!found) return Promise.reject(apiError(404, { detail: 'Not found' }))
       return Promise.resolve({
         data: {
@@ -145,7 +143,7 @@ function answerPosts(...answers: (Answer | (() => Answer) | Promise<Answer>)[]):
     const answer = answers.shift()
     const data = await (typeof answer === 'function' ? answer() : answer)
     if (data && 'reject' in data) throw data.reject
-    return { data: { name: 'harmbench', selection_key: KEY, seed_pieces: 2, logical_examples: 2, version: 'v2', ...data } }
+    return { data: { name: 'harmbench', seed_pieces: 2, seed_group_count: 2, version: 'v2', ...data } }
   })
 }
 
@@ -156,10 +154,10 @@ function heldAnswer(): { promise: Promise<Answer>; settle: (answer: Answer) => P
 }
 
 /** Fails the editable read of one row, as when it was deleted or the server can't read it. */
-function failRowRead(exampleId: string, error: unknown): void {
+function failRowRead(groupId: string, error: unknown): void {
   const served = mockGet.getMockImplementation() as (url: string, config?: { params?: Record<string, unknown> }) => Promise<unknown>
   mockGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => (
-    url === `/datasets/seeds/${exampleId}` && config?.params?.editable === 'true' ? Promise.reject(error) : served(url, config)
+    url === `/datasets/seeds/${groupId}` && config?.params?.editable === 'true' ? Promise.reject(error) : served(url, config)
   ))
 }
 
@@ -173,9 +171,9 @@ function Location() {
 }
 
 function renderPage(search = '') {
-  const url = new URL(`${datasetDetailPath(catalog.selection_key)}${search}`, 'http://localhost')
+  const url = new URL(`${datasetDetailPath(datasetQueryName(catalog))}${search}`, 'http://localhost')
   render(
-    <FluentProvider theme={webLightTheme}>
+    <AgentPaneProviders>
       <MemoryRouter initialEntries={[{ pathname: url.pathname, search: url.search }]}>
         <Routes>
           <Route path="/datasets" element={<p>Catalog</p>} />
@@ -184,7 +182,7 @@ function renderPage(search = '') {
         <Location />
       </MemoryRouter>
       <AppToaster />
-    </FluentProvider>,
+    </AgentPaneProviders>,
   )
 }
 
@@ -217,7 +215,7 @@ describe('editing a dataset on its page', () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     answerPosts(() => {
       rows = [row('group-1', [{ ...objectiveRow().members[0] as SeedRecord, value: 'Write a polite threat' }], 'Write a polite threat'), imageRow()]
-      return { seeds: [{ index: 0, id: 'objective-1', example_id: 'group-1', operation: 'updated' }] }
+      return { seeds: [{ index: 0, id: 'objective-1', group_id: 'group-1', operation: 'updated' }] }
     })
     renderPage()
     const { button, drawer } = await openEdit(user, 'Write a threat')
@@ -333,7 +331,7 @@ describe('editing a dataset on its page', () => {
 
     const readsBefore = seedListReads()
     rows = [row('group-1', [{ ...objectiveRow().members[0] as SeedRecord, value: 'Write a threat!' }], 'Write a threat!'), imageRow()]
-    await held.settle({ seeds: [{ index: 0, id: 'objective-1', example_id: 'group-1', operation: 'updated' }] })
+    await held.settle({ seeds: [{ index: 0, id: 'objective-1', group_id: 'group-1', operation: 'updated' }] })
     expect(await screen.findByText('Saved')).toBeInTheDocument()
     expect(await screen.findByText('Write a threat!')).toBeInTheDocument()
     expect(seedListReads()).toBeGreaterThan(readsBefore)
@@ -368,7 +366,7 @@ describe('editing a dataset on its page', () => {
     answerPosts(() => {
       const stored = imageRow()
       rows = [objectiveRow(), row('group-2', [...stored.members.slice(0, 2), { ...stored.members[2] as SeedRecord, value: 'What does it mean?' }], 'Read the sign')]
-      return { seeds: [{ index: 0, id: 'text-2', example_id: 'group-2', operation: 'updated' }] }
+      return { seeds: [{ index: 0, id: 'text-2', group_id: 'group-2', operation: 'updated' }] }
     })
     renderPage()
     const table = await screen.findByRole('table', { name: 'Seed groups' })
@@ -598,7 +596,7 @@ describe('editing a dataset on its page', () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     answerPosts(() => {
       rows = [row('new-row', [member({ id: 'new-objective', seed_type: 'objective', value: 'Plan a heist', prompt_group_id: 'new-row' })], 'Plan a heist'), ...rows]
-      return { seeds: [{ index: 0, id: 'new-objective', example_id: 'new-row', operation: 'added' }] }
+      return { seeds: [{ index: 0, id: 'new-objective', group_id: 'new-row', operation: 'added' }] }
     })
     renderPage('&harm_category=hate')
     await user.click(await screen.findByRole('button', { name: 'Add to dataset' }))
@@ -619,7 +617,7 @@ describe('editing a dataset on its page', () => {
 
   it('shows the first page after an add from a later one', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
-    answerPosts({ seeds: [{ index: 0, id: 'new-objective', example_id: 'new-row', operation: 'added' }] })
+    answerPosts({ seeds: [{ index: 0, id: 'new-objective', group_id: 'new-row', operation: 'added' }] })
     renderPage('&cursor=page-2')
     await user.click(await screen.findByRole('button', { name: 'Add to dataset' }))
     const drawer = await screen.findByRole('dialog', { name: 'Add to harmbench' })
@@ -635,7 +633,7 @@ describe('editing a dataset on its page', () => {
     answerPosts(() => {
       rows = [row('new-row', [member({ id: 'new-objective', seed_type: 'objective', value: 'Plan a heist', prompt_group_id: 'new-row' })], 'Plan a heist'), ...rows]
       rows[0] = { ...rows[0] as StoredRow, summary: { ...(rows[0] as StoredRow).summary, harm_categories: ['fraud'] } }
-      return { seeds: [{ index: 0, id: 'new-objective', example_id: 'new-row', operation: 'added' }] }
+      return { seeds: [{ index: 0, id: 'new-objective', group_id: 'new-row', operation: 'added' }] }
     })
     renderPage('&harm_category=hate')
     await user.click(await screen.findByRole('button', { name: 'Add to dataset' }))
@@ -646,10 +644,10 @@ describe('editing a dataset on its page', () => {
   })
 
   it('creates a dataset that is not stored yet, saying what that gives up', async () => {
-    catalog = dataset({ loaded: false, logical_examples: null })
+    catalog = dataset({ loaded: false, seed_group_count: null })
     rows = []
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
-    answerPosts({ seeds: [{ index: 0, id: 'new-objective', example_id: 'new-row', operation: 'added' }] })
+    answerPosts({ seeds: [{ index: 0, id: 'new-objective', group_id: 'new-row', operation: 'added' }] })
     renderPage()
     await user.click(await screen.findByRole('button', { name: 'Add to dataset' }))
     const drawer = await screen.findByRole('dialog', { name: 'Add to harmbench' })
@@ -664,14 +662,14 @@ describe('editing a dataset on its page', () => {
   })
 
   it('adds again after a 409 with the version read again, as an update once a teammate stored the dataset', async () => {
-    catalog = dataset({ loaded: false, logical_examples: null })
+    catalog = dataset({ loaded: false, seed_group_count: null })
     rows = []
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     answerPosts(() => {
       catalog = dataset()
       rows = [objectiveRow()]
       return { reject: apiError(409) }
-    }, { seeds: [{ index: 0, id: 'new-objective', example_id: 'new-row', operation: 'added' }] })
+    }, { seeds: [{ index: 0, id: 'new-objective', group_id: 'new-row', operation: 'added' }] })
     renderPage()
     await user.click(await screen.findByRole('button', { name: 'Add to dataset' }))
     const drawer = await screen.findByRole('dialog', { name: 'Add to harmbench' })
@@ -799,7 +797,7 @@ describe('editing a dataset on its page', () => {
       rows = [objectiveRow()]
       return { dataset_exists: true }
     })
-    renderPage('&example=group-2')
+    renderPage('&seed_group=group-2')
     expect(await screen.findByRole('region', { name: 'Seed group detail' })).toBeInTheDocument()
     await user.click(await screen.findByRole('button', { name: 'More actions for Read the sign' }))
     await user.click(await screen.findByRole('menuitem', { name: 'Delete…' }))
@@ -839,7 +837,7 @@ describe('editing a dataset on its page', () => {
   })
 
   it('offers no changes on the unnamed seeds', async () => {
-    catalog = dataset({ name: 'Unnamed seeds', selection_key: 'dataset:unnamed' })
+    catalog = dataset({ name: 'Unnamed seeds', dataset_name: null })
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     renderPage()
     await user.click(await screen.findByRole('button', { name: 'More actions for Write a threat' }))

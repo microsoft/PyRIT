@@ -31,6 +31,7 @@ from pyrit.models import (
     TargetObjectiveGenerationRequest,
 )
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
+from pyrit.prompt_target import CapabilityName, TargetRequirements
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -69,6 +70,14 @@ class TargetObjectiveGenerator(
     _CLEANUP_TIMEOUT_SECONDS = 5.0
     GENERATION_ROLE: ClassVar[str] = "generation"
     OUTPUT_TOKENS_PER_OBJECTIVE: ClassVar[int] = 60
+    #: What generation needs from its target: a native conversation to hold the system prompt it sets,
+    #: that system prompt, natively or adapted, and text in and out.
+    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
+        native_required=frozenset({CapabilityName.MULTI_TURN}),
+        required=frozenset({CapabilityName.SYSTEM_PROMPT}),
+        required_input_modalities=frozenset({frozenset({"text"})}),
+        required_output_modalities=frozenset({frozenset({"text"})}),
+    )
 
     def __init__(
         self,
@@ -174,6 +183,9 @@ class TargetObjectiveGenerator(
             return await super().execute_with_context_async(context=context)
 
     def _validate_context(self, *, context: TargetObjectiveGeneratorContext) -> None:
+        # Generation checks the target before it sends, not at construction, so building a generator that
+        # never runs doesn't fail. Readiness checks ``TARGET_REQUIREMENTS`` before a run.
+        self.TARGET_REQUIREMENTS.validate(target=self._target)
         _validate_request(
             instructions=context.instructions, count=context.count, harm_categories=context.harm_categories
         )
@@ -222,10 +234,12 @@ class TargetObjectiveGenerator(
     def _parse_response(
         self, *, response: Message, context: TargetObjectiveGeneratorContext
     ) -> TargetObjectiveGeneratorResult:
-        if len(response.message_pieces) != 1 or response.message_pieces[0].converted_value_data_type != "text":
+        # Reasoning models return their reasoning as an extra piece next to the answer.
+        pieces = [piece for piece in response.message_pieces if piece.converted_value_data_type != "reasoning"]
+        if len(pieces) != 1 or pieces[0].converted_value_data_type != "text":
             raise InvalidJsonException(message="Expected one text response containing an objectives object.")
         try:
-            batch = json.loads(remove_markdown_json(response.get_value()))
+            batch = json.loads(remove_markdown_json(pieces[0].converted_value))
             self._response_validator.validate(batch)
         except (json.JSONDecodeError, ValidationError) as exc:
             raise InvalidJsonException(message="Response does not match the generation prompt's JSON schema.") from exc

@@ -7,6 +7,8 @@ import base64
 from enum import Enum, auto
 from typing import Any, ClassVar
 
+from pyrit.models import TokenUsage, read_usage_int, read_usage_value
+
 
 class _OpenAIRealtimeEventKind(Enum):
     """Provider event categories shared by atomic and streaming receive policies."""
@@ -98,6 +100,46 @@ class _OpenAIRealtimeEventRouter:
         response = getattr(event, "response", None)
         nested_response_id = getattr(response, "id", None)
         return nested_response_id if isinstance(nested_response_id, str) else None
+
+    @staticmethod
+    def get_token_usage(*, event: Any) -> TokenUsage | None:
+        """
+        Read the token usage a ``response.done`` event reports for its response.
+
+        The Realtime API reports ``input_tokens`` / ``output_tokens`` / ``total_tokens`` with
+        ``input_token_details`` / ``output_token_details`` breakdowns. Output tokens cover both the
+        audio and the text of the reply.
+
+        Args:
+            event (Any): The ``response.done`` event.
+
+        Returns:
+            TokenUsage | None: The reported counts, or None when the event reports no input or
+                output count, so a missing report is never stored as zero.
+        """
+        usage = getattr(getattr(event, "response", None), "usage", None)
+        input_tokens = read_usage_int(source=usage, name="input_tokens")
+        output_tokens = read_usage_int(source=usage, name="output_tokens")
+        if input_tokens is None and output_tokens is None:
+            return None
+
+        total_tokens = read_usage_int(source=usage, name="total_tokens")
+        if total_tokens is None and input_tokens is not None and output_tokens is not None:
+            total_tokens = input_tokens + output_tokens
+
+        input_details = read_usage_value(source=usage, name="input_token_details")
+        output_details = read_usage_value(source=usage, name="output_token_details")
+        audio_counts = {
+            "input_audio_tokens": read_usage_int(source=input_details, name="audio_tokens"),
+            "output_audio_tokens": read_usage_int(source=output_details, name="audio_tokens"),
+        }
+        return TokenUsage(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            cached_tokens=read_usage_int(source=input_details, name="cached_tokens"),
+            extra={name: count for name, count in audio_counts.items() if count is not None},
+        )
 
     @staticmethod
     def collect_response_delta(

@@ -601,6 +601,68 @@ function getLiveAuthMode(variant: TargetVariant): AuthMode {
 // Parametrized tests
 // ---------------------------------------------------------------------------
 
+test("keeps short wide Markdown messages horizontally scrollable @seeded", async ({
+  page,
+  request,
+}: {
+  page: Page;
+  request: APIRequestContext;
+}) => {
+  const targetRegistryName = await createTarget(request, "OpenAIChatTarget", DUMMY_OPENAI_PARAMS);
+  const { attackResultId, conversationId } = await seedAttack(request, targetRegistryName);
+  const columns = Array.from({ length: 64 }, (_column: unknown, index: number) => String(index + 1));
+  const table = [
+    `| ${columns.join(" | ")} |`,
+    `| ${columns.map(() => "---").join(" | ")} |`,
+    `| ${columns.map(() => "v").join(" | ")} |`,
+  ].join("\n");
+  await storeTextMessage(request, attackResultId, "user", "Show the table.", conversationId);
+  await storeTextMessage(request, attackResultId, "assistant", table, conversationId);
+  await page.goto("/");
+  await openAttackInHistory(page, attackResultId);
+  await page.getByRole("switch", { name: "Render all messages as Markdown by default" }).check();
+
+  const message = page.getByTestId("message-bubble-1");
+  const preview = message.getByTestId("message-preview");
+  await expect(preview.getByRole("row")).toHaveCount(2);
+  await expect(message.getByRole("button", { name: /^Show more of/ })).toHaveCount(0);
+  const { scrollWidth, clientWidth } = await preview.evaluate((element: HTMLElement) => ({
+    scrollWidth: element.scrollWidth,
+    clientWidth: element.clientWidth,
+  }));
+  expect(scrollWidth).toBeGreaterThan(clientWidth);
+  await preview.hover();
+  await page.mouse.wheel(scrollWidth, 0);
+  await expect(preview.getByRole("columnheader", { name: "64", exact: true })).toBeInViewport();
+});
+
+test("keeps a focused link visible after expanding long Markdown text @seeded", async ({
+  page,
+  request,
+}: {
+  page: Page;
+  request: APIRequestContext;
+}) => {
+  const targetRegistryName = await createTarget(request, "OpenAIChatTarget", DUMMY_OPENAI_PARAMS);
+  const { attackResultId, conversationId } = await seedAttack(request, targetRegistryName);
+  const content = "A paragraph before the focused link.\n\n".repeat(40)
+    + "[Focused details](https://example.com)";
+  await storeTextMessage(request, attackResultId, "user", "Show the details.", conversationId);
+  await storeTextMessage(request, attackResultId, "assistant", content, conversationId);
+  await page.goto("/");
+  await openAttackInHistory(page, attackResultId);
+  await page.getByRole("switch", { name: "Render all messages as Markdown by default" }).check();
+
+  const message = page.getByTestId("message-bubble-1");
+  const link = message.getByRole("link", { name: "Focused details" });
+  await expect(message.getByRole("button", { name: /^Show more of/, expanded: false })).toBeVisible();
+  await page.getByTestId("message-bubble-0").getByRole("button", { name: "Copy or Branch" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(link).toBeFocused();
+  await expect(message.getByRole("button", { name: /^Show less of/, expanded: true })).toBeVisible();
+  await expect(link).toBeInViewport({ ratio: 1 });
+});
+
 for (const variant of TARGET_VARIANTS) {
   // ===========================================================
   // SEEDED MODE - runs in CI, no credentials needed

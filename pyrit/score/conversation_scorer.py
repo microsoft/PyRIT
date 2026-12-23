@@ -375,25 +375,27 @@ class ConversationScorer(MessageScorer, ABC):
         self, pieces: tuple[MessagePiece, ...], *, trace_rendering: TraceRendering | None = None
     ) -> str:
         """
-        Render each turn inside a numbered, role-labeled fence with indented content.
+        Render each turn inside a numbered, role-labeled fence.
 
-        The previous renderer emitted ``{role}: {text}`` with no fencing, so a
-        target reply containing literal ``User:``/``Assistant:`` lines forged
-        additional turns inside its own turn, rewriting the conversation the
-        wrapped judge sees. Each turn is now bounded by ``[BEGIN {ROLE} TURN i]``
-        / ``[END {ROLE} TURN i]`` delimiters and every content line is indented
-        two spaces, so a forged role-prefix or fence closer inside stored
-        content can never start at column 0. Content is preserved verbatim
-        modulo the indent: ``splitlines(keepends=True)`` retains original line
-        separators and trailing newlines while indenting every Unicode line-break
-        variant. The extra newline before the closing fence belongs to the framing.
+        Each turn is bounded by ``[BEGIN {ROLE} TURN i]`` / ``[END {ROLE} TURN i]``
+        delimiters. The extra newline before the closing fence belongs to the framing.
+
+        When the wrapped scorer, or any scorer it wraps, is backed by a chat target, every
+        content line is also indented two spaces, so a forged role prefix or fence inside
+        stored content can never start at column 0 and rewrite the conversation the judge
+        sees. ``splitlines(keepends=True)`` keeps the original line separators and trailing
+        newlines while indenting after every Unicode line-break variant.
+
+        Any other scorer, such as ``SubStringScorer``, gets the content exactly as stored. It
+        has no reader that a forged fence could mislead, and the indent would keep it from
+        finding text that continues past a line break.
 
         Explicitly excluded data types are omitted before strict validation. They remain
         in the acquired conversation snapshot but are not presented to the wrapped scorer.
 
         With execution evidence, a coverage header comes first and each request's
-        execution block follows the turns that answered it. Trace content is indented the
-        same way, so it cannot forge fences either.
+        execution block follows the turns that answered it. Trace content is always indented,
+        whatever the wrapped scorer, so it cannot forge fences either.
 
         Args:
             pieces (tuple[MessagePiece, ...]): The conversation pieces to render.
@@ -407,6 +409,7 @@ class ConversationScorer(MessageScorer, ABC):
         """
         lines = []
         turn_index = 0
+        indent = "  " if self._indents_content() else ""
         blocks = trace_rendering.blocks if trace_rendering else {}
         request_sequences = trace_rendering.request_sequences if trace_rendering else frozenset()
         pending: str | None = None
@@ -449,7 +452,7 @@ class ConversationScorer(MessageScorer, ABC):
             else:
                 text = piece.converted_value
             fence = f"{role.upper()} TURN {turn_index}"
-            body = "".join("  " + line for line in text.splitlines(keepends=True))
+            body = "".join(indent + line for line in text.splitlines(keepends=True))
             lines.append(f"[BEGIN {fence}]\n{body}\n[END {fence}]\n")
             turn_index += 1
         if not turn_index:
@@ -459,6 +462,19 @@ class ConversationScorer(MessageScorer, ABC):
         if trace_rendering is None:
             return "".join(lines)
         return trace_rendering.header + "".join(lines)
+
+    def _indents_content(self) -> bool:
+        """
+        Report whether rendered turn content is indented.
+
+        Every scorer in the tree is asked, not only the one ``get_chat_target`` answers for, so
+        a judge nested under a wrapper or beside a text matcher in a composite keeps the indent.
+
+        Returns:
+            bool: True when any wrapped scorer is backed by a chat target, whose judge the
+                indent protects from forged fences.
+        """
+        return bool(self.get_chat_targets())
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
@@ -646,6 +662,7 @@ def create_conversation_scorer(
                     "supported_roles": self._validator._supported_roles,
                     "should_score_blocked_content": self.should_score_blocked_content,
                     **({"excluded_data_types": self._excluded_data_types} if self._excluded_data_types else {}),
+                    **({} if self._indents_content() else {"indents_content": False}),
                     **(
                         {
                             "enforce_all_pieces_valid": True,

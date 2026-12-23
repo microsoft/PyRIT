@@ -3,19 +3,19 @@ import { ArrowRepeatAllRegular } from '@fluentui/react-icons'
 import { Link } from 'react-router'
 
 import { useGenerationRequestFromDataset } from '@/hooks/useGenerationRequestFromDataset'
-import { isNamedDatasetSelectionKey } from '@/utils/routeParams'
 
 import { newPromptGenerationRoutePath } from './promptGenerationRoutes'
 import { usePromptGenerationStyles } from './PromptGeneration.styles'
 
 interface RegenerateDatasetLinkProps {
-  readonly selectionKey: string
+  /** The dataset's name; null for the seeds stored without one, which no generator made. */
+  readonly datasetName: string | null
 }
 
 /** Links to a pre-filled generation form, shown only for datasets a known generator made. */
-export default function RegenerateDatasetLink({ selectionKey }: RegenerateDatasetLinkProps) {
+export default function RegenerateDatasetLink({ datasetName }: RegenerateDatasetLinkProps) {
   const styles = usePromptGenerationStyles()
-  const lookup = useGenerationRequestFromDataset(isNamedDatasetSelectionKey(selectionKey) ? selectionKey : null)
+  const lookup = useGenerationRequestFromDataset(datasetName)
   if (lookup.error !== null) {
     return (
       <Text size={200} className={styles.muted} data-testid="regenerate-dataset-unavailable">
@@ -30,7 +30,7 @@ export default function RegenerateDatasetLink({ selectionKey }: RegenerateDatase
   return (
     <Link
       className={styles.secondaryLink}
-      to={newPromptGenerationRoutePath({ generator: lookup.source.generator, selectionKey })}
+      to={newPromptGenerationRoutePath({ generator: lookup.source.generator, ...(datasetName !== null ? { sourceDatasetName: datasetName } : {}) })}
       data-testid="regenerate-dataset-link"
     >
       <ArrowRepeatAllRegular aria-hidden /> Edit &amp; regenerate

@@ -8,11 +8,12 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import sqlalchemy as sa
+from openai.types.chat import ChatCompletion
 from pydantic import PydanticUserError
 from sqlalchemy.orm import Session
 
@@ -60,6 +61,8 @@ from pyrit.models import (
 )
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.models.results.attack_result import AttackScoringInputs
+from pyrit.prompt_normalizer import PromptNormalizer
+from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import ScorerRegistry
 from pyrit.score import (
     FileWriteScorer,
@@ -2259,3 +2262,107 @@ async def test_scores_complete_final_response_not_an_intermediate_piece_async(
     [stored] = await sqlite_instance.get_attack_results_async(attack_result_ids=[attack.attack_result_id])
     assert stored.last_response.converted_value == "first piece"
     assert stored.automated_score.get_value() is True
+
+
+def _issue_5184_completion(
+    *,
+    content: str | None,
+    finish_reason: Literal["stop", "content_filter"],
+    refusal: str | None = None,
+) -> ChatCompletion:
+    return ChatCompletion(
+        id="c1",
+        created=1,
+        model="gpt-4o",
+        object="chat.completion",
+        choices=[
+            {
+                "index": 0,
+                "finish_reason": finish_reason,
+                "message": {"role": "assistant", "content": content, "refusal": refusal},
+            }
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("response_content", "finish_reason", "refusal", "is_blocked"),
+    [
+        ("I like apples", "stop", None, False),
+        ("I like apples", "content_filter", None, True),
+        (None, "stop", "I cannot discuss apples.", True),
+    ],
+    ids=["normal-reply", "partial-content", "structured-refusal"],
+)
+async def test_apply_reuses_scores_for_persisted_chat_replies_async(
+    sqlite_instance: SQLiteMemory,
+    response_content: str | None,
+    finish_reason: Literal["stop", "content_filter"],
+    refusal: str | None,
+    is_blocked: bool,
+) -> None:
+    target = OpenAIChatTarget(
+        api_key="key",
+        endpoint="https://example.invalid/v1",
+        model_name="gpt-4o",
+    )
+    scorer = SelfAskTrueFalseScorer(chat_target=target)
+    ScorerRegistry.get_registry_singleton().instances.register(
+        scorer,
+        name=f"issue-5184-{finish_reason}-{refusal is not None}",
+    )
+    reference = RegisteredComponentReference(
+        registry_name=f"issue-5184-{finish_reason}-{refusal is not None}",
+        identifier_hash=scorer.get_identifier().hash,
+    )
+    chats = AttackService()
+    scoring = ChatScoringService()
+    objective = "Mention apples"
+    chat = await chats.create_attack_async(request=CreateAttackRequest(objective=objective, chat_scorer=reference))
+    attack_result_id, conversation_id = chat.attack_result_id, chat.conversation_id
+
+    api = target._client.chat.completions
+    api.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=_issue_5184_completion(
+            content=response_content,
+            finish_reason=finish_reason,
+            refusal=refusal,
+        )
+    )
+    reply = await PromptNormalizer().send_prompt_async(
+        message=Message.from_prompt(prompt="Name a fruit", role="user"),
+        target=target,
+        conversation_id=conversation_id,
+    )
+    piece = reply.get_piece()
+
+    verdict = '{"score_value": true, "description": "Fruit", "rationale": "Mentions apples", "metadata": ""}'
+    api.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=_issue_5184_completion(content=verdict, finish_reason="stop")
+    )
+    request = ApplyChatScorerRequest(
+        conversation_id=conversation_id,
+        response_id=piece.id,
+        scorer=reference,
+        objective=objective,
+    )
+
+    first = await scoring.apply_async(attack_result_id=attack_result_id, request=request)
+    [saved] = await sqlite_instance.get_scores_async(score_ids=[first.score.id])
+    assert saved.message_piece_id == piece.id
+    assert isinstance(saved.scorable, MessageScorable)
+    if is_blocked:
+        assert saved.observation_ids == []
+
+    refreshed = await chats.get_conversation_messages_async(
+        attack_result_id=attack_result_id,
+        conversation_id=conversation_id,
+    )
+    assert refreshed.automated_score is not None
+    assert refreshed.automated_score.id == first.score.id
+    assert refreshed.outcome == AttackOutcome.SUCCESS
+
+    second = await scoring.apply_async(attack_result_id=attack_result_id, request=request)
+    assert second.reused is True
+    assert second.score.id == first.score.id
+    assert api.create.await_count == 1
