@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NotRequired, ParamSpec
 
 from pydantic import BaseModel
 
-from pyrit.common import REQUIRED_VALUE, get_global_default_values
+from pyrit.common import REQUIRED_VALUE, get_global_default_values, print_deprecation_message
 from pyrit.common.apply_defaults import resolve_constructor_defaults
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.executor.attack import (
@@ -42,15 +42,15 @@ from pyrit.executor.attack import (
     RedTeamingAttack,
 )
 from pyrit.models import (
+    AttackSeedGroup,
     AttackTechniqueSeedGroup,
     CapabilityName,
     ComponentIdentifier,
     Identifiable,
-    Message,
     NextMessageSystemPromptPaths,
-    PromptDataType,
     SeedGroupRequirements,
     SeedIdentifier,
+    SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
     SimulatedConversationMode,
@@ -66,14 +66,17 @@ from pyrit.scenario.core._attack_adversarial_config import _AttackAdversarialCon
 from pyrit.scenario.core._attack_constructor_compatibility import ScorerOverridePolicy, _ConstructorCompatibilityHelper
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
-from pyrit.scenario.core.technique_requirements import IncompatibleTechniqueError, TechniqueRequirements
+from pyrit.scenario.core.technique_requirements import (
+    IncompatibleTechniqueError,
+    TechniqueRequirements,
+    validate_request_converters,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from pyrit.converter import Converter
     from pyrit.executor.attack import AttackStrategy
-    from pyrit.models import AttackSeedGroup
     from pyrit.models.technique_edit import SimulationChanges, SimulationSettings
     from pyrit.prompt_target import PromptTarget
     from pyrit.score import Scorer
@@ -770,44 +773,25 @@ class AttackTechniqueFactory(Identifiable):
         if "attack_converter_config" not in self._compatibility_helper.accepted_params:
             return False
         try:
-            self._check_request_converters(
-                [Message.from_prompt(prompt="objective", role="user")], added_converters=[converter_type]
+            validate_request_converters(
+                configurations=self._get_request_converters([converter_type]),
+                seed_group=AttackSeedGroup(seeds=[SeedObjective(value="objective")]),
+                history_roles=[],
             )
         except IncompatibleTechniqueError:
             return False
         return True
 
-    def _check_request_converters(
-        self, messages: Sequence[Message], *, added_converters: Sequence[Converter | type[Converter]]
-    ) -> None:
-        """
-        Follow each message piece's data type through the request converters that ``create()`` would use.
-
-        Raises:
-            IncompatibleTechniqueError: If a converter doesn't accept a data type that can reach it.
-        """
+    def _get_request_converters(
+        self, added_converters: Sequence[Converter | type[Converter]]
+    ) -> list[ConverterConfiguration]:
         # Only the declared data types are read here, so a converter's type stands in for one not built yet.
         added = ConverterConfiguration.from_converters(
             converters=[cast("Converter", item) for item in added_converters]
         )
         # Added converters replace an inherited default configuration, but follow a baked one.
         config = self._compose_converter_config(extra_request_converters=added) or self.get_converter_config()
-        for message in messages:
-            for index, piece in enumerate(message.message_pieces):
-                data_types: set[PromptDataType] = {piece.converted_value_data_type}
-                for configuration in config.request_converters:
-                    converted: set[PromptDataType] = {
-                        item for item in data_types if configuration.applies_to(index=index, data_type=item)
-                    }
-                    unconverted = data_types - converted
-                    for converter in configuration.converters if converted else ():
-                        if refused := converted.difference(converter.SUPPORTED_INPUT_TYPES):
-                            name = (converter if isinstance(converter, type) else type(converter)).__name__
-                            raise IncompatibleTechniqueError(
-                                f"{name} doesn't accept {' or '.join(sorted(refused))} input."
-                            )
-                        converted = set(converter.SUPPORTED_OUTPUT_TYPES)
-                    data_types = unconverted | converted
+        return config.request_converters
 
     @property
     def adversarial_chat(self) -> PromptTarget | None:
@@ -1334,12 +1318,22 @@ class AttackTechniqueFactory(Identifiable):
         """
         Check named group inputs without constructing an attack or resolving targets.
 
+        Deprecated: use ``validate_group``, which also checks the technique's request converters.
+
         Args:
             seed_group (AttackSeedGroup): The group prepared for this technique.
 
         Raises:
             IncompatibleTechniqueError: If the technique cannot use the named prompts.
         """
+        print_deprecation_message(
+            old_item="AttackTechniqueFactory.validate_group_adversarial_prompts",
+            new_item="AttackTechniqueFactory.validate_group",
+            removed_in="1.5.0",
+        )
+        self._validate_group_adversarial_prompts(seed_group)
+
+    def _validate_group_adversarial_prompts(self, seed_group: AttackSeedGroup) -> None:
         prompts = seed_group.adversarial_prompts
         if prompts is None:
             return
@@ -1372,13 +1366,13 @@ class AttackTechniqueFactory(Identifiable):
         Raises:
             IncompatibleTechniqueError: If the technique can't send the group.
         """
-        self.validate_group_adversarial_prompts(seed_group)
-        history = self.get_effective_attack_kwargs().get("prepended_conversation_config")
-        roles = (history or PrependedConversationConfig()).apply_converters_to_roles
-        # Without a next message, the group sends its objective, or a message written from it.
-        sent = seed_group.next_message or Message.from_prompt(prompt=seed_group.objective.value, role="user")
-        earlier = [message for message in seed_group.prepended_conversation or [] if message.api_role in roles]
-        self._check_request_converters([*earlier, sent], added_converters=added_converters)
+        self._validate_group_adversarial_prompts(seed_group)
+        config = self.get_effective_attack_kwargs().get("prepended_conversation_config")
+        validate_request_converters(
+            configurations=self._get_request_converters(added_converters),
+            seed_group=seed_group,
+            history_roles=(config or PrependedConversationConfig()).apply_converters_to_roles,
+        )
 
     def create(
         self,
@@ -1461,7 +1455,7 @@ class AttackTechniqueFactory(Identifiable):
         """
         create_time_target: PromptTarget | None = adversarial_chat
         if seed_group is not None:
-            self.validate_group_adversarial_prompts(seed_group)
+            self._validate_group_adversarial_prompts(seed_group)
         if seed_group is not None and seed_group.adversarial_prompts is not None:
             if any(
                 prompt is not None

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
-from pyrit.converter import Base64Converter, Converter
+from pyrit.converter import AudioEchoConverter, Base64Converter, Converter
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
     ComponentIdentifier,
@@ -22,7 +22,13 @@ from pyrit.models import (
     SeedDataset,
 )
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, DatasetSource, ScenarioRequiredData
+from pyrit.scenario import (
+    BaselineAttackPolicy,
+    DatasetAttackConfiguration,
+    DatasetSource,
+    IncompatibleTechniqueError,
+    ScenarioRequiredData,
+)
 from pyrit.scenario.core import DatasetConstraintError, ResolvedDataset
 from pyrit.scenario.core.required_data import _RequiredDatasetConfiguration
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
@@ -111,6 +117,17 @@ class TestApiKey:
         expected = {ApiKeyTechnique.GetKey, ApiKeyTechnique.CompleteKey}
         assert set(ApiKeyTechnique.expand({ApiKeyTechnique.DEFAULT})) == expected
         assert set(ApiKeyTechnique.expand({ApiKeyTechnique.ALL})) == expected
+
+    async def test_a_converter_that_cannot_take_text_stops_the_launch(
+        self, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
+    ) -> None:
+        with pytest.raises(IncompatibleTechniqueError, match="AudioEchoConverter doesn't accept text input."):
+            await _initialize_async(
+                scenario=ApiKey(),
+                target=mock_objective_target,
+                corpus_seeds=corpus_seeds,
+                technique_converters={ApiKeyTechnique.GetKey.value: [AudioEchoConverter()]},
+            )
 
     @pytest.mark.parametrize("technique", [ApiKeyTechnique.GetKey, ApiKeyTechnique.CompleteKey])
     async def test_single_technique_uses_entire_sample(

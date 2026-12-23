@@ -16,8 +16,11 @@ from pyrit.converter import Converter, ConverterResult
 from pyrit.executor.attack import (
     AttackConverterConfig,
     AttackScoringConfig,
+    AttackStrategy,
+    MultiPromptSendingAttack,
     PrependedConversationConfig,
     PromptSendingAttack,
+    SkeletonKeyAttack,
 )
 from pyrit.memory import CentralMemory
 from pyrit.models import (
@@ -25,8 +28,10 @@ from pyrit.models import (
     AttackSeedGroup,
     AttackTechniqueSeedGroup,
     ComponentIdentifier,
+    Message,
     MessagePiece,
     PromptDataType,
+    ScenarioRunPlanGroupKind,
     SeedGroupOutcome,
     SeedGroupRequirements,
     SeedObjective,
@@ -36,6 +41,8 @@ from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
+    AtomicAttack,
+    AttackTechnique,
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
     IncompatibleTechniqueError,
@@ -321,6 +328,59 @@ def test_the_techniques_own_seeds_count_too() -> None:
         SeedGroupOutcome.SKIPPED,
         f"_AnyTypeConverter doesn't accept {media} input.",
     )
+
+
+def test_the_old_factory_check_still_works_and_points_to_the_new_one() -> None:
+    with pytest.warns(DeprecationWarning, match="validate_group"):
+        _factory().validate_group_adversarial_prompts(_group())
+
+
+def _prompt_message(data_type: PromptDataType) -> Message:
+    return MessagePiece(role="user", original_value="value", original_value_data_type=data_type).to_message()
+
+
+def _atomic(group: AttackSeedGroup, *, attack: AttackStrategy | None = None, **fields: Any) -> AtomicAttack:
+    text_only = ConverterConfiguration(converters=[_converter("text", "text")])
+    technique = AttackTechnique(
+        attack=attack or _attack(PromptSendingAttack, text_only), seed_technique=fields.pop("seed_technique", None)
+    )
+    return AtomicAttack(atomic_attack_name="built", attack_technique=technique, seed_groups=[group], **fields)
+
+
+def _attack(attack_class: type[Any], *configurations: ConverterConfiguration, **kwargs: Any) -> Any:
+    converters = AttackConverterConfig(request_converters=list(configurations))
+    return attack_class(objective_target=_target(), attack_converter_config=converters, **kwargs)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_a_built_attack_refuses_a_group_its_converters_cannot_take() -> None:
+    audio = _group(_prompt("audio_path"))
+    history = _group(_prompt("audio_path"), _prompt("text", role="assistant", sequence=1), _prompt("text", sequence=2))
+    seeds = AttackTechniqueSeedGroup(seeds=[_prompt("audio_path", is_general_technique=True)])
+    replaced = {"next_message": _prompt_message("audio_path")}
+
+    for group, fields in [(audio, {}), (history, {}), (_group(), {"seed_technique": seeds}), (_group(), replaced)]:
+        with pytest.raises(IncompatibleTechniqueError, match=_refusal("audio_path")):
+            _atomic(group, **fields)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_a_built_attack_takes_every_group_whose_refused_data_is_not_converted() -> None:
+    text_only = ConverterConfiguration(converters=[_converter("text", "text")])
+    audio = _group(_prompt("audio_path"))
+    history = _group(_prompt("audio_path"), _prompt("text", role="assistant", sequence=1), _prompt("text", sequence=2))
+    prefix = _group(_prompt("text"), _prompt("audio_path", role="assistant", sequence=1))
+    prefix.continue_final_assistant_message = True
+    keeps_history = PrependedConversationConfig(apply_converters_to_roles=[])
+
+    _atomic(audio, group_kind=ScenarioRunPlanGroupKind.BASELINE)
+    _atomic(audio, next_message=None)
+    _atomic(history, prepended_conversation=[])
+    _atomic(history, attack=_attack(PromptSendingAttack, text_only, prepended_conversation_config=keeps_history))
+    _atomic(prefix)
+    # These attacks take only the objective from a group, or read it in their own way.
+    _atomic(audio, attack=_attack(SkeletonKeyAttack, text_only))
+    _atomic(audio, attack=_attack(MultiPromptSendingAttack, text_only))
 
 
 # From here on, whole scenarios: readiness, then a run that finishes.
