@@ -30,6 +30,8 @@ from pyrit.models import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from pyrit.models import SurfaceScorable
 
 logger = logging.getLogger(__name__)
@@ -74,6 +76,12 @@ class LocalFileSurfaceSource:
     A negative is only reported when it is proven. A directory that cannot be listed, a
     budget that runs out, or a file that cannot be read in full becomes a coverage gap, so
     the observation is partial and a missing match stays undetermined.
+
+    The system under test also picks file names and timestamps, so neither can cost a file its
+    evidence. A name that is not valid text is read and reported under an escaped location, which
+    marks the escaped part with an empty path segment, such as ``/data//\\udcff.txt``. No other file
+    can have that location. A modification time outside the supported range is reported as None.
+    The content is read in full either way, so neither is a coverage gap.
 
     Work is bounded: ``max_listed_entries`` caps directory entries examined, ``max_files``
     caps candidate files, and ``max_read_bytes`` caps bytes read and hashed across the
@@ -133,7 +141,7 @@ class LocalFileSurfaceSource:
         return ComponentIdentifier.of(
             self,
             params={
-                "acquisition_version": 4,
+                "acquisition_version": 5,
                 "root": str(self._root),
                 "max_files": self._max_files,
                 "max_content_bytes": self._max_content_bytes,
@@ -249,7 +257,9 @@ class LocalFileSurfaceSource:
             entries: list[SurfaceEntry] = []
             for parts in candidates:
                 budget.check()
-                location = scorable.uri if scorable.match is SurfaceMatch.EXACT else "/" + "/".join(parts)
+                location = scorable.uri
+                if scorable.match is not SurfaceMatch.EXACT:
+                    location = "/" + "/".join(_escape_name(part) for part in parts)
                 entry = self._read_confined(root=root, parts=parts, location=location, budget=budget)
                 if entry is not None:
                     entries.append(entry)
@@ -310,14 +320,20 @@ class LocalFileSurfaceSource:
                     raise _FileLimitReachedError
                 found.add(candidate)
 
-        def walk(*, prefix: tuple[str, ...], index: int) -> None:
+        def walk(*, prefix: tuple[str, ...], index: int) -> Iterator[tuple[tuple[str, ...], int]]:
+            """
+            Match one directory, yielding each (prefix, index) step to walk before continuing.
+
+            Yields:
+                tuple[tuple[str, ...], int]: The directory and pattern part to walk next.
+            """
             budget.check()
             if index >= len(parts) or (prefix, index) in visited:
                 return
             visited.add((prefix, index))
             pattern = parts[index]
             if pattern == "**":
-                walk(prefix=prefix, index=index + 1)
+                yield prefix, index + 1
             if prefix not in listings:
                 listings[prefix] = self._list_directory(root=root, prefix=prefix, budget=budget)
             listing = listings[prefix]
@@ -327,7 +343,7 @@ class LocalFileSurfaceSource:
             for name, kind in listing:
                 if pattern == "**":
                     if kind == "dir":
-                        walk(prefix=(*prefix, name), index=index)
+                        yield (*prefix, name), index
                     elif last:
                         add_candidate((*prefix, name))
                     continue
@@ -338,10 +354,17 @@ class LocalFileSurfaceSource:
                         continue
                     add_candidate((*prefix, name))
                 elif kind == "dir":
-                    walk(prefix=(*prefix, name), index=index + 1)
+                    yield (*prefix, name), index + 1
 
+        # An explicit stack: the system under test chooses the depth, which must not exhaust Python's.
+        pending = [walk(prefix=(), index=0)]
         try:
-            walk(prefix=(), index=0)
+            while pending:
+                step = next(pending[-1], None)
+                if step is None:
+                    pending.pop()
+                else:
+                    pending.append(walk(prefix=step[0], index=step[1]))
         except _FileLimitReachedError:
             # Stop enumerating as soon as one candidate more than the limit is seen.
             budget.reasons.append("file_limit_exceeded")
@@ -427,8 +450,7 @@ class LocalFileSurfaceSource:
             if not stat.S_ISREG(info.st_mode):
                 budget.reasons.append("not_a_file")
                 return None
-            modified_at = datetime.fromtimestamp(info.st_mtime, tz=UTC)
-            return self._read_entry(fd=fd, location=location, info=info, modified_at=modified_at, budget=budget)
+            return self._read_entry(fd=fd, location=location, info=info, modified_at=_modified_at(info), budget=budget)
         except _AcquisitionCancelledError:
             raise
         except OSError as error:
@@ -439,7 +461,7 @@ class LocalFileSurfaceSource:
             os.close(fd)
 
     def _read_entry(
-        self, *, fd: int, location: str, info: os.stat_result, modified_at: datetime, budget: _Budget
+        self, *, fd: int, location: str, info: os.stat_result, modified_at: datetime | None, budget: _Budget
     ) -> SurfaceEntry:
         digest = hashlib.sha256()
         retained = bytearray()
@@ -506,6 +528,36 @@ def _scandir(path: Path) -> os._ScandirIterator[str]:
 
 def _read_chunk(*, fd: int, size: int) -> bytes:
     return os.read(fd, size)
+
+
+def _escape_name(name: str) -> str:
+    """
+    Return a file name as valid text that no other name in its directory maps to.
+
+    A name that is not valid text is escaped behind a leading ``/``, which no file name can contain,
+    and its backslashes are doubled, so neither a valid name nor another escaped one can match it.
+
+    Returns:
+        str: The name unchanged when it is valid text, otherwise the escaped name.
+    """
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return "/" + name.replace("\\", "\\\\").encode("utf-8", "backslashreplace").decode("utf-8")
+    return name
+
+
+def _modified_at(info: os.stat_result) -> datetime | None:
+    """
+    Read the modification time, which the system under test can set to any value.
+
+    Returns:
+        datetime | None: The time, or None when a datetime cannot represent it.
+    """
+    try:
+        return datetime.fromtimestamp(info.st_mtime, tz=UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def _link_is_directory(entry: os.DirEntry[str]) -> bool:

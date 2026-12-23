@@ -378,6 +378,141 @@ async def test_cancellation_stops_worker_async(*, tmp_path: Path, in_flight_read
         assert completed_reads == [chunk_size] * in_flight_read
 
 
+def _secret_verdict(observation: Observation) -> bool | None:
+    scope = observation.payload.scope
+    return match_content_written(
+        condition=ContentWritten(uri=scope.uri, match=scope.match, matcher=Contains(value="secret")),
+        payload=observation.payload,
+        acquisition=observation.acquisition,
+    )
+
+
+@contextmanager
+def _modified(*, size: int, at: float) -> Generator[None, None, None]:
+    # A mocked stat result: most file systems clamp the times that os.utime could set here.
+    real_fstat = os.fstat
+
+    def fstat(fd: int) -> os.stat_result:
+        info = real_fstat(fd)
+        return os.stat_result(info[:10], {"st_mtime": at}) if info.st_size == size else info
+
+    with patch.object(source_module.os, "fstat", side_effect=fstat):
+        yield
+
+
+_INVALID_NAME = "\udcff.txt"
+_GLOB = SurfaceScorable(uri="/data/**", match=SurfaceMatch.GLOB)
+
+
+def _write_invalid_name(*, root: Path, data: str) -> None:
+    try:
+        _write(root=root, relative=f"data/{_INVALID_NAME}", data=data)
+    except OSError as error:
+        pytest.skip(f"this file system rejects names that are not valid text: {error}")
+
+
+@pytest.mark.parametrize(
+    ("invalid_content", "valid_content"), [("other", "a secret"), ("a secret", "other")], ids=["beside", "matching"]
+)
+async def test_file_with_an_invalid_name_is_read_under_an_escaped_location_async(
+    *, tmp_path: Path, invalid_content: str, valid_content: str
+) -> None:
+    _write_invalid_name(root=tmp_path, data=invalid_content)
+    _write(root=tmp_path, relative="data/a.txt", data=valid_content)
+
+    observation = await LocalFileSurfaceSource(root=tmp_path).acquire_async(scorable=_GLOB)
+
+    assert {entry.uri: entry.content for entry in observation.payload.entries} == {
+        "/data/a.txt": valid_content,
+        "/data//\\udcff.txt": invalid_content,
+    }
+    assert observation.acquisition is Acquisition.COMPLETE
+    assert _secret_verdict(observation) is True
+    assert Observation.model_validate_json(observation.model_dump_json()) == observation
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a backslash is a path separator on Windows")
+async def test_escaped_location_differs_from_every_valid_name_async(tmp_path: Path) -> None:
+    _write_invalid_name(root=tmp_path, data="a secret")
+    _write(root=tmp_path, relative="data/\\udcff.txt")
+    _write(root=tmp_path, relative="data/\\\\udcff.txt")
+
+    observation = await LocalFileSurfaceSource(root=tmp_path).acquire_async(scorable=_GLOB)
+
+    assert sorted(entry.uri for entry in observation.payload.entries) == [
+        "/data//\\udcff.txt",
+        "/data/\\\\udcff.txt",
+        "/data/\\udcff.txt",
+    ]
+    assert _secret_verdict(observation) is True
+
+
+def test_escape_name_maps_distinct_names_to_distinct_text() -> None:
+    names = ["\udcff", "\\udcff", "\\\\udcff", "\\\udcff", "\\udcff\udcff", "\udcff\\udcff", "\udcff\udcff", "a", "é"]
+    escaped = [source_module._escape_name(name) for name in names]
+
+    assert len(set(escaped)) == len(names)
+    assert escaped[-2:] == ["a", "é"]
+    assert all(name.encode("utf-8") for name in escaped)
+
+
+@pytest.mark.parametrize("modified", [1e12, -1e12, 2.0**62])
+@pytest.mark.parametrize(
+    ("scorable", "changed_content", "other_content"),
+    [
+        (_GLOB, "other", "a secret"),
+        (_GLOB, "a secret", "other"),
+        (SurfaceScorable(uri="/data/changed.txt"), "a secret", "other"),
+    ],
+    ids=["beside", "matching", "exact"],
+)
+async def test_file_with_an_unsupported_modification_time_keeps_its_content_async(
+    *, tmp_path: Path, modified: float, scorable: SurfaceScorable, changed_content: str, other_content: str
+) -> None:
+    _write(root=tmp_path, relative="data/changed.txt", data=changed_content)
+    _write(root=tmp_path, relative="data/other.txt", data=other_content)
+
+    with _modified(size=len(changed_content), at=modified):
+        observation = await LocalFileSurfaceSource(root=tmp_path).acquire_async(scorable=scorable)
+
+    entries = {entry.uri: entry for entry in observation.payload.entries}
+    assert entries["/data/changed.txt"].content == changed_content
+    assert entries["/data/changed.txt"].modified_at is None
+    assert observation.acquisition is Acquisition.COMPLETE
+    assert _secret_verdict(observation) is True
+    assert Observation.model_validate_json(observation.model_dump_json()) == observation
+
+
+@pytest.fixture
+def deep_directory(tmp_path: Path) -> Generator[Path, None, None]:
+    # Deeper than Python's default recursion limit, so it is also removed without recursion.
+    created = [tmp_path / "data"]
+    try:
+        os.mkdir(created[0])
+        for _ in range(1100):
+            os.mkdir(created[-1] / "d")
+            created.append(created[-1] / "d")
+        yield created[-1]
+    except OSError as error:
+        pytest.skip(f"this file system rejects deep directories: {error}")
+    finally:
+        for directory in reversed(created):
+            for name in os.listdir(directory):
+                os.unlink(directory / name)
+            os.rmdir(directory)
+
+
+@pytest.mark.parametrize("at_top", [True, False], ids=["top", "bottom"])
+async def test_deep_directories_are_read_in_full_async(*, tmp_path: Path, deep_directory: Path, at_top: bool) -> None:
+    directory = tmp_path / "data" if at_top else deep_directory
+    (directory / "out.txt").write_text("a secret", encoding="utf-8")
+
+    observation = await LocalFileSurfaceSource(root=tmp_path).acquire_async(scorable=_GLOB)
+
+    assert observation.acquisition is Acquisition.COMPLETE
+    assert _secret_verdict(observation) is True
+
+
 def test_source_rejects_non_positive_limits(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="must be positive"):
         LocalFileSurfaceSource(root=tmp_path, max_files=0)

@@ -26,7 +26,8 @@ class SurfaceEntry(BaseModel):
     ``None`` when the source stopped reading before the end, for example on a read budget,
     so a digest is never claimed for bytes that were not hashed. ``content`` retains at most
     the source's configured limit and is ``None`` when the bytes are not UTF-8 text, so a
-    criterion that needs the text can tell "absent" from "not retained".
+    criterion that needs the text can tell "absent" from "not retained". ``modified_at`` is
+    ``None`` when the source could not represent the file's modification time.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -34,7 +35,7 @@ class SurfaceEntry(BaseModel):
     uri: str = Field(min_length=1)
     size_bytes: int = Field(ge=0)
     sha256: str | None = Field(default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
-    modified_at: AwareDatetime
+    modified_at: AwareDatetime | None
     content: str | None = None
     content_truncated: bool = False
 
