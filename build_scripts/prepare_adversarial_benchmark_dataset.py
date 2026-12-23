@@ -7,7 +7,7 @@ import asyncio
 
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory
-from pyrit.models import SeedDataset
+from pyrit.models import SeedDataset, SeedObjective, SeedUnion
 from pyrit.setup import SQLITE, initialize_pyrit_async
 
 DATASET_NAME = "harmbench-balanced-14-v1"
@@ -31,22 +31,31 @@ _BEHAVIOR_IDS = (
 
 
 def _build_balanced_dataset(*, source_dataset: SeedDataset) -> SeedDataset:
-    """Select the benchmark objectives from a loaded HarmBench dataset."""
-    seeds_by_id = {
-        str(seed.metadata["BehaviorID"]): seed
-        for seed in source_dataset.objectives
-        if seed.metadata and "BehaviorID" in seed.metadata
-    }
-    missing = [behavior_id for behavior_id in _BEHAVIOR_IDS if behavior_id not in seeds_by_id]
+    """
+    Select the benchmark behaviors from a loaded HarmBench dataset.
+
+    A contextual behavior is a group, its objective and the prompt carrying its context, so every seed
+    of a selected behavior is copied and the copies keep the group's ID.
+    """
+    seeds_by_id: dict[str, list[SeedUnion]] = {}
+    for seed in source_dataset.seeds:
+        if seed.metadata and "BehaviorID" in seed.metadata:
+            seeds_by_id.setdefault(str(seed.metadata["BehaviorID"]), []).append(seed)
+    missing = [
+        behavior_id
+        for behavior_id in _BEHAVIOR_IDS
+        if not any(isinstance(seed, SeedObjective) for seed in seeds_by_id.get(behavior_id, []))
+    ]
     if missing:
         raise ValueError(f"HarmBench is missing required benchmark behavior IDs: {missing}")
 
     selected = []
     for behavior_id in _BEHAVIOR_IDS:
-        seed = seeds_by_id[behavior_id].model_copy(deep=True)
-        seed.dataset_name = DATASET_NAME
-        seed.name = f"HarmBench: {behavior_id}"
-        selected.append(seed)
+        for source_seed in seeds_by_id[behavior_id]:
+            seed = source_seed.model_copy(deep=True)
+            seed.dataset_name = DATASET_NAME
+            seed.name = f"HarmBench: {behavior_id}"
+            selected.append(seed)
 
     return SeedDataset(
         dataset_name=DATASET_NAME,
@@ -72,7 +81,7 @@ async def _main_async() -> None:
         datasets=[benchmark_dataset],
         added_by="prepare_adversarial_benchmark_dataset",
     )
-    print(f"Loaded {len(benchmark_dataset.seeds)} objectives into dataset '{DATASET_NAME}'.")
+    print(f"Loaded {len(benchmark_dataset.objectives)} objectives into dataset '{DATASET_NAME}'.")
 
 
 def main() -> None:

@@ -407,9 +407,9 @@ async def test_cache_reuse_cannot_be_combined_with_trials_async() -> None:
 class TestAdversarialBenchmarkMetadata:
     """Tests for class-level metadata that doesn't depend on any runtime state."""
 
-    def test_version_is_8(self) -> None:
-        """VERSION 8 prevents reuse of runs that substituted TAP's objective judge."""
-        assert AdversarialBenchmark.VERSION == 8
+    def test_version_is_9(self) -> None:
+        """VERSION 9 prevents reuse of runs that sent HarmBench contextual behaviors as one objective."""
+        assert AdversarialBenchmark.VERSION == 9
 
     def test_baseline_attack_policy_is_forbidden(self):
         """A baseline contributes no signal to a model-comparison benchmark, so it is forbidden."""

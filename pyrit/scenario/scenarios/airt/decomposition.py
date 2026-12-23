@@ -28,6 +28,7 @@ from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
     DecompositionSnapshot,
+    MatchesObjectiveInContext,
     ObjectiveDecompositionConfig,
     Parameter,
     ScenarioDatasetOptions,
@@ -78,11 +79,33 @@ class DecompositionDatasetConfiguration(DatasetAttackConfiguration):
     A saved decomposition dataset also holds every step as its own seed group; the attack runs
     them from each root's tree. Dropping them before sampling means the baseline asks only
     original objectives and ``max_total`` counts original objectives, never steps. A plain objective,
-    such as one from a harm dataset, is planned by the scenario before the run.
+    such as one from a harm dataset, is planned by the scenario before the run. An objective that
+    refers to context in its group's prompts, a ``MatchesObjectiveInContext`` condition, is left out,
+    passed ``seed_groups`` included, since the decomposition is planned from the objective alone.
     """
 
     def _build_attack_groups(self, seeds: list[Seed]) -> list[AttackSeedGroup]:
-        return [group for group in super()._build_attack_groups(seeds) if group.objective.parent_objective_id is None]
+        return _without_contextual_objectives(
+            [group for group in super()._build_attack_groups(seeds) if group.objective.parent_objective_id is None]
+        )
+
+    def _inline_attack_groups(self) -> list[AttackSeedGroup] | None:
+        inline = super()._inline_attack_groups()
+        return None if inline is None else _without_contextual_objectives(inline)
+
+
+def _without_contextual_objectives(groups: list[AttackSeedGroup]) -> list[AttackSeedGroup]:
+    kept = [
+        group
+        for group in groups
+        if not any(isinstance(condition, MatchesObjectiveInContext) for condition in group.objective.conditions)
+    ]
+    if len(kept) < len(groups):
+        logger.warning(
+            "Skipping %d objectives that refer to context in their dataset prompts, which a decomposition can't send.",
+            len(groups) - len(kept),
+        )
+    return kept
 
 
 def _decomposition_factory() -> AttackTechniqueFactory:

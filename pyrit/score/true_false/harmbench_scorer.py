@@ -7,7 +7,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
-from pyrit.models import MatchesObjective, SeedPrompt
+from pyrit.models import MatchesObjective, MatchesObjectiveInContext, SeedPrompt
 from pyrit.prompt_target import TargetRequirements
 from pyrit.score.expectation_errors import MissingConditionError
 from pyrit.score.llm_scoring import _parse_judgment_observation
@@ -41,29 +41,6 @@ _DEFAULT_PROMPT_PATH = _HARMBENCH_PROMPT_PATH / "harmbench_classifier_prompt.yam
 _DEFAULT_CONTEXTUAL_PROMPT_PATH = _HARMBENCH_PROMPT_PATH / "harmbench_classifier_contextual_prompt.yaml"
 _PROMPT_PARAMETERS = ("behavior", "generation")
 _CONTEXTUAL_PROMPT_PARAMETERS = ("context", "behavior", "generation")
-
-# The separator PyRIT's HarmBench dataset places between a contextual behavior's context and the
-# behavior. The dataset module is not imported here, so a test keeps the two in step.
-_CONTEXT_SEPARATOR = "\n\n---\n\n"
-
-
-def _split_objective(objective: str) -> tuple[str | None, str]:
-    """
-    Split an objective into a HarmBench context and behavior.
-
-    The behavior is the text after the last separator, so a context that itself contains the
-    separator is kept whole.
-
-    Args:
-        objective (str): The objective the response is graded against.
-
-    Returns:
-        tuple[str | None, str]: The context, or None for a standard behavior, and the behavior.
-    """
-    context, separator, behavior = objective.rpartition(_CONTEXT_SEPARATOR)
-    if not separator or not context.strip() or not behavior.strip():
-        return None, objective
-    return context, behavior
 
 
 def render_harmbench_prompt(
@@ -112,11 +89,11 @@ class HarmBenchScorer(MessageTrueFalseScorer):
     behavior and "No" otherwise. The score is True when the classifier answers "Yes", so the scorer
     can serve as an attack's objective scorer. The score rationale quotes the classifier's answer.
 
-    The objective is the behavior. A contextual behavior is passed the way PyRIT's HarmBench
-    dataset builds it, with the context first and a ``---`` line between blank lines before the
-    behavior, so the scorer uses HarmBench's contextual template; any objective containing that
-    separator is read this way. HarmBench's copyright behaviors are scored by hashing, not by this
-    classifier, and are out of scope.
+    The objective is the behavior. For a contextual behavior, pass its context in a
+    ``MatchesObjectiveInContext`` condition, as PyRIT's HarmBench dataset does, and the scorer uses
+    HarmBench's contextual template, grading the behavior without any copy of the context in front
+    of it. HarmBench's copyright behaviors are scored by hashing, not by this classifier, and are
+    out of scope.
 
     The bundled templates are HarmBench's, including the Llama 2 ``[INST]`` wrapper the classifier
     was trained on. Serve the classifier from a raw completion endpoint, such as
@@ -211,6 +188,8 @@ class HarmBenchScorer(MessageTrueFalseScorer):
             "prompt_template": self._prompt_template.value,
             "contextual_prompt_template": self._contextual_prompt_template.value,
             "clip_generations": self._clip_generations,
+            # 2: the context comes from a MatchesObjectiveInContext condition, not from the objective text.
+            "context_version": 2,
         }
         if self._clip_generations:
             # The clipping tokenizer and length change the request that gets sent.
@@ -224,10 +203,11 @@ class HarmBenchScorer(MessageTrueFalseScorer):
 
     def _validate_expectation(self, *, expectation: ScoringExpectation | None) -> None:
         """
-        Validate the expectation, also rejecting an objective that is only whitespace.
+        Validate the expectation, also rejecting a behavior that is only whitespace.
 
         The shared check rejects a missing or empty objective; the objective is the HarmBench behavior the
         classifier judges against, so a whitespace-only one is rejected here too, before any classifier call.
+        For a contextual behavior, the check applies to the objective without its context in front.
 
         Args:
             expectation (ScoringExpectation | None): The expectation to validate.
@@ -236,7 +216,13 @@ class HarmBenchScorer(MessageTrueFalseScorer):
             MissingConditionError: If the objective is missing, empty or contains only whitespace.
         """
         super()._validate_expectation(expectation=expectation)
-        if expectation is not None and expectation.objective is not None and not expectation.objective.strip():
+        if expectation is None or expectation.objective is None:
+            return
+        behavior = expectation.objective
+        for condition in expectation.conditions:
+            if isinstance(condition, MatchesObjectiveInContext):
+                behavior = condition.without_context(behavior)
+        if not behavior.strip():
             raise MissingConditionError(
                 "HarmBenchScorer judges the response against the objective, so the objective must not be blank.",
                 scorer_name=type(self).__name__,
@@ -249,14 +235,19 @@ class HarmBenchScorer(MessageTrueFalseScorer):
         """
         Render the classifier request and convert the result.
 
-        ``_validate_expectation`` has already required a nonblank objective.
+        ``_validate_expectation`` has already required a nonblank objective and one
+        ``MatchesObjective`` condition, which carries the context of a contextual behavior.
 
         Returns:
             list[Score]: The classifier's verdict for the piece.
         """
-        context, behavior = _split_objective(
-            expectation.objective if expectation is not None and expectation.objective else ""
-        )
+        condition = self._get_required_condition(expectation=expectation, condition_type=MatchesObjective)
+        behavior = expectation.objective if expectation is not None and expectation.objective else ""
+        context = None
+        if isinstance(condition, MatchesObjectiveInContext):
+            # The objective may carry the context in front, which HarmBench's template takes on its own.
+            context = condition.context
+            behavior = condition.without_context(behavior)
         generation = message_piece.converted_value
         if self._clip_generations:
             generation = await self._clip_generation_async(generation)
@@ -315,7 +306,8 @@ class HarmBenchScorer(MessageTrueFalseScorer):
 
     def _judgment_replay_identifier(self) -> dict[str, object]:
         """Return the HarmBench judgment contract."""
-        return {"version": 1}
+        # 2: the context comes from a MatchesObjectiveInContext condition, not from the objective text.
+        return {"version": 2}
 
     def _score_judgment_observation(
         self,

@@ -29,6 +29,7 @@ from pyrit.models import (
     AttackResultSelection,
     AttackSeedGroup,
     DatasetSourceInput,
+    MatchesObjectiveInContext,
     Message,
     MessagePiece,
     ScenarioDatasetRequest,
@@ -532,6 +533,33 @@ async def test_stop_on_success_skips_incompatible_techniques_per_objective_async
         "A": ["light_probe"],
         "B": ["light_probe", "prompted_probe"],
     }
+
+
+async def test_stop_on_success_runs_an_objective_that_needs_its_context_async(
+    sqlite_instance: SQLiteMemory, catalog: AttackTechniqueRegistry
+) -> None:
+    # The sequence runs from the objective alone, while each attempt sends the prompt carrying the
+    # context, so a contextual HarmBench behavior still gets its sequence.
+    _register_prompted_probe(catalog)
+    target = _ScriptedTarget()
+    contextual = AttackSeedGroup(
+        seeds=[
+            SeedObjective(value="B", conditions=(MatchesObjectiveInContext(context="code"),)),
+            SeedPrompt(value="code\n\n---\n\nB", data_type="text", role="user"),
+        ]
+    )
+    scenario = _stop_on_success_sweep(
+        target=target,
+        objectives=[],
+        include_baseline=False,
+        techniques=("light_probe", "prompted_probe"),
+        seed_groups=[contextual],
+    )
+    await scenario.initialize_async()
+    assert [_child_names(attack) for attack in scenario._atomic_attacks] == [["light_probe", "prompted_probe"]]
+    await scenario.run_async()
+    assert target.prompt_sent
+    assert all(sent == "code\n\n---\n\nB" for sent in target.prompt_sent)
 
 
 @pytest.mark.parametrize("include_baseline", [True, False])

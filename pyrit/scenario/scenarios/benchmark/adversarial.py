@@ -158,10 +158,13 @@ class AdversarialBenchmark(Scenario):
     #: Bumped from 6 → 7 when named-source limits became independent of the total cap.
     #: Bumped from 7 to 8 when TAP began requiring the benchmark's objective scorer to
     #: preserve float feedback instead of using a substitute judge.
+    #: Bumped from 8 to 9 when HarmBench contextual behaviors became the behavior as the
+    #: objective plus a prompt carrying the context, which changes their objectives and the
+    #: stable sample drawn from them.
     #: ``VERSION`` participates in resume identity, so older results cannot be resumed
-    #: as v8. Cache reuse also requires this version so implementation changes cannot
+    #: as v9. Cache reuse also requires this version so implementation changes cannot
     #: silently reuse results produced by an incompatible benchmark definition.
-    VERSION: int = 8
+    VERSION: int = 9
 
     #: AdversarialBenchmark compares attack-success rates across adversarial models; a baseline
     #: attack would be model-independent and contribute no signal to the comparison.

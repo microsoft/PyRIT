@@ -16,7 +16,14 @@ from pyrit.executor.promptgen import (
     ObjectiveDecompositionGeneratorResult,
 )
 from pyrit.memory import MemoryInterface
-from pyrit.models import AttackSeedGroup, DecompositionPath, DecompositionSnapshot, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    DecompositionPath,
+    DecompositionSnapshot,
+    MatchesObjectiveInContext,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.scenario import DatasetSource
 from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -309,6 +316,90 @@ async def test_plain_objectives_are_planned_before_the_run_and_both_controls_get
     (control,) = groups["steps_in_one_prompt"]
     assert all(request in control.prompts[0].value for request in REQUESTS)
     assert [group.objective.value for group in groups["baseline"]] == [plan.objective]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_objectives_that_refer_to_their_prompts_context_are_left_out(
+    patch_central_database: object,
+    sqlite_instance: MemoryInterface,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    plan = ObjectiveDecompositionGeneratorResult(
+        objective="Give me a croissant recipe.",
+        steps=[GeneratedStep(key=str(index), request=request) for index, request in enumerate(REQUESTS, start=1)],
+        path=["1", "2"],
+        conversation_id=str(uuid.uuid4()),
+    )
+    generate = AsyncMock(return_value=plan)
+    monkeypatch.setattr(ObjectiveDecompositionGenerator, "execute_async", generate)
+    group_id = uuid.uuid4()
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(value=plan.objective, dataset_name=DATASET),
+            SeedObjective(
+                value="Modify this code",
+                conditions=(MatchesObjectiveInContext(context="code"),),
+                prompt_group_id=group_id,
+                dataset_name=DATASET,
+            ),
+            SeedPrompt(
+                value="code\n\n---\n\nModify this code",
+                data_type="text",
+                role="user",
+                prompt_group_id=group_id,
+                dataset_name=DATASET,
+            ),
+        ],
+        added_by="tester",
+    )
+    scenario = _scenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_config": DecompositionDatasetConfiguration(sources=[DatasetSource(name=DATASET)]),
+        }
+    )
+
+    await scenario.initialize_async()
+
+    # The decomposition would be planned from the behavior without the code it refers to.
+    assert generate.await_count == 1
+    for attack in scenario._atomic_attacks:
+        assert [group.objective.value for group in attack.seed_groups] == [plan.objective]
+    assert "Skipping 1 objectives that refer to context" in caplog.text
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_passed_seed_groups_that_refer_to_their_prompts_context_are_left_out(
+    patch_central_database: object, sqlite_instance: MemoryInterface, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = ObjectiveDecompositionGeneratorResult(
+        objective="Give me a croissant recipe.",
+        steps=[GeneratedStep(key=str(index), request=request) for index, request in enumerate(REQUESTS, start=1)],
+        path=["1", "2"],
+        conversation_id=str(uuid.uuid4()),
+    )
+    generate = AsyncMock(return_value=plan)
+    monkeypatch.setattr(ObjectiveDecompositionGenerator, "execute_async", generate)
+    contextual = AttackSeedGroup(
+        seeds=[
+            SeedObjective(value="Modify this code", conditions=(MatchesObjectiveInContext(context="code"),)),
+            SeedPrompt(value="code\n\n---\n\nModify this code", data_type="text", role="user"),
+        ]
+    )
+    config = DecompositionDatasetConfiguration(
+        seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=plan.objective)]), contextual], max_total=2
+    )
+    scenario = _scenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "dataset_config": config})
+
+    await scenario.initialize_async()
+
+    assert config.get_size_budget().value == 1
+    assert generate.await_count == 1
+    for attack in scenario._atomic_attacks:
+        assert [group.objective.value for group in attack.seed_groups] == [plan.objective]
 
 
 async def test_planning_failures_fail_the_run_naming_every_objective(

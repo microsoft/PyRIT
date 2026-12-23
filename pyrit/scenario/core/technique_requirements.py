@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models import AttackSeedGroup, SeedGroupOutcome, SeedGroupRequirements
+from pyrit.models import AttackSeedGroup, MatchesObjectiveInContext, SeedGroupOutcome, SeedGroupRequirements
 from pyrit.prompt_target import TargetRequirements
 from pyrit.score import ScorerRequirements
 
@@ -138,6 +138,10 @@ def prepare_seed_group(
     """
     Check dataset input, apply permitted adaptation, then validate the full merge.
 
+    A group whose objective has a ``MatchesObjectiveInContext`` condition is not reduced to its objective,
+    since its prompts carry the context the objective refers to, unless ``adapt_contextual_objectives``
+    permits it.
+
     Args:
         seed_group (AttackSeedGroup): The original dataset group.
         requirements (SeedGroupRequirements): Constraints on the dataset input only.
@@ -181,7 +185,12 @@ def _prepare_seed_group(
     """
     errors = requirements.check(seed_group=seed_group)
     adaptation = None
-    if errors and requirements.try_adapt:
+    # An objective that refers to context in the group's prompts means nothing once they are dropped.
+    can_adapt = requirements.try_adapt and (
+        requirements.adapt_contextual_objectives
+        or not any(isinstance(condition, MatchesObjectiveInContext) for condition in seed_group.objective.conditions)
+    )
+    if errors and can_adapt:
         objective = seed_group.objective.model_copy(deep=for_execution)
         objective.harm_categories = sorted(seed_group.harm_categories)
         execution_group = AttackSeedGroup(seeds=[objective])
@@ -189,6 +198,8 @@ def _prepare_seed_group(
         errors = requirements.check(seed_group=execution_group)
     else:
         execution_group = seed_group.model_copy(deep=True) if for_execution else seed_group
+    if errors and requirements.try_adapt and not can_adapt:
+        errors.append("The objective refers to context in the dataset prompts, so it can't be sent alone.")
     if errors:
         raise IncompatibleTechniqueError("\n".join(errors))
 

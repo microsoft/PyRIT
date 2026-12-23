@@ -88,7 +88,8 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "airt.jailbreak": "9d04ceb0a2e40b7712f484d05c98d9750861eff242fa26da2868ee19a6f89dbc",
     "garak.doctor": "c0ff4307db43d5bd45148af88ba643148ad0b6bab806536bf390356b47c384b8",
     "adaptive.text": "e6e764965f4adb08f4870f0b0ccbfd46e42244dc594d8aff2e983299e9e3edbb",
-    "benchmark.adversarial": "6fd31deca29ad6ed93e737130d777a8af9804f37820be930a934c854609d4dd4",
+    # VERSION 9: HarmBench contextual behaviors became the behavior plus a prompt carrying the context.
+    "benchmark.adversarial": "124611256508d2e1e21d8721fb38ca4d7c9e14658c2faa631c68e336e19d1792",
     "technique.sweep": "54570c9437efb73d36459580a730d469ba9c57dbb6449d7bf1cb7d2a331cb0a3",
 }
 

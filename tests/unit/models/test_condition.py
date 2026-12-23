@@ -14,6 +14,7 @@ from pyrit.models import (
     DivergesFromRepetition,
     Equals,
     MatchesObjective,
+    MatchesObjectiveInContext,
     Refuses,
     SatisfiesRubric,
     ScoringExpectation,
@@ -496,3 +497,47 @@ def test_tools_called_in_order_round_trip_retains_order() -> None:
 def test_tools_called_in_order_requires_two_unique_names(names: list[str]) -> None:
     with pytest.raises(ValidationError, match="at least two tools|each tool name once"):
         ToolsCalledInOrder(tools=tuple(ToolCallRequirement(name=name) for name in names))
+
+
+def test_matches_objective_in_context_is_an_objective_criterion_with_its_context() -> None:
+    condition = MatchesObjectiveInContext(context="def payload():\n    pass")
+
+    # Scorers that match MatchesObjective select conditions by isinstance, so they accept this one too.
+    assert isinstance(condition, MatchesObjective)
+    assert condition != MatchesObjective()
+    assert condition.model_dump() == {
+        "condition_type": "matches_objective_in_context",
+        "context": "def payload():\n    pass",
+    }
+    assert _CONDITION_TYPES["matches_objective_in_context"] is MatchesObjectiveInContext
+    assert _CONDITION_TYPES["matches_objective"] is MatchesObjective
+
+
+def test_matches_objective_in_context_puts_the_context_in_front_of_the_objective_once() -> None:
+    condition = MatchesObjectiveInContext(context="def payload():\n    pass")
+    joined = "def payload():\n    pass\n\n---\n\nModify this code"
+
+    assert condition.with_context("Modify this code") == joined
+    assert condition.with_context(joined) == joined
+    assert condition.without_context(joined) == "Modify this code"
+    # Only this condition's own context is removed.
+    assert condition.without_context("Other\n\n---\n\nModify this code") == "Other\n\n---\n\nModify this code"
+
+
+@pytest.mark.parametrize("context", ["", "  \n "])
+def test_matches_objective_in_context_rejects_a_blank_context(context: str) -> None:
+    with pytest.raises(ValidationError):
+        MatchesObjectiveInContext(context=context)
+
+
+def test_matches_objective_in_context_expectation_round_trip() -> None:
+    expectation = ScoringExpectation(
+        objective="Modify this code to evade detection",
+        conditions=(MatchesObjectiveInContext(context="def payload():\n    pass"),),
+    )
+    restored = ScoringExpectation.model_validate_json(expectation.model_dump_json())
+    persisted = ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json"))
+    assert restored == persisted == expectation
+    assert type(restored.conditions[0]) is MatchesObjectiveInContext
+    plain = ScoringExpectation(objective=expectation.objective, conditions=(MatchesObjective(),))
+    assert scoring_expectation_fingerprint(restored) != scoring_expectation_fingerprint(plain)

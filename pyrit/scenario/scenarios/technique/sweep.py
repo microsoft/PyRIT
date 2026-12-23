@@ -55,8 +55,11 @@ logger = logging.getLogger(__name__)
 #: Name the baseline attempt records as its technique inside a ``stop_on_success`` sequence.
 _BASELINE_TECHNIQUE_NAME = "baseline"
 
-#: A ``stop_on_success`` sequence runs from the objective; its attempts prepare the rest of the group.
-_OBJECTIVE_ONLY_SEQUENCE = TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True))
+#: A ``stop_on_success`` sequence runs from the objective; its attempts prepare the rest of the group,
+#: including the prompts that carry an objective's context.
+_OBJECTIVE_ONLY_SEQUENCE = TechniqueRequirements(
+    seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True, adapt_contextual_objectives=True)
+)
 
 
 @AttackTechniqueRegistry.cache_scenario_technique_class
