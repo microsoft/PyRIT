@@ -51,6 +51,8 @@ class RealtimeTargetResult:
     audio_bytes: bytes = b""
     transcripts: list[str] = field(default_factory=list)
     interrupted: bool = False
+    #: Whether the content filter cut the turn off. Set for text and WAV sends only; streaming turns do not
+    #: detect it and leave it False.
     content_filtered: bool = False
     content_filter_details: str | None = None
     #: Counts the provider reported for the turn, or None when the turn ended without a usage report.

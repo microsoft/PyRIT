@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from unit.mocks import get_mock_scorer_identifier, store_message_async
 
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     AnswerMatches,
     ComponentIdentifier,
@@ -335,6 +336,24 @@ class TestAudioTrueFalseScorer:
         assert mock_transcribe.await_count == expected_transcriptions
         assert len(scores) == 1
         assert scores[0].get_value() is expected_value
+
+    async def test_score_of_audio_emitted_before_block_stays_linked_to_response(self, audio_message_piece):
+        """The verdict on recovered audio is found again from the blocked response it judged."""
+        response = await _content_filtered_audio_response_async(audio_message_piece)
+        scorable = MessageScorable.from_message(response)
+        audio_piece = response.message_pieces[1]
+        audio_scorer = AudioTrueFalseScorer(text_capable_scorer=MockTextTrueFalseScorer(return_value=True))
+
+        with patch.object(
+            audio_scorer._audio_helper, "_transcribe_audio_async", new_callable=AsyncMock, return_value="partial"
+        ):
+            [score] = await audio_scorer.score_async(scorable=scorable)
+
+        linked = await CentralMemory.get_memory_instance().get_prompt_scores_async(prompt_ids=[str(audio_piece.id)])
+        assert [item.id for item in linked] == [score.id]
+        assert linked[0].message_piece_id == audio_piece.id
+        assert linked[0].scorable == scorable
+        assert await audio_scorer.find_matching_scores_async(scores=linked, scorable=scorable, expectation=None)
 
     async def test_blocked_audio_leaves_text_scorer_verdict_blocked(self, audio_message_piece):
         """A scorer that cannot read audio still treats a blocked response with only audio as blocked."""

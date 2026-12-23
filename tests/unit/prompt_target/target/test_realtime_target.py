@@ -1917,6 +1917,7 @@ async def test_send_prompt_async_content_filter_with_partial_audio_and_transcrip
                 "id": "r1",
                 "status": "incomplete",
                 "status_details": {"type": "incomplete", "reason": "content_filter"},
+                "usage": {"input_tokens": 120, "output_tokens": 310, "total_tokens": 430},
             },
         ),
     ]
@@ -1937,6 +1938,10 @@ async def test_send_prompt_async_content_filter_with_partial_audio_and_transcrip
     assert audio_piece.converted_value_data_type == "audio_path"
     assert audio_piece.response_error == "blocked"
     assert audio_piece.converted_value
+    assert TokenUsage.from_metadata(text_piece.prompt_metadata) == TokenUsage(
+        input_tokens=120, output_tokens=310, total_tokens=430
+    )
+    assert TokenUsage.from_metadata(audio_piece.prompt_metadata) is None
 
 
 async def test_send_prompt_async_content_filter_with_no_output(target):
@@ -2180,13 +2185,21 @@ async def test_receive_events_ignores_token_usage_of_stale_response_done(target)
     assert result.token_usage.output_tokens == 310
 
 
-async def test_receive_events_ignores_token_usage_of_stale_response_done_without_an_id(target):
-    """A leftover response.done with no response id is skipped, and its usage with it."""
+async def test_receive_events_ignores_stale_response_done_without_an_id(target):
+    """A leftover response.done with no response id is skipped, and its usage and filter status with it."""
     conversation_id = "usage_stale_without_id"
     connection = AsyncMock()
     target._existing_conversation[conversation_id] = connection
     connection.__aiter__.return_value = [
-        _response_done(response_id=None, usage=_reported_usage(output_tokens=999)),
+        ResponseDoneEvent(
+            event_id="event_0",
+            type="response.done",
+            response=RealtimeResponse(
+                status="incomplete",
+                status_details={"type": "incomplete", "reason": "content_filter"},
+                usage=_reported_usage(output_tokens=999),
+            ),
+        ),
         _scripted_event("response.created", **{"response.id": "r1"}),
         _audio_delta(b"audio", response_id="r1"),
         _scripted_event("response.output_audio.done", response_id="r1"),
@@ -2197,6 +2210,7 @@ async def test_receive_events_ignores_token_usage_of_stale_response_done_without
 
     assert result.audio_bytes == b"audio"
     assert result.token_usage is None
+    assert result.content_filtered is False
 
 
 async def test_receive_events_soft_finish_after_stale_response_done_returns_no_token_usage(target):
