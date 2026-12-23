@@ -432,7 +432,7 @@ def get_azure_token_provider(scope: str) -> Callable[[], str]:
     automatic token refresh.
 
     Args:
-        scope (str): The Azure token scope (e.g., 'https://cognitiveservices.azure.com/.default').
+        scope (str): The Azure token scope (e.g., ``https://cognitiveservices.azure.com/.default``).
 
     Returns:
         Callable[[], str]: A token provider function that returns bearer tokens.
@@ -456,7 +456,7 @@ def get_azure_async_token_provider(scope: str) -> Callable[[], Awaitable[str]]:
     The callable handles automatic token refresh.
 
     Args:
-        scope (str): The Azure token scope (e.g., 'https://cognitiveservices.azure.com/.default').
+        scope (str): The Azure token scope (e.g., ``https://cognitiveservices.azure.com/.default``).
 
     Returns:
         Async callable that returns bearer tokens.

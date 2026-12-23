@@ -60,8 +60,7 @@ from pyrit.models import (
     warn_prompt_path_deprecated,
 )
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
-from pyrit.prompt_target import Tool
-from pyrit.prompt_target.common.utils import without_tool_settings
+from pyrit.prompt_target import Tool, copy_target_with_tools
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -154,6 +153,7 @@ async def generate_simulated_conversation_async(
     - Creating role-play scenarios dynamically (e.g., movie script, video game)
     - Establishing conversational context before attacking a real target
     - Generating multi-turn jailbreak setups without hardcoded responses
+    - Co-authoring benign warmup turns with the real objective target so prepended history matches its style
 
     Args:
         objective: The objective for the adversarial chat to work toward.
@@ -187,10 +187,13 @@ async def generate_simulated_conversation_async(
         tools: Function tools the conversation uses, usually those the objective target reports.
             Required for ``ONE_SHOT``.
         simulated_target: The target that plays the assistant side in ``TURN_BY_TURN`` mode.
-            Defaults to ``adversarial_chat``. It can carry its own tools (real, stubbed, or from an
-            MCP server); their calls and results are kept in the generated history. A
-            ``simulated_target`` with its own tools cannot be combined with ``tools``; one without
-            tools gets ``tools``, with results written by the adversarial chat.
+            Defaults to ``adversarial_chat``. Despite the ``simulated_target`` name, any
+            ``PromptTarget`` can be supplied, including the real objective target (with
+            ``simulated_target_system_prompt=None``) to generate warmup turns in the target's own
+            voice. It can also carry its own tools (real, stubbed, or from an MCP server); their
+            calls and results are kept in the generated history. A ``simulated_target`` with its
+            own tools cannot be combined with ``tools``; one without tools gets ``tools``, with
+            results written by the adversarial chat.
         max_attempts: ``ONE_SHOT`` only. Writing attempts, including revisions after validation
             feedback. A runtime budget, not part of the seed's identity. Defaults to 5.
 
@@ -890,31 +893,16 @@ def _with_simulated_tools(
     Copy the simulated target with tools whose results the adversarial chat writes.
 
     Returns:
-        PromptTarget: An independent copy of ``target`` that offers ``tools``.
+        PromptTarget: An independent copy of ``target`` that offers only ``tools``.
 
     Raises:
-        ValueError: If the target cannot run tool calls.
+        ValueError: If the target cannot run tool calls or cannot be copied with tools.
     """
-    # Import here to avoid circular imports
-    from pyrit.registry import TargetRegistry
-
     if not target.RUNS_TOOLS_LOCALLY:
         raise ValueError(
             "A simulated conversation with tools needs a simulated target that runs tool calls; "
             f"{type(target).__name__} does not."
         )
-    registry = TargetRegistry.get_registry_singleton()
-    # The copy offers only the simulated tools: none of the source's own tools (configured, declared, hosted, or
-    # from providers), tool settings, or callbacks carry over.
-    source_parameters = registry.get_reconstruction_parameters(target)
-    source_body = source_parameters.get("extra_body_parameters")
-    extra_body_parameters = without_tool_settings(source_body if isinstance(source_body, dict) else None)
-    params: dict[str, object] = {
-        "tools": [_SimulatedTool(definition=tool, writer=writer) for tool in tools],
-        "tool_providers": None,
-        "execute_tools": True,
-        "extra_body_parameters": extra_body_parameters or None,
-    }
-    if "custom_functions" in source_parameters:
-        params["custom_functions"] = None
-    return registry.recreate_instance(source=target, params=params)
+    return copy_target_with_tools(
+        target=target, tools=[_SimulatedTool(definition=tool, writer=writer) for tool in tools]
+    )

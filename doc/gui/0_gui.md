@@ -39,12 +39,38 @@ to new work; changes do not alter saved results.
 
 ![Home page with workflows and recent work](images/home.png)
 
+## Agent pane
+
+Select **Agent** in the header to open the Agent pane beside any page, or over it in narrow windows.
+Drag the pane's edge to resize it, or double-click the edge to reset its width.
+
+The **Agent target** list shows every registered target; one that can't act as the
+agent is listed with the reason and can't be chosen.
+Send a message to get a reply from the agent target; while it replies, **Stop** ends
+only that reply, and the target can't be changed until the reply ends. The agent
+looks up Co-PyRIT data as you, and each reply shows what it looked up in a summary you
+can expand; a reply that is stopped or fails keeps what it looked up before it ended.
+The agent's tools are read-only. It can't start or propose scans.
+
+Above the message box, a chip names the attack, scan, or page you're viewing, which
+your next message shares with the agent; remove it to leave the page out, or select
+**Share this page** to add it back. A reply's links to an attack, scan, or operation
+open that page in this tab and keep the conversation and your draft; its other links
+open in a new tab.
+
+Select **New conversation** in the pane's header to start a new conversation, or
+**History** to return to a past one. The **Operator** filter starts on you, and clearing
+or changing it lists other operators' conversations; with the filter cleared or set to
+several operators, each conversation shows its operator. With sign-in, another
+operator's conversation opens read only: a banner replaces the message box, so only its
+owner can send or stop a reply.
+
 ## Chat
 
 Select **Attacks** in the sidebar to open Chat (`/attack/chat`), the manual conversation
 workspace. Select a target and write the messages yourself. You can attach media, transform content with converters,
 and branch or edit conversations to try another approach. The Clippy helper below the composer offers
-**Need inspiration? Browse seed prompts** to open examples already loaded in memory. It stays available after each turn and
+**Need inspiration? Browse seed prompts** to open seed groups already loaded in memory. It stays available after each turn and
 when sending is disabled, including for a saved conversation. Browsing does not download providers, create an attack, or send a prompt.
 When you open a dataset from Chat, **Return to Chat** takes you back to the originating draft or saved conversation,
 including unsaved edits, media, and converter work. Unsaved edits still require saving or confirming discard.
@@ -78,6 +104,9 @@ Use **New attack** to start a blank draft. The **History** tab
 (`/attack/history`) opens saved attacks in the same conversation viewer. Automated results
 are read-only; **Continue manually** creates a separate manual attack. Export
 a conversation when you need a transcript.
+
+Long message text shows an eight-line preview with a **Show more** or **Show less**
+control. This only changes the display, not the saved conversation, copying, or exports.
 
 Drop files onto the chat or an editable conversation prompt to attach them.
 Converter file fields also accept drops, including **New converter** in the
@@ -135,14 +164,25 @@ datasets already selected, add one `dataset` parameter per name, for example
 `/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=my_dataset`. The
 names replace the default or preset datasets; other dataset settings, such as
 limits and filters, stay. A scenario that can't take the linked datasets won't
-launch with them and offers a link to open it without them. A scenario that lists
-only compatible datasets, such as `foundry.assert_policy`, leaves out linked names
-it can't use and says so in the Datasets section.
+launch with them and offers a link to open it without them. A scenario with dataset
+requirements, such as `foundry.assert_policy`, leaves out linked names it doesn't
+offer, such as a dataset that isn't stored or that stored facts rule out, and says so
+in the Datasets section. The run estimate and the launch check the contents of the
+rest.
+
+**Unselect all** in the Techniques section clears every selected technique,
+including the baseline and any preset techniques shown without a checkbox, so
+you can choose techniques from scratch.
 
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
 
-Review the run estimate, then launch the scan. Its run page shows progress,
+Review the run estimate, then launch the scan. As you edit the scan, the server
+checks whether it can launch. **Launch scan** lists anything that blocks the
+launch above the button, each with a link to its field when it has one, and the
+run preview's **Launch scan** waits for that check. If you fix something outside the
+form, such as by registering a target, press **Launch scan** again to check again.
+The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,
 dataset/seed provenance, and scenario settings use inline identity JSON.
@@ -217,10 +257,20 @@ default. Existing chats and runs keep their settings.
 Expand a target, scorer, technique, or converter name to inspect its identity
 JSON. Target identity inspection is independent of expanding composite target
 members; defaults, visibility, and the target's configuration columns remain
-available. Converter inputs and outputs stay visible in the table. Use the small
-red X to remove a converter from the live registry; confirmation is required. A
-saved converter can't be removed there yet: delete its file
-(`converters/<name>.json`) in `registry_recipes_source`, then restart the backend.
+available. Converter inputs and outputs stay visible in the table.
+
+The delete icon at the end of each row of the Targets, Converters, Scorers, and
+Techniques tables opens one dialog for every origin, which says what deleting it
+does. A saved entry's file is deleted too, so it doesn't come back after a
+restart. An entry from configuration comes back when PyRIT is reinitialized or
+the backend restarts, and until then no saved entry can use its name. A
+temporary one doesn't come back. An entry that a
+saved entry uses isn't deleted until that one is deleted or changed. Runs and
+chats that already use a deleted entry keep using it until they finish. If the
+entry changed since the dialog read it, **Look again** shows the current one. A
+saved entry that couldn't be restored keeps PyRIT from becoming ready; an
+administrator can delete its file from the list on the **Configuration** page,
+then select **Reinitialize PyRIT** or restart the backend.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
@@ -234,6 +284,9 @@ together. Each scenario keeps its own techniques, datasets, and limits.
   keeps it saved.
 - A preset that has no scenarios, or a scenario with a problem, is listed first
   here and hidden from the Scanner until you fix it.
+- This page, the Scanner's **Presets** tab, and the scenario editor show
+  problems with a saved scenario's own configuration, such as a technique its
+  scenario requires that it leaves out.
 - **Not in any preset**, at the end of the page, lists saved scenarios that no
   preset uses, such as those saved by PyRIT 1.2. Add one to a preset to launch it.
   **Delete** refuses a scenario that a preset uses, or any scenario while a saved
@@ -258,8 +311,7 @@ is reinitialized. Give it a registry name of lowercase letters, digits, and
 underscores that starts with a letter; the dialog suggests one from the target
 type and model. Saved targets are kept in `registry_recipes_source`
 (`~/.pyrit/registry_recipes` unless set in your `.pyrit_conf`). To remove a saved
-target, delete its file (`targets/<name>.json`) there, and the file of any saved
-round robin that uses it, then restart the backend. If a startup initializer later
+target, select the delete icon at the end of its row in the Targets table. If a startup initializer later
 registers a target under a saved target's name, the saved one isn't restored and
 the backend isn't ready until that file is renamed or removed and the backend
 restarted. Before that restart, update or remove the file of each saved round
@@ -277,6 +329,13 @@ another credential value, a type that can't be saved, a round robin that uses a
 Temporary target, or a target that only you can use or that allows credential
 updates is created as **Temporary** instead, and the dialog says why.
 A Temporary target is gone after the backend restarts or is reinitialized.
+
+Before a target is created, the backend checks it. If the provider rejects its
+credentials, has no such model or deployment, or can't be reached, the target
+isn't created and the dialog says why. When a target stops working later, the
+Targets table shows it: a lock when its credentials are rejected, or an error
+icon with the reason when it can't be used for another reason. See
+[target health checks](../code/targets/0_prompt_targets.md#target-health-checks).
 
 Expand a target's name in the Targets table to see where it comes from: the
 first line of its identity is `saved_target`, `from_configuration` (registered
@@ -301,9 +360,8 @@ lowercase letters, digits, and underscores that starts with a letter. A techniqu
 the backend can't save, such as one that uses a Temporary converter or adversarial
 target, is created as **Temporary** instead, and the dialog says why. Settings changed for a single run
 in Scanner stay with that run. The Techniques table shows where each technique
-comes from the same way, such as `saved_technique`. To
-remove a saved technique, delete its file (`techniques/<name>.json`) in
-`registry_recipes_source`, then restart the backend.
+comes from the same way, such as `saved_technique`. To remove a saved technique,
+select the delete icon at the end of its row.
 
 Temporary converters and techniques added only to the live registry must be
 recreated after a backend restart or reinitialization. Use

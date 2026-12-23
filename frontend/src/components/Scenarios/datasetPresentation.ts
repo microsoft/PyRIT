@@ -1,3 +1,4 @@
+import { counted } from '@/components/Datasets/datasetFacts'
 import type {
   DatasetFetchPolicy,
   DatasetInfo,
@@ -8,6 +9,15 @@ import type {
   ScenarioDatasetSourceInput,
   ScenarioDatasetSourceSettings,
 } from '@/types'
+
+/** A limit control in the dataset table: Maximum objectives (`total`) or one dataset's objective limit. */
+export type DatasetLimitKey = 'total' | `source:${string}`
+
+/** One dataset setting that can't be used, with the limit control that owns it when a limit is the problem. */
+export interface DatasetSettingProblem {
+  message: string
+  limitKey: DatasetLimitKey | null
+}
 
 /**
  * The scenario's declared dataset defaults, or a stand-in built from its legacy fields.
@@ -123,9 +133,9 @@ export function parseCaseLimit(text: string): number | null {
 export function datasetSize(
   dataset: DatasetInfo | undefined, limit: ScenarioDatasetSettings['max_total'],
 ): string {
-  const count = dataset?.loaded ? dataset.logical_examples : null
+  const count = dataset?.loaded ? dataset.seed_group_count : null
   if (limit === 'all') return count != null
-    ? `${count.toLocaleString()} examples`
+    ? counted(count, 'seed group')
     : dataset?.loaded ? 'Loaded' : 'Not loaded'
   return count != null
     ? `Up to ${Math.min(limit, count).toLocaleString()} of ${count.toLocaleString()}`

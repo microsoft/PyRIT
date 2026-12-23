@@ -14,20 +14,21 @@ interface DatasetLoadState {
  * Loads one dataset from its provider on request. A result for a dataset the
  * page has left, or after it unmounts, is ignored.
  */
-export function useDatasetLoad(selectionKey: string, onLoaded: (dataset: DatasetInfo) => void): DatasetLoadState {
+export function useDatasetLoad(datasetName: string, onLoaded: (dataset: DatasetInfo) => void): DatasetLoadState {
   const [loadingKey, setLoadingKey] = useState<string | null>(null)
   const [failure, setFailure] = useState<{ readonly key: string; readonly error: ApiError } | null>(null)
-  const currentKey = useRef(selectionKey)
+  // Null once the page unmounts, so no dataset's result applies.
+  const currentKey = useRef<string | null>(datasetName)
   const onLoadedRef = useRef(onLoaded)
 
   useEffect(() => {
-    currentKey.current = selectionKey
+    currentKey.current = datasetName
     onLoadedRef.current = onLoaded
   })
-  useEffect(() => () => { currentKey.current = '' }, [])
+  useEffect(() => () => { currentKey.current = null }, [])
 
   const load = useCallback(() => {
-    const requested = selectionKey
+    const requested = datasetName
     setLoadingKey(requested)
     setFailure(null)
     datasetsApi.loadDataset(requested).then((dataset) => {
@@ -39,11 +40,11 @@ export function useDatasetLoad(selectionKey: string, onLoaded: (dataset: Dataset
       setLoadingKey(null)
       setFailure({ key: requested, error: toApiError(err) })
     })
-  }, [selectionKey])
+  }, [datasetName])
 
   return {
-    loading: loadingKey === selectionKey,
-    error: failure?.key === selectionKey ? failure.error : null,
+    loading: loadingKey === datasetName,
+    error: failure?.key === datasetName ? failure.error : null,
     load,
   }
 }

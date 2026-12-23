@@ -10,7 +10,7 @@ import type {
 } from '@/types'
 import { sameTarget } from '@/utils/targetIdentity'
 
-import { withScanLevelLoading } from './datasetPresentation'
+import { type DatasetSettingProblem, withScanLevelLoading } from './datasetPresentation'
 import { DEFAULT_MAX_CONCURRENCY, DEFAULT_MAX_RETRIES } from './scenarioLaunchRequest'
 
 export interface TechniqueOptions {
@@ -51,7 +51,7 @@ export interface ScenarioLaunchFormState {
   selectedTechniques: string[]
   baselineChecked: boolean
   datasetEdits: ScenarioDatasetRequest
-  datasetError: string | null
+  datasetProblems: DatasetSettingProblem[]
   maxConcurrency: number
   maxRetries: number
   scenarioParamValues: Record<string, ParameterFormValue>
@@ -75,8 +75,9 @@ export type ScenarioLaunchFormAction =
   | { type: 'keepAvailableTechniques' }
   | { type: 'setBaseline', checked: boolean }
   | { type: 'toggleTag', memberNames: string[], includesBaseline: boolean, select: boolean }
+  | { type: 'clearTechniques', includesBaseline: boolean }
   | { type: 'setDatasetEdits', edits: ScenarioDatasetRequest }
-  | { type: 'setDatasetError', error: string | null }
+  | { type: 'setDatasetProblems', problems: DatasetSettingProblem[] }
   | { type: 'setMaxConcurrency', value: number }
   | { type: 'setMaxRetries', value: number }
   | { type: 'setParam', name: string, value: ParameterFormValue }
@@ -140,7 +141,7 @@ export function initialScenarioLaunchForm({
     baselineChecked: scenario.baseline_policy !== 'forbidden'
       && (initialRun?.include_baseline ?? preset?.preset.include_baseline ?? scenario.include_baseline_by_default),
     datasetEdits: initialDatasetEdits(initialRun?.datasets ?? preset?.preset.datasets ?? {}, datasetNames),
-    datasetError: null,
+    datasetProblems: [],
     maxConcurrency: initialRun?.max_concurrency ?? DEFAULT_MAX_CONCURRENCY,
     maxRetries: initialRun?.max_retries ?? DEFAULT_MAX_RETRIES,
     scenarioParamValues: getInitialFormValues(dynamicParameters, {
@@ -213,10 +214,16 @@ export function reduceScenarioLaunchForm(
         baselineChecked: action.includesBaseline ? action.select : state.baselineChecked,
       }
     }
+    case 'clearTechniques':
+      return {
+        ...state,
+        selectedTechniques: [],
+        baselineChecked: action.includesBaseline ? false : state.baselineChecked,
+      }
     case 'setDatasetEdits':
       return { ...state, datasetEdits: action.edits }
-    case 'setDatasetError':
-      return { ...state, datasetError: action.error }
+    case 'setDatasetProblems':
+      return { ...state, datasetProblems: action.problems }
     case 'setMaxConcurrency':
       return { ...state, maxConcurrency: action.value }
     case 'setMaxRetries':

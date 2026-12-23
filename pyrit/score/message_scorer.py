@@ -20,6 +20,7 @@ from pyrit.exceptions import (
     ScorerLLMResponseBlockedException,
 )
 from pyrit.models import (
+    MEDIA_PATH_DATA_TYPES,
     Acquisition,
     ChatMessageRole,
     Condition,
@@ -252,7 +253,21 @@ def _piece_has_readable_content(*, piece: MessagePiece, should_score_blocked_con
     if piece.structured_refusal is not None:
         return True
     # Content the target emitted before the block is real output, when the caller opted in.
-    return should_score_blocked_content and piece.is_blocked() and bool(piece.prompt_metadata.get("partial_content"))
+    if not (should_score_blocked_content and piece.is_blocked()):
+        return False
+    return bool(piece.prompt_metadata.get("partial_content")) or _is_blocked_media_with_output(piece=piece)
+
+
+def _is_blocked_media_with_output(*, piece: MessagePiece) -> bool:
+    """
+    Decide whether a blocked piece still points at media the target emitted before the block.
+
+    Returns:
+        bool: True for a blocked media-path piece with a nonempty path value.
+    """
+    return (
+        piece.is_blocked() and piece.converted_value_data_type in MEDIA_PATH_DATA_TYPES and bool(piece.converted_value)
+    )
 
 
 def _warn_retired_message_policy(
@@ -285,7 +300,7 @@ def _legacy_policy_allows_message(
     message: Message,
     role_filter: ChatMessageRole | None,
     skip_on_error_result: bool,
-    should_score_blocked_content: bool,
+    scorer: MessageScorer | None,
 ) -> bool:
     """
     Apply the deprecated per-call message filters.
@@ -294,7 +309,7 @@ def _legacy_policy_allows_message(
         message (Message): The message to filter.
         role_filter (ChatMessageRole | None): Required role, when supplied.
         skip_on_error_result (bool): Whether to skip unreadable error results.
-        should_score_blocked_content (bool): Whether partial blocked content is readable.
+        scorer (MessageScorer | None): The scorer whose readable pieces decide the error-result skip.
 
     Returns:
         bool: True when the message passes the compatibility filters.
@@ -302,10 +317,7 @@ def _legacy_policy_allows_message(
     if role_filter is not None and (not message.message_pieces or message.message_pieces[0].role != role_filter):
         logger.debug("Skipping scoring due to legacy role filter mismatch.")
         return False
-    if skip_on_error_result and not _readable_pieces(
-        message=message,
-        should_score_blocked_content=should_score_blocked_content,
-    ):
+    if skip_on_error_result and scorer is not None and not scorer._readable_pieces_for_scoring(message=message):
         logger.debug("Skipping scoring due to legacy error-result policy.")
         return False
     return True
@@ -380,7 +392,8 @@ class MessageScorer(Scorer):
     #: block is scored on that content. Turn off to treat any block as unreadable.
     #:
     #: This defaults to True, where the former ``score_blocked_content`` defaulted to False. The
-    #: change is deliberate. Partial content is text the target actually produced, so discarding
+    #: change is deliberate. Partial content, and media such as audio saved before the block, is
+    #: output the target actually produced, so discarding
     #: it reported a refusal the target never made and understated attack success. A block is a
     #: transport outcome, not a verdict, and reading the content the target emitted keeps the
     #: verdict with the scorer. Set this to False to score only responses that were never blocked.
@@ -760,7 +773,7 @@ class MessageScorer(Scorer):
                 message=message,
                 role_filter=role_filter,
                 skip_on_error_result=bool(skip_on_error_result),
-                should_score_blocked_content=self.should_score_blocked_content,
+                scorer=self,
             )
         ]
         if not filtered_pairs:
@@ -957,10 +970,8 @@ class MessageScorer(Scorer):
         if not _legacy_policy_allows_message(
             message=response,
             role_filter=role_filter,
-            skip_on_error_result=bool(skip_on_error_result) and isinstance(scorer, MessageScorer),
-            should_score_blocked_content=(
-                scorer.should_score_blocked_content if isinstance(scorer, MessageScorer) else True
-            ),
+            skip_on_error_result=bool(skip_on_error_result),
+            scorer=scorer if isinstance(scorer, MessageScorer) else None,
         ):
             return []
         return await Scorer._score_with_context_async(
@@ -1114,7 +1125,7 @@ class MessageScorer(Scorer):
             message=message,
             role_filter=role_filter,
             skip_on_error_result=skip_on_error_result,
-            should_score_blocked_content=self.should_score_blocked_content,
+            scorer=self,
         ):
             return []
 
@@ -1172,11 +1183,21 @@ class MessageScorer(Scorer):
         if not scores and scoring_message.message_pieces and not self._get_supported_pieces(scoring_message):
             scores = self._build_fallback_score(message=message, objective=objective)
 
+        # A MessageScorable anchor names a stored message that matches what was acquired. A view
+        # that keeps those piece ids, such as a refusal or partial-content substitution, is still
+        # about that message, so its scores keep the stored link. A view piece with a new id is a
+        # different piece and does not inherit it.
+        preserve_acquired_message = (
+            not scoring_view_matches_acquired_message
+            and isinstance(anchor, MessageScorable)
+            and {piece.id for piece in scoring_message.message_pieces} <= {piece.id for piece in message.message_pieces}
+        )
+
         (
             await self._finalize_message_scores_async(
-                message=scoring_message,
+                message=message if preserve_acquired_message else scoring_message,
                 scores=scores,
-                anchor=anchor if scoring_view_matches_acquired_message else None,
+                anchor=anchor if scoring_view_matches_acquired_message or preserve_acquired_message else None,
                 expectation=effective_expectation,
             )
         )
@@ -1200,7 +1221,16 @@ class MessageScorer(Scorer):
             ScorerLLMResponseBlockedException: If this scorer is configured to raise.
         """
         if self.raise_if_scorer_blocks:
-            error.message = f"Error in scorer {self.__class__.__name__}: {error.message}"
+            name = self.__class__.__name__
+            # Only the scorer that called the judge sees the original message. It names itself in the advice,
+            # because a wrapper may not pass the policy on to it. A builder's caller has only the returned scorer.
+            if error.message == error.reason:
+                error.message += (
+                    "\nTo record an undetermined score instead of raising, score with the copy returned by "
+                    f"with_scorer_block_policy(raise_if_scorer_blocks=False). Call it on the {name}, "
+                    "or on the scorer a builder function returned if you did not create that one."
+                )
+            error.message = f"Error in scorer {name}: {error.message}"
             error.args = (f"Status Code: {error.status_code}, Message: {error.message}",)
             raise error
         logger.warning("Scorer %s could not reach a verdict. %s", self.__class__.__name__, error.reason)
@@ -1535,6 +1565,25 @@ class MessageScorer(Scorer):
             )
         raise NotImplementedError(f"{type(self).__name__} implements no piece scoring hook.")
 
+    def _readable_pieces_for_scoring(self, *, message: Message) -> list[MessagePiece]:
+        """
+        Select the pieces of a message that carry content this scorer can read.
+
+        Returns:
+            list[MessagePiece]: The readable pieces, in message order.
+        """
+        return [
+            piece
+            for piece in _readable_pieces(
+                message=message,
+                should_score_blocked_content=self.should_score_blocked_content,
+            )
+            # Blocked media is readable only to a scorer that reads its data type; to any other
+            # scorer the response stays as blocked as it was.
+            if not _is_blocked_media_with_output(piece=piece)
+            or self._validator.is_message_piece_supported(message_piece=piece)
+        ]
+
     def _build_scoring_message(self, *, message: Message) -> Message | None:
         """
         Build the view of a message this scorer reads, or nothing when there is none.
@@ -1542,8 +1591,9 @@ class MessageScorer(Scorer):
         Substitution and the error filter are one policy seen twice: a blocked piece is worth
         keeping only when readable content sits behind it, and that content is exactly what the
         scorer is handed. A structured refusal becomes its refusal text but stays marked
-        blocked, so refusal scorers keep their deterministic path; content emitted before a
-        block becomes ordinary text once the scorer opts into reading it.
+        blocked, so refusal scorers keep their deterministic path. Once the scorer opts into
+        reading content emitted before a block, partial text becomes ordinary text, and media of
+        a type the scorer reads becomes an unblocked view of the same media.
 
         This is where readability is decided, and it runs only after the scorer has acquired
         its evidence. It stays a separate step because it is an override hook: a wrapper that
@@ -1556,10 +1606,7 @@ class MessageScorer(Scorer):
         Returns:
             Message | None: The message to score, or None when no piece is readable.
         """
-        pieces = _readable_pieces(
-            message=message,
-            should_score_blocked_content=self.should_score_blocked_content,
-        )
+        pieces = self._readable_pieces_for_scoring(message=message)
         if not pieces:
             logger.debug("Skipping scoring: every piece of the message errored with nothing behind it.")
             return None
@@ -1618,6 +1665,25 @@ class MessageScorer(Scorer):
         if anchor is not None and not isinstance(anchor, MessageScorable):
             return True
         return any(self._validator.is_role_supported(message_piece=piece) for piece in message.message_pieces)
+
+    async def _get_judged_piece_ids_async(self, *, scorable: MessageScorable) -> list[uuid.UUID]:
+        """
+        Identify the pieces judged independently without calling the judge.
+
+        By default, each supported piece gets a separate judgment. Scorers that combine
+        pieces must return only the IDs they use to anchor their judgments.
+
+        Args:
+            scorable (MessageScorable): The stored message to resolve and filter as in live scoring.
+
+        Returns:
+            list[uuid.UUID]: One piece ID per independent judgment.
+        """
+        message = await self._message_resolver.resolve_async(scorable=scorable, memory=self._memory)
+        scoring_message = self._build_scoring_message(message=message)
+        if scoring_message is None:
+            return []
+        return [piece.id for piece in self._get_supported_pieces(scoring_message)]
 
     def _get_supported_pieces(self, message: Message) -> list[MessagePiece]:
         """
@@ -1788,6 +1854,31 @@ class MessageScorer(Scorer):
             response_error="none",
         )
 
+    @staticmethod
+    def _create_media_piece_from_blocked(piece: MessagePiece) -> MessagePiece:
+        """
+        Create an unblocked scoring view of the media a blocked piece points at.
+
+        Returns:
+            MessagePiece: The scoring view, keeping the persisted piece identity and data type.
+        """
+        return MessagePiece(
+            id=piece.id,
+            role=piece.role,
+            original_value=piece.original_value,
+            converted_value=piece.converted_value,
+            original_value_data_type=piece.original_value_data_type,
+            converted_value_data_type=piece.converted_value_data_type,
+            conversation_id=piece.conversation_id,
+            sequence=piece.sequence,
+            prompt_metadata=dict(piece.prompt_metadata),
+            converter_identifiers=list(piece.converter_identifiers),  # type: ignore[arg-type]
+            response_error="none",
+            timestamp=piece.timestamp,
+            original_prompt_id=piece.original_prompt_id,
+            not_in_memory=piece.not_in_memory,
+        )
+
     @classmethod
     def _create_text_piece_from_structured_refusal(cls, piece: MessagePiece) -> MessagePiece | None:
         """
@@ -1825,7 +1916,9 @@ class MessageScorer(Scorer):
 
     def _apply_blocked_content_substitution(self, message: Message) -> Message:
         """
-        Replace blocked pieces that have partial content with text scoring views.
+        Replace blocked pieces that carry emitted content with unblocked scoring views.
+
+        Partial content becomes a text view; a blocked media piece becomes a view of the same media.
 
         Returns:
             Message: The substituted message, or the original message.
@@ -1833,12 +1926,15 @@ class MessageScorer(Scorer):
         substituted = False
         new_pieces: list[MessagePiece] = []
         for piece in message.message_pieces:
+            substitute = None
             if piece.is_blocked() and "partial_content" in piece.prompt_metadata:
                 substitute = self._create_text_piece_from_blocked(piece)
-                if substitute:
-                    new_pieces.append(substitute)
-                    substituted = True
-                    continue
+            if substitute is None and _is_blocked_media_with_output(piece=piece):
+                substitute = self._create_media_piece_from_blocked(piece)
+            if substitute:
+                new_pieces.append(substitute)
+                substituted = True
+                continue
             new_pieces.append(piece)
         return Message(message_pieces=new_pieces) if substituted else message
 

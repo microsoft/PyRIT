@@ -178,6 +178,45 @@ class TestOpenAITargetAuthResolution:
 
         assert target._headers == {"X-Route": "local"}
 
+    @pytest.mark.parametrize("name", ["", "bad name", "x-key\n", "HOST", "Content-Length", "authorization"])
+    def test_invalid_or_reserved_key_header_is_rejected(self, name: str) -> None:
+        with pytest.raises(ValueError, match="api_key_header"):
+            _ConcreteOpenAITarget(
+                model_name="test", endpoint="https://example.test", api_key="key", api_key_header=name
+            )
+
+    @pytest.mark.parametrize("mode", ["identity", "none", "api_key"])
+    def test_custom_header_requires_a_key_even_on_azure(self, mode: AuthMode) -> None:
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("pyrit.auth.openai_auth.get_azure_openai_auth") as identity,
+            pytest.raises(ValueError, match="api_key_header"),
+        ):
+            _ConcreteOpenAITarget(
+                model_name="test",
+                endpoint="https://test.openai.azure.com/openai/v1",
+                auth_mode=mode,
+                api_key_header="api-key",
+            )
+        identity.assert_not_called()
+
+    @pytest.mark.parametrize("header", ["Authorization", "X-API-KEY"])
+    def test_custom_header_cannot_be_overridden_by_an_extra_header(self, header: str) -> None:
+        with pytest.raises(ValueError, match="api_key_header"):
+            _ConcreteOpenAITarget(
+                model_name="test",
+                endpoint="https://example.test",
+                api_key="key",
+                api_key_header="x-api-key",
+                httpx_client_kwargs={"default_headers": {header: "other"}},
+            )
+
+        target = _ConcreteOpenAITarget(
+            model_name="test", endpoint="https://example.test", api_key="key", api_key_header="x-api-key"
+        )
+        with pytest.raises(ValueError, match="api_key_header"):
+            target.update_credentials(headers={header: "other"})
+
 
 class TestEnsureAsyncTokenProvider:
     """Tests for the ensure_async_token_provider helper function."""

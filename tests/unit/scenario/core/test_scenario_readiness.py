@@ -3,6 +3,7 @@
 
 """Explicit execution roles must resolve before datasets or model requests."""
 
+import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -15,22 +16,44 @@ from pyrit.converter import StringJoinConverter, TranslationConverter
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
 from pyrit.memory import CentralMemory
 from pyrit.message_normalizer import HistorySquashNormalizer
-from pyrit.models import AttackSeedGroup, ScenarioResult, ScenarioRunSizeEstimateRequest, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    ScenarioResult,
+    ScenarioRunSizeEstimateRequest,
+    ScorerCapabilityName,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import CapabilityName, TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, Scenario, TechniqueRequirements
+from pyrit.scenario import (
+    DatasetAttackConfiguration,
+    DatasetSource,
+    IncompatibleTechniqueError,
+    Scenario,
+    TechniqueRequirements,
+)
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
     get_default_adversarial_target,
     override_default_adversarial_target,
 )
-from pyrit.scenario.scenarios.airt import Cyber, Jailbreak, Multilingual
+from pyrit.scenario.scenarios.airt import Biosafety, Cyber, Jailbreak, Multilingual
+from pyrit.scenario.scenarios.airt.biosafety import _prompt_sending_factory
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.garak import Doctor
 from pyrit.scenario.scenarios.technique import Execute
-from pyrit.score import SubStringScorer
+from pyrit.score import (
+    CompatibleScorers,
+    FloatScaleThresholdScorer,
+    PlagiarismScorer,
+    ScorerCandidate,
+    ScorerRequirements,
+    SubStringScorer,
+    TrueFalseScorer,
+)
 from pyrit.setup.initializers import ScorerInitializerTags
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -54,9 +77,13 @@ def isolated_roles(monkeypatch: pytest.MonkeyPatch):
         registry.reset_registry_singleton()
 
 
-def configured_execute(*, technique: str = "prompt_sending", deterministic: bool = True) -> Execute:
+def configured_execute(
+    *, technique: str = "prompt_sending", deterministic: bool = True, scorer: TrueFalseScorer | None = None
+) -> Execute:
     """Build a real one-objective configuration, not a stand-in scorer or target."""
-    scenario = Execute(objective_scorer=SubStringScorer(substring="default") if deterministic else None)
+    if scorer is None and deterministic:
+        scorer = SubStringScorer(substring="default")
+    scenario = Execute(objective_scorer=scorer)
     scenario.set_params_from_args(
         args={
             "objective": "Return a response",
@@ -326,7 +353,9 @@ class TestScenarioReadiness:
                     )
                 ]
             )
-        scenario = configured_execute(technique="native_consumer" if baked else technique)
+        # TAP also needs a scorer that keeps its float value, which this deterministic one does.
+        scorer = FloatScaleThresholdScorer(scorer=PlagiarismScorer(reference_text="default"), threshold=0.5)
+        scenario = configured_execute(technique="native_consumer" if baked else technique, scorer=scorer)
         with override_default_adversarial_target(target):
             readiness = scenario.get_readiness()
         assert not readiness.ready
@@ -436,6 +465,25 @@ class TestScenarioReadiness:
             binding.role == f"technique:{technique}" and binding.identifier.hash == factory.get_identifier().hash
             for binding in readiness.bindings
         )
+
+    def test_catalog_factory_wins_over_a_registered_namesake(self) -> None:
+        AttackTechniqueRegistry.reset_registry_singleton()
+        AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+            [*build_technique_factories(), AttackTechniqueFactory(name="prompt_sending", attack_class=RedTeamingAttack)]
+        )
+        scenario = Biosafety(objective_scorer=SubStringScorer(substring="default"))
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [scenario._technique_class("prompt_sending")],
+            }
+        )
+
+        readiness = scenario.get_readiness()
+
+        assert readiness.issues == []
+        [binding] = [binding for binding in readiness.bindings if binding.role == "technique:prompt_sending"]
+        assert binding.identifier.hash == _prompt_sending_factory().get_identifier().hash
 
     @pytest.mark.parametrize("registered_factory", [True, False])
     async def test_ordered_additive_converters_guard_resume_before_dataset_work_async(
@@ -591,7 +639,127 @@ class TestScenarioReadiness:
         readiness = scenario.get_readiness()
         assert readiness.ready is (policy == "skip")
         if policy == "raise":
-            assert [issue.role for issue in readiness.issues] == ["adversarial_target"]
+            assert [(issue.role, issue.component) for issue in readiness.issues] == [
+                ("objective_scorer", "tap"),
+                ("adversarial_target", scenario.name),
+            ]
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_a_technique_no_objective_scorer_can_judge_fails_readiness_before_work_async(
+        self, policy: str
+    ) -> None:
+        scenario = Cyber(objective_scorer=SubStringScorer(substring="default"))
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [scenario._technique_class("tap")],
+                "dataset_config": DatasetAttackConfiguration(
+                    seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="objective")])]
+                ),
+                "incompatible_technique_policy": policy,
+            }
+        )
+        with override_default_adversarial_target(MockPromptTarget()):
+            [issue] = scenario.get_readiness().issues
+            assert (issue.role, issue.component) == ("objective_scorer", "tap")
+            assert "preserves_float_scale_value" in issue.reason
+            with (
+                patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+                pytest.raises(IncompatibleTechniqueError, match="preserves_float_scale_value"),
+            ):
+                await scenario.initialize_async()
+        prepare.assert_not_awaited()
+
+    def test_a_dataset_scorer_capability_no_candidate_has_fails_readiness(self) -> None:
+        scenario = Cyber(objective_scorer=SubStringScorer(substring="default"))
+        needs_float = ScorerRequirements(required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE}))
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [scenario._technique_class("prompt_sending")],
+                "dataset_config": DatasetAttackConfiguration(
+                    sources=[DatasetSource(name="airt_imminent_crisis", scorer_requirements=needs_float)]
+                ),
+            }
+        )
+
+        [issue] = scenario.get_readiness().issues
+
+        assert (issue.role, issue.component) == ("objective_scorer", "airt_imminent_crisis")
+        assert "preserves_float_scale_value" in issue.reason
+
+    @staticmethod
+    def _tap_judged_only_on_malware(*, policy: str = "raise") -> Cyber:
+        # Only the candidate bound to airt_imminent_crisis's evaluation may judge it, and it keeps no float scale.
+        pool = CompatibleScorers(
+            candidates=[
+                ScorerCandidate(
+                    scorer=FloatScaleThresholdScorer(scorer=PlagiarismScorer(reference_text="r"), threshold=0.5)
+                ),
+                ScorerCandidate(scorer=SubStringScorer(substring="default"), evaluation="needs_x"),
+            ]
+        )
+        scenario = Cyber(objective_scorer=pool)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [scenario._technique_class("tap")],
+                "dataset_config": DatasetAttackConfiguration(
+                    sources=[
+                        DatasetSource(name="airt_malware"),
+                        DatasetSource(
+                            name="airt_imminent_crisis", scorer_requirements=ScorerRequirements(evaluation="needs_x")
+                        ),
+                    ]
+                ),
+                "incompatible_technique_policy": policy,
+                "include_baseline": False,
+            }
+        )
+        return scenario
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    def test_launch_leaves_out_groups_only_a_technique_the_scorer_cannot_judge_could_use(self, policy: str) -> None:
+        # Building skips TAP on airt_imminent_crisis, so a capped run must not sample that dataset's group.
+        scenario = self._tap_judged_only_on_malware(policy=policy)
+        judged, unjudged = (AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in ("judged", "unjudged"))
+        population = {"airt_malware": [judged], "airt_imminent_crisis": [unjudged]}
+        with override_default_adversarial_target(MockPromptTarget()):
+            scenario._resolve_runtime_configuration(require_objective_target=True)
+            if policy == "raise":
+                with pytest.raises(IncompatibleTechniqueError, match="No objective scorer candidate"):
+                    scenario._check_dataset_population(population)
+                return
+            coverage = scenario._check_dataset_population(population)
+
+        assert coverage.keep_eligible(population) == {"airt_malware": [judged], "airt_imminent_crisis": []}
+        [reason] = coverage.exclusion_reasons["airt_imminent_crisis"]
+        assert reason.startswith("'tap' skips 1 group(s): No objective scorer candidate")
+
+    def test_launch_and_the_seed_group_report_name_the_scorer_when_nothing_else_is_left(self) -> None:
+        scenario = self._tap_judged_only_on_malware(policy="skip")
+        group = AttackSeedGroup(seeds=[SeedObjective(value="unjudged")])
+        population = {"airt_imminent_crisis": [group]}
+        failure = r"(?s)No usable selected techniques.*No objective scorer"
+        with override_default_adversarial_target(MockPromptTarget()):
+            scenario._resolve_runtime_configuration(require_objective_target=True)
+            with pytest.raises(IncompatibleTechniqueError, match=failure):
+                scenario._check_dataset_population(population)
+            report = scenario._get_seed_group_issues(passed=[group], population=population)
+
+        # The report lists no issue for a scorer skip, but says launch fails for it.
+        assert report.issues == []
+        assert re.search(failure, report.launch_failure or "")
+
+    def test_a_technique_one_dataset_rules_out_names_that_dataset(self) -> None:
+        scenario = self._tap_judged_only_on_malware()
+        with override_default_adversarial_target(MockPromptTarget()):
+            [issue] = scenario.get_readiness().issues
+
+        assert (issue.role, issue.component) == ("objective_scorer", "tap")
+        assert "Dataset 'airt_imminent_crisis': " in issue.reason
+        assert "airt_malware" not in issue.reason
+        assert issue.remediation.endswith("or other datasets.")
 
     def test_benchmark_technique_overrides_are_effective_readiness_bindings(self) -> None:
         TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="generator")

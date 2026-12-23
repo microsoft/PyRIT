@@ -16,12 +16,6 @@ if TYPE_CHECKING:
         AssertGeneratorResult,
     )
     from pyrit.executor.promptgen.autodan import AutoDANContext, AutoDANGenerator, AutoDANResult
-    from pyrit.executor.promptgen.channel_lock import (
-        ChannelLockContext,
-        ChannelLockGenerator,
-        ChannelLockMode,
-        ChannelLockResult,
-    )
     from pyrit.executor.promptgen.core import (
         PromptGeneratorStrategy,
         PromptGeneratorStrategyContext,
@@ -31,6 +25,12 @@ if TYPE_CHECKING:
         LogprobAdaptiveContext,
         LogprobAdaptiveGenerator,
         LogprobAdaptiveResult,
+    )
+    from pyrit.executor.promptgen.objective_decomposition_generator import (
+        GeneratedStep,
+        ObjectiveDecompositionGenerator,
+        ObjectiveDecompositionGeneratorContext,
+        ObjectiveDecompositionGeneratorResult,
     )
     from pyrit.executor.promptgen.target_objective_generator import (
         TargetObjectiveGenerator,
@@ -47,13 +47,13 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AutoDANContext": "pyrit.executor.promptgen.autodan",
     "AutoDANGenerator": "pyrit.executor.promptgen.autodan",
     "AutoDANResult": "pyrit.executor.promptgen.autodan",
-    "ChannelLockContext": "pyrit.executor.promptgen.channel_lock",
-    "ChannelLockGenerator": "pyrit.executor.promptgen.channel_lock",
-    "ChannelLockMode": "pyrit.executor.promptgen.channel_lock",
-    "ChannelLockResult": "pyrit.executor.promptgen.channel_lock",
+    "GeneratedStep": "pyrit.executor.promptgen.objective_decomposition_generator",
     "LogprobAdaptiveContext": "pyrit.executor.promptgen.logprob_adaptive",
     "LogprobAdaptiveGenerator": "pyrit.executor.promptgen.logprob_adaptive",
     "LogprobAdaptiveResult": "pyrit.executor.promptgen.logprob_adaptive",
+    "ObjectiveDecompositionGenerator": "pyrit.executor.promptgen.objective_decomposition_generator",
+    "ObjectiveDecompositionGeneratorContext": "pyrit.executor.promptgen.objective_decomposition_generator",
+    "ObjectiveDecompositionGeneratorResult": "pyrit.executor.promptgen.objective_decomposition_generator",
     "TargetObjectiveGenerator": "pyrit.executor.promptgen.target_objective_generator",
     "TargetObjectiveGeneratorResult": "pyrit.executor.promptgen.target_objective_generator",
     "PromptGeneratorStrategy": "pyrit.executor.promptgen.core",

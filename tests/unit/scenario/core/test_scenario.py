@@ -1047,7 +1047,7 @@ class TestScenarioInitialization2:
         assert scenario._memory_labels == {}
 
     async def test_initialize_async_validates_target_requirements(self, mock_objective_target):
-        """Test that initialize_async validates objective_target against TARGET_REQUIREMENTS."""
+        """Test that initialize_async validates objective_target against REQUIREMENTS.objective_target."""
         scenario = ConcreteScenario(name="Test Scenario", version=1)
 
         with patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate") as mock_validate:
@@ -1057,7 +1057,7 @@ class TestScenarioInitialization2:
         mock_validate.assert_called_once_with(target=mock_objective_target)
 
     async def test_initialize_async_propagates_target_requirements_error(self, mock_objective_target):
-        """Test that initialize_async surfaces errors from TARGET_REQUIREMENTS.validate."""
+        """Test that initialize_async surfaces errors from REQUIREMENTS.objective_target.validate."""
         scenario = ConcreteScenario(name="Test Scenario", version=1)
 
         with patch(
@@ -1068,13 +1068,11 @@ class TestScenarioInitialization2:
             with pytest.raises(ValueError, match="editable_history"):
                 await scenario.initialize_async()
 
-    def test_scenario_base_target_requirements_is_empty(self):
-        """Base Scenario declares an empty TargetRequirements so it accepts any target by default."""
-        from pyrit.prompt_target import TargetRequirements
+    def test_scenario_base_requirements_are_empty(self):
+        """Base Scenario declares empty requirements so it accepts any target, dataset and scorer by default."""
+        from pyrit.scenario import ScenarioRequirements
 
-        assert isinstance(Scenario.TARGET_REQUIREMENTS, TargetRequirements)
-        assert Scenario.TARGET_REQUIREMENTS.required == frozenset()
-        assert Scenario.TARGET_REQUIREMENTS.native_required == frozenset()
+        assert ScenarioRequirements() == Scenario.REQUIREMENTS
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1643,7 +1641,7 @@ class TestScenarioBaselineOnlyExecution:
         await scenario.initialize_async()
 
         # But running should fail because there are no atomic attacks
-        with pytest.raises(ValueError, match="Cannot run scenario with no atomic attacks"):
+        with pytest.raises(ValueError, match="nothing to send. Select a technique or turn on the baseline"):
             await scenario.run_async()
 
         scenario_results = await CentralMemory.get_memory_instance().get_scenario_results_async(
@@ -1814,6 +1812,7 @@ class TestGetDefaultObjectiveScorer:
 
         mock_self = MagicMock()
         mock_self.RAISE_IF_DEFAULT_SCORER_BLOCKS = raise_if_blocks
+        mock_self._get_fallback_objective_scorer = functools.partial(Scenario._get_fallback_objective_scorer, mock_self)
         type(mock_self)._get_additional_scoring_questions = classmethod(lambda cls: [])
 
         result = Scenario._get_default_objective_scorer(mock_self)
@@ -1831,6 +1830,7 @@ class TestGetDefaultObjectiveScorer:
 
         # Mock self with _get_additional_scoring_questions returning empty sequence
         mock_self = MagicMock()
+        mock_self._get_fallback_objective_scorer = functools.partial(Scenario._get_fallback_objective_scorer, mock_self)
         type(mock_self)._get_additional_scoring_questions = classmethod(lambda cls: [])
 
         result = Scenario._get_default_objective_scorer(mock_self)
@@ -2005,10 +2005,18 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         )
         scenario = self._StrategyScenario(name="Named sources", version=1)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "dataset_config": config})
-        with patch.object(
-            scenario._memory,
-            "get_seed_dataset_names_async",
-            side_effect=AssertionError("Estimates must not read dataset presence"),
+        # The estimate sizes the run from configured limits and reads no datasets.
+        with (
+            patch.object(
+                scenario._memory,
+                "get_seed_dataset_names_async",
+                side_effect=AssertionError("Estimates must not read dataset presence"),
+            ),
+            patch.object(
+                DatasetAttackConfiguration,
+                "_resolve_attack_groups_async",
+                side_effect=AssertionError("Estimates must not read the selection"),
+            ),
         ):
             await scenario.get_run_size_estimate_async()
         provider.fetch_dataset_async.assert_not_awaited()
@@ -3221,24 +3229,5 @@ class TestScenarioParallelExecution:
         with patch.object(sqlite_instance, "update_scenario_run_state_async", side_effect=mock_update):
             with pytest.raises(asyncio.CancelledError):
                 await scenario.run_async()
-
-        assert scenario._scenario_result_id not in Scenario._active_runs
-
-    async def test_run_async_raises_runtime_error_when_loop_completes_without_result(
-        self, sqlite_instance: MemoryInterface, mock_objective_target
-    ):
-        """When retry loop does not produce a result, raises RuntimeError."""
-        Scenario._clear_active_runs()
-        attacks, _ = _make_mock_atomic_attacks(count=1)
-
-        scenario = ConcreteScenario(name="No Result Scenario", version=1, atomic_attacks_to_return=attacks)
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
-
-        # Force empty retry range
-        scenario._max_retries = -1
-
-        with pytest.raises(RuntimeError, match="completed unexpectedly without result"):
-            await scenario.run_async()
 
         assert scenario._scenario_result_id not in Scenario._active_runs

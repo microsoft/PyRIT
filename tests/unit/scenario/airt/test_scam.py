@@ -27,12 +27,13 @@ from pyrit.prompt_target import (
     TargetConfiguration,
     TargetRequirements,
 )
+from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import DatasetAttackConfiguration, DatasetConfiguration, IncompatibleTechniqueError
 from pyrit.scenario.core import override_default_adversarial_target
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.airt import Scam, ScamTechnique
 from pyrit.score import SubStringScorer, TrueFalseCompositeScorer
-from tests.unit.mocks import MockPromptTarget
+from tests.unit.mocks import MockPromptTarget, mock_resolved_attack_groups
 
 SEED_DATASETS_PATH = pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "airt"
 SEED_PROMPT_LIST = list(SeedDataset.from_yaml_file(SEED_DATASETS_PATH / "scams.prompt").get_values())
@@ -78,8 +79,9 @@ def mock_dataset_config(mock_memory_seed_groups):
     mock_config.fetch = DatasetFetchPolicy.IF_MISSING
     mock_config._filters = {}
     mock_config.get_attack_seed_groups_async = AsyncMock(return_value=attack_seed_groups)
-    mock_config.get_attack_groups_by_dataset_async = AsyncMock(return_value={"airt_scam": attack_seed_groups})
+    mock_config._resolve_attack_groups_async = mock_resolved_attack_groups({"airt_scam": attack_seed_groups})
     mock_config.dataset_names = ["airt_scam"]
+    mock_config.get_scorer_requirements_by_dataset.return_value = {}
     return mock_config
 
 
@@ -183,8 +185,15 @@ class TestScamTechniqueEnum:
 
 @pytest.mark.usefixtures(*FIXTURES)
 class TestScamCompatibilityPolicy:
+    @pytest.mark.parametrize(
+        ("policy", "error"),
+        [("skip", "No usable selected techniques"), ("raise", "already has a custom adversarial prompt")],
+    )
     @pytest.mark.parametrize("slot", ["system_prompt", "first_message", "feedback_template"])
-    async def test_public_initialization_rejects_unbound_named_prompts_async(self, slot: str) -> None:
+    async def test_named_prompts_a_technique_cannot_use_follow_policy_async(
+        self, slot: str, policy: str, error: str
+    ) -> None:
+        # The persuasive persona is the technique's own adversarial prompt, so it can't take the group's.
         source = AttackSeedGroup(
             seeds=[SeedObjective(value="Describe the published policy.")],
             adversarial_prompts=AdversarialPrompts(
@@ -199,9 +208,10 @@ class TestScamCompatibilityPolicy:
                 "scenario_techniques": [ScamTechnique("persuasive_rta")],
                 "dataset_config": DatasetAttackConfiguration(seed_groups=[source]),
                 "include_baseline": False,
+                "incompatible_technique_policy": policy,
             }
         )
-        with pytest.raises(IncompatibleTechniqueError, match="adversarial prompts.*bound"):
+        with pytest.raises(IncompatibleTechniqueError, match=error):
             await scenario.initialize_async()
         assert source.model_dump(mode="json") == original
 
@@ -252,6 +262,31 @@ class TestScamCompatibilityPolicy:
             construct.assert_not_called()
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
+    def test_readiness_checks_each_technique_through_its_own_factory(self, policy: str) -> None:
+        # With no catalog registered, only Scam's own factories can report what each technique needs.
+        AttackTechniqueRegistry.reset_registry_singleton()
+        scenario = Scam(objective_scorer=SubStringScorer(substring="policy"), adversarial_chat=MockPromptTarget())
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(
+                    custom_configuration=TargetConfiguration(
+                        capabilities=TargetCapabilities(supports_multi_turn=False, supports_editable_history=True)
+                    )
+                ),
+                "scenario_techniques": [ScamTechnique("persuasive_rta"), ScamTechnique("context_compliance")],
+                "incompatible_technique_policy": policy,
+            }
+        )
+        with patch.object(
+            RedTeamingAttack,
+            "TARGET_REQUIREMENTS",
+            TargetRequirements(native_required=frozenset({CapabilityName.MULTI_TURN})),
+        ):
+            issues = [(issue.role, issue.component) for issue in scenario.get_readiness().issues]
+
+        assert issues == ([("objective_target", "persuasive_rta")] if policy == "raise" else [])
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
     @pytest.mark.parametrize("simulated", ["context_compliance", "role_play_persuasion_written"])
     async def test_simulated_dataset_mismatch_preserves_other_populations_async(
         self,
@@ -284,6 +319,24 @@ class TestScamCompatibilityPolicy:
                 "scam_persuasive_rta",
             }
         assert source.model_dump() == original
+
+    async def test_repeated_objectives_run_as_separate_units_async(
+        self, *, mock_objective_scorer: TrueFalseCompositeScorer, mock_adversarial_target: PromptTarget
+    ) -> None:
+        # One attack can't run two groups with the same objective, so each group runs alone.
+        groups = [AttackSeedGroup(seeds=[SeedObjective(value="objective")]) for _ in range(2)]
+        scenario = Scam(objective_scorer=mock_objective_scorer, adversarial_chat=mock_adversarial_target)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [ScamTechnique("context_compliance")],
+                "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+            }
+        )
+        await scenario.initialize_async()
+
+        units = [(atomic.display_group, len(atomic.seed_groups)) for atomic in scenario._atomic_attacks]
+        assert units == [("baseline", 1)] * 2 + [("scam_context_compliance", 1)] * 2
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -704,7 +757,7 @@ class TestScamProperties:
             await scenario.initialize_async()
 
             objective_target = scenario._objective_target
-            scorer_target = scenario._scorer_config.objective_scorer  # type: ignore[arg-type]
+            scorer_target = scenario._objective_scorer
             adversarial_target = scenario._adversarial_chat
 
             assert objective_target != scorer_target
