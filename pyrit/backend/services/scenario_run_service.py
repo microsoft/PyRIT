@@ -102,6 +102,7 @@ from pyrit.models import (
     SeedGroupSelection,
     SeedGroupSelectionError,
     TargetIdentifier,
+    drop_saved_dataset_fetch,
     project_behavioral_identity,
 )
 from pyrit.models.catalog import (
@@ -769,7 +770,7 @@ class ScenarioRunService:
         if isinstance(raw_request, dict):
             self._reject_pre_rename_selection(raw_request)
             # Launch records from before per-run target selection used the server default.
-            raw_request = {"adversarial_target_name": None, **raw_request}
+            raw_request = {"adversarial_target_name": None, **drop_saved_dataset_fetch(raw_request)}
         if not isinstance(raw_request, dict) or any(
             name not in raw_request for name in _LAUNCH_REQUEST_FIELDS if name not in _OPTIONAL_LAUNCH_FIELDS
         ):

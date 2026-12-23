@@ -118,7 +118,6 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSource,
     DatasetSourceKind,
     MissingDatasetError,
-    _without_fetch_deprecation,
     get_datasets_to_load,
 )
 from pyrit.scenario.core.dataset_overrides import (
@@ -1317,7 +1316,7 @@ class Scenario(ABC):
         if raw_overrides is not None:
             request = ScenarioDatasetRequest.model_validate(raw_overrides)
             if self._required_data is not None:
-                self._required_data, request = self._required_data.apply_overrides(
+                request = self._required_data.apply_overrides(
                     request=request, options=options, population_names=self._dataset_config.dataset_names
                 )
             self._dataset_config = apply_dataset_overrides(
@@ -1352,21 +1351,17 @@ class Scenario(ABC):
 
     def _load_required_data_like_dataset_config(self) -> None:
         """
-        Read the required data with the population configuration's fetch policy and filters.
+        Read the required data with the population configuration's filters.
 
-        A configuration that names no datasets only limits assembled groups, so its fetch policy
-        and filters describe how the required data is loaded. Required sources keep their own
-        fetch settings. A compound names datasets through its children, not ``sources``, and its
-        parent ``fetch`` isn't the requested one, so it leaves the required data's policy as resolved.
+        A configuration that names no datasets only limits assembled groups, so its filters
+        describe how the required data is read.
         """
         config = self._dataset_config
         if self._required_data is None or config.dataset_names or config.source_kind is DatasetSourceKind.INLINE:
             return
-        # The configuration already warned about any deprecated policy it was given.
-        with _without_fetch_deprecation():
-            self._required_data = self._required_data.with_sources(
-                sources=self._required_data.sources, fetch=config.fetch, filters=config.filters
-            )
+        self._required_data = self._required_data.with_sources(
+            sources=self._required_data.sources, filters=config.filters
+        )
 
     def _resolve_default_dataset_config(self) -> DatasetAttackConfiguration:
         """
@@ -1397,7 +1392,7 @@ class Scenario(ABC):
 
         Before a scenario declared required data, its configuration listed those datasets as
         sources. When a configuration of the default's class lists exactly the required datasets,
-        their fetch settings, providers, scorer requirements, and filters move to the required data and the
+        their providers, scorer requirements, and filters move to the required data and the
         configuration keeps only its limits. Size limits move too, so they still fail as before. Any other selection
         is left for the scenario's own validation to reject.
         """
@@ -1417,22 +1412,19 @@ class Scenario(ABC):
         # The legacy configuration read these datasets as its population, so its own validators
         # validated the raw template/corpus seeds. Those seeds are now required data, so the
         # validators move with them; the configuration keeps only its defaults and limits.
-        with _without_fetch_deprecation():
-            self._required_data = required.with_sources(
-                sources=[
-                    DatasetSource(
-                        name=source.name,
-                        max_size=config.source_limit(source.name),
-                        fetch=source.fetch,
-                        provider=source.provider,
-                        scorer_requirements=source.scorer_requirements,
-                    )
-                    for source in config.sources
-                ],
-                fetch=config.fetch,
-                filters=config.filters,
-                validators=config._user_validators,
-            )
+        self._required_data = required.with_sources(
+            sources=[
+                DatasetSource(
+                    name=source.name,
+                    max_size=config.source_limit(source.name),
+                    provider=source.provider,
+                    scorer_requirements=source.scorer_requirements,
+                )
+                for source in config.sources
+            ],
+            filters=config.filters,
+            validators=config._user_validators,
+        )
         stripped = config.with_overrides(sources=[])
         # Remove the moved validators by identity: a validator may be any callable, including an
         # unhashable instance, so they can't go in a set.

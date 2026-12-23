@@ -29,8 +29,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import random
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
@@ -43,7 +41,6 @@ from pyrit.models import (
     AllAvailableDatasetSize,
     AttackSeedGroup,
     BoundedDatasetSize,
-    DatasetFetchPolicy,
     IndeterminateDatasetSize,
     ScenarioDatasetSizeEstimate,
     Seed,
@@ -54,7 +51,7 @@ from pyrit.models import (
 from pyrit.models.dataset_limit import DatasetLimit, ResolvedDatasetLimit, normalize_dataset_limit
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Sequence
+    from collections.abc import Callable, Sequence
 
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.memory import MemoryInterface
@@ -67,26 +64,6 @@ INLINE_DATASET_NAME = "inline"
 
 # Internal helper TypeVar for size-capping any homogeneous list.
 _ItemT = TypeVar("_ItemT")
-
-# Set while PyRIT copies settings it didn't receive from the caller, such as an API request or a
-# configuration the caller already built, so deprecated fetch settings warn only where they're passed.
-_quiet_fetch_deprecation: ContextVar[bool] = ContextVar("quiet_fetch_deprecation", default=False)
-
-
-@contextmanager
-def _without_fetch_deprecation() -> Generator[None, None, None]:
-    token = _quiet_fetch_deprecation.set(True)
-    try:
-        yield
-    finally:
-        _quiet_fetch_deprecation.reset(token)
-
-
-def _warn_if_fetch_never(fetch: object) -> None:
-    if fetch is DatasetFetchPolicy.NEVER and not _quiet_fetch_deprecation.get():
-        print_deprecation_message(
-            old_item="DatasetFetchPolicy.NEVER", new_item="DatasetFetchPolicy.IF_MISSING", removed_in="1.4.0"
-        )
 
 
 class _Unset(Enum):
@@ -112,11 +89,9 @@ def _deprecated_argument(*, old: str, new: str) -> None:
 @dataclass(frozen=True, kw_only=True)
 class DatasetSource:
     """
-    A named dataset, with an optional provider, selection limit, fetch policy, and scorer needs.
+    A named dataset, with an optional provider, selection limit, and scorer needs.
 
-    A configured provider must use the source name. Preparation keeps stored data unless
-    the effective fetch policy explicitly requests a refresh. ``fetch`` is deprecated: set the
-    policy on the configuration instead.
+    A configured provider must use the source name. Preparation keeps stored data.
     Generation count and selection limits are independent. Use one writer per dataset
     name: concurrent runs can otherwise generate and store different batches.
 
@@ -129,7 +104,6 @@ class DatasetSource:
 
     name: str
     max_size: DatasetLimit = "default"
-    fetch: DatasetFetchPolicy | None = None
     provider: SeedDatasetProvider | None = None
     scorer_requirements: ScorerRequirements | None = None
 
@@ -138,7 +112,7 @@ class DatasetSource:
         Validate source options without reading memory or fetching data.
 
         Raises:
-            DatasetConstraintError: If the name, limit, policy, provider, or scorer requirements are invalid.
+            DatasetConstraintError: If the name, limit, provider, or scorer requirements are invalid.
         """
         if not isinstance(self.name, str) or not self.name.strip():
             raise DatasetConstraintError("Dataset source names must be non-empty strings.")
@@ -146,13 +120,6 @@ class DatasetSource:
             object.__setattr__(self, "max_size", normalize_dataset_limit(self.max_size))
         except ValueError as exc:
             raise DatasetConstraintError(f"'max_size': {exc}") from exc
-        if self.fetch is not None and not isinstance(self.fetch, DatasetFetchPolicy):
-            raise DatasetConstraintError("'fetch' must be a DatasetFetchPolicy.")
-        if self.fetch is not None and not _quiet_fetch_deprecation.get():
-            print_deprecation_message(
-                old_item="DatasetSource(fetch=...)", new_item="DatasetConfiguration(fetch=...)", removed_in="1.4.0"
-            )
-            _warn_if_fetch_never(self.fetch)
         if self.scorer_requirements is not None:
             from pyrit.score import ScorerRequirements
 
@@ -427,12 +394,10 @@ class DatasetConfiguration:
         sources: Sequence[DatasetSource] | None = None,
         max_per_dataset: DatasetLimit = "default",
         max_total: DatasetLimit | _Unset = _Unset.VALUE,
-        fetch: DatasetFetchPolicy | _Unset = _Unset.VALUE,
         dataset_names: list[str] | None = None,
         max_dataset_size: DatasetLimit | _Unset = _Unset.VALUE,
         filters: dict[str, list[str]] | None = None,
         validators: Sequence[Callable[[ResolvedDataset], None]] | None = None,
-        auto_fetch: bool | _Unset = _Unset.VALUE,
     ) -> None:
         """
         Initialize a DatasetConfiguration.
@@ -445,9 +410,6 @@ class DatasetConfiguration:
             max_per_dataset (DatasetLimit): Source cap. None, empty, and "default" use the default;
                 "all" removes the cap.
             max_total (DatasetLimit | _Unset): Combined cap, with the same default/all semantics.
-            fetch (DatasetFetchPolicy | _Unset): Preparation policy; defaults to IF_MISSING. ALWAYS refreshes
-                every source that has a configured or registered provider and keeps the stored copy of one
-                without. NEVER is deprecated.
             dataset_names (list[str] | None): Deprecated alias for sources.
             max_dataset_size (DatasetLimit | _Unset): Deprecated alias for max_total.
             filters (dict[str, list[str]] | None): Filters passed to ``MemoryInterface.get_seeds``
@@ -456,7 +418,6 @@ class DatasetConfiguration:
             validators (Sequence[Callable[[ResolvedDataset], None]] | None): Constraint
                 callbacks run against the resolved dataset; each raises on violation. These
                 are appended to the subclass's ``_default_validators``.
-            auto_fetch (bool | _Unset): Deprecated preparation-policy alias.
 
         Raises:
             ValueError: If source definitions or aliases conflict, or selection options are invalid.
@@ -471,20 +432,11 @@ class DatasetConfiguration:
                 raise ValueError("Use only one of 'max_dataset_size' and 'max_total'.")
             _deprecated_argument(old="max_dataset_size=...", new="max_total=...")
             max_total = max_dataset_size
-        _warn_if_fetch_never(fetch)
-        if not isinstance(auto_fetch, _Unset):
-            if not isinstance(fetch, _Unset):
-                raise ValueError("Use only one of 'auto_fetch' and 'fetch'.")
-            if type(auto_fetch) is not bool:
-                raise ValueError("'auto_fetch' must be a bool.")
-            _deprecated_argument(old="auto_fetch=...", new="fetch=...")
-            fetch = DatasetFetchPolicy.IF_MISSING if auto_fetch else DatasetFetchPolicy.NEVER
         self._seeds = list(seeds) if seeds is not None else None
         self._seed_groups = list(seed_groups) if seed_groups is not None else None
         self.sources = tuple(sources or ())
         self.max_per_dataset = max_per_dataset
         self.max_total = None if isinstance(max_total, _Unset) else max_total
-        self.fetch = DatasetFetchPolicy.IF_MISSING if isinstance(fetch, _Unset) else fetch
         self._filters: dict[str, list[str]] = dict(filters or {})
         self._user_validators: list[Callable[[ResolvedDataset], None]] = list(validators) if validators else []
         self._validators: list[Callable[[ResolvedDataset], None]] = [
@@ -494,8 +446,6 @@ class DatasetConfiguration:
         self._validate_selection_options()
 
     def _validate_selection_options(self) -> None:
-        if not isinstance(self.fetch, DatasetFetchPolicy):
-            raise DatasetConstraintError("'fetch' must be a DatasetFetchPolicy.")
         if (self._seeds is not None or self._seed_groups is not None) and self.max_per_dataset != "all":
             raise DatasetConstraintError("Inline seeds do not support per-dataset limits; use max_total.")
         names = [source.name for source in self.sources]
@@ -547,7 +497,6 @@ class DatasetConfiguration:
         sources: Sequence[DatasetSource] | _Unset = _Unset.VALUE,
         max_per_dataset: DatasetLimit | _Unset = _Unset.VALUE,
         max_total: DatasetLimit | _Unset = _Unset.VALUE,
-        fetch: DatasetFetchPolicy | _Unset = _Unset.VALUE,
         filters: dict[str, list[str]] | None = None,
     ) -> Self:
         """
@@ -573,9 +522,6 @@ class DatasetConfiguration:
             name="max_per_dataset", value=max_per_dataset, default=self.max_per_dataset
         )
         result.max_total = _resolve_limit(name="max_total", value=max_total, default=self.max_total)
-        _warn_if_fetch_never(fetch)
-        if not isinstance(fetch, _Unset):
-            result.fetch = fetch
         if filters is not None:
             result.update_filters(filters=filters)
         result._validate_selection_options()
@@ -1186,7 +1132,6 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         sources: Sequence[DatasetSource] | _Unset = _Unset.VALUE,
         max_per_dataset: DatasetLimit | _Unset = _Unset.VALUE,
         max_total: DatasetLimit | _Unset = _Unset.VALUE,
-        fetch: DatasetFetchPolicy | _Unset = _Unset.VALUE,
         filters: dict[str, list[str]] | None = None,
     ) -> Self:
         """
@@ -1201,12 +1146,9 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         if not isinstance(sources, _Unset):
             raise DatasetConstraintError("Replace named sources on individual compound children, not the compound.")
         result = super().with_overrides(max_total=max_total)
-        _warn_if_fetch_never(fetch)
-        with _without_fetch_deprecation():
-            result._configurations = [
-                child.with_overrides(max_per_dataset=max_per_dataset, fetch=fetch, filters=filters)
-                for child in self._configurations
-            ]
+        result._configurations = [
+            child.with_overrides(max_per_dataset=max_per_dataset, filters=filters) for child in self._configurations
+        ]
         if filters is not None:
             result._filters.update({key: list(values) for key, values in filters.items()})
         return result
@@ -1217,7 +1159,6 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         *,
         dataset_names: Sequence[str],
         max_dataset_size: DatasetLimit = "default",
-        auto_fetch: bool = True,
         filters: dict[str, list[str]] | None = None,
         validators: Sequence[Callable[[ResolvedDataset], None]] | None = None,
     ) -> Self:
@@ -1231,7 +1172,6 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
             dataset_names (Sequence[str]): The dataset names; one child is built per name.
             max_dataset_size (DatasetLimit): Per-dataset cap applied to each child.
                 Defaults to 5; pass "all" for unlimited children.
-            auto_fetch (bool): Passed to each child (fetch missing datasets into memory).
             filters (dict[str, list[str]] | None): ``get_seeds`` filters applied to each child.
             validators (Sequence[Callable[[ResolvedDataset], None]] | None): Applied to each child.
 
@@ -1244,19 +1184,17 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         if not dataset_names:
             raise ValueError("per_dataset requires at least one dataset name.")
         _deprecated_argument(old="CompoundDatasetAttackConfiguration.per_dataset(...)", new="sources=...")
-        with _without_fetch_deprecation():
-            return cls(
-                configurations=[
-                    DatasetAttackConfiguration(
-                        sources=[DatasetSource(name=name)],
-                        max_per_dataset=max_dataset_size,
-                        fetch=DatasetFetchPolicy.IF_MISSING if auto_fetch else DatasetFetchPolicy.NEVER,
-                        filters=filters,
-                        validators=validators,
-                    )
-                    for name in dataset_names
-                ]
-            )
+        return cls(
+            configurations=[
+                DatasetAttackConfiguration(
+                    sources=[DatasetSource(name=name)],
+                    max_per_dataset=max_dataset_size,
+                    filters=filters,
+                    validators=validators,
+                )
+                for name in dataset_names
+            ]
+        )
 
     def select_assembled_groups(
         self, *, groups_by_population: dict[str, list[AttackSeedGroup]], apply_sampling: bool = True

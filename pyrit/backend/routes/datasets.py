@@ -208,12 +208,12 @@ async def list_datasets(  # pyrit-async-suffix-exempt
 )
 async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:
     """
-    Load one dataset from its registered provider unless memory already stores it.
+    Load one dataset from its registered provider unless memory already stores it, or reload it.
 
     Returns:
         DatasetInfo: The dataset with its stored facts.
     """
-    return await get_dataset_service().load_dataset_async(dataset_name=request.dataset_name)
+    return await get_dataset_service().load_dataset_async(dataset_name=request.dataset_name, reload=request.reload)
 
 
 @router.get(

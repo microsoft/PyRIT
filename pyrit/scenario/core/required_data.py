@@ -16,11 +16,9 @@ A scan loads missing required data like any dataset source. Reads never fetch.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from pyrit.models import (
-    DatasetFetchPolicy,
     DatasetSelectionMode,
     ScenarioDatasetOptions,
     ScenarioDatasetRequest,
@@ -31,7 +29,6 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetConstraintError,
     DatasetSource,
     ResolvedDataset,
-    _without_fetch_deprecation,
 )
 
 if TYPE_CHECKING:
@@ -65,8 +62,8 @@ class ScenarioRequiredData:
     """
     The datasets a scenario reads in full to build its attack population.
 
-    Each source keeps its provider and fetch policy, so preparation and refresh behave
-    exactly like a ``dataset_config`` source. Dataset filters narrow the rows that are read,
+    Each source keeps its provider, so missing required data loads exactly like a
+    ``dataset_config`` source. Dataset filters narrow the rows that are read,
     as they do for any source. Required datasets can't be capped, sampled, or deselected;
     limit the assembled attack groups through the scenario's ``dataset_config`` instead.
     """
@@ -75,7 +72,6 @@ class ScenarioRequiredData:
         self,
         *,
         sources: Sequence[DatasetSource],
-        fetch: DatasetFetchPolicy = DatasetFetchPolicy.IF_MISSING,
         validators: Sequence[Callable[[ResolvedDataset], None]] | None = None,
         filters: dict[str, list[str]] | None = None,
     ) -> None:
@@ -83,11 +79,9 @@ class ScenarioRequiredData:
         Declare the required datasets.
 
         Args:
-            sources (Sequence[DatasetSource]): The required datasets, with optional providers and fetch policies.
-            fetch (DatasetFetchPolicy): The default preparation policy for sources without their own.
-                ``NEVER`` and per-source policies are deprecated.
+            sources (Sequence[DatasetSource]): The required datasets, with optional providers.
             validators (Sequence[Callable[[ResolvedDataset], None]] | None): Checks run on the full
-                required data, both on normal reads and on refresh candidates before they're stored.
+                required data when it's read.
             filters (dict[str, list[str]] | None): ``get_seeds`` filters applied when reading, before
                 the validators run.
 
@@ -104,7 +98,6 @@ class ScenarioRequiredData:
             sources=list(sources),
             max_per_dataset="all",
             max_total="all",
-            fetch=fetch,
             validators=self._validators,
             filters=filters,
         )
@@ -118,11 +111,6 @@ class ScenarioRequiredData:
     def dataset_names(self) -> list[str]:
         """The required dataset names, in declaration order."""
         return self._configuration.dataset_names
-
-    @property
-    def fetch(self) -> DatasetFetchPolicy:
-        """The default preparation policy."""
-        return self._configuration.fetch
 
     @property
     def filters(self) -> dict[str, list[str]]:
@@ -161,12 +149,9 @@ class ScenarioRequiredData:
         request: ScenarioDatasetRequest,
         options: ScenarioDatasetOptions,
         population_names: Sequence[str],
-    ) -> tuple[ScenarioRequiredData, ScenarioDatasetRequest]:
+    ) -> ScenarioDatasetRequest:
         """
-        Take the fetch edits for required sources out of a dataset request.
-
-        The request's global fetch policy reaches required sources without their own policy and
-        also stays on the returned request for the population, as do its filters.
+        Check a dataset request against the required sources, and take them out of it.
 
         Args:
             request (ScenarioDatasetRequest): The requested dataset edits.
@@ -174,8 +159,7 @@ class ScenarioRequiredData:
             population_names (Sequence[str]): The population source names before the edits.
 
         Returns:
-            tuple[ScenarioRequiredData, ScenarioDatasetRequest]: The edited required data, and the
-            request left for the population configuration.
+            ScenarioDatasetRequest: The request left for the population configuration.
 
         Raises:
             DatasetConstraintError: If the request deselects, caps, or reorders required datasets, or
@@ -183,14 +167,8 @@ class ScenarioRequiredData:
         """
         if not options.supports_overrides and request != ScenarioDatasetRequest():
             raise DatasetConstraintError("This scenario does not support dataset overrides.")
-        if request.fetch is None:
-            required = self
-        else:
-            # Requests keep accepting the deprecated 'never' policy without warning.
-            with _without_fetch_deprecation():
-                required = self.with_sources(sources=self.sources, fetch=request.fetch)
         if request.sources is None:
-            return required, request
+            return request
         names = self.dataset_names
         requested = [source.name for source in request.sources]
         fixed = [*names, *population_names]
@@ -210,10 +188,7 @@ class ScenarioRequiredData:
                 "Select at least one population dataset besides the required ones "
                 f"(defaults: {', '.join(population_names)})."
             )
-        edited = required._with_source_fetch(
-            {source.name: source.fetch for source in required_inputs if source.fetch is not None}
-        )
-        return edited, request.model_copy(update={"sources": remaining or None})
+        return request.model_copy(update={"sources": remaining or None})
 
     def project_sources(self) -> list[ScenarioDatasetSourceSettings]:
         """
@@ -226,7 +201,6 @@ class ScenarioRequiredData:
             ScenarioDatasetSourceSettings(
                 name=source.name,
                 max_size="all",
-                fetch=source.fetch or self.fetch,
                 configured_provider=source.provider is not None,
             )
             for source in self.sources
@@ -236,7 +210,6 @@ class ScenarioRequiredData:
         self,
         *,
         sources: Sequence[DatasetSource],
-        fetch: DatasetFetchPolicy,
         filters: dict[str, list[str]] | None = None,
         validators: Sequence[Callable[[ResolvedDataset], None]] | None = None,
     ) -> ScenarioRequiredData:
@@ -245,7 +218,6 @@ class ScenarioRequiredData:
 
         Args:
             sources (Sequence[DatasetSource]): The replacement sources.
-            fetch (DatasetFetchPolicy): The default preparation policy.
             filters (dict[str, list[str]] | None): Filters merged over the current ones, as overrides do.
             validators (Sequence[Callable[[ResolvedDataset], None]] | None): Validators appended to the
                 kept ones, used when a legacy ``dataset_config`` migrates its validators onto the required data.
@@ -256,18 +228,6 @@ class ScenarioRequiredData:
         merged = {**self.filters, **{key: list(values) for key, values in (filters or {}).items()}}
         return ScenarioRequiredData(
             sources=sources,
-            fetch=fetch,
             validators=[*self._validators, *(validators or [])],
             filters=merged,
         )
-
-    def _with_source_fetch(self, source_fetch: dict[str, DatasetFetchPolicy]) -> ScenarioRequiredData:
-        if not source_fetch:
-            return self
-        # Requests keep accepting deprecated per-source fetch settings without warning.
-        with _without_fetch_deprecation():
-            sources = [
-                replace(source, fetch=source_fetch[source.name]) if source.name in source_fetch else source
-                for source in self.sources
-            ]
-            return self.with_sources(sources=sources, fetch=self.fetch)
