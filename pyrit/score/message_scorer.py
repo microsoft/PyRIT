@@ -1582,8 +1582,9 @@ class MessageScorer(Scorer):
         Substitution and the error filter are one policy seen twice: a blocked piece is worth
         keeping only when readable content sits behind it, and that content is exactly what the
         scorer is handed. A structured refusal becomes its refusal text but stays marked
-        blocked, so refusal scorers keep their deterministic path; content emitted before a
-        block becomes ordinary text once the scorer opts into reading it.
+        blocked, so refusal scorers keep their deterministic path. Once the scorer opts into
+        reading content emitted before a block, partial text becomes ordinary text, and media of
+        a type the scorer reads becomes an unblocked view of the same media.
 
         This is where readability is decided, and it runs only after the scorer has acquired
         its evidence. It stays a separate step because it is an override hook: a wrapper that
