@@ -1646,6 +1646,72 @@ async def test_resume_incomplete_saved_configuration_never_uses_defaults_async(
         prepare.assert_not_called()
 
 
+@pytest.mark.parametrize("path", ["resume", "rerun", "run_api_continuation"])
+async def test_exact_list_saved_under_the_earlier_field_name_fails_loudly_async(
+    *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], path: str
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    # A launch saved before seed_group_selection kept its exact list under example_selection.
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["example_selection"] = {
+        "examples": [
+            {
+                "selection_key": f"dataset:named:{_DATASET_NAME}",
+                "example_id": str(uuid.uuid4()),
+                "fingerprint": "ab" * 32,
+            }
+        ]
+    }
+    await CentralMemory.get_memory_instance().update_scenario_metadata_async(
+        scenario_result_id=str(stored.id), metadata=stored.metadata
+    )
+    target.prompt_sent.clear()
+    count_before = len(await service._memory.get_scenario_results_async())
+
+    with pytest.raises(ScenarioRunConflictError, match="exact seed-group list in an earlier format"):
+        if path == "resume":
+            await service.resume_run_async(scenario_result_id=str(stored.id))
+        elif path == "rerun":
+            await service.get_launch_configuration_async(str(stored.id))
+        else:
+            await service.start_run_async(
+                request=RunScenarioRequest(
+                    scenario_result_id=str(stored.id),
+                    scenario_name=_SCENARIO_NAME,
+                    target_name=_TARGET_NAME,
+                    max_concurrency=1,
+                    max_retries=0,
+                    include_baseline=False,
+                    labels=_LABELS,
+                )
+            )
+
+    # Nothing ran, so the scenario's default datasets never stood in for the saved list.
+    assert target.prompt_sent == []
+    assert len(await service._memory.get_scenario_results_async()) == count_before
+    after = await service._memory.get_scenario_result_header_async(scenario_result_id=str(stored.id))
+    assert after is not None and after.scenario_run_state == ScenarioRunState.FAILED
+
+
+async def test_run_saved_without_an_exact_list_under_the_earlier_field_name_still_resumes_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget],
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["example_selection"] = None
+    await CentralMemory.get_memory_instance().update_scenario_metadata_async(
+        scenario_result_id=str(stored.id), metadata=stored.metadata
+    )
+    target.prompt_sent.clear()
+
+    response = await service.resume_run_async(scenario_result_id=str(stored.id))
+    await _wait_for_run_completion_async(service=service, scenario_result_id=response.scenario_result_id)
+
+    assert target.prompt_sent == [_SECOND_OBJECTIVE]
+    detail = await service.get_run_async(scenario_result_id=str(stored.id))
+    assert detail is not None and detail.status == ScenarioRunState.COMPLETED
+
+
 @pytest.mark.parametrize(
     "limit_args",
     [

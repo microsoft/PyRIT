@@ -2,7 +2,7 @@ import { makeStyles, tokens } from '@fluentui/react-components'
 
 import { mobileTouchTargetHeight, NARROW_VIEWPORT_QUERY } from '@/styles/touchTargets'
 
-export const useSeedExampleDetailStyles = makeStyles({
+export const useSeedGroupDetailStyles = makeStyles({
   root: {
     display: 'flex',
     flexDirection: 'column',
@@ -17,7 +17,7 @@ export const useSeedExampleDetailStyles = makeStyles({
   heading: {
     margin: 0,
     overflowWrap: 'anywhere',
-    // Opening an example moves focus here; show a ring only when the user is on the keyboard.
+    // Opening a seed group moves focus here; show a ring only when the user is on the keyboard.
     ':focus-visible': {
       outline: `2px solid ${tokens.colorStrokeFocus2}`,
       outlineOffset: '2px',

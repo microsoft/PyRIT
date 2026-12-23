@@ -87,8 +87,8 @@
 #    - `objective_target`: The target system being tested (required)
 #    - `scenario_techniques`: List of techniques to execute (optional, uses the catalog's default)
 #    - `max_concurrency`: Number of concurrent operations (default: 4)
-#    - `max_retries`: Budget of unplanned failures: how many objectives may end incomplete from
-#      unexpected exceptions (each trial counts separately) before the run fails (default: 0)
+#    - `max_retries`: Budget of unplanned failures: how many objectives may end incomplete
+#      (each trial counts separately) before the run fails (default: 0)
 #    - `memory_labels`: Optional labels for tracking (optional)
 #    - `include_baseline`: Whether to prepend a baseline attack (defaults to the scenario type's
 #      `BASELINE_ATTACK_POLICY`; most scenarios, including `Jailbreak`, default it on)
@@ -221,7 +221,7 @@ print_scenario_list(items=response.items)
 #
 # | Axis | Values | Meaning |
 # | --- | --- | --- |
-# | **Execution health** | completed or incomplete | A completed objective returned an `AttackResult`. An incomplete objective raised an exception before it could return one. |
+# | **Execution health** | completed or incomplete | A completed objective returned an `AttackResult` with one of the outcomes below. An incomplete objective raised an exception or returned an `ERROR` result. |
 # | **Objective outcome** | `AttackOutcome.SUCCESS`, `FAILURE`, or `UNDETERMINED` | Whether a completed attack achieved its objective. `FAILURE` is a valid security result, not an execution error. |
 #
 # A model refusal therefore does not make an objective incomplete. PyRIT persists handled structured
@@ -315,7 +315,7 @@ print_scenario_list(items=response.items)
 #
 # ### Retry Mechanism
 #
-# You can utilize the `max_retries` parameter to handle transient failures. It is the run's budget of unplanned failures: each objective that ends incomplete because of an unknown exception uses one retry, and each trial of an objective counts separately. While the budget lasts, the scenario keeps starting new work and then reruns only the work that didn't finish. Once the failures exceed `max_retries`, no new work starts and the run fails; the stored work stays resumable.
+# You can utilize the `max_retries` parameter to handle transient failures. It is the run's budget of unplanned failures: each objective that ends incomplete because of an unknown exception or a returned `ERROR` result uses one retry, and each trial of an objective counts separately. While the budget lasts, the scenario keeps starting new work and then reruns only the work that didn't finish. Once the failures exceed `max_retries`, no new work starts and the run fails; the stored work stays resumable.
 #
 # ### Dynamic Configuration
 #

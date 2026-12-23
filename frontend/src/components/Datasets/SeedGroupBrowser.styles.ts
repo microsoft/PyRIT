@@ -9,7 +9,7 @@ import {
 } from '@/styles/touchTargets'
 import { WORKSPACE_CANVAS_BACKGROUND } from '@/styles/workspaceBackground'
 
-export const useSeedExampleBrowserStyles = makeStyles({
+export const useSeedGroupBrowserStyles = makeStyles({
   root: {
     display: 'flex',
     flexDirection: 'column',

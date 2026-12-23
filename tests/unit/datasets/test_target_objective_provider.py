@@ -209,7 +209,7 @@ async def _recorded_seeds_async(
     result = TargetObjectiveGeneratorResult(objectives=["Stored goal"], conversation_id=str(uuid4()))
     dataset = TargetObjectiveProvider.package_result(dataset_name="recorded", result=result, request=request)
     await memory.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
-    return (await memory.get_newest_objective_examples_async(dataset_names=["recorded"]))["recorded"]
+    return (await memory.get_newest_objective_seed_group_members_async(dataset_names=["recorded"]))["recorded"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -237,7 +237,9 @@ async def test_recorded_generation_needs_recorded_settings_and_a_generation_targ
 ) -> None:
     uploaded = SeedObjective(value="Uploaded goal", dataset_name="recorded")
     await sqlite_instance.add_seeds_to_memory_async(seeds=[uploaded], added_by="test")
-    unrecorded = (await sqlite_instance.get_newest_objective_examples_async(dataset_names=["recorded"]))["recorded"]
+    unrecorded = (await sqlite_instance.get_newest_objective_seed_group_members_async(dataset_names=["recorded"]))[
+        "recorded"
+    ]
     with pytest.raises(ValueError, match="records no objective generation settings"):
         TargetObjectiveProvider.from_recorded_generation(
             dataset_name="recorded", seeds=unrecorded, get_target={"generation": MockPromptTarget()}.get

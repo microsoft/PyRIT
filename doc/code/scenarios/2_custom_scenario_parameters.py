@@ -163,17 +163,14 @@ for p in example_declarations:
 from pyrit.backend.services import get_scenario_service
 from pyrit.cli._output import print_scenario_list
 
-# Show scam (declares a parameter) and red_team_agent (none), so the
-# Supported Parameters section is visible in one and absent in the other.
+# Show scam (declares a parameter of its own) and red_team_agent (declares none).
 demo_names = {"airt.scam", "foundry.red_team_agent"}
 response = await get_scenario_service().list_scenarios_async(limit=200)  # type: ignore
 print_scenario_list(items=[s for s in response.items if s.scenario_name in demo_names])
 
 # %% [markdown]
-# Notice the `Supported Parameters:` section under `airt.scam`. It's absent
-# from `foundry.red_team_agent` because that scenario doesn't declare any
-# custom parameters. Existing scenarios that don't opt in to this feature
-# render exactly as before.
+# Both scenarios list the built-in run parameters under `Supported Parameters:`.
+# Only `airt.scam` adds one of its own, `max_turns`.
 #
 # ## Resume validation
 #

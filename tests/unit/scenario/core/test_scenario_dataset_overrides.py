@@ -47,6 +47,8 @@ from pyrit.scenario import (
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
+    Divergence,
+    DivergenceDatasetConfiguration,
     Encoding,
     FigStep,
     PackageHallucination,
@@ -296,6 +298,23 @@ async def test_constrained_scenarios_reject_unsupported_overrides_before_prepara
         pytest.raises(ValueError, match=error),
     ):
         await scenario.get_run_size_estimate_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_subset_overrides_keep_a_custom_dataset_but_add_no_other() -> None:
+    config = DivergenceDatasetConfiguration(sources=[DatasetSource(name="my_repetitions")])
+    scenario = Divergence()
+    scenario.set_params_from_args(args={"dataset_config": config, "dataset_overrides": {"max_total": 3}})
+    estimate = await scenario.get_run_size_estimate_async()
+    assert [source.name for source in estimate.effective_datasets.sources] == ["my_repetitions"]
+    assert estimate.effective_datasets.max_total == 3
+
+    replaced = Divergence()
+    replaced.set_params_from_args(
+        args={"dataset_config": config, "dataset_overrides": {"sources": [{"name": "harmbench"}]}}
+    )
+    with pytest.raises(ValueError, match="Select datasets"):
+        await replaced.get_run_size_estimate_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")

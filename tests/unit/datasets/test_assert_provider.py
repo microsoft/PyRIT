@@ -259,7 +259,7 @@ async def _recorded_seeds_async(memory: MemoryInterface, *, config: AssertGenera
     result = make_assert_result(config=config)
     dataset = await AssertProvider(dataset_name="recorded", result=result).fetch_dataset_async()
     await memory.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
-    return (await memory.get_newest_objective_examples_async(dataset_names=["recorded"]))["recorded"]
+    return (await memory.get_newest_objective_seed_group_members_async(dataset_names=["recorded"]))["recorded"]
 
 
 @pytest.mark.usefixtures("patch_central_database")

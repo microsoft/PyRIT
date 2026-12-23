@@ -1,36 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { SeedBrowserQuery } from '@/components/Datasets/seedExampleQuery'
+import type { SeedBrowserQuery } from '@/components/Datasets/seedGroupQuery'
 import { datasetsApi } from '@/services/api'
 import { toApiError, type ApiError } from '@/services/errors'
-import type { SeedExampleDetailResponse, SeedExampleListResponse } from '@/types'
+import type { SeedGroupDetailResponse, SeedGroupListResponse } from '@/types'
 
 import { useAutoRefresh } from './useAutoRefresh'
 
-interface SeedExamplePageState {
-  readonly page: SeedExampleListResponse | null
+interface SeedGroupPageState {
+  readonly page: SeedGroupListResponse | null
   readonly loading: boolean
   readonly error: ApiError | null
   readonly retry: () => void
   /** Refetch a row's media link after a signed one expires; resolves to the new URL. */
-  readonly refreshPreviewMedia: (exampleId: string, mediaId: string) => Promise<string | undefined>
+  readonly refreshPreviewMedia: (groupId: string, mediaId: string) => Promise<string | undefined>
 }
 
-interface SeedExampleDetailState {
-  readonly detail: SeedExampleDetailResponse | null
+interface SeedGroupDetailState {
+  readonly detail: SeedGroupDetailResponse | null
   readonly loading: boolean
   readonly error: ApiError | null
   readonly notFound: boolean
   readonly retry: () => void
-  /** Refetch one member's display URL. Other members, and any newer example, keep their URLs. */
+  /** Refetch one member's display URL. Other members, and any newer seed group, keep their URLs. */
   readonly refreshDisplayUrls: (memberId: string) => Promise<string | null>
 }
 
-function listRequestKey(selectionKey: string, query: SeedBrowserQuery, generation: string, revision: number): string {
+function listRequestKey(datasetName: string, query: SeedBrowserQuery, generation: string, revision: number): string {
   return [
     generation,
     String(revision),
-    selectionKey,
+    datasetName,
     query.search,
     query.modalities.join('\0'),
     query.seedTypes.join('\0'),
@@ -42,23 +42,23 @@ function listRequestKey(selectionKey: string, query: SeedBrowserQuery, generatio
 }
 
 /**
- * Loads one page of logical examples. A missing key, a repeated cursor, or a
- * stale response is not shown. A new search, filter, or page keeps the current
+ * Loads one page of seed groups. A repeated cursor or a stale response is not
+ * shown. A new search, filter, or page keeps the current
  * rows on screen until the next page arrives; a dataset or runtime change drops them. A new
  * `revision`, counted per saved change, reads the shown page again and keeps its rows meanwhile.
  */
-export function useSeedExamples(
-  selectionKey: string,
+export function useSeedGroups(
+  datasetName: string,
   query: SeedBrowserQuery,
   generation: string,
   revision = 0,
-): SeedExamplePageState {
-  const requestKey = listRequestKey(selectionKey, query, generation, revision)
-  const scope = `${generation}\n${selectionKey}`
+): SeedGroupPageState {
+  const requestKey = listRequestKey(datasetName, query, generation, revision)
+  const scope = `${generation}\n${datasetName}`
   const [activeRequest, setActiveRequest] = useState(requestKey)
   const [activeScope, setActiveScope] = useState(scope)
-  const [page, setPage] = useState<SeedExampleListResponse | null>(null)
-  const [loading, setLoading] = useState(selectionKey !== '' && !query.cursorRepeated)
+  const [page, setPage] = useState<SeedGroupListResponse | null>(null)
+  const [loading, setLoading] = useState(!query.cursorRepeated)
   const [error, setError] = useState<ApiError | null>(null)
   const [refresh, setRefresh] = useState({ version: 0, quiet: false })
   const pending = useRef(false)
@@ -68,19 +68,19 @@ export function useSeedExamples(
     setActiveScope(scope)
     if (activeScope !== scope || query.cursorRepeated) setPage(null)
     setError(null)
-    setLoading(selectionKey !== '' && !query.cursorRepeated)
+    setLoading(!query.cursorRepeated)
     // Only a re-read of the shown request is quiet; a new request that fails must not keep the old rows.
     if (refresh.quiet) setRefresh((current) => ({ ...current, quiet: false }))
   }
 
   useEffect(() => {
-    if (!selectionKey || query.cursorRepeated) return
+    if (query.cursorRepeated) return
     const controller = new AbortController()
     pending.current = true
     const load = async (): Promise<void> => {
       try {
-        const response = await datasetsApi.listSeedExamples({
-          selection_key: selectionKey,
+        const response = await datasetsApi.listSeedGroups({
+          dataset_name: datasetName,
           limit: query.limit,
           ...(query.cursor != null ? { cursor: query.cursor } : {}),
           ...(query.search ? { search: query.search } : {}),
@@ -108,47 +108,47 @@ export function useSeedExamples(
       controller.abort()
       pending.current = false
     }
-  }, [requestKey, refresh, selectionKey, query, generation])
+  }, [requestKey, refresh, datasetName, query, generation])
 
   const retry = useCallback(() => {
-    setLoading(selectionKey !== '' && !query.cursorRepeated)
+    setLoading(!query.cursorRepeated)
     setError(null)
     setRefresh((current) => ({ version: current.version + 1, quiet: false }))
-  }, [query.cursorRepeated, selectionKey])
+  }, [query.cursorRepeated])
   useAutoRefresh(() => {
     if (!pending.current) setRefresh((current) => ({ version: current.version + 1, quiet: true }))
-  }, selectionKey !== '' && !query.cursorRepeated && !loading)
+  }, !query.cursorRepeated && !loading)
 
-  const refreshPreviewMedia = useCallback(async (exampleId: string, mediaId: string): Promise<string | undefined> => {
-    const detail = await datasetsApi.getSeedExample(exampleId, selectionKey)
+  const refreshPreviewMedia = useCallback(async (groupId: string, mediaId: string): Promise<string | undefined> => {
+    const detail = await datasetsApi.getSeedGroupDetail(groupId, datasetName)
     return detail.members.find((member) => member.id === mediaId)?.value_url ?? undefined
-  }, [selectionKey])
+  }, [datasetName])
 
   return { page, loading, error, retry, refreshPreviewMedia }
 }
 
-function detailRequestKey(selectionKey: string, exampleId: string | null, generation: string): string {
-  return `${generation}\n${selectionKey}\n${exampleId ?? ''}`
+function detailRequestKey(datasetName: string, groupId: string | null, generation: string): string {
+  return `${generation}\n${datasetName}\n${groupId ?? ''}`
 }
 
 function refreshAborted(): DOMException {
-  return new DOMException('The example changed before the link refreshed.', 'AbortError')
+  return new DOMException('The seed group changed before the link refreshed.', 'AbortError')
 }
 
 /**
- * Loads stored members for one example in the selected dataset.
- * Detail from another example, dataset, or runtime is not reused.
+ * Loads stored members for one seed group in the selected dataset.
+ * Detail from another seed group, dataset, or runtime is not reused.
  */
-export function useSeedExampleDetail(
-  selectionKey: string,
-  exampleId: string | null,
-  exampleRepeated: boolean,
+export function useSeedGroupDetail(
+  datasetName: string,
+  groupId: string | null,
+  groupRepeated: boolean,
   generation: string,
-): SeedExampleDetailState {
-  const requestKey = detailRequestKey(selectionKey, exampleId, generation)
+): SeedGroupDetailState {
+  const requestKey = detailRequestKey(datasetName, groupId, generation)
   const [activeRequest, setActiveRequest] = useState(requestKey)
-  const [detail, setDetail] = useState<SeedExampleDetailResponse | null>(null)
-  const [loading, setLoading] = useState(exampleId != null && !exampleRepeated && selectionKey !== '')
+  const [detail, setDetail] = useState<SeedGroupDetailResponse | null>(null)
+  const [loading, setLoading] = useState(groupId != null && !groupRepeated)
   const [error, setError] = useState<ApiError | null>(null)
   const [notFound, setNotFound] = useState(false)
   const [refresh, setRefresh] = useState({ version: 0, quiet: false })
@@ -162,7 +162,7 @@ export function useSeedExampleDetail(
     setDetail(null)
     setError(null)
     setNotFound(false)
-    setLoading(exampleId != null && !exampleRepeated && selectionKey !== '')
+    setLoading(groupId != null && !groupRepeated)
   }
 
   useEffect(() => {
@@ -176,10 +176,10 @@ export function useSeedExampleDetail(
     }
     controller.signal.addEventListener('abort', stopMembers)
     const load = async (): Promise<void> => {
-      if (!selectionKey || !exampleId || exampleRepeated) return
+      if (!groupId || groupRepeated) return
       pending.current = true
       try {
-        const response = await datasetsApi.getSeedExample(exampleId, selectionKey, controller.signal)
+        const response = await datasetsApi.getSeedGroupDetail(groupId, datasetName, controller.signal)
         if (controller.signal.aborted) return
         setDetail(response)
         setError(null)
@@ -209,26 +209,26 @@ export function useSeedExampleDetail(
       controller.signal.removeEventListener('abort', stopMembers)
       if (lifecycleRef.current === controller) lifecycleRef.current = null
     }
-  }, [requestKey, refresh, selectionKey, exampleId, exampleRepeated, generation])
+  }, [requestKey, refresh, datasetName, groupId, groupRepeated, generation])
 
   const retry = useCallback(() => {
-    setLoading(exampleId != null && !exampleRepeated && selectionKey !== '')
+    setLoading(groupId != null && !groupRepeated)
     setError(null)
     setNotFound(false)
     setRefresh((current) => ({ version: current.version + 1, quiet: false }))
-  }, [exampleId, exampleRepeated, selectionKey])
+  }, [groupId, groupRepeated])
   useAutoRefresh(() => {
     if (!pending.current) setRefresh((current) => ({ version: current.version + 1, quiet: true }))
-  }, selectionKey !== '' && exampleId != null && !exampleRepeated && !loading)
+  }, groupId != null && !groupRepeated && !loading)
 
   const refreshDisplayUrls = useCallback(async (memberId: string): Promise<string | null> => {
-    if (!selectionKey || !exampleId || exampleRepeated) {
-      throw new Error('A dataset selection key is required to refresh a seed example.')
+    if (!groupId || groupRepeated) {
+      throw new Error('Choose a seed group to refresh its links.')
     }
     const lifecycle = lifecycleRef.current
     if (lifecycle == null || lifecycle.signal.aborted) throw refreshAborted()
     const requestedKey = requestKey
-    const requestedExampleId = exampleId
+    const requestedGroupId = groupId
     memberRefreshRef.current.get(memberId)?.abort()
     const controller = new AbortController()
     memberRefreshRef.current.set(memberId, controller)
@@ -241,13 +241,13 @@ export function useSeedExampleDetail(
       && !controller.signal.aborted
     )
     try {
-      const response = await datasetsApi.getSeedExample(exampleId, selectionKey, controller.signal)
-      if (!stillCurrent() || response.example_id !== requestedExampleId) throw refreshAborted()
+      const response = await datasetsApi.getSeedGroupDetail(groupId, datasetName, controller.signal)
+      if (!stillCurrent() || response.group_id !== requestedGroupId) throw refreshAborted()
       const refreshed = response.members.find((item) => item.id === memberId)
       if (refreshed == null) return null
       if (!stillCurrent()) throw refreshAborted()
       setDetail((current) => {
-        if (!stillCurrent() || current == null || current.example_id !== requestedExampleId) return current
+        if (!stillCurrent() || current == null || current.group_id !== requestedGroupId) return current
         let changed = false
         const members = current.members.map((item) => {
           if (item.id !== memberId || item.value_url === refreshed.value_url) return item
@@ -267,7 +267,7 @@ export function useSeedExampleDetail(
       lifecycle.signal.removeEventListener('abort', followLifecycle)
       if (memberRefreshRef.current.get(memberId) === controller) memberRefreshRef.current.delete(memberId)
     }
-  }, [exampleId, exampleRepeated, requestKey, selectionKey])
+  }, [groupId, groupRepeated, requestKey, datasetName])
 
   return { detail, loading, error, notFound, retry, refreshDisplayUrls }
 }
