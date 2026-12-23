@@ -153,6 +153,7 @@ def test_a_converter_limited_to_some_data_types_leaves_the_others_alone() -> Non
         ([1], None, "image_path"),
         ([0, 2], None, None),
         ([], None, "image_path"),
+        ([], ["text"], None),
         ([0, 1], ["text"], None),
         ([0, 1], ["image_path"], "image_path"),
         ([0], ["image_path"], None),

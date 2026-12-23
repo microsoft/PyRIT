@@ -754,10 +754,9 @@ class AttackTechniqueFactory(Identifiable):
         Return whether ``converter_type`` can safely follow the baked request converter chain.
 
         The factory starts with a text objective and projects the possible output modalities
-        through each baked request converter. Conditional converter configurations preserve the
-        unconverted modality as another possible path. The appended converter must accept every
-        resulting modality, and the attack class must expose ``attack_converter_config`` so the
-        converter is not silently ignored by ``create()``.
+        through each baked request converter that applies to a message's first piece. The appended
+        converter must accept every resulting modality, and the attack class must expose
+        ``attack_converter_config`` so the converter is not silently ignored by ``create()``.
 
         Args:
             converter_type (type[Converter]): The request converter type to append.
