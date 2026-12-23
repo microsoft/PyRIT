@@ -328,6 +328,26 @@ describe('CreateScorerDialog', () => {
     })
   })
 
+  it("doesn't send a typed secret until the scorer is created", async () => {
+    const user = userEvent.setup()
+    jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [{
+      scorer_type: 'SecretDisclosureScorer', is_llm_based: false, supports_objective_scoring: false,
+      parameters: [{ name: 'secret', type_name: 'str | None', required: false, sensitive: true }],
+    }] })
+    jest.mocked(scorersApi.checkSaveability).mockResolvedValue({ not_saveable_reason: "Saved entries can't hold credentials ('secret')." })
+    render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
+    await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SecretDisclosureScorer')
+    await user.type(screen.getByLabelText('secret'), 'RECOVERY9731')
+
+    await user.click(await screen.findByRole('button', { name: 'Create as Temporary' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(scorersApi.checkSaveability).toHaveBeenCalled()
+    for (const [request] of jest.mocked(scorersApi.checkSaveability).mock.calls) {
+      expect([{}, { secret: '***' }]).toContainEqual(request.params)
+    }
+    expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ params: { secret: 'RECOVERY9731' }, persist: false }))
+  })
+
   it('creates nothing while the backend checks the values', async () => {
     const user = userEvent.setup()
     let answer!: (value: SaveabilityResponse) => void

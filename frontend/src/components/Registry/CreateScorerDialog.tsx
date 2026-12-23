@@ -75,12 +75,18 @@ function buildScorerParams(
   return { ok: true, params }
 }
 
+/** What the save check gets: it only needs to know that a key or secret is set, so what was typed isn't sent yet. */
+function maskSensitive(parameters: Parameter[], params: Record<string, unknown>): Record<string, unknown> {
+  const typed = parameters.filter(({ name, sensitive }) => sensitive && formValueIsSet(stringValue(params[name])))
+  return { ...params, ...Object.fromEntries(typed.map(({ name }) => [name, '***'])) }
+}
+
 function formValueIsSet(value: ParameterFormValue | undefined): boolean {
   if (typeof value === 'string') return Boolean(value.trim())
   return Array.isArray(value) && value.length > 0
 }
 
-function stringValue(value: ParameterFormValue | undefined): string {
+function stringValue(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
@@ -113,7 +119,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
   const takenNames = new Set(scorers.map((scorer: ScorerInstance) => scorer.scorer_registry_name))
   const formParams = selectedType && !parameters.some(isMissing) ? buildScorerParams(parameters, values) : null
   const { temporaryReason, warningReason, persist, recordRefusal } = useSaveOrTemporary({
-    request: formParams?.ok ? { type, params: formParams.params } : null,
+    request: formParams?.ok ? { type, params: maskSensitive(parameters, formParams.params) } : null,
     check: scorersApi.checkSaveability,
     formKey: () => JSON.stringify([type, values]),
     scope: type,
