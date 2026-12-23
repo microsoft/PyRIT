@@ -103,14 +103,14 @@
 #
 # ### What is Scenario-Level Retry?
 #
-# Scenario-level retry is the **highest-level** retry mechanism in PyRIT. The scenario owns every failure the lower levels don't handle, including unknown exceptions. The `max_retries` parameter is the run's **budget of unplanned failures**: each objective that ends incomplete because of an unexpected exception uses one retry. Each trial counts separately: with `trials_per_objective=2`, an objective that errors in both trials uses two.
+# Scenario-level retry is the **highest-level** retry mechanism in PyRIT. The scenario owns every failure the lower levels don't handle, including unknown exceptions. The `max_retries` parameter is the run's **budget of unplanned failures**: each objective that ends incomplete because of an unexpected exception or a returned `ERROR` result uses one retry. Each trial counts separately: with `trials_per_objective=2`, an objective that errors in both trials uses two.
 #
 # But also note, if you rerun the same scenario manually, that follows the same logic and is always an option.
 #
 # ### Key Features
 #
 # - **Keeps going while the budget lasts**: An incomplete objective doesn't stop the run. The scenario keeps starting atomic attacks, then comes back to the unfinished work.
-# - **Never repeats finished work**: A retry reruns only incomplete objectives and, within a compound attack (one that tries several attacks in turn), only the children that didn't finish.
+# - **Never repeats finished work**: A retry reruns only incomplete objectives and, within a compound attack (one that tries several attacks in turn), only the children that didn't finish, with the exceptions below.
 # - **Broad exception handling**: Catches any exception during scenario execution (network issues, target failures, scoring errors, etc.)
 # - **Fails early when the budget runs out**: Once the unplanned failures exceed `max_retries`, no new atomic attack starts and the run fails. Everything already stored stays resumable.
 # - **Progress tracking**: The `number_tries` field in `ScenarioResult` counts the execution passes started for the run, across retries and resumes
@@ -119,9 +119,9 @@
 #
 # When you call `scenario.run_async()`, PyRIT:
 #
-# 1. **First pass**: Runs the atomic attacks. An objective that raises an unexpected exception ends incomplete and uses one retry; the pass keeps starting the remaining atomic attacks while the budget lasts.
+# 1. **First pass**: Runs the atomic attacks. An objective that raises an unexpected exception or returns an `ERROR` result ends incomplete and uses one retry; the pass keeps starting the remaining atomic attacks while the budget lasts.
 # 2. **Next pass**: If the pass finished with incomplete objectives, PyRIT queries memory for finished work and runs a new pass with only the incomplete objectives.
-# 3. **Inside a compound attack**: Only the children that didn't finish run again; the stored results of the others are reused. A compound attack nested in another, or one with a compound child, reruns every child.
+# 3. **Inside a compound attack**: Only the children that didn't finish run again; the stored results of the others are reused. A compound attack nested in another, one with a compound child, or a decomposition reruns every child.
 # 4. **Repeat or give up**: Passes continue until every objective completes, or until the unplanned failures exceed `max_retries`. Then no new work starts and the run fails.
 #
 # An exception that an atomic attack raises itself also stops the pass and uses one retry, and cancellation stops the run right away.
