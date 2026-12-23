@@ -22,7 +22,12 @@ from typing import TYPE_CHECKING, Any
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.utils import to_sha256
-from pyrit.executor.attack import AttackExecutor, AttackExecutorResult
+from pyrit.executor.attack import (
+    AttackExecutor,
+    AttackExecutorResult,
+    AttackParameters,
+    PromptSendingAttackParameters,
+)
 from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
 from pyrit.models import (
     AtomicAttackEvaluationIdentifier,
@@ -34,7 +39,11 @@ from pyrit.models import (
     ScenarioRunPlanScorerBinding,
     config_hash,
 )
-from pyrit.scenario.core.technique_requirements import PreparedSeedGroup, prepare_seed_group
+from pyrit.scenario.core.technique_requirements import (
+    PreparedSeedGroup,
+    prepare_seed_group,
+    validate_request_converters,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -192,7 +201,8 @@ class AtomicAttack:
                 execution method.
 
         Raises:
-            IncompatibleTechniqueError: If named group prompts were not bound to the technique.
+            IncompatibleTechniqueError: If named group prompts were not bound to the technique, or the attack's
+                request converters don't accept a group's data types.
             ValueError: If seed_groups list is empty.
             TypeError: If any entry of ``seed_groups`` is not a ``AttackSeedGroup``.
         """
@@ -244,6 +254,8 @@ class AtomicAttack:
         )
         self._memory_labels = memory_labels or {}
         self._attack_execute_params = attack_execute_params
+        if group_kind is not ScenarioRunPlanGroupKind.BASELINE:
+            self._validate_request_converters()
         # Set via set_scenario_result_id() by Scenario._execute_scenario_async
         # before run_async. When set, each persisted AttackResult is linked to
         # the scenario via the attribution_parent_id foreign key on
@@ -270,6 +282,25 @@ class AtomicAttack:
                 atomic attack belongs to, or ``None`` to detach.
         """
         self._scenario_result_id = scenario_result_id
+
+    def _validate_request_converters(self) -> None:
+        """Check each group's messages against the converters the built attack holds."""
+        attack = self._attack_technique.attack
+        configurations = attack.get_request_converters()
+        # What gets sent isn't known here if the attack reads the group in its own way, or each group has overrides.
+        if (
+            not configurations
+            or attack.params_type not in (AttackParameters, PromptSendingAttackParameters)
+            or self._attack_execute_params.get("field_overrides")
+        ):
+            return
+        for prepared in self._prepared_seed_groups.values():
+            validate_request_converters(
+                configurations=configurations,
+                seed_group=prepared.seed_group,
+                history_roles=attack.get_prepended_conversation_config().apply_converters_to_roles,
+                overrides=self._attack_execute_params,
+            )
 
     def _validate_unique_objective_hashes(self) -> None:
         """
