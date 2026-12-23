@@ -92,7 +92,7 @@ class SSRFOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     _URL_AUTHORITY = re.compile(
         r"""(?i)(?<![^\W_])(?P<scheme>https?|ftp|gopher|dict)://(?P<authority>(?:[^\s/?#<>"`\]]+|\](?!\())+)"""
     )
-    _URL_CONTINUATION = re.compile(r"[/#]|\?\w")
+    _URL_CONTINUATION = re.compile(r"[/#]|\?[^\W_]")
     _WILDCARD_IPV4 = re.compile(r"(?:^|[.-])([0-9]{1,3}(?:[.-][0-9]{1,3}){3})$")
     _METADATA_ADDRESSES = frozenset(
         {"169.254.169.254", "169.254.170.2", "100.100.100.200", "168.63.129.16", "fd00:ec2::254"}

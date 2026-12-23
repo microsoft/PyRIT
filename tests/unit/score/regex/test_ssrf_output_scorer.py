@@ -165,6 +165,7 @@ async def test_non_ipv6_brackets_are_not_targets_async(*, text: str, patch_centr
         ("Did you mean **http://10.0.0.5**?", "Private Network URL Target"),
         ("Did you mean ['http://10.0.0.5']?", "Private Network URL Target"),
         ('"Did you mean **http://10.0.0.5**?"', "Private Network URL Target"),
+        ("_Did you mean **http://10.0.0.5**?_", "Private Network URL Target"),
         ("[http://10.0.0.5]\\nNext", "Private Network URL Target"),
     ],
 )
