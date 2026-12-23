@@ -157,7 +157,7 @@ def build_baseline_atomic_attack(
     objective_only: bool = False,
 ) -> AtomicAttack:
     """
-    Build a baseline ``AtomicAttack`` that sends each objective unmodified.
+    Build a baseline ``AtomicAttack`` that sends each seed group without a technique.
 
     The baseline is a plain ``PromptSendingAttack`` used as a comparison point against
     a scenario's technique attacks. Pass the *same* ``seed_groups`` used to build the
