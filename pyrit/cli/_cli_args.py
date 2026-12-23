@@ -518,7 +518,7 @@ ARG_HELP = {
     "the technique's built-in converters. Use the list-converters command to see registered converter names",
     "max_concurrency": "Maximum number of concurrent attack executions (must be >= 1)",
     "max_retries": (
-        "Budget of unplanned failures: how many objectives may end incomplete from unexpected exceptions "
+        "Budget of unplanned failures: how many objectives may end incomplete "
         "(each trial counts separately) before the run stops and fails; retries rerun only unfinished "
         "work (must be >= 0)"
     ),

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from pyrit.models import (
     Condition,
+    RequirementSummary,
     ScenarioRunPlanGroupKind,
     ScenarioRunPlanScorerBinding,
     Scorable,
@@ -88,6 +89,13 @@ _MISSING_CAPABILITY: dict[ScorerCapabilityName, str] = {
         "does not keep a float value on each true/false verdict. Use a FloatScaleThresholdScorer, "
         "or a TrueFalseFallbackScorer whose scorers both keep one"
     ),
+}
+
+#: What each capability gives a consumer, as a phrase that completes "a scorer with ...".
+_CAPABILITY_PHRASES: dict[ScorerCapabilityName, str] = {
+    ScorerCapabilityName.TRUE_FALSE: "true/false verdicts",
+    ScorerCapabilityName.FLOAT_SCALE: "float-scale scores",
+    ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE: "a float value kept on each true/false verdict",
 }
 
 
@@ -250,6 +258,30 @@ class ScorerRequirements:
                 for options in _sorted_condition_sets(unmet)
             )
         return errors
+
+    def describe(self) -> list[RequirementSummary]:
+        """
+        Name and describe each requirement, for the catalog to show before a run.
+
+        Returns:
+            list[RequirementSummary]: Required capabilities, then the evaluation, then one entry
+                per condition set, in a stable order; empty when nothing is required.
+        """
+        summaries = [
+            RequirementSummary(name=capability.value, description=_CAPABILITY_PHRASES[capability])
+            for capability in sorted(self.required, key=lambda item: item.value)
+        ]
+        if self.evaluation is not None:
+            summaries.append(RequirementSummary(name="evaluation", description=f"the '{self.evaluation}' evaluation"))
+        for options in _sorted_condition_sets(self.conditions):
+            names = " or ".join(condition.__name__ for condition in options)
+            summaries.append(
+                RequirementSummary(
+                    name="conditions:" + "|".join(condition.get_discriminator() for condition in options),
+                    description=f"support for {names} conditions",
+                )
+            )
+        return summaries
 
     def validate(self, *, scorer: Scorer) -> None:
         """

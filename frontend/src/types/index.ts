@@ -1781,21 +1781,23 @@ export interface DatasetProviderInfo {
  * Null counts mean the total is unknown, not zero.
  */
 export interface DatasetInfo {
+  /** Display name; `(unnamed)` for the seeds stored without a dataset name. */
   name: string
-  selection_key: string
+  /** The `dataset_name` other requests take; null for the seeds stored without a dataset name, which requests send empty. */
+  dataset_name: string | null
   loaded: boolean
   provider_available: boolean
   /** Whether Regenerate generates this stored dataset again with its saved generation settings. */
   regeneration_available?: boolean
   provider?: DatasetProviderInfo | null
   origins?: string[]
-  logical_examples: number | null
+  seed_group_count: number | null
   seed_pieces: number | null
   objectives: number | null
   /** Rows with an objective, rows without one, and seeds beyond each row's first; the library counts them. */
   objective_rows: number | null
   prompt_rows: number | null
-  /** Counted only in a list requested for one `selection_key`; null in the full catalog. */
+  /** Counted only in a list requested for one `dataset_name`; null in the full catalog. */
   attached_prompts: number | null
   /** Stored seed types; the seed-type filter offers only these. */
   seed_types: SeedType[]
@@ -1803,10 +1805,10 @@ export interface DatasetInfo {
   modality_aliases?: Readonly<Record<string, string>>
   harm_categories: string[]
   has_unlabeled_harm_categories: boolean
-  /** Authors and groups the stored seeds name, earliest-added first; read only for one `selection_key`. */
+  /** Authors and groups the stored seeds name, earliest-added first; read only for one `dataset_name`. */
   authors?: string[] | null
   groups?: string[] | null
-  /** When the first stored seed was added (ISO 8601); read only for one `selection_key`. */
+  /** When the first stored seed was added (ISO 8601); read only for one `dataset_name`. */
   first_added_at?: string | null
 }
 
@@ -1851,7 +1853,7 @@ export interface SeedCondition {
 }
 
 /**
- * Wire shape of `SeedRecord` from the seed-example detail endpoint.
+ * Wire shape of `SeedRecord` from the seed-group detail endpoint.
  * This is stored inspection data, not an executable seed.
  */
 export interface SeedRecord {
@@ -1893,9 +1895,11 @@ export interface SeedPreviewMedia {
   value_url: string | null
 }
 
-/** Wire shape of one logical example from `GET /api/datasets/seeds`. */
-export interface SeedExampleSummary {
-  example_id: string
+/** Wire shape of `SeedGroupSummary`: one stored seed group from `GET /api/datasets/seeds`. */
+export interface SeedGroupSummary {
+  /** The seed group's dataset; null for the seeds stored without a dataset name. */
+  dataset_name: string | null
+  group_id: string
   name: string | null
   /** Up to 500 characters, or a type label. */
   preview: string
@@ -1936,17 +1940,17 @@ export interface EditableSeed {
   [field: string]: unknown
 }
 
-/** Wire shape of `SeedExampleListResponse`. `total` counts matching examples. */
-export interface SeedExampleListResponse {
-  items: SeedExampleSummary[]
+/** Wire shape of `SeedGroupListResponse`. `total` counts matching seed groups. */
+export interface SeedGroupListResponse {
+  items: SeedGroupSummary[]
   pagination: PaginationInfo
   total: number
   /** With `editable`: the dataset's version, which an update must name. */
   version?: string | null
 }
 
-/** Wire shape of `SeedExampleDetailResponse`, including stored members in server order. */
-export interface SeedExampleDetailResponse extends SeedExampleSummary {
+/** Wire shape of `SeedGroupDetailResponse`, including stored members in server order. */
+export interface SeedGroupDetailResponse extends SeedGroupSummary {
   members: SeedRecord[]
   /** With `editable`: the dataset's version, which an update must name. */
   version?: string | null
@@ -1966,16 +1970,15 @@ export interface DatasetSeedResult {
   index: number
   id: string
   /** The row the seed belongs to, as `GET /api/datasets/seeds` lists it. */
-  example_id: string
+  group_id: string
   operation: 'added' | 'updated'
 }
 
 /** Wire shape of a committed `POST /api/datasets`; an update adds the written seeds and the new version. */
 export interface DatasetMutationResponse {
   name: string
-  selection_key: string
   seed_pieces: number
-  logical_examples: number
+  seed_group_count: number
   /** False after an update deleted the dataset's last seed. */
   dataset_exists?: boolean
   version?: string | null
@@ -1983,8 +1986,9 @@ export interface DatasetMutationResponse {
 }
 
 /** Query for `GET /api/datasets/seeds`. Facet arrays are repeated singular parameters. */
-export interface SeedExampleListParams {
-  selection_key: string
+export interface SeedGroupListParams {
+  /** The dataset's name; empty for the seeds stored without a dataset name. */
+  dataset_name: string
   limit?: number
   cursor?: string
   search?: string
@@ -2027,7 +2031,7 @@ export interface ScenarioDatasetOptions {
   supports_overrides: boolean
   filters: boolean
   source_settings?: boolean
-  /** Only stored datasets whose contents pass the scenario's checks can be selected. */
+  /** Only the scenario's own datasets and stored datasets that may pass its checks are offered. */
   compatible_only?: boolean
 }
 
@@ -2078,6 +2082,26 @@ export interface RegisteredScenario {
   /** All declared names, including opaque inputs with dedicated controls. */
   supported_parameter_names: string[]
   default_run_size: ScenarioRunSizeEstimateResponse
+  /** What the scenario requires from each role of a run, described by the library. */
+  requirements?: ScenarioRequirementsSummary
+}
+
+/** One requirement, described as a lowercase phrase that completes "with ...". */
+export interface RequirementSummary {
+  name: string
+  description: string
+}
+
+/** What a scenario requires from each role of a run; an empty list requires nothing. */
+export interface ScenarioRequirementsSummary {
+  objective_target: RequirementSummary[]
+  seed_group: RequirementSummary[]
+  /** Groups that fail these are left out of the baseline; they don't block a run. */
+  baseline_seed_group: RequirementSummary[]
+  objective_scorer: RequirementSummary[]
+  /** May apply only to certain techniques. */
+  adversarial_chat: RequirementSummary[]
+  required_techniques: RequirementSummary[]
 }
 
 export interface ScenarioTechniqueSummary {
@@ -2466,7 +2490,6 @@ export interface ScenarioRunEstimateDataset {
 }
 
 export interface ScenarioRunEstimate {
-  scope: 'default' | 'request'
   datasetSize: ScenarioDatasetSizeEstimate
   approximate?: boolean
   total: number | null
@@ -2489,7 +2512,6 @@ export type ScenarioRunEstimateResult =
     }
   | {
       status: 'unavailable'
-      scope: 'default' | 'request'
       label: string
       note?: string | undefined
     }
@@ -2497,7 +2519,6 @@ export type ScenarioRunEstimateResult =
 export type ScenarioRunEstimateState =
   | {
       status: 'loading'
-      scope: 'default' | 'request'
     }
   | {
       status: 'refreshing'

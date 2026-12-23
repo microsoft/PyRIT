@@ -1,8 +1,9 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Exact dataset example selection: fingerprint, resolver, estimate, and launch persistence."""
+"""Exact seed-group selection: fingerprint, resolver, estimate, and launch persistence."""
 
+import hashlib
 import json
 import threading
 from collections.abc import Sequence
@@ -13,14 +14,8 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import ValidationError
 
-import pyrit.backend.services.dataset_example_selection as dataset_example_selection
+import pyrit.backend.services.seed_group_selection as seed_group_selection
 from pyrit.backend.services import ScenarioRunService
-from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
-from pyrit.backend.services.dataset_example_selection import (
-    ResolvedDatasetExample,
-    resolve_dataset_example_selection_async,
-    selected_examples_dataset_configuration,
-)
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.backend.services.scenario_run_service import (
     _LAUNCH_REFERENCES_METADATA_KEY,
@@ -29,24 +24,31 @@ from pyrit.backend.services.scenario_run_service import (
     _OPTIONAL_LAUNCH_FIELDS,
     ScenarioRunConflictError,
 )
+from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
+from pyrit.backend.services.seed_group_selection import (
+    ResolvedStoredSeedGroup,
+    resolve_seed_group_selection_async,
+    selection_dataset_configuration,
+)
 from pyrit.datasets import SeedDatasetProvider
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import (
     AnswerMatches,
     AttackSeedGroup,
-    DatasetExampleReference,
-    DatasetExampleSelection,
-    DatasetExampleSelectionError,
     DatasetSourceInput,
     DecompositionPath,
     ScenarioDatasetRequest,
     ScenarioResult,
     ScenarioRunSizeEstimateRequest,
     Seed,
+    SeedGroupSelection,
+    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
+    StoredSeedGroupReference,
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.component_spec import RegisteredComponentReference
@@ -86,9 +88,6 @@ from unit.mocks import MockPromptTarget
 
 DATASET = "exact-selection"
 OTHER = "exact-other"
-NAMED = f"dataset:named:{DATASET}"
-OTHER_KEY = f"dataset:named:{OTHER}"
-UNNAMED = "dataset:unnamed"
 
 pytestmark = pytest.mark.usefixtures("block_dataset_provider_lookup")
 
@@ -162,29 +161,29 @@ def _prompt(value: str, **kwargs: object) -> SeedPrompt:
 
 
 async def _selection(
-    memory: MemoryInterface, *, selection_key: str, example_ids: Sequence[UUID], dataset_name: str | None
-) -> DatasetExampleSelection:
-    found = await memory.get_seed_examples_by_ids_async(dataset_name=dataset_name, example_ids=example_ids)
-    return DatasetExampleSelection(
-        examples=[
-            DatasetExampleReference(
-                selection_key=selection_key,
-                example_id=example_id,
-                fingerprint=dataset_example_fingerprint(
-                    selection_key=selection_key, example_id=example_id, members=found[example_id]
+    memory: MemoryInterface, *, group_ids: Sequence[UUID], dataset_name: str | None
+) -> SeedGroupSelection:
+    found = await memory.get_seed_group_members_by_ids_async(dataset_name=dataset_name, group_ids=group_ids)
+    return SeedGroupSelection(
+        seed_groups=[
+            StoredSeedGroupReference(
+                dataset_name=dataset_name,
+                group_id=group_id,
+                fingerprint=seed_group_fingerprint(
+                    dataset_name=dataset_name, group_id=group_id, members=found[group_id]
                 ),
             )
-            for example_id in example_ids
+            for group_id in group_ids
         ]
     )
 
 
-def _reference(example_id: UUID | None = None, *, selection_key: str = NAMED) -> DatasetExampleReference:
-    return DatasetExampleReference(selection_key=selection_key, example_id=example_id or uuid4(), fingerprint="ab" * 32)
+def _reference(group_id: UUID | None = None, *, dataset_name: str | None = DATASET) -> StoredSeedGroupReference:
+    return StoredSeedGroupReference(dataset_name=dataset_name, group_id=group_id or uuid4(), fingerprint="ab" * 32)
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_batch_read_matches_single_example_reads(sqlite_instance: MemoryInterface) -> None:
+async def test_batch_read_matches_single_seed_group_reads(sqlite_instance: MemoryInterface) -> None:
     group = uuid4()
     seeds = [
         _objective("goal", prompt_group_id=group),
@@ -193,23 +192,23 @@ async def test_batch_read_matches_single_example_reads(sqlite_instance: MemoryIn
         _objective("alone"),
     ]
     await _store(sqlite_instance, *seeds)
-    example_ids = [group, seeds[3].id]
-    batched = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=example_ids)
+    group_ids = [group, seeds[3].id]
+    batched = await sqlite_instance.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=group_ids)
     singles = [
-        await sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=example_id)
-        for example_id in example_ids
+        await sqlite_instance.get_seed_group_members_async(dataset_name=DATASET, group_id=group_id)
+        for group_id in group_ids
     ]
-    assert [batched[example_id] for example_id in example_ids] == singles
+    assert [batched[group_id] for group_id in group_ids] == singles
     assert [member.seed_type for member in batched[group]] == ["objective", "prompt", "prompt"]
     assert [member.value for member in batched[group]] == ["goal", "first", "second"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_resolver_keeps_request_order_members_and_provenance(sqlite_instance: MemoryInterface) -> None:
-    examples = []
+    stored_groups = []
     for index in range(6):
         group = uuid4()
-        examples.append(
+        stored_groups.append(
             (
                 group,
                 _objective(
@@ -235,13 +234,13 @@ async def test_resolver_keeps_request_order_members_and_provenance(sqlite_instan
                 ),
             )
         )
-    await _store(sqlite_instance, *[seed for example in examples for seed in example[1:]])
-    requested = list(reversed([example[0] for example in examples]))
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=requested, dataset_name=DATASET)
+    await _store(sqlite_instance, *[seed for stored in stored_groups for seed in stored[1:]])
+    requested = list(reversed([stored[0] for stored in stored_groups]))
+    selection = await _selection(sqlite_instance, group_ids=requested, dataset_name=DATASET)
 
-    resolved = await resolve_dataset_example_selection_async(selection=selection, memory=sqlite_instance)
+    resolved = await resolve_seed_group_selection_async(selection=selection, memory=sqlite_instance)
 
-    assert [item.reference.example_id for item in resolved] == requested
+    assert [item.reference.group_id for item in resolved] == requested
     assert len(resolved) == 6
     members = resolved[0].members
     assert [member.seed_type for member in members] == ["objective", "prompt", "prompt"]
@@ -279,23 +278,21 @@ async def test_content_changes_are_stale_and_not_rewritten(
     )
     prompt.prompt_group_id = prompt.id
     await _store(sqlite_instance, objective, prompt)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[prompt.id], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[prompt.id], dataset_name=DATASET)
     before = await _count_seeds(sqlite_instance)
     await _mutate(sqlite_instance, prompt.id, **{field: value})
-    original_fingerprint = selection.examples[0].fingerprint
-    reread = await sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=prompt.id)
-    assert (
-        dataset_example_fingerprint(selection_key=NAMED, example_id=prompt.id, members=reread) != original_fingerprint
-    )
+    original_fingerprint = selection.seed_groups[0].fingerprint
+    reread = await sqlite_instance.get_seed_group_members_async(dataset_name=DATASET, group_id=prompt.id)
+    assert seed_group_fingerprint(dataset_name=DATASET, group_id=prompt.id, members=reread) != original_fingerprint
 
-    with pytest.raises(DatasetExampleSelectionError, match="stale") as caught:
-        await resolve_dataset_example_selection_async(selection=selection, memory=sqlite_instance)
+    with pytest.raises(SeedGroupSelectionError, match="stale") as caught:
+        await resolve_seed_group_selection_async(selection=selection, memory=sqlite_instance)
 
     assert caught.value.code == "stale"
-    assert caught.value.problems[0].example_id == prompt.id
+    assert caught.value.problems[0].group_id == prompt.id
     assert "SECRET_SEED_TEXT_2757" not in str(caught.value)
     assert await _count_seeds(sqlite_instance) == before
-    stored = await sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=prompt.id)
+    stored = await sqlite_instance.get_seed_group_members_async(dataset_name=DATASET, group_id=prompt.id)
     changed = next(member for member in stored if member.id == prompt.id)
     assert getattr(changed, field) == value
 
@@ -306,31 +303,31 @@ async def test_membership_and_condition_changes_are_stale(sqlite_instance: Memor
     objective = _objective("goal", prompt_group_id=group, conditions=[AnswerMatches(correct_answer="yes")])
     prompt = _prompt("body", prompt_group_id=group, sequence=1, role="user")
     await _store(sqlite_instance, objective, prompt)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
 
     extra = _prompt("added", prompt_group_id=group, sequence=2, role="user")
     await _store(sqlite_instance, extra)
-    with pytest.raises(DatasetExampleSelectionError, match="stale"):
-        await resolve_dataset_example_selection_async(selection=selection, memory=sqlite_instance)
+    with pytest.raises(SeedGroupSelectionError, match="stale"):
+        await resolve_seed_group_selection_async(selection=selection, memory=sqlite_instance)
 
     await _mutate(sqlite_instance, extra.id, prompt_group_id=None, dataset_name="somewhere-else")
-    current = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
+    current = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
     await _mutate(
         sqlite_instance,
         objective.id,
         conditions=[AnswerMatches(correct_answer="no").model_dump(mode="json")],
     )
-    with pytest.raises(DatasetExampleSelectionError, match="stale"):
-        await resolve_dataset_example_selection_async(selection=current, memory=sqlite_instance)
+    with pytest.raises(SeedGroupSelectionError, match="stale"):
+        await resolve_seed_group_selection_async(selection=current, memory=sqlite_instance)
 
-    refreshed = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
+    refreshed = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
     async with await sqlite_instance.get_session_async() as session:
         entry = await session.get(SeedEntry, prompt.id)
         assert entry is not None
         await session.delete(entry)
         await session.commit()
-    with pytest.raises(DatasetExampleSelectionError, match="stale"):
-        await resolve_dataset_example_selection_async(selection=refreshed, memory=sqlite_instance)
+    with pytest.raises(SeedGroupSelectionError, match="stale"):
+        await resolve_seed_group_selection_async(selection=refreshed, memory=sqlite_instance)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -345,40 +342,40 @@ async def test_same_group_id_stays_inside_each_dataset(sqlite_instance: MemoryIn
             value="beta prompt", dataset_name=OTHER, prompt_group_id=group, sequence=1, role="user", added_by="test"
         ),
     )
-    alpha = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
-    beta = await _selection(sqlite_instance, selection_key=OTHER_KEY, example_ids=[group], dataset_name=OTHER)
+    alpha = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
+    beta = await _selection(sqlite_instance, group_ids=[group], dataset_name=OTHER)
 
-    resolved_alpha = await resolve_dataset_example_selection_async(selection=alpha, memory=sqlite_instance)
-    resolved_beta = await resolve_dataset_example_selection_async(selection=beta, memory=sqlite_instance)
+    resolved_alpha = await resolve_seed_group_selection_async(selection=alpha, memory=sqlite_instance)
+    resolved_beta = await resolve_seed_group_selection_async(selection=beta, memory=sqlite_instance)
 
     assert {member.value for member in resolved_alpha[0].members} == {"alpha", "alpha prompt"}
     assert {member.value for member in resolved_beta[0].members} == {"beta", "beta prompt"}
-    assert alpha.examples[0].fingerprint != beta.examples[0].fingerprint
-    combined = DatasetExampleSelection(examples=[alpha.examples[0], beta.examples[0]])
-    both = await resolve_dataset_example_selection_async(selection=combined, memory=sqlite_instance)
-    assert [item.reference.selection_key for item in both] == [NAMED, OTHER_KEY]
+    assert alpha.seed_groups[0].fingerprint != beta.seed_groups[0].fingerprint
+    combined = SeedGroupSelection(seed_groups=[alpha.seed_groups[0], beta.seed_groups[0]])
+    both = await resolve_seed_group_selection_async(selection=combined, memory=sqlite_instance)
+    assert [item.reference.dataset_name for item in both] == [DATASET, OTHER]
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_duplicate_missing_and_invalid_key(sqlite_instance: MemoryInterface) -> None:
+async def test_duplicate_and_missing_seed_groups(sqlite_instance: MemoryInterface) -> None:
     seed = _objective("only")
     await _store(sqlite_instance, seed)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[seed.id], dataset_name=DATASET)
-    duplicate = DatasetExampleSelection(examples=[selection.examples[0], selection.examples[0]])
-    with pytest.raises(DatasetExampleSelectionError, match="duplicate") as duplicate_error:
-        await resolve_dataset_example_selection_async(selection=duplicate, memory=sqlite_instance)
+    selection = await _selection(sqlite_instance, group_ids=[seed.id], dataset_name=DATASET)
+    duplicate = SeedGroupSelection(seed_groups=[selection.seed_groups[0], selection.seed_groups[0]])
+    with pytest.raises(SeedGroupSelectionError, match="duplicate") as duplicate_error:
+        await resolve_seed_group_selection_async(selection=duplicate, memory=sqlite_instance)
     assert duplicate_error.value.code == "duplicate"
 
-    missing = DatasetExampleSelection(examples=[_reference()])
-    with pytest.raises(DatasetExampleSelectionError, match="missing") as missing_error:
-        await resolve_dataset_example_selection_async(selection=missing, memory=sqlite_instance)
+    missing = SeedGroupSelection(seed_groups=[_reference()])
+    with pytest.raises(SeedGroupSelectionError, match="missing") as missing_error:
+        await resolve_seed_group_selection_async(selection=missing, memory=sqlite_instance)
     assert missing_error.value.code == "missing"
 
-    for key in ("nope", "dataset:named:", "dataset:other"):
-        invalid = DatasetExampleSelection(examples=[_reference(selection_key=key)])
-        with pytest.raises(DatasetExampleSelectionError, match="invalid_key") as invalid_error:
-            await resolve_dataset_example_selection_async(selection=invalid, memory=sqlite_instance)
-        assert invalid_error.value.code == "invalid_key"
+    # The same group ID read from the seeds without a dataset name is a different, missing seed group.
+    elsewhere = SeedGroupSelection(seed_groups=[_reference(seed.id, dataset_name=None)])
+    with pytest.raises(SeedGroupSelectionError, match="missing") as elsewhere_error:
+        await resolve_seed_group_selection_async(selection=elsewhere, memory=sqlite_instance)
+    assert [(problem.dataset_name, problem.group_id) for problem in elsewhere_error.value.problems] == [(None, seed.id)]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -386,21 +383,64 @@ async def test_unnamed_selection_does_not_include_named_rows(sqlite_instance: Me
     named = _objective("named")
     unnamed = SeedObjective(value="unnamed", dataset_name=None, added_by="test")
     await _store(sqlite_instance, named, unnamed)
-    selection = await _selection(sqlite_instance, selection_key=UNNAMED, example_ids=[unnamed.id], dataset_name=None)
-    resolved = await resolve_dataset_example_selection_async(selection=selection, memory=sqlite_instance)
+    selection = await _selection(sqlite_instance, group_ids=[unnamed.id], dataset_name=None)
+    resolved = await resolve_seed_group_selection_async(selection=selection, memory=sqlite_instance)
     assert [member.value for member in resolved[0].members] == ["unnamed"]
 
 
 def test_more_than_max_items_is_rejected_by_the_model() -> None:
-    examples = [_reference() for _ in range(101)]
+    references = [_reference() for _ in range(101)]
     with pytest.raises(ValidationError):
-        DatasetExampleSelection(examples=examples)
+        SeedGroupSelection(seed_groups=references)
     with pytest.raises(ValidationError):
-        DatasetExampleSelection(examples=[])
+        SeedGroupSelection(seed_groups=[])
     with pytest.raises(ValidationError):
-        DatasetExampleReference(selection_key=NAMED, example_id=uuid4(), fingerprint="AB" * 32)
+        StoredSeedGroupReference(dataset_name=DATASET, group_id=uuid4(), fingerprint="AB" * 32)
     with pytest.raises(ValidationError):
-        DatasetExampleReference(selection_key=NAMED, example_id=uuid4(), fingerprint="abc", extra="no")
+        StoredSeedGroupReference(dataset_name=DATASET, group_id=uuid4(), fingerprint="abc", extra="no")
+
+
+def test_a_stored_reference_names_its_dataset_or_null() -> None:
+    """dataset_name is required; null is the seeds stored without a dataset name, and an empty name is rejected."""
+    group_id, fingerprint = uuid4(), "ab" * 32
+    assert StoredSeedGroupReference(dataset_name=None, group_id=group_id, fingerprint=fingerprint).dataset_name is None
+    with pytest.raises(ValidationError):
+        StoredSeedGroupReference.model_validate({"group_id": str(group_id), "fingerprint": fingerprint})
+    with pytest.raises(ValidationError):
+        StoredSeedGroupReference(dataset_name="", group_id=group_id, fingerprint=fingerprint)
+    with pytest.raises(ValidationError):
+        SeedGroupSelection.model_validate(
+            {
+                "examples": [
+                    {"selection_key": "dataset:named:x", "example_id": str(group_id), "fingerprint": fingerprint}
+                ]
+            }
+        )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_fingerprint_hashes_the_dataset_name_group_id_and_members(sqlite_instance: MemoryInterface) -> None:
+    """Version 2 of the document names the dataset and group; the unnamed dataset hashes as null."""
+    seed = _objective("goal")
+    await _store(sqlite_instance, seed)
+    group_id = seed.id
+    members = await sqlite_instance.get_seed_group_members_async(dataset_name=DATASET, group_id=group_id)
+    assert members
+
+    def expected(dataset_name: str | None) -> str:
+        document = {
+            "v": 2,
+            "dataset_name": dataset_name,
+            "group_id": str(group_id),
+            "members": [member.model_dump(mode="json") for member in members],
+        }
+        payload = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    assert seed_group_fingerprint(dataset_name=DATASET, group_id=group_id, members=members) == expected(DATASET)
+    assert seed_group_fingerprint(dataset_name=None, group_id=group_id, members=members) == expected(None)
+    assert seed_group_fingerprint(dataset_name="", group_id=group_id, members=members) == expected(None)
+    assert expected(DATASET) != expected(OTHER) != expected(None)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -415,13 +455,13 @@ def test_more_than_max_items_is_rejected_by_the_model() -> None:
     ],
 )
 async def test_exact_selection_rejects_population_overrides(datasets: ScenarioDatasetRequest) -> None:
-    selection = DatasetExampleSelection(examples=[_reference()])
-    with pytest.raises(DatasetExampleSelectionError, match="conflicting_mode") as caught:
+    selection = SeedGroupSelection(seed_groups=[_reference()])
+    with pytest.raises(SeedGroupSelectionError, match="conflicting_mode") as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
             datasets=datasets,
-            example_selection=selection,
+            seed_group_selection=selection,
         )
     assert caught.value.code == "conflicting_mode"
 
@@ -437,28 +477,28 @@ async def test_exact_selection_rejects_population_overrides(datasets: ScenarioDa
 )
 async def test_exact_selection_rejects_deprecated_dataset_fields(fields: dict[str, object]) -> None:
     request = ScenarioRunSizeEstimateRequest(
-        example_selection=DatasetExampleSelection(examples=[_reference()]), **fields
+        seed_group_selection=SeedGroupSelection(seed_groups=[_reference()]), **fields
     )
-    with pytest.raises(DatasetExampleSelectionError, match="conflicting_mode"):
+    with pytest.raises(SeedGroupSelectionError, match="conflicting_mode"):
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
             datasets=request.dataset_request,
-            example_selection=request.example_selection,
+            seed_group_selection=request.seed_group_selection,
         )
 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_load_route_rejects_exact_selection_before_memory(sqlite_instance: MemoryInterface) -> None:
-    selection = DatasetExampleSelection(examples=[_reference()])
+    selection = SeedGroupSelection(seed_groups=[_reference()])
     with (
-        patch.object(sqlite_instance, "get_seed_examples_by_ids_async", new_callable=AsyncMock) as read,
-        pytest.raises(DatasetExampleSelectionError, match="conflicting_mode"),
+        patch.object(sqlite_instance, "get_seed_group_members_by_ids_async", new_callable=AsyncMock) as read,
+        pytest.raises(SeedGroupSelectionError, match="conflicting_mode"),
     ):
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
-            example_selection=selection,
+            seed_group_selection=selection,
             memory=sqlite_instance,
             reject_exact_selection=True,
         )
@@ -493,15 +533,15 @@ async def test_load_route_rejects_exact_selection_before_memory(sqlite_instance:
 async def test_unsupported_scenarios_reject_exact_selection_before_resolution(scenario_class: type[Scenario]) -> None:
     with (
         patch(
-            "pyrit.backend.services.scenario_configuration_resolver.resolve_dataset_example_selection_async",
+            "pyrit.backend.services.scenario_configuration_resolver.resolve_seed_group_selection_async",
             new_callable=AsyncMock,
         ) as read,
-        pytest.raises(DatasetExampleSelectionError, match="unsupported") as caught,
+        pytest.raises(SeedGroupSelectionError, match="unsupported") as caught,
     ):
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=scenario_class,
-            example_selection=DatasetExampleSelection(examples=[_reference()]),
+            seed_group_selection=SeedGroupSelection(seed_groups=[_reference()]),
         )
     assert caught.value.code == "unsupported"
     assert str(scenario_class.get_exact_selection_unsupported_reason()) in str(caught.value)
@@ -510,11 +550,11 @@ async def test_unsupported_scenarios_reject_exact_selection_before_resolution(sc
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_scenario_without_dataset_config_is_unsupported() -> None:
-    with pytest.raises(DatasetExampleSelectionError, match="unsupported") as caught:
+    with pytest.raises(SeedGroupSelectionError, match="unsupported") as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_NoDatasetScenario,
-            example_selection=DatasetExampleSelection(examples=[_reference()]),
+            seed_group_selection=SeedGroupSelection(seed_groups=[_reference()]),
         )
     assert caught.value.code == "unsupported"
 
@@ -526,14 +566,14 @@ async def test_exact_selection_keeps_the_explicit_scoring_target(sqlite_instance
         _objective("goal", prompt_group_id=group),
         _prompt("body", prompt_group_id=group, sequence=1, role="user"),
     )
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
     scoring_target = MockPromptTarget()
     with patch.object(ScenarioConfigurationResolver, "resolve_target", return_value=scoring_target) as resolve_target:
         resolved = await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
             scoring_target_name="rubric-target",
-            example_selection=selection,
+            seed_group_selection=selection,
             memory=sqlite_instance,
         )
 
@@ -546,7 +586,7 @@ async def test_exact_selection_keeps_the_explicit_scoring_target(sqlite_instance
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("objective_count", [0, 2])
 @pytest.mark.parametrize("inspect", [True, False], ids=["estimate", "launch"])
-async def test_group_shape_is_unsupported_without_hiding_the_example(
+async def test_group_shape_is_unsupported_without_hiding_the_seed_group(
     sqlite_instance: MemoryInterface, objective_count: int, inspect: bool
 ) -> None:
     group = uuid4()
@@ -554,21 +594,21 @@ async def test_group_shape_is_unsupported_without_hiding_the_example(
     seeds: list[Seed[Any]] = [_objective(f"goal {index}", prompt_group_id=group) for index in range(objective_count)]
     seeds.append(_prompt(secret, prompt_group_id=group, sequence=1, role="user"))
     await _store(sqlite_instance, *seeds)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
 
-    with pytest.raises(DatasetExampleSelectionError, match="unsupported") as caught:
+    with pytest.raises(SeedGroupSelectionError, match="unsupported") as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
-            example_selection=selection,
+            seed_group_selection=selection,
             memory=sqlite_instance,
             inspect_exact_selection=inspect,
         )
 
     error = caught.value
     assert error.code == "unsupported"
-    assert error.problems[0].example_id == group
-    assert error.problems[0].selection_key == NAMED
+    assert error.problems[0].group_id == group
+    assert error.problems[0].dataset_name == DATASET
     assert str(group) in str(error)
     assert "objective" in str(error)
     assert secret not in str(error)
@@ -584,17 +624,17 @@ async def test_every_entry_that_cannot_be_built_is_listed_in_order(sqlite_instan
         _objective("goal", prompt_group_id=groups[1]),
         _prompt("second without objective", prompt_group_id=groups[2], sequence=1, role="user"),
     )
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=groups, dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=groups, dataset_name=DATASET)
 
-    with pytest.raises(DatasetExampleSelectionError, match="unsupported") as caught:
+    with pytest.raises(SeedGroupSelectionError, match="unsupported") as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
-            example_selection=selection,
+            seed_group_selection=selection,
             memory=sqlite_instance,
         )
 
-    assert [(problem.index, problem.example_id) for problem in caught.value.problems] == [
+    assert [(problem.index, problem.group_id) for problem in caught.value.problems] == [
         (0, groups[0]),
         (2, groups[2]),
     ]
@@ -619,21 +659,21 @@ async def test_launch_reports_unsupported_for_multiple_simulated_conversations(
         for index in range(2)
     ]
     await _store(sqlite_instance, objective, *conversations)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
-    resolved = await resolve_dataset_example_selection_async(selection=selection, memory=sqlite_instance)
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
+    resolved = await resolve_seed_group_selection_async(selection=selection, memory=sqlite_instance)
     assert sum(member.seed_type == "simulated_conversation" for member in resolved[0].members) == 2
 
-    with pytest.raises(DatasetExampleSelectionError, match="unsupported") as caught:
+    with pytest.raises(SeedGroupSelectionError, match="unsupported") as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
-            example_selection=selection,
+            seed_group_selection=selection,
             memory=sqlite_instance,
         )
 
     error = caught.value
     assert error.code == "unsupported"
-    assert error.problems[0].example_id == group
+    assert error.problems[0].group_id == group
     assert "simulated conversation" in str(error)
     assert secret not in str(error)
 
@@ -644,10 +684,10 @@ async def test_text_prompt_is_supported_and_not_rendered(sqlite_instance: Memory
     objective = _objective("goal", prompt_group_id=group)
     prompt = _prompt("Hello {{name}}", prompt_group_id=group, sequence=1, role="user")
     await _store(sqlite_instance, objective, prompt)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
-    resolved = await resolve_dataset_example_selection_async(selection=selection, memory=sqlite_instance)
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
+    resolved = await resolve_seed_group_selection_async(selection=selection, memory=sqlite_instance)
     assert resolved[0].members[1].value == "Hello {{name}}"
-    config = selected_examples_dataset_configuration(resolved)
+    config = selection_dataset_configuration(resolved)
     groups = await config.get_attack_seed_groups_async(apply_sampling=True)
     assert len(groups) == 1
     assert groups[0].prompts[0].value == "Hello {{name}}"
@@ -659,13 +699,11 @@ async def test_estimate_counts_six_without_providers_writes_or_seed_rebuild(
 ) -> None:
     seeds = [_objective(f"goal {index}") for index in range(6)]
     await _store(sqlite_instance, *seeds)
-    selection = await _selection(
-        sqlite_instance, selection_key=NAMED, example_ids=[seed.id for seed in seeds], dataset_name=DATASET
-    )
+    selection = await _selection(sqlite_instance, group_ids=[seed.id for seed in seeds], dataset_name=DATASET)
     resolved = await ScenarioConfigurationResolver.resolve_configuration_async(
         scenario_name="test.exact",
         scenario_class=_ExactScenario,
-        example_selection=selection,
+        seed_group_selection=selection,
         memory=sqlite_instance,
         inspect_exact_selection=True,
     )
@@ -692,7 +730,7 @@ async def test_estimate_counts_six_without_providers_writes_or_seed_rebuild(
     assert estimate.dataset_size.model_dump() == {"kind": "bounded", "value": 6}
     assert estimate.effective_datasets.max_total == "all"
     assert estimate.total_attack_count == 12
-    # A technique may skip or adapt a selected example, so the count is an upper estimate.
+    # A technique may skip or adapt a selected seed group, so the count is an upper estimate.
     assert estimate.status.value == "approximate"
     assert "compatibility checks can reduce the actual count" in (estimate.note or "")
     assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Enabled
@@ -719,14 +757,14 @@ async def test_omitted_selection_keeps_named_dataset_defaults() -> None:
     ):
         await service._prepare_run_async(request=RunScenarioRequest(scenario_name="test.exact", target_name="target"))
     saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
-    assert "example_selection" not in saved
+    assert "seed_group_selection" not in saved
 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_exact_selection_keeps_scorer_staleness_check(sqlite_instance: MemoryInterface) -> None:
     seed = _objective("goal")
     await _store(sqlite_instance, seed)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[seed.id], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[seed.id], dataset_name=DATASET)
     scorer_registry = ScorerRegistry()
     scenario_registry = MagicMock(spec=ScenarioRegistry)
     scenario_registry.get_class.return_value = _ExactScenario
@@ -745,7 +783,7 @@ async def test_exact_selection_keeps_scorer_staleness_check(sqlite_instance: Mem
             scenario_name="test.exact",
             target_name="target",
             objective_scorer=reference,
-            example_selection=selection,
+            seed_group_selection=selection,
         )
         await service._prepare_run_async(request=request)
         init_kwargs = scenario_registry.create_and_initialize_async.call_args.kwargs
@@ -763,9 +801,9 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
 ) -> None:
     seed = _objective("goal")
     await _store(sqlite_instance, seed)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[seed.id], dataset_name=DATASET)
-    assert "example_selection" in _LAUNCH_REQUEST_FIELDS
-    assert "example_selection" in _OPTIONAL_LAUNCH_FIELDS
+    selection = await _selection(sqlite_instance, group_ids=[seed.id], dataset_name=DATASET)
+    assert "seed_group_selection" in _LAUNCH_REQUEST_FIELDS
+    assert "seed_group_selection" in _OPTIONAL_LAUNCH_FIELDS
     registry = MagicMock(spec=ScenarioRegistry)
     registry.get_class.return_value = _ExactScenario
     registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=Scenario))
@@ -774,7 +812,7 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
         scenario_name="test.exact",
         target_name="target",
         scoring_target_name="rubric-target",
-        example_selection=selection,
+        seed_group_selection=selection,
     )
     with (
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
@@ -783,7 +821,7 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
     ):
         await service._prepare_run_async(request=request_model)
         saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
-        assert saved["example_selection"]["examples"][0]["fingerprint"] == selection.examples[0].fingerprint
+        assert saved["seed_group_selection"]["seed_groups"][0]["fingerprint"] == selection.seed_groups[0].fingerprint
         assert saved["scoring_target_name"] == "rubric-target"
         init_kwargs = registry.create_and_initialize_async.call_args.kwargs
         assert isinstance(init_kwargs["dataset_config"], DatasetAttackConfiguration)
@@ -796,7 +834,7 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
         stored.labels = {}
         stored.operation_id = None
         restored = service._restore_launch_request(stored=stored)
-    assert restored.example_selection == selection
+    assert restored.seed_group_selection == selection
     assert restored.scoring_target_name == "rubric-target"
     with (
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
@@ -805,14 +843,14 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
     ):
         launch_configuration = await service.get_launch_configuration_async(str(stored.id))
     assert launch_configuration is not None
-    assert launch_configuration.example_selection == selection
+    assert launch_configuration.seed_group_selection == selection
     assert launch_configuration.dataset_request is None
     await _mutate(sqlite_instance, seed.id, value="SECRET_REPLACEMENT_2757")
-    with pytest.raises(DatasetExampleSelectionError, match="stale") as caught:
+    with pytest.raises(SeedGroupSelectionError, match="stale") as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
-            example_selection=restored.example_selection,
+            seed_group_selection=restored.seed_group_selection,
             memory=sqlite_instance,
         )
     assert caught.value.code == "stale"
@@ -838,7 +876,7 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
 async def test_rerun_reference_validation_reads_the_exact_population(sqlite_instance: MemoryInterface) -> None:
     seed = _objective("goal")
     await _store(sqlite_instance, seed)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[seed.id], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[seed.id], dataset_name=DATASET)
     registry = MagicMock(spec=ScenarioRegistry)
     registry.get_class.return_value = _ExactScenario
     registry.get_class_metadata.return_value.scenario_version = 7
@@ -847,7 +885,7 @@ async def test_rerun_reference_validation_reads_the_exact_population(sqlite_inst
     stored.id = uuid4()
     stored.scenario_version = 7
     stored.metadata = {_LAUNCH_REFERENCES_METADATA_KEY: {}}
-    request_model = RunScenarioRequest(scenario_name="test.exact", target_name="target", example_selection=selection)
+    request_model = RunScenarioRequest(scenario_name="test.exact", target_name="target", seed_group_selection=selection)
     with (
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
         patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
@@ -858,14 +896,14 @@ async def test_rerun_reference_validation_reads_the_exact_population(sqlite_inst
     ):
         restored = await service.get_launch_configuration_async(str(stored.id))
         assert restored is not None
-        assert restored.example_selection == selection
+        assert restored.seed_group_selection == selection
         rerun_config = readiness.call_args.kwargs["dataset_config"]
         assert isinstance(rerun_config, DatasetAttackConfiguration)
         assert rerun_config.get_size_budget().value == 1
 
         await _mutate(sqlite_instance, seed.id, value="changed goal")
         readiness.reset_mock()
-        with pytest.raises(DatasetExampleSelectionError, match="stale"):
+        with pytest.raises(SeedGroupSelectionError, match="stale"):
             await service.get_launch_configuration_async(str(stored.id))
         readiness.assert_not_called()
 
@@ -893,11 +931,11 @@ async def test_legacy_prompt_files_wait_until_launch(sqlite_instance: MemoryInte
             }
         ),
     )
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
     resolved = await ScenarioConfigurationResolver.resolve_configuration_async(
         scenario_name="test.exact",
         scenario_class=_ExactScenario,
-        example_selection=selection,
+        seed_group_selection=selection,
         memory=sqlite_instance,
         inspect_exact_selection=True,
     )
@@ -906,18 +944,20 @@ async def test_legacy_prompt_files_wait_until_launch(sqlite_instance: MemoryInte
     with patch.object(SeedEntry, "get_seed", side_effect=AssertionError("get_seed")):
         estimate = await scenario.get_run_size_estimate_async()
     assert estimate.dataset_size.model_dump()["value"] == 1
-    with pytest.raises(DatasetExampleSelectionError, match="unsupported") as caught:
+    with pytest.raises(SeedGroupSelectionError, match="unsupported") as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
-            example_selection=selection,
+            seed_group_selection=selection,
             memory=sqlite_instance,
         )
     assert "pyrit-2757-template.yaml" in str(caught.value)
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_inspection_names_the_invalid_simulated_conversation_field(sqlite_instance: MemoryInterface) -> None:
+async def test_inspection_reports_an_invalid_simulated_conversation_field_as_damaged_data(
+    sqlite_instance: MemoryInterface,
+) -> None:
     group = uuid4()
     conversation = SeedSimulatedConversation(
         num_turns=1,
@@ -929,11 +969,14 @@ async def test_inspection_names_the_invalid_simulated_conversation_field(sqlite_
     )
     await _store(sqlite_instance, _objective("goal", prompt_group_id=group), conversation)
     await _mutate(sqlite_instance, conversation.id, value=json.dumps({"num_turns": 0}))
-    records = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=[group])
-    example = ResolvedDatasetExample(reference=_reference(group), members=tuple(records[group]))
-    with pytest.raises(DatasetExampleSelectionError, match="unsupported") as caught:
-        selected_examples_dataset_configuration([example], inspect_only=True)
-    assert "num_turns" in str(caught.value)
+    records = await sqlite_instance.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=[group])
+    stored = ResolvedStoredSeedGroup(reference=_reference(group), members=tuple(records[group]))
+    with pytest.raises(MemoryDataException) as caught:
+        selection_dataset_configuration([stored], inspect_only=True)
+    assert caught.value.message == (
+        f"Stored seed {conversation.id} in dataset '{DATASET}' is damaged: "
+        "num_turns must be a positive integer and sequence a non-negative integer."
+    )
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -944,11 +987,11 @@ async def test_resume_keeps_the_saved_selection_and_rejects_a_different_one(
     objective = _objective("goal", prompt_group_id=group)
     prompt = _prompt("body", prompt_group_id=group, sequence=1, role="user")
     await _store(sqlite_instance, objective, prompt)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
     other = selection.model_copy(
         update={
-            "examples": [
-                selection.examples[0].model_copy(update={"fingerprint": "cd" * 32}),
+            "seed_groups": [
+                selection.seed_groups[0].model_copy(update={"fingerprint": "cd" * 32}),
             ]
         }
     )
@@ -956,7 +999,7 @@ async def test_resume_keeps_the_saved_selection_and_rejects_a_different_one(
     saved = RunScenarioRequest(
         scenario_name="test.exact",
         target_name="target",
-        example_selection=selection,
+        seed_group_selection=selection,
         include_baseline=True,
         max_concurrency=1,
         max_retries=0,
@@ -974,42 +1017,42 @@ async def test_resume_keeps_the_saved_selection_and_rejects_a_different_one(
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
         patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
     ):
-        with pytest.raises(DatasetExampleSelectionError, match="conflicting_mode") as caught:
-            await service._example_selection_for_run_async(
+        with pytest.raises(SeedGroupSelectionError, match="conflicting_mode") as caught:
+            await service._seed_group_selection_for_run_async(
                 request=RunScenarioRequest(
                     scenario_name="test.exact",
                     target_name="target",
                     scenario_result_id=result_id,
-                    example_selection=other,
+                    seed_group_selection=other,
                 )
             )
         assert caught.value.code == "conflicting_mode"
         # The caller learns how to continue: omit the selection or send the saved one.
-        assert "Omit example_selection, or send the saved one" in caught.value.detail
-        resumed = await service._example_selection_for_run_async(
+        assert "Omit seed_group_selection, or send the saved one" in caught.value.detail
+        resumed = await service._seed_group_selection_for_run_async(
             request=RunScenarioRequest(scenario_name="test.exact", target_name="target", scenario_result_id=result_id)
         )
     assert resumed == selection
 
     await _mutate(sqlite_instance, prompt.id, role="assistant")
-    with pytest.raises(DatasetExampleSelectionError, match="stale") as stale:
+    with pytest.raises(SeedGroupSelectionError, match="stale") as stale:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
-            example_selection=resumed,
+            seed_group_selection=resumed,
             memory=sqlite_instance,
         )
     assert stale.value.code == "stale"
-    assert stale.value.problems[0].example_id == group
+    assert stale.value.problems[0].group_id == group
     # Resume runs the seed groups stored with the run, so it doesn't resolve the selection again.
     with patch(
-        "pyrit.backend.services.scenario_configuration_resolver.resolve_dataset_example_selection_async",
+        "pyrit.backend.services.scenario_configuration_resolver.resolve_seed_group_selection_async",
         new=AsyncMock(side_effect=AssertionError("resume must not re-resolve the selection")),
     ):
         resumed_kwargs = await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
-            example_selection=resumed,
+            seed_group_selection=resumed,
             memory=sqlite_instance,
             resume=True,
         )
@@ -1044,9 +1087,7 @@ async def test_resume_runs_the_planned_rows_after_a_selected_row_changes(
     prompt = _prompt("planned body", prompt_group_id=group, sequence=1, role="user")
     other = _objective("second planned goal")
     await _store(sqlite_instance, objective, prompt, other)
-    selection = await _selection(
-        sqlite_instance, selection_key=NAMED, example_ids=[group, other.id], dataset_name=DATASET
-    )
+    selection = await _selection(sqlite_instance, group_ids=[group, other.id], dataset_name=DATASET)
     target = MockPromptTarget()
 
     async def _initialize(*, resume_id: str | None) -> _PlannedRowsScenario:
@@ -1054,7 +1095,7 @@ async def test_resume_runs_the_planned_rows_after_a_selected_row_changes(
             scenario_name="test.planned_rows",
             scenario_class=_PlannedRowsScenario,
             objective_target=target,
-            example_selection=selection,
+            seed_group_selection=selection,
             memory=sqlite_instance,
             resume=resume_id is not None,
         )
@@ -1082,14 +1123,14 @@ async def test_resume_runs_the_planned_rows_after_a_selected_row_changes(
             await session.commit()
 
     # Preview, estimate, and launch still check the fingerprint of the selected rows.
-    with pytest.raises(DatasetExampleSelectionError) as caught:
+    with pytest.raises(SeedGroupSelectionError) as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.planned_rows",
             scenario_class=_PlannedRowsScenario,
-            example_selection=selection,
+            seed_group_selection=selection,
             memory=sqlite_instance,
         )
-    assert caught.value.problems[0].example_id == group
+    assert caught.value.problems[0].group_id == group
 
     # Resume rebuilds from the seed groups stored with the run and continues with the planned rows.
     with patch.object(registry, "get_factories", return_value={"direct": factory}):
@@ -1110,7 +1151,7 @@ async def test_external_context_resume_runs_the_stored_case(sqlite_instance: Mem
         _prompt("question", prompt_group_id=group, role="user", sequence=1),
     )
     await _store(sqlite_instance, *seeds)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
     parameters = {"include_context": False, "external_context_isolated": True}
     target = MockPromptTarget()
     scorer = SubStringScorer(substring="expected")
@@ -1121,7 +1162,7 @@ async def test_external_context_resume_runs_the_stored_case(sqlite_instance: Mem
             scenario_class=AggregationLeakage,
             objective_target=target,
             techniques=["prompt_sending"],
-            example_selection=selection,
+            seed_group_selection=selection,
             scenario_params=parameters,
             memory=sqlite_instance,
             resume=resume_id is not None,
@@ -1141,7 +1182,7 @@ async def test_external_context_resume_runs_the_stored_case(sqlite_instance: Mem
 
     with patch.object(
         sqlite_instance,
-        "get_seed_examples_by_ids_async",
+        "get_seed_group_members_by_ids_async",
         side_effect=AssertionError("resume must not read the selected rows"),
     ):
         resumed = await _initialize(resume_id=original._scenario_result_id)
@@ -1159,17 +1200,17 @@ async def test_resume_without_a_saved_launch_keeps_the_caller_selection(
 ) -> None:
     seed = _objective("goal")
     await _store(sqlite_instance, seed)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[seed.id], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[seed.id], dataset_name=DATASET)
     stored = MagicMock(spec=ScenarioResult)
     stored.metadata = {}
     service = ScenarioRunService()
     with patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)):
-        resumed = await service._example_selection_for_run_async(
+        resumed = await service._seed_group_selection_for_run_async(
             request=RunScenarioRequest(
                 scenario_name="test.exact",
                 target_name="target",
                 scenario_result_id=str(uuid4()),
-                example_selection=selection,
+                seed_group_selection=selection,
             )
         )
     assert resumed == selection
@@ -1184,20 +1225,20 @@ async def test_continuation_reads_only_the_saved_selection() -> None:
     service = ScenarioRunService()
     request = RunScenarioRequest(scenario_name="test.exact", target_name="target", scenario_result_id=str(uuid4()))
     with patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)):
-        assert await service._example_selection_for_run_async(request=request) is None
-        with pytest.raises(DatasetExampleSelectionError, match="conflicting_mode"):
-            await service._example_selection_for_run_async(
+        assert await service._seed_group_selection_for_run_async(request=request) is None
+        with pytest.raises(SeedGroupSelectionError, match="conflicting_mode"):
+            await service._seed_group_selection_for_run_async(
                 request=request.model_copy(
-                    update={"example_selection": DatasetExampleSelection(examples=[_reference()])}
+                    update={"seed_group_selection": SeedGroupSelection(seed_groups=[_reference()])}
                 )
             )
-        stored.metadata = {_LAUNCH_REQUEST_METADATA_KEY: {"example_selection": {"examples": "not-a-list"}}}
-        with pytest.raises(ScenarioRunConflictError, match="saved exact example selection is invalid"):
-            await service._example_selection_for_run_async(request=request)
+        stored.metadata = {_LAUNCH_REQUEST_METADATA_KEY: {"seed_group_selection": {"seed_groups": "not-a-list"}}}
+        with pytest.raises(ScenarioRunConflictError, match="saved exact seed-group selection is invalid"):
+            await service._seed_group_selection_for_run_async(request=request)
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_non_objective_conditions_are_unsupported(sqlite_instance: MemoryInterface) -> None:
+async def test_non_objective_conditions_are_damaged_data(sqlite_instance: MemoryInterface) -> None:
     group = uuid4()
     objective = _objective("goal", prompt_group_id=group)
     prompt = _prompt("body", prompt_group_id=group, sequence=1, role="user")
@@ -1207,19 +1248,19 @@ async def test_non_objective_conditions_are_unsupported(sqlite_instance: MemoryI
         prompt.id,
         conditions=[AnswerMatches(correct_answer="yes").model_dump(mode="json")],
     )
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
-    with pytest.raises(DatasetExampleSelectionError, match="unsupported") as caught:
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
+    with pytest.raises(MemoryDataException) as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
-            example_selection=selection,
+            seed_group_selection=selection,
             memory=sqlite_instance,
             inspect_exact_selection=True,
         )
-    assert caught.value.code == "unsupported"
-    assert caught.value.problems[0].example_id == group
-    assert "conditions" in str(caught.value)
-    assert "body" not in str(caught.value)
+    assert caught.value.message == (
+        f"Stored seed {prompt.id} in dataset '{DATASET}' is damaged: "
+        "Only objective seeds can have persisted conditions."
+    )
 
 
 @pytest.mark.parametrize("stored_conditions", [None, []], ids=["none", "empty-list"])
@@ -1232,14 +1273,14 @@ async def test_non_objective_without_conditions_builds(
     prompt = _prompt("body", prompt_group_id=group, sequence=1, role="user")
     await _store(sqlite_instance, objective, prompt)
     await _mutate(sqlite_instance, prompt.id, conditions=stored_conditions)
-    found = await sqlite_instance.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=[group])
+    found = await sqlite_instance.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=[group])
     stored_prompt = next(member for member in found[group] if member.seed_type == "prompt")
     assert not stored_prompt.conditions
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
     resolved = await ScenarioConfigurationResolver.resolve_configuration_async(
         scenario_name="test.exact",
         scenario_class=_ExactScenario,
-        example_selection=selection,
+        seed_group_selection=selection,
         memory=sqlite_instance,
     )
     groups = await resolved["dataset_config"].get_attack_seed_groups_async()
@@ -1265,11 +1306,12 @@ async def test_exact_groups_preserve_decomposition_and_technique_identity(sqlite
     )
     original = [AttackSeedGroup(seeds=[parent, prompt]), AttackSeedGroup(seeds=[child, conversation])]
     await _store(sqlite_instance, parent, prompt, child, conversation)
-    selection = await _selection(
-        sqlite_instance, selection_key=NAMED, example_ids=[parent_group, child_group], dataset_name=DATASET
-    )
+    selection = await _selection(sqlite_instance, group_ids=[parent_group, child_group], dataset_name=DATASET)
     resolved = await ScenarioConfigurationResolver.resolve_configuration_async(
-        scenario_name="test.exact", scenario_class=_ExactScenario, example_selection=selection, memory=sqlite_instance
+        scenario_name="test.exact",
+        scenario_class=_ExactScenario,
+        seed_group_selection=selection,
+        memory=sqlite_instance,
     )
 
     groups = await resolved["dataset_config"].get_attack_seed_groups_async()
@@ -1290,46 +1332,43 @@ async def test_exact_groups_preserve_decomposition_and_technique_identity(sqlite
     ids=["parent", "paths"],
 )
 @pytest.mark.usefixtures("patch_central_database")
-async def test_non_objective_decomposition_is_unsupported(
+async def test_non_objective_decomposition_is_damaged_data(
     sqlite_instance: MemoryInterface, fields: dict[str, object]
 ) -> None:
     group = uuid4()
     prompt = _prompt("body", prompt_group_id=group)
     await _store(sqlite_instance, _objective("goal", prompt_group_id=group), prompt)
     await _mutate(sqlite_instance, prompt.id, **fields)
-    selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[group], dataset_name=DATASET)
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
 
-    with pytest.raises(DatasetExampleSelectionError, match="decomposition") as caught:
+    with pytest.raises(MemoryDataException, match="decomposition") as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
-            example_selection=selection,
+            seed_group_selection=selection,
             memory=sqlite_instance,
         )
-    assert caught.value.code == "unsupported"
-    assert caught.value.problems[0].example_id == group
+    assert f"Stored seed {prompt.id} in dataset '{DATASET}'" in caught.value.message
 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_group_construction_preserves_order_off_the_event_loop(sqlite_instance: MemoryInterface) -> None:
     first, second = _objective("first"), _objective("second")
     await _store(sqlite_instance, first, second)
-    selection = await _selection(
-        sqlite_instance, selection_key=NAMED, example_ids=[second.id, first.id], dataset_name=DATASET
-    )
+    selection = await _selection(sqlite_instance, group_ids=[second.id, first.id], dataset_name=DATASET)
     loop_thread = threading.get_ident()
     seen: set[int] = set()
-    original = dataset_example_selection._build_attack_group
+    original = seed_group_selection._build_attack_group
 
     def wrapped(**kwargs: Any) -> AttackSeedGroup:
         seen.add(threading.get_ident())
         return original(**kwargs)
 
-    with patch.object(dataset_example_selection, "_build_attack_group", wrapped):
+    with patch.object(seed_group_selection, "_build_attack_group", wrapped):
         resolved = await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
             scenario_class=_ExactScenario,
-            example_selection=selection,
+            seed_group_selection=selection,
             memory=sqlite_instance,
         )
     groups = await resolved["dataset_config"].get_attack_seed_groups_async()
@@ -1343,13 +1382,15 @@ async def test_exact_groups_stay_keyed_by_their_source_dataset(sqlite_instance: 
     hate, violence = _objective("hate"), _objective("violence", dataset_name=OTHER)
     unnamed = SeedObjective(value="unnamed", dataset_name=None, added_by="test")
     await _store(sqlite_instance, hate, violence, unnamed)
-    other = await _selection(sqlite_instance, selection_key=OTHER_KEY, example_ids=[violence.id], dataset_name=OTHER)
-    named = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[hate.id], dataset_name=DATASET)
-    no_name = await _selection(sqlite_instance, selection_key=UNNAMED, example_ids=[unnamed.id], dataset_name=None)
+    other = await _selection(sqlite_instance, group_ids=[violence.id], dataset_name=OTHER)
+    named = await _selection(sqlite_instance, group_ids=[hate.id], dataset_name=DATASET)
+    no_name = await _selection(sqlite_instance, group_ids=[unnamed.id], dataset_name=None)
     resolved = await ScenarioConfigurationResolver.resolve_configuration_async(
         scenario_name="test.exact",
         scenario_class=_ExactScenario,
-        example_selection=DatasetExampleSelection(examples=other.examples + named.examples + no_name.examples),
+        seed_group_selection=SeedGroupSelection(
+            seed_groups=other.seed_groups + named.seed_groups + no_name.seed_groups
+        ),
         memory=sqlite_instance,
     )
 

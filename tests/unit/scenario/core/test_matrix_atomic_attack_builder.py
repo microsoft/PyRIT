@@ -527,6 +527,27 @@ class TestBuildBaselineHelper:
         )
         assert [(b._seed_groups, b.display_group) for b in baselines] == [([group], "harm_a") for group in groups]
 
+    @pytest.mark.parametrize(
+        ("options", "adaptation"),
+        [
+            pytest.param({}, None, id="default"),
+            pytest.param({"objective_only": True}, "objective_only", id="objective_only"),
+        ],
+    )
+    def test_baseline_keeps_its_groups_and_adapts_them_only_when_asked(
+        self, *, options: dict[str, bool], adaptation: str | None
+    ) -> None:
+        group = AttackSeedGroup(seeds=[SeedObjective(value="o1"), SeedPrompt(value="stored prompt", data_type="text")])
+        for build in (build_baseline_atomic_attack, lambda **kwargs: build_baseline_atomic_attacks(**kwargs)[0]):
+            baseline = build(
+                objective_target=MagicMock(spec=PromptTarget),
+                objective_scorer=MagicMock(spec=TrueFalseScorer),
+                seed_groups=[group],
+                **options,
+            )
+            assert baseline.seed_groups == [group]
+            assert baseline.seed_group_adaptations == ({group.logical_id: adaptation} if adaptation else {})
+
 
 class TestSplitSeedGroups:
     """The populations one technique cell runs as separate attacks."""

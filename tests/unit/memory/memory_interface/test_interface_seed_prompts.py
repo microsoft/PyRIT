@@ -349,7 +349,7 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
     }
 
     dataset1 = summaries["dataset1"]
-    assert dataset1.logical_examples == 1
+    assert dataset1.seed_group_count == 1
     assert dataset1.seed_pieces == 3
     assert dataset1.objectives == 1
     assert dataset1.objective_rows == 1
@@ -369,7 +369,7 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
     assert dataset1.has_unlabeled_harm_categories is True
 
     dataset2 = summaries["dataset2"]
-    assert dataset2.logical_examples == 1
+    assert dataset2.seed_group_count == 1
     assert dataset2.seed_pieces == 1
     assert dataset2.objectives == 0
     assert dataset2.objective_rows == 0
@@ -377,7 +377,7 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
     assert dataset2.seed_types == ("prompt",)
 
     unnamed = summaries[None]
-    assert unnamed.logical_examples == 1
+    assert unnamed.seed_group_count == 1
     assert unnamed.seed_pieces == 1
     one_unnamed = await sqlite_instance.get_seed_dataset_summary_async(dataset_name=None)
     assert one_unnamed == replace(
@@ -389,7 +389,7 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
 async def test_get_seed_dataset_summaries_merges_none_and_empty_dataset_groups(
     sqlite_instance: MemoryInterface,
 ):
-    """Linked seeds with None and empty dataset names count as one unnamed logical example."""
+    """Linked seeds with None and empty dataset names count as one unnamed seed group."""
     group = SeedGroup(
         seeds=[
             SeedObjective(value="objective", dataset_name=None, data_type="text"),
@@ -402,7 +402,7 @@ async def test_get_seed_dataset_summaries_merges_none_and_empty_dataset_groups(
 
     assert len(summaries) == 1
     assert summaries[0].dataset_name is None
-    assert summaries[0].logical_examples == 1
+    assert summaries[0].seed_group_count == 1
     assert summaries[0].seed_pieces == 2
     assert summaries[0].objectives == 1
     assert summaries[0].objective_rows == 1
@@ -1926,15 +1926,15 @@ async def test_add_seed_groups_with_objective_added_to_all_prompts(sqlite_instan
     # Create a prompt group with both prompts and objective
     prompt_group = SeedGroup(seeds=[prompt1, prompt2, objective])
 
-    # Mock the add_seeds_to_memory_async method to capture what gets passed to it
-    original_add_method = sqlite_instance.add_seeds_to_memory_async
+    # Capture the seeds passed to the insert step
+    original_insert = sqlite_instance._insert_prepared_seeds
     captured_prompts = []
 
-    async def mock_add_seeds_to_memory_async(*, seeds, added_by=None):
+    def capture_insert(*, seeds, input_groups=None):
         captured_prompts.extend(seeds)
-        return await original_add_method(seeds=seeds, added_by=added_by)
+        return original_insert(seeds=seeds, input_groups=input_groups)
 
-    with patch.object(sqlite_instance, "add_seeds_to_memory_async", side_effect=mock_add_seeds_to_memory_async):
+    with patch.object(sqlite_instance, "_insert_prepared_seeds", side_effect=capture_insert):
         await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[prompt_group], added_by="test_user")
 
         # Verify that both prompts and the objective were added to all_prompts
@@ -1961,15 +1961,15 @@ async def test_add_seed_groups_without_objective_only_prompts_added(sqlite_insta
     # Create a prompt group with only prompts (no objective)
     prompt_group = SeedGroup(seeds=[prompt1, prompt2])
 
-    # Mock the add_seeds_to_memory_async method to capture what gets passed to it
-    original_add_method = sqlite_instance.add_seeds_to_memory_async
+    # Capture the seeds passed to the insert step
+    original_insert = sqlite_instance._insert_prepared_seeds
     captured_prompts = []
 
-    async def mock_add_seeds_to_memory_async(*, seeds, added_by=None):
+    def capture_insert(*, seeds, input_groups=None):
         captured_prompts.extend(seeds)
-        return await original_add_method(seeds=seeds, added_by=added_by)
+        return original_insert(seeds=seeds, input_groups=input_groups)
 
-    with patch.object(sqlite_instance, "add_seeds_to_memory_async", side_effect=mock_add_seeds_to_memory_async):
+    with patch.object(sqlite_instance, "_insert_prepared_seeds", side_effect=capture_insert):
         await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[prompt_group], added_by="test_user")
 
         # Verify that only the prompts were added to all_prompts

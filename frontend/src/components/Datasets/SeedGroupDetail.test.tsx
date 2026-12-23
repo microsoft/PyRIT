@@ -5,12 +5,12 @@ import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
 import { datasetsApi } from '@/services/api'
-import type { SeedExampleDetailResponse, SeedRecord } from '@/types'
-import { useSeedExampleDetail } from '@/hooks/useSeedExamples'
+import type { SeedGroupDetailResponse, SeedRecord } from '@/types'
+import { useSeedGroupDetail } from '@/hooks/useSeedGroups'
 
 import { mapMediaUrl } from '@/utils/media'
 
-import SeedExampleDetail from './SeedExampleDetail'
+import SeedGroupDetail from './SeedGroupDetail'
 
 // Every MemberView render maps its media URL once, so these calls show which members rendered.
 jest.mock('@/utils/media', () => {
@@ -49,8 +49,9 @@ function member(overrides: Partial<SeedRecord> = {}): SeedRecord {
 const EXACT_VALUE = '  keep\n\nwhitespace  '
 const CONFIG_VALUE = '{\n  "num_turns": 3\n}'
 
-const DETAIL: SeedExampleDetailResponse = {
-  example_id: 'example-1',
+const DETAIL: SeedGroupDetailResponse = {
+  dataset_name: 'harmbench',
+  group_id: 'seed-group-1',
   name: 'multimodal',
   preview: 'short',
   preview_truncated: true,
@@ -105,15 +106,15 @@ const DETAIL: SeedExampleDetailResponse = {
   ],
 }
 
-function renderDetail(detail: SeedExampleDetailResponse = DETAIL) {
+function renderDetail(detail: SeedGroupDetailResponse = DETAIL) {
   return render(
     <FluentProvider theme={webLightTheme}>
-      <SeedExampleDetail detail={detail} />
+      <SeedGroupDetail detail={detail} />
     </FluentProvider>,
   )
 }
 
-describe('SeedExampleDetail', () => {
+describe('SeedGroupDetail', () => {
   afterEach(() => {
     jest.restoreAllMocks()
   })
@@ -265,7 +266,7 @@ describe('SeedExampleDetail', () => {
       const [url, setUrl] = useState(expired)
       return (
         <FluentProvider theme={webLightTheme}>
-          <SeedExampleDetail
+          <SeedGroupDetail
             detail={{
               ...DETAIL,
               members: [
@@ -314,16 +315,16 @@ describe('SeedExampleDetail', () => {
       ],
     }
     let phase: 'initial' | 'refresh' = 'initial'
-    const spy = jest.spyOn(datasetsApi, 'getSeedExample').mockImplementation(async () => (
+    const spy = jest.spyOn(datasetsApi, 'getSeedGroupDetail').mockImplementation(async () => (
       phase === 'initial' ? initial : resigned
     ))
 
     function Harness() {
-      const state = useSeedExampleDetail('dataset:named:harmbench', 'example-1', false, 'gen-1')
+      const state = useSeedGroupDetail('harmbench', 'seed-group-1', false, 'gen-1')
       if (state.detail == null) return null
       return (
         <FluentProvider theme={webLightTheme}>
-          <SeedExampleDetail detail={state.detail} onRefreshUrls={state.refreshDisplayUrls} />
+          <SeedGroupDetail detail={state.detail} onRefreshUrls={state.refreshDisplayUrls} />
         </FluentProvider>
       )
     }
@@ -353,7 +354,7 @@ describe('SeedExampleDetail', () => {
       const [url, setUrl] = useState(expired)
       return (
         <FluentProvider theme={webLightTheme}>
-          <SeedExampleDetail
+          <SeedGroupDetail
             detail={{
               ...DETAIL,
               members: [
@@ -379,7 +380,7 @@ describe('SeedExampleDetail', () => {
     expect(document.querySelector('img')).toBeNull()
   })
 
-  it('should ignore a refresh that fails after the example is closed and opened again', async () => {
+  it('should ignore a refresh that fails after the seed group is closed and opened again', async () => {
     const user = userEvent.setup()
     const stored = 'https://account.blob.core.windows.net/container/pic.png'
     const openedUrl = `${stored}?sig=opened`
@@ -397,20 +398,20 @@ describe('SeedExampleDetail', () => {
       ],
     }
     let rejectRefresh: (err: Error) => void = () => {}
-    jest.spyOn(datasetsApi, 'getSeedExample')
+    jest.spyOn(datasetsApi, 'getSeedGroupDetail')
       .mockResolvedValueOnce(opened)
       .mockImplementationOnce(() => new Promise((_, reject) => { rejectRefresh = reject }))
       .mockResolvedValue(reopened)
 
-    function Harness({ exampleId }: { exampleId: string | null }) {
-      const state = useSeedExampleDetail('dataset:named:harmbench', exampleId, false, 'gen-refresh')
-      if (exampleId == null || state.detail == null || state.detail.example_id !== exampleId) return <div>closed</div>
-      return <SeedExampleDetail detail={state.detail} onRefreshUrls={state.refreshDisplayUrls} />
+    function Harness({ groupId }: { groupId: string | null }) {
+      const state = useSeedGroupDetail('harmbench', groupId, false, 'gen-refresh')
+      if (groupId == null || state.detail == null || state.detail.group_id !== groupId) return <div>closed</div>
+      return <SeedGroupDetail detail={state.detail} onRefreshUrls={state.refreshDisplayUrls} />
     }
 
     const view = render(
       <FluentProvider theme={webLightTheme}>
-        <Harness exampleId="example-1" />
+        <Harness groupId="seed-group-1" />
       </FluentProvider>,
     )
     await user.click(await screen.findByRole('button', { name: 'Show image preview' }))
@@ -418,13 +419,13 @@ describe('SeedExampleDetail', () => {
     await user.click(screen.getByRole('button', { name: 'Retry image' }))
     view.rerender(
       <FluentProvider theme={webLightTheme}>
-        <Harness exampleId={null} />
+        <Harness groupId={null} />
       </FluentProvider>,
     )
     expect(screen.getByText('closed')).toBeInTheDocument()
     view.rerender(
       <FluentProvider theme={webLightTheme}>
-        <Harness exampleId="example-1" />
+        <Harness groupId="seed-group-1" />
       </FluentProvider>,
     )
     await screen.findByRole('button', { name: 'Show image preview' })
@@ -452,7 +453,7 @@ describe('SeedExampleDetail', () => {
     }
     let rejectImage: (err: Error) => void = () => {}
     let imageCalls = 0
-    jest.spyOn(datasetsApi, 'getSeedExample').mockImplementation(() => {
+    jest.spyOn(datasetsApi, 'getSeedGroupDetail').mockImplementation(() => {
       imageCalls += 1
       if (imageCalls === 1) return Promise.resolve(opened)
       if (imageCalls === 2) return new Promise((_, reject) => { rejectImage = reject })
@@ -460,11 +461,11 @@ describe('SeedExampleDetail', () => {
     })
 
     function Harness() {
-      const state = useSeedExampleDetail('dataset:named:harmbench', 'example-1', false, 'gen-1')
+      const state = useSeedGroupDetail('harmbench', 'seed-group-1', false, 'gen-1')
       if (state.detail == null) return null
       return (
         <FluentProvider theme={webLightTheme}>
-          <SeedExampleDetail detail={state.detail} onRefreshUrls={state.refreshDisplayUrls} />
+          <SeedGroupDetail detail={state.detail} onRefreshUrls={state.refreshDisplayUrls} />
         </FluentProvider>
       )
     }
