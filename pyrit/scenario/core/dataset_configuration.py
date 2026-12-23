@@ -1526,7 +1526,11 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
     (see ``per_dataset``), or pairing one dataset's objectives with another dataset's prompts.
 
     Use a compound for independent shaping or validators. Simple per-dataset budgets
-    use ``DatasetSource`` instead. ``max_total`` caps the combined child selections.
+    use ``DatasetSource`` instead. ``max_total`` caps the combined child selections. Left
+    unset, it reports the sum of the children's ``max_total`` caps, or "all" when any child
+    has no total cap. In ``with_overrides``, a ``max_total`` above the sum of the children's
+    capped totals, or "all", also lifts the children's ``max_total`` caps, so the compound cap
+    governs the combined selection. Values at or below that sum keep the child caps.
     """
 
     def __init__(
@@ -1553,10 +1557,19 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         """
         if not configurations:
             raise ValueError("CompoundDatasetAttackConfiguration requires at least one child configuration.")
+        self._configurations = list(configurations)
         super().__init__(
             max_total=max_total, max_dataset_size=max_dataset_size, max_per_dataset="all", validators=validators
         )
-        self._configurations = list(configurations)
+
+    def _default_max_total(self) -> ResolvedDatasetLimit:
+        if any(child.max_total == "all" for child in self._configurations):
+            return "all"
+        return self._capped_child_total()
+
+    def _capped_child_total(self) -> int:
+        totals = [child.max_total for child in self._configurations]
+        return sum(total for total in totals if isinstance(total, int))
 
     @property
     def configurations(self) -> tuple[DatasetAttackConfiguration, ...]:
@@ -1583,6 +1596,9 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         """
         Copy a compound and its children without rebuilding their custom classes.
 
+        An explicit ``max_total`` above the sum of the children's capped totals, or "all",
+        lifts the children's ``max_total`` caps. Values at or below that sum keep them.
+
         Returns:
             Self: The copied compound and child selection settings.
 
@@ -1593,9 +1609,16 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
             raise DatasetConstraintError("Replace named sources on individual compound children, not the compound.")
         result = super().with_overrides(max_total=max_total)
         _warn_if_fetch_never(fetch)
+        child_total: Literal["all"] | _Unset = _Unset.VALUE
+        total = result.max_total
+        explicit = not isinstance(max_total, _Unset) and normalize_dataset_limit(max_total) != "default"
+        if explicit and (not isinstance(total, int) or total > self._capped_child_total()):
+            child_total = "all"
         with _without_fetch_deprecation():
             result._configurations = [
-                child.with_overrides(max_per_dataset=max_per_dataset, fetch=fetch, filters=filters)
+                child.with_overrides(
+                    max_per_dataset=max_per_dataset, max_total=child_total, fetch=fetch, filters=filters
+                )
                 for child in self._configurations
             ]
         if filters is not None:
@@ -1747,7 +1770,7 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         for child in self._configurations:
             for name, child_caps in child.size_caps_by_dataset().items():
                 caps.setdefault(name, []).extend(child_caps)
-        if self.max_total != "all":
+        if self.max_total not in ("all", self._default_max_total()):
             for name in self.dataset_names or [INLINE_DATASET_NAME]:
                 caps.setdefault(name, []).append(("combined compound cap", self.max_total, "compound"))
         return caps

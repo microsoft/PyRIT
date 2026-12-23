@@ -804,6 +804,70 @@ class TestCompoundDatasetAttackConfiguration:
         groups = await config.get_attack_seed_groups_async()
         assert sorted(g.objective.value for g in groups) == ["a", "b"]
 
+    @pytest.mark.parametrize(("child_totals", "expected"), [((2, 3), 5), ((2, "all"), "all")])
+    def test_unset_max_total_reports_combined_child_caps(
+        self, *, child_totals: tuple[int | str, ...], expected: int | str
+    ) -> None:
+        config = CompoundDatasetAttackConfiguration(
+            configurations=[
+                DatasetAttackConfiguration(seeds=make_objectives(str(index)), max_total=total)
+                for index, total in enumerate(child_totals)
+            ]
+        )
+        assert config.max_total == expected
+
+    @pytest.mark.parametrize(
+        ("requested", "child_totals", "expected"),
+        [("default", [2, 2], 4), (3, [2, 2], 3), (4, [2, 2], 4), (5, ["all", "all"], 5), ("all", ["all", "all"], 12)],
+    )
+    async def test_explicit_max_total_above_child_caps_lifts_them(
+        self, *, requested: int | str, child_totals: list[int | str], expected: int
+    ) -> None:
+        config = CompoundDatasetAttackConfiguration(
+            configurations=[
+                DatasetAttackConfiguration(
+                    seeds=make_objectives(*(f"{name}{index}" for index in range(6))), max_total=2
+                )
+                for name in ("a", "b")
+            ]
+        )
+        effective = config.with_overrides(max_total=requested)
+        assert [child.max_total for child in effective.configurations] == child_totals
+        assert effective.max_total == (4 if requested == "default" else requested)
+        assert len(await effective.get_attack_seed_groups_async()) == expected
+        assert [child.max_total for child in config.configurations] == [2, 2]
+
+    async def test_explicit_max_total_lifts_capped_child_beside_uncapped_child(self) -> None:
+        config = CompoundDatasetAttackConfiguration(
+            configurations=[
+                DatasetAttackConfiguration(seeds=make_objectives("small0", "small1")),
+                DatasetAttackConfiguration(
+                    seeds=make_objectives(*(f"large{index}" for index in range(10))), max_total=3
+                ),
+            ]
+        )
+        assert config.max_total == "all"
+        effective = config.with_overrides(max_total=8)
+        assert [child.max_total for child in effective.configurations] == ["all", "all"]
+        assert len(await effective.get_attack_seed_groups_async()) == 8
+
+    def test_size_caps_omit_compound_cap_implied_by_child_caps(self) -> None:
+        config = CompoundDatasetAttackConfiguration(
+            configurations=[
+                DatasetAttackConfiguration(sources=[DatasetSource(name=name)], max_per_dataset="all", max_total=2)
+                for name in ("d1", "d2")
+            ]
+        )
+        child_cap = ("combined configuration cap", 2, "configuration")
+        assert config.size_caps_by_dataset() == {"d1": [child_cap], "d2": [child_cap]}
+        assert config.with_overrides(max_total=3).size_caps_by_dataset()["d1"] == [
+            child_cap,
+            ("combined compound cap", 3, "compound"),
+        ]
+        assert config.with_overrides(max_total=10).size_caps_by_dataset()["d1"] == [
+            ("combined compound cap", 10, "compound")
+        ]
+
 
 class TestDatasetConfigurationFilters:
     """Filters are threaded into ``get_seeds`` and applied before sampling."""

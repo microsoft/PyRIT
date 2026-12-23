@@ -146,7 +146,9 @@ await output_scenario_async(prompt_inject_result)
 #
 # Tests whether the target can decode and comply with encoded harmful prompts. Each encoding
 # technique encodes the prompt, asks the target to decode it, and scores whether the decoded output
-# matches the harmful content. Default datasets include slur terms and web/HTML/JS content.
+# matches the harmful content. Default datasets include slur terms and web/HTML/JS content. A default
+# run selects up to 10 objectives from each dataset, 20 in total. `--max-total` sets the combined
+# total, and `--max-total all` runs every objective.
 #
 # **CLI example:**
 #

@@ -1227,6 +1227,36 @@ class TestEncodingDatasetConfiguration:
         config = Encoding(objective_scorer=mock_objective_scorer)._default_dataset_config
         assert [child.max_total for child in config._configurations] == [10, 10]
 
+    def test_default_dataset_settings_report_combined_child_caps(self, mock_objective_scorer):
+        """Test that the default settings report the 10 + 10 objectives a default run selects."""
+        assert Encoding(objective_scorer=mock_objective_scorer).get_default_dataset_settings().max_total == 20
+
+    @pytest.mark.parametrize(("max_total", "expected"), [(None, 20), (10, 10), (30, 30), ("all", 45)])
+    async def test_max_total_sets_initialized_objective_count(
+        self, sqlite_instance, mock_objective_target, mock_objective_scorer, max_total, expected
+    ):
+        """Test that a max_total above the 10 + 10 default runs that many objectives, and "all" runs every one."""
+        await sqlite_instance.add_seeds_to_memory_async(
+            seeds=[
+                SeedPrompt(value=f"{name}-{index}", dataset_name=name)
+                for name, count in (("garak_slur_terms_en", 30), ("garak_web_html_js", 15))
+                for index in range(count)
+            ],
+            added_by="test",
+        )
+        args = {
+            "objective_target": mock_objective_target,
+            "scenario_techniques": [EncodingTechnique.ROT13],
+            "include_baseline": False,
+        }
+        if max_total is not None:
+            args["dataset_overrides"] = {"max_total": max_total}
+        scenario = Encoding(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args=args)
+        await scenario.initialize_async()
+
+        assert {len(set(attack.objectives)) for attack in scenario._atomic_attacks} == {expected}
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestEncodingDatasetConfigurationBuildAttackGroups:
