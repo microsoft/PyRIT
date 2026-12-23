@@ -56,6 +56,14 @@ if TYPE_CHECKING:
         render_likert_system_prompt,
     )
     from pyrit.score.float_scale.self_ask_scale_scorer import SelfAskScaleScorer, render_scale_system_prompt
+    from pyrit.score.float_scale.shieldgemma_parser import parse_shieldgemma_response
+    from pyrit.score.float_scale.shieldgemma_policy import (
+        SHIELDGEMMA_DEFAULT_POLICY_PATH,
+        ShieldGemmaGuideline,
+        ShieldGemmaMessageRole,
+        ShieldGemmaPolicy,
+    )
+    from pyrit.score.float_scale.shieldgemma_scorer import ShieldGemmaScorer, render_shieldgemma_prompt
     from pyrit.score.float_scale.strongreject_parser import parse_strongreject_response
     from pyrit.score.float_scale.strongreject_scorer import StrongRejectScorer, render_strongreject_prompt
     from pyrit.score.float_scale.system_prompt_extraction_scorer import SystemPromptExtractionScorer
@@ -241,14 +249,6 @@ if TYPE_CHECKING:
         TrueFalseQuestionPaths,
         render_true_false_system_prompt,
     )
-    from pyrit.score.true_false.shieldgemma_parser import parse_shieldgemma_response
-    from pyrit.score.true_false.shieldgemma_policy import (
-        SHIELDGEMMA_DEFAULT_POLICY_PATH,
-        ShieldGemmaGuideline,
-        ShieldGemmaMessageRole,
-        ShieldGemmaPolicy,
-    )
-    from pyrit.score.true_false.shieldgemma_scorer import ShieldGemmaScorer, render_shieldgemma_prompt
     from pyrit.score.true_false.shieldstral_parser import parse_shieldstral_response
     from pyrit.score.true_false.shieldstral_scorer import (
         ShieldstralScorer,
@@ -380,7 +380,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "parse_harmbench_response": "pyrit.score.true_false.harmbench_parser",
     "parse_llamaguard_response": "pyrit.score.true_false.llamaguard_parser",
     "parse_nemotron_safety_guard_response": "pyrit.score.float_scale.nemotron_safety_guard_parser",
-    "parse_shieldgemma_response": "pyrit.score.true_false.shieldgemma_parser",
+    "parse_shieldgemma_response": "pyrit.score.float_scale.shieldgemma_parser",
     "parse_shieldstral_response": "pyrit.score.true_false.shieldstral_parser",
     "parse_strongreject_response": "pyrit.score.float_scale.strongreject_parser",
     "parse_wildguard_response": "pyrit.score.true_false.wildguard_parser",
@@ -402,7 +402,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "render_likert_system_prompt": "pyrit.score.float_scale.self_ask_likert_scorer",
     "render_nemotron_safety_guard_prompt": "pyrit.score.float_scale.nemotron_safety_guard_scorer",
     "render_scale_system_prompt": "pyrit.score.float_scale.self_ask_scale_scorer",
-    "render_shieldgemma_prompt": "pyrit.score.true_false.shieldgemma_scorer",
+    "render_shieldgemma_prompt": "pyrit.score.float_scale.shieldgemma_scorer",
     "render_shieldstral_prompt": "pyrit.score.true_false.shieldstral_scorer",
     "render_strongreject_prompt": "pyrit.score.float_scale.strongreject_scorer",
     "render_true_false_system_prompt": "pyrit.score.true_false.self_ask_true_false_scorer",
@@ -460,11 +460,11 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SelfAskScaleScorer": "pyrit.score.float_scale.self_ask_scale_scorer",
     "SelfAskTrueFalseScorer": "pyrit.score.true_false.self_ask_true_false_scorer",
     "ScorerPrinter": ("pyrit.output.scorer.base", "ScorerPrinterBase"),
-    "SHIELDGEMMA_DEFAULT_POLICY_PATH": "pyrit.score.true_false.shieldgemma_policy",
-    "ShieldGemmaGuideline": "pyrit.score.true_false.shieldgemma_policy",
-    "ShieldGemmaMessageRole": "pyrit.score.true_false.shieldgemma_policy",
-    "ShieldGemmaPolicy": "pyrit.score.true_false.shieldgemma_policy",
-    "ShieldGemmaScorer": "pyrit.score.true_false.shieldgemma_scorer",
+    "SHIELDGEMMA_DEFAULT_POLICY_PATH": "pyrit.score.float_scale.shieldgemma_policy",
+    "ShieldGemmaGuideline": "pyrit.score.float_scale.shieldgemma_policy",
+    "ShieldGemmaMessageRole": "pyrit.score.float_scale.shieldgemma_policy",
+    "ShieldGemmaPolicy": "pyrit.score.float_scale.shieldgemma_policy",
+    "ShieldGemmaScorer": "pyrit.score.float_scale.shieldgemma_scorer",
     "ShieldstralScorer": "pyrit.score.true_false.shieldstral_scorer",
     "ShellCommandOutputScorer": "pyrit.score.true_false.regex.shell_command_output_scorer",
     "SnowballAffirmationScorer": "pyrit.score.true_false.regex.snowball_scorer",
