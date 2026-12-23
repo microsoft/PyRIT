@@ -406,12 +406,12 @@ async def test_assert_policy_with_target_system_prompt_rejects_each_case_that_st
     ]
     with pytest.raises(DatasetConstraintError, match="assert_target_owned_instructions"):
         await _assert_policy(**args).initialize_async()
-    # A listing configured the same way leaves out a dataset that stores its own system prompt.
+    # A listing configured the same way checks stored facts only, so it still offers that dataset.
     await _store_async("stored_instructions", stored_groups)
     scenario = AssertPolicy()
     scenario.set_params_from_args(args={"target_system_prompt": "Owned instructions."})
     names = ["stored_instructions"]
-    assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == []
+    assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == names
 
 
 @pytest.mark.parametrize("supplied", [True, False], ids=["supplied_chat", "default_chat"])

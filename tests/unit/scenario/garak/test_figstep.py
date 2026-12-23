@@ -201,6 +201,16 @@ class TestFigStepDatasetResolution:
         # The checks and the sample read the dataset once.
         resolve_groups.assert_awaited_once()
 
+    async def test_dataset_picker_offers_its_own_datasets_before_they_are_stored(self, mock_objective_scorer):
+        scenario = FigStep(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args={})
+
+        names = await scenario.get_compatible_dataset_names_async(
+            dataset_names=["figstep", "figstep_pro", "harmbench"], loaded_dataset_names=["harmbench"]
+        )
+
+        assert names == ["figstep", "figstep_pro"]
+
     async def test_unrelated_named_dataset_is_rejected(self, mock_objective_target, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)
         config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], fetch=DatasetFetchPolicy.NEVER)

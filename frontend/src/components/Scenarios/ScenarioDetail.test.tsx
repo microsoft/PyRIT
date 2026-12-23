@@ -4681,6 +4681,23 @@ describe('ScenarioDetail', () => {
         expect(screen.queryByRole('button', { name: 'Remove other_b' })).not.toBeInTheDocument()
       })
 
+      it('keeps and launches a linked dataset the listing includes before it is stored', async () => {
+        const user = userEvent.setup()
+        jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
+          { ...MISSING_HARMBENCH, name: 'own_set', selection_key: 'dataset:named:own_set' },
+        ] })
+        renderDetail(`${ASSERT_PATH}?dataset=own_set`)
+
+        expect(await screen.findByText('Not stored in memory')).toBeInTheDocument()
+        expect(screen.queryByTestId('omitted-linked-datasets')).not.toBeInTheDocument()
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+        await confirmRunPreview(user)
+
+        await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+        expect(mockStartRun.mock.calls[0][0].datasets).toEqual({ sources: [{ name: 'own_set' }] })
+        expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
+      })
+
       it('keeps every linked dataset the compatible listing includes, without a warning', async () => {
         const user = userEvent.setup()
         renderDetail(`${ASSERT_PATH}?dataset=ds_a&dataset=ds_b`)

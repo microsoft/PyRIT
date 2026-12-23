@@ -1497,7 +1497,7 @@ class Scenario(ABC):
         """
         Whether the scenario constrains its seed groups.
 
-        With seed group requirements, the picker offers only compatible datasets, preparation and
+        With seed group requirements, the picker leaves out datasets that stored facts rule out, preparation and
         estimates validate the selected contents, and sampling keeps groups the techniques can use.
 
         Returns:
@@ -1709,22 +1709,22 @@ class Scenario(ABC):
         self, *, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]
     ) -> list[str]:
         """
-        Return the stored catalog datasets this scenario can run, independently of launch-form settings.
+        Return the catalog datasets this scenario may be able to run, independently of launch-form settings.
 
-        Providers are never fetched. Names outside a subset or fixed selection are dropped. Without
-        scenario requirements every remaining name qualifies. Otherwise required ingredient datasets
-        are kept without checking each ingredient on its own. When the dataset configuration is a
-        plain ``DatasetAttackConfiguration`` without filters, stored structure facts rule out
-        datasets that cannot comply. Each remaining loaded dataset's full stored contents are then
-        validated: a structural hint never certifies a dataset. A dataset that fails validation is
-        left out with a warning that names it.
+        No dataset's contents are read and no provider is fetched, so a listed dataset can still fail
+        the scenario's checks: the estimate and launch read a selected dataset and report why. Names
+        outside a subset or fixed selection are dropped. Without scenario requirements every remaining
+        name qualifies. Otherwise required ingredient datasets are kept, stored datasets are kept
+        unless their stored structure facts rule them out, and datasets that aren't stored are kept
+        only for a subset or fixed selection or as one of the scenario's defaults. Datasets with filters
+        or custom grouping are never ruled out, since the facts describe their raw contents.
 
         Args:
             dataset_names (Sequence[str]): Named catalog datasets, in the order to return them.
             loaded_dataset_names (Collection[str]): The catalog datasets whose seeds are stored.
 
         Returns:
-            list[str]: The runnable dataset names, in input order.
+            list[str]: The dataset names to offer, in input order.
 
         Raises:
             ValueError: If the scenario's parameters are invalid.
@@ -1745,32 +1745,23 @@ class Scenario(ABC):
             if check.objective_condition_type is not None
         ]
         profiles: dict[str, list[SeedDatasetGroupProfile]] = {}
-        for profile in await self._memory.get_seed_dataset_group_profiles_async(
-            metadata_keys=metadata_keys, condition_types=condition_types
-        ):
-            profiles.setdefault(profile.dataset_name, []).append(profile)
         # Stored facts describe raw contents, so they can't rule out data that filters or custom grouping reshape.
-        use_hints = not self._dataset_config.filters and type(self._dataset_config) is DatasetAttackConfiguration
-        compatible = []
-        for name in names:
+        if not self._dataset_config.filters and type(self._dataset_config) is DatasetAttackConfiguration:
+            for profile in await self._memory.get_seed_dataset_group_profiles_async(
+                metadata_keys=metadata_keys, condition_types=condition_types
+            ):
+                profiles.setdefault(profile.dataset_name, []).append(profile)
+
+        defaults = {source.name for source in self.get_default_dataset_settings().sources}
+
+        def is_offered(name: str) -> bool:
             if name in required:
-                compatible.append(name)
-                continue
+                return True
             if name not in loaded_dataset_names:
-                continue
-            if use_hints and assess_candidate_profiles(profiles=profiles.get(name, []), requirements=requirements):
-                continue
-            configuration = self._dataset_config.with_overrides(
-                sources=[DatasetSource(name=name, max_size="all")], max_per_dataset="all", max_total="all"
-            )
-            try:
-                population = await configuration.get_attack_groups_by_dataset_async(apply_sampling=False)
-                await asyncio.to_thread(self._validate_dataset_population, population)
-            except DatasetConstraintError as error:
-                logger.warning("Dataset '%s' is not compatible with scenario '%s': %s", name, self.name, error)
-                continue
-            compatible.append(name)
-        return compatible
+                return allowed is not None or name in defaults
+            return not assess_candidate_profiles(profiles=profiles.get(name, []), requirements=requirements)
+
+        return [name for name in names if is_offered(name)]
 
     async def validate_exact_selection_settings_async(self) -> None:
         """

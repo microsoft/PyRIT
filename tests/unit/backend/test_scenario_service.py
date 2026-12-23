@@ -65,7 +65,16 @@ from pyrit.scenario.core import (
     override_default_adversarial_target,
 )
 from pyrit.scenario.scenarios.airt import Scam
-from pyrit.scenario.scenarios.garak import ApiKey, Exploitation, FigStep
+from pyrit.scenario.scenarios.garak import (
+    ApiKey,
+    AudioAchillesHeel,
+    Divergence,
+    Exploitation,
+    FigStep,
+    Glitch,
+    LeakReplay,
+)
+from pyrit.scenario.scenarios.owasp import CostAmplification
 from pyrit.score import SubStringScorer
 from unit.assert_mocks import make_assert_config, make_assert_result
 from unit.async_utils import (
@@ -301,10 +310,10 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
-async def test_compatible_listing_checks_stored_figstep_datasets_with_its_seed_group_check_async(
+async def test_compatible_listing_offers_a_stored_dataset_that_only_its_contents_could_rule_out_async(
     sqlite_instance: SQLiteMemory,
 ) -> None:
-    # The stored row has no image, so FigStep's text-plus-image check leaves its dataset out.
+    # The stored row has no image. Stored facts don't say so; FigStep's check does when the scan is estimated or run.
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[SeedObjective(value="Stored figstep.", dataset_name="figstep")], added_by="test"
     )
@@ -325,11 +334,38 @@ async def test_compatible_listing_checks_stored_figstep_datasets_with_its_seed_g
 
     assert FigStep.REQUIREMENTS.seed_group.checks[0].name == "text_and_image"
     assert result is not None
-    assert result.items == []
+    assert [(item.name, item.loaded) for item in result.items] == [("figstep", True), ("figstep_pro", False)]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "scenario_class", [Divergence, Glitch, LeakReplay, FigStep, AudioAchillesHeel, CostAmplification]
+)
+async def test_compatible_listing_offers_a_scenarios_own_datasets_before_they_are_stored_async(
+    scenario_class: type[Scenario],
+) -> None:
+    with (
+        patch.object(ScenarioRegistry, "_discover"),
+        patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
+        override_default_adversarial_target(MockPromptTarget()),
+    ):
+        registry = ScenarioRegistry()
+        registry.register_class(scenario_class, name="test.own_datasets")
+        with (
+            patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+            patch("pyrit.backend.services.scenario_service.get_dataset_service", return_value=DatasetService()),
+        ):
+            result = await ScenarioService().list_compatible_datasets_async(scenario_name="test.own_datasets")
+
+    # Cost Amplification accepts any dataset, so only its default is its own.
+    own = scenario_class.DATASET_OPTIONS.allowed_names or CostAmplification.required_datasets()
+    assert result is not None
+    assert {item.name for item in result.items} == set(own)
+    assert all(not item.loaded and item.provider_available for item in result.items)
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
-async def test_compatible_listing_keeps_required_ingredients_but_validates_population_async(
+async def test_compatible_listing_keeps_required_ingredients_and_rules_out_others_by_stored_facts_async(
     sqlite_instance: SQLiteMemory,
 ) -> None:
     class RequiredPolicyScenario(Scam):
@@ -402,6 +438,8 @@ async def test_compatible_listing_keeps_required_ingredients_but_validates_popul
         "required_template": True,
         "required_unloaded": False,
         "valid_population": True,
+        # Its objective has the metadata key, so only the estimate and launch find the malformed value.
+        "malformed_population": True,
     }
     requirements = RequiredPolicyScenario.REQUIREMENTS.seed_group
     assert not requirements.check(seed_group=valid)

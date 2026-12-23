@@ -23,6 +23,7 @@ from pyrit.memory.dataset_lifecycle import (
     _finish_storage_write_async,
     lock_dataset_lifecycle,
     media_key,
+    select_dataset_seeds,
 )
 from pyrit.memory.memory_models import DatasetLifecycleEntry, DatasetMediaEntry, SeedEntry
 from pyrit.models import MEDIA_PATH_DATA_TYPES, AttackSeedGroup, PromptDataType, SeedGroup, SeedObjective, SeedUnion
@@ -295,7 +296,7 @@ async def editing_snapshot_async(*, memory: MemoryInterface, dataset_name: str) 
     """
     async with await memory.get_session_async() as session:
         await session.run_sync(lock_dataset_lifecycle)
-        entries = (await session.scalars(select(SeedEntry).where(SeedEntry.dataset_name == dataset_name))).all()
+        entries = (await session.scalars(select_dataset_seeds(dataset_name))).all()
         entries = [entry for entry in entries if entry.dataset_name == dataset_name]
         if not entries:
             raise LookupError("No stored dataset has this exact name.")
@@ -408,9 +409,7 @@ async def commit_mutation_async(
         operation = await session.get(DatasetLifecycleEntry, upload_id)
         if lease is None or not await lease.active_async() or operation is None or operation.status != "staging":
             raise DatasetNameConflictError("The mutation reservation is no longer active.")
-        entries = (
-            await session.scalars(select(SeedEntry).where(SeedEntry.dataset_name == operation.dataset_name))
-        ).all()
+        entries = (await session.scalars(select_dataset_seeds(operation.dataset_name))).all()
         entries = [entry for entry in entries if entry.dataset_name == operation.dataset_name]
         if not entries:
             raise LookupError("No stored dataset has this exact name.")
@@ -485,9 +484,7 @@ async def commit_mutation_async(
         for identifier in delete_ids:
             await session.delete(by_id[identifier])
         await session.flush()
-        remaining = (
-            await session.scalars(select(SeedEntry).where(SeedEntry.dataset_name == operation.dataset_name))
-        ).all()
+        remaining = (await session.scalars(select_dataset_seeds(operation.dataset_name))).all()
         remaining = [entry for entry in remaining if entry.dataset_name == operation.dataset_name]
         removed_keys = await asyncio.to_thread(
             lambda: {media_key(value, storage=memory.results_storage_io) for value in removed_values}

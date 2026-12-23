@@ -135,7 +135,7 @@ class DatasetUploadManifest(BaseModel):
     """Untrusted JSON; canonical seed construction follows trust and reference checks."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    name: str = Field(min_length=1, max_length=256)
+    name: str = Field(min_length=1, max_length=MAX_DATASET_NAME_LENGTH)
     mode: Literal["create", "update"] = "create"
     expected_version: str | None = Field(None, min_length=64, max_length=64)
     seeds: list[dict[str, Any]]
@@ -157,8 +157,15 @@ class DatasetUploadManifest(BaseModel):
     @field_validator("name")
     @classmethod
     def _validate_name(cls, value: str) -> str:
-        if value != value.strip() or any(ord(char) < 32 for char in value) or len(value.encode("utf-16-le")) > 512:
-            raise ValueError("Use a nonempty dataset name of at most 256 UTF-16 code units without outer whitespace.")
+        if (
+            value != value.strip()
+            or any(ord(char) < 32 for char in value)
+            or len(value.encode("utf-16-le")) // 2 > MAX_DATASET_NAME_LENGTH
+        ):
+            raise ValueError(
+                f"Use a nonempty dataset name of at most {MAX_DATASET_NAME_LENGTH} UTF-16 code units "
+                "without outer whitespace."
+            )
         return value
 
 
