@@ -6594,7 +6594,7 @@ class MemoryInterface(abc.ABC):
             if id(seed) not in independent_ids:
                 continue
             # A seed object in several input groups is a member of each. Its later appearances are
-            # internal copies, so the caller's object takes the IDs of its first group's row.
+            # internal copies, so only its first group can change the caller's object.
             appearance = seed if id(seed) not in appearance_groups else seed.model_copy()
             appearance_groups[id(appearance)] = group_index
             appearances.append(appearance)
@@ -8246,8 +8246,8 @@ class MemoryInterface(abc.ABC):
 
         Seeds are deduplicated as in ``add_seeds_to_memory_async``. Each seed group is one copy
         unit: when it copies a stored group into another dataset, every member goes to that copy,
-        including members whose dataset did not change. When copied groups share a seed object, each
-        copy stores it and the object takes the IDs of its first copy; give each group its own
+        including members whose dataset did not change. When a copied group shares a seed object with
+        another group, the object keeps only one group's IDs; give each group its own
         ``model_copy()`` to use the groups again.
 
         Args:
