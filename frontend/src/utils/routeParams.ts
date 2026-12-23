@@ -105,43 +105,36 @@ function appendScenarioRunProvenance(path: string, scenarioResultId?: string | n
 /** Catalog route. Dataset identity is never a path segment. */
 export const DATASETS_PATH = '/datasets'
 
-/** Selection route. The opaque key stays in the query and is sent back to the seed API. */
+/** One dataset's route. Its name stays in the query and is sent back to the seed API. */
 export const DATASET_DETAIL_PATH = '/datasets/detail'
 
-const SELECTION_KEY_PARAM = 'selection_key'
+/** Names the dataset in the detail route and the dataset API; empty for the seeds stored without a name. */
+export const DATASET_NAME_PARAM = 'dataset_name'
 
 /**
- * Reads the opaque selection key. A missing or repeated key is not a selection
- * and must not be replaced with another dataset. Callers send this value back
- * on seed list and detail requests; they do not look up an arbitrary dataset.
+ * Reads the dataset the detail route names. An empty value is the seeds stored without a
+ * dataset name. A missing or repeated value chooses no dataset (null) and must not be
+ * replaced with another dataset. Callers send this value back on seed list and detail requests.
  */
-export function selectionKeyFromSearchParams(params: URLSearchParams): string | null {
-  const values = params.getAll(SELECTION_KEY_PARAM)
+export function datasetNameFromSearchParams(params: URLSearchParams): string | null {
+  const values = params.getAll(DATASET_NAME_PARAM)
   if (values.length !== 1) return null
   return values[0] ?? null
 }
 
+/** The `dataset_name` requests send for a listed dataset: its name, or empty for the unnamed seeds. */
+export function datasetQueryName(dataset: { readonly dataset_name: string | null }): string {
+  return dataset.dataset_name ?? ''
+}
+
 /**
- * Builds `/datasets/detail?selection_key=` with URLSearchParams.
- * The key is never interpolated into the path.
+ * Builds `/datasets/detail?dataset_name=` with URLSearchParams; an empty name opens the
+ * seeds stored without a dataset name. The name is never interpolated into the path.
  */
-export function datasetDetailPath(selectionKey: string): string {
+export function datasetDetailPath(datasetName: string): string {
   const params = new URLSearchParams()
-  params.set(SELECTION_KEY_PARAM, selectionKey)
+  params.set(DATASET_NAME_PARAM, datasetName)
   return `${DATASET_DETAIL_PATH}?${params.toString()}`
-}
-
-const NAMED_DATASET_SELECTION_PREFIX = 'dataset:named:'
-
-/** The selection key the dataset catalog assigns to a named dataset. */
-export function namedDatasetSelectionKey(datasetName: string): string {
-  return `${NAMED_DATASET_SELECTION_PREFIX}${datasetName}`
-}
-
-/** Whether a catalog selection key names a dataset, rather than the unnamed seeds. */
-export function isNamedDatasetSelectionKey(selectionKey: string): boolean {
-  return selectionKey.startsWith(NAMED_DATASET_SELECTION_PREFIX)
-    && selectionKey.length > NAMED_DATASET_SELECTION_PREFIX.length
 }
 
 const CATALOG_PATH_STATE_KEY = 'catalogPath'

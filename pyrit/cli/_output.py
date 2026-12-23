@@ -19,6 +19,8 @@ if TYPE_CHECKING:
     from pyrit.cli.api_client import PyRITApiClient
     from pyrit.models import (
         Operation,
+        RequirementSummary,
+        ScenarioRequirementsSummary,
         ScenarioResult,
         ScenarioRunListItem,
     )
@@ -107,6 +109,27 @@ def _wrap(*, text: str, indent: str, width: int = 78) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _requirement_roles(*, requirements: ScenarioRequirementsSummary) -> list[tuple[str, list[RequirementSummary]]]:
+    """
+    Pair each role's requirements with the label the scenario listing shows for it.
+
+    Adversarial chat needs apply to every run of some scenarios and only to certain techniques of others.
+    The summary doesn't say which, so that label allows for both. Groups that fail the baseline's needs
+    only stay out of the baseline, so its label says so.
+
+    Returns:
+        list[tuple[str, list[RequirementSummary]]]: Each role's label and requirements, in display order.
+    """
+    return [
+        ("Objective target", requirements.objective_target),
+        ("Datasets", requirements.seed_group),
+        ("Baseline datasets (others only skip the baseline)", requirements.baseline_seed_group),
+        ("Objective scorer", requirements.objective_scorer),
+        ("Adversarial chat (may depend on the selected techniques)", requirements.adversarial_chat),
+        ("Techniques", requirements.required_techniques),
+    ]
+
+
 def print_scenario_list(*, items: list[RegisteredScenario]) -> None:
     """
     Print scenarios with required parameters distinguished from defaulted ones.
@@ -149,6 +172,15 @@ def print_scenario_list(*, items: list[RegisteredScenario]) -> None:
         )
         for source in defaults.sources:
             print(f"      {source.name}: limit={source.max_size}, fetch={source.fetch.value}")
+        requirement_lines = [
+            f"{label}: " + "; ".join(entry.description for entry in entries)
+            for label, entries in _requirement_roles(requirements=sc.requirements)
+            if entries
+        ]
+        if requirement_lines:
+            print("    Requirements:")
+            for line in requirement_lines:
+                print(_wrap(text=line, indent="      "))
         if sc.supported_parameters:
             print("    Supported Parameters:")
             for p in sc.supported_parameters:

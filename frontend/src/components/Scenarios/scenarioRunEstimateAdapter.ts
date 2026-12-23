@@ -44,10 +44,7 @@ function mapDatasets(
   })
 }
 
-export function mapScenarioRunEstimate(
-  response: ScenarioRunSizeEstimateResponse,
-  scope: ScenarioRunEstimate['scope'],
-): ScenarioRunEstimateResult {
+export function mapScenarioRunEstimate(response: ScenarioRunSizeEstimateResponse): ScenarioRunEstimateResult {
   if (
     response.estimated_attack_count === null
     && response.minimum_attack_count == null
@@ -56,8 +53,7 @@ export function mapScenarioRunEstimate(
   ) {
     return {
       status: 'unavailable',
-      scope,
-      label: scope === 'default' ? 'Default run size unavailable' : 'Configured run size unavailable',
+      label: 'Configured run size unavailable',
       note: response.note
         ?? (response.dataset_size.kind === 'indeterminate'
           ? response.dataset_size.detail
@@ -67,7 +63,6 @@ export function mapScenarioRunEstimate(
 
   const componentOccurrences = new Map<string, number>()
   const estimate: ScenarioRunEstimate = {
-    scope,
     datasetSize: response.dataset_size,
     approximate: response.status === 'approximate'
       || response.status === 'conditional',

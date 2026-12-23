@@ -1342,7 +1342,7 @@ describe("App", () => {
   });
 
   it("keeps the dataset selection query on the datasets view", async () => {
-    renderApp("/datasets/detail?selection_key=dataset%3Aunnamed");
+    renderApp("/datasets/detail?dataset_name=");
 
     expect(screen.getByTestId("main-layout")).toHaveAttribute(
       "data-current-view",
@@ -1350,7 +1350,7 @@ describe("App", () => {
     );
     expect(await screen.findByTestId("dataset-selection")).toHaveAttribute(
       "data-location",
-      "/datasets/detail?selection_key=dataset%3Aunnamed"
+      "/datasets/detail?dataset_name="
     );
   });
 

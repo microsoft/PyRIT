@@ -159,7 +159,7 @@ class TestStartScenarioRunRoute:
                     "max_dataset_size": 50,
                     "max_concurrency": 5,
                     "max_retries": 2,
-                    "memory_labels": {"team": "red"},
+                    "labels": {"team": "red"},
                     "scenario_params": {"max_turns": 10, "threshold": 0.8},
                     "initializer_args": {"target": {"endpoint": "https://example.com"}},
                 },
@@ -247,7 +247,7 @@ class TestResumeScenarioRunRoute:
         response = app.openapi()["paths"][path]["post"]["responses"][status_code]
         refs = {option["$ref"] for option in response["content"]["application/json"]["schema"]["anyOf"]}
         assert refs == {
-            "#/components/schemas/DatasetExampleSelectionProblemDetail",
+            "#/components/schemas/SeedGroupSelectionProblemDetail",
             "#/components/schemas/ProblemDetail",
         }
 

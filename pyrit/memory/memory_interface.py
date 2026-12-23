@@ -7306,9 +7306,9 @@ class MemoryInterface(abc.ABC):
             a single deterministic entry for seeds without a dataset name.
         """
         try:
-            logical_example_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+            group_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
             # COUNT(DISTINCT ...) skips the NULL this yields for non-objective seeds.
-            objective_row_id = case((SeedEntry.seed_type == "objective", logical_example_id))
+            objective_row_id = case((SeedEntry.seed_type == "objective", group_id))
             named_condition = and_(SeedEntry.dataset_name.is_not(None), SeedEntry.dataset_name != "")
             unnamed_condition = or_(SeedEntry.dataset_name.is_(None), SeedEntry.dataset_name == "")
             inline_media = None
@@ -7322,7 +7322,7 @@ class MemoryInterface(abc.ABC):
                 select(
                     SeedEntry.dataset_name.label("dataset_name"),
                     func.count().label("seed_pieces"),
-                    func.count(func.distinct(logical_example_id)).label("logical_examples"),
+                    func.count(func.distinct(group_id)).label("seed_group_count"),
                     func.sum(case((SeedEntry.seed_type == "objective", 1), else_=0)).label("objectives"),
                     func.count(func.distinct(objective_row_id)).label("objective_rows"),
                 )
@@ -7352,7 +7352,7 @@ class MemoryInterface(abc.ABC):
             named_statement = select(
                 named_aggregate.c.dataset_name,
                 named_aggregate.c.seed_pieces,
-                named_aggregate.c.logical_examples,
+                named_aggregate.c.seed_group_count,
                 named_aggregate.c.objectives,
                 named_aggregate.c.objective_rows,
                 inline_media_count.label("inline_media"),
@@ -7366,7 +7366,7 @@ class MemoryInterface(abc.ABC):
                 select(
                     literal(None, type_=SeedEntry.dataset_name.type).label("dataset_name"),
                     func.count().label("seed_pieces"),
-                    func.count(func.distinct(logical_example_id)).label("logical_examples"),
+                    func.count(func.distinct(group_id)).label("seed_group_count"),
                     func.sum(case((SeedEntry.seed_type == "objective", 1), else_=0)).label("objectives"),
                     func.count(func.distinct(objective_row_id)).label("objective_rows"),
                 )
@@ -7385,7 +7385,7 @@ class MemoryInterface(abc.ABC):
             unnamed_statement = select(
                 unnamed_aggregate.c.dataset_name,
                 unnamed_aggregate.c.seed_pieces,
-                unnamed_aggregate.c.logical_examples,
+                unnamed_aggregate.c.seed_group_count,
                 unnamed_aggregate.c.objectives,
                 unnamed_aggregate.c.objective_rows,
                 inline_media_count.label("inline_media"),
@@ -7407,7 +7407,7 @@ class MemoryInterface(abc.ABC):
                 if dataset_name not in summaries_by_dataset:
                     summaries_by_dataset[dataset_name] = {
                         "seed_pieces": int(row["seed_pieces"] or 0),
-                        "logical_examples": int(row["logical_examples"] or 0),
+                        "seed_group_count": int(row["seed_group_count"] or 0),
                         "objectives": int(row["objectives"] or 0),
                         "objective_rows": int(row["objective_rows"] or 0),
                         "inline_media": int(row["inline_media"] or 0) if inline_media is not None else None,
@@ -7434,7 +7434,7 @@ class MemoryInterface(abc.ABC):
             return [
                 SeedDatasetSummary(
                     dataset_name=dataset_name,
-                    logical_examples=summaries_by_dataset[dataset_name]["logical_examples"],
+                    seed_group_count=summaries_by_dataset[dataset_name]["seed_group_count"],
                     seed_pieces=summaries_by_dataset[dataset_name]["seed_pieces"],
                     objectives=summaries_by_dataset[dataset_name]["objectives"],
                     objective_rows=summaries_by_dataset[dataset_name]["objective_rows"],
@@ -7880,23 +7880,25 @@ class MemoryInterface(abc.ABC):
             )
         return list(rows[:limit]), total, next_after
 
-    def _execute_get_newest_objective_examples(self, *, dataset_names: Sequence[str]) -> dict[str, list[SeedRecord]]:
+    def _execute_get_newest_objective_seed_group_members(
+        self, *, dataset_names: Sequence[str]
+    ) -> dict[str, list[SeedRecord]]:
         """
-        Read the newest logical example with an objective in each named dataset, without counting or paging.
+        Read the newest seed group with an objective in each named dataset, without counting or paging.
 
         Returns:
-            dict[str, list[SeedRecord]]: The stored members of each dataset's example, objectives first.
+            dict[str, list[SeedRecord]]: The stored members of each dataset's seed group, objectives first.
         """
         logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
         logical_id_key = func.lower(sql_cast(logical_id, String(36)))
-        examples: dict[str, list[SeedRecord]] = {}
+        members: dict[str, list[SeedRecord]] = {}
         with closing(self._get_session()) as session:
-            # The member read binds a name and an example ID per dataset, so half the bind limit fits both.
+            # The member read binds a name and a group ID per dataset, so half the bind limit fits both.
             batch = max(1, self._MAX_BIND_VARS // 2)
             for start in range(0, len(dataset_names), batch):
                 names = list(dataset_names[start : start + batch])
                 with_objective = (
-                    select(SeedEntry.dataset_name.label("dataset_name"), logical_id.label("example_id"))
+                    select(SeedEntry.dataset_name.label("dataset_name"), logical_id.label("group_id"))
                     .where(SeedEntry.dataset_name.in_(names), SeedEntry.seed_type == "objective")
                     .distinct()
                     .subquery()
@@ -7904,15 +7906,15 @@ class MemoryInterface(abc.ABC):
                 grouped = (
                     select(
                         SeedEntry.dataset_name.label("dataset_name"),
-                        logical_id.label("example_id"),
-                        logical_id_key.label("example_id_key"),
+                        logical_id.label("group_id"),
+                        logical_id_key.label("group_id_key"),
                         func.min(SeedEntry.date_added).label("first_added"),
                     )
                     .join(
                         with_objective,
                         and_(
                             SeedEntry.dataset_name == with_objective.c.dataset_name,
-                            logical_id == with_objective.c.example_id,
+                            logical_id == with_objective.c.group_id,
                         ),
                     )
                     .where(SeedEntry.dataset_name.in_(names))
@@ -7921,18 +7923,18 @@ class MemoryInterface(abc.ABC):
                 )
                 ranked = select(
                     grouped.c.dataset_name,
-                    grouped.c.example_id,
+                    grouped.c.group_id,
                     func.row_number()
                     .over(
                         partition_by=grouped.c.dataset_name,
-                        order_by=(grouped.c.first_added.desc(), grouped.c.example_id_key.desc()),
+                        order_by=(grouped.c.first_added.desc(), grouped.c.group_id_key.desc()),
                     )
                     .label("rank"),
                 ).subquery()
                 newest = {
-                    row.dataset_name: row.example_id
+                    row.dataset_name: row.group_id
                     for row in session.execute(
-                        select(ranked.c.dataset_name, ranked.c.example_id).where(ranked.c.rank == 1)
+                        select(ranked.c.dataset_name, ranked.c.group_id).where(ranked.c.rank == 1)
                     )
                 }
                 if not newest:
@@ -7943,10 +7945,10 @@ class MemoryInterface(abc.ABC):
                 )
                 for entry in entries:
                     if newest[entry.dataset_name] == (entry.prompt_group_id or entry.id):
-                        examples.setdefault(entry.dataset_name, []).append(entry.get_seed_record())
-        return examples
+                        members.setdefault(entry.dataset_name, []).append(entry.get_seed_record())
+        return members
 
-    def _execute_get_seed_example(self, *, dataset_name: str | None, example_id: uuid.UUID) -> list[SeedRecord]:
+    def _execute_get_seed_group_members(self, *, dataset_name: str | None, group_id: uuid.UUID) -> list[SeedRecord]:
         """
         Read one complete stored seed group.
 
@@ -7955,12 +7957,12 @@ class MemoryInterface(abc.ABC):
         """
         with closing(self._get_session()) as session:
             members = self._get_dataset_seed_group_members(
-                session=session, scope=self._seed_group_scope(dataset_names=[dataset_name]), group_ids=[example_id]
+                session=session, scope=self._seed_group_scope(dataset_names=[dataset_name]), group_ids=[group_id]
             )
-        return members.get(example_id, [])
+        return members.get(group_id, [])
 
-    def _execute_get_seed_examples_by_ids(
-        self, *, dataset_name: str | None, example_ids: Sequence[uuid.UUID]
+    def _execute_get_seed_group_members_by_ids(
+        self, *, dataset_name: str | None, group_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, list[SeedRecord]]:
         """
         Read the stored members of specific seed groups in one dataset.
@@ -7969,11 +7971,11 @@ class MemoryInterface(abc.ABC):
             dict[uuid.UUID, list[SeedRecord]]: Members keyed by the requested ids that this
             dataset contains, in request order. Ids with no members are omitted.
         """
-        if not example_ids:
+        if not group_ids:
             return {}
         with closing(self._get_session()) as session:
             return self._get_dataset_seed_group_members(
-                session=session, scope=self._seed_group_scope(dataset_names=[dataset_name]), group_ids=example_ids
+                session=session, scope=self._seed_group_scope(dataset_names=[dataset_name]), group_ids=group_ids
             )
 
     def _execute_get_seed_dataset_names(self) -> Sequence[str]:
@@ -13381,11 +13383,11 @@ class MemoryInterface(abc.ABC):
         )
         return {group_id: members for (_, group_id), members in groups.items()}, total, next_after
 
-    async def get_newest_objective_examples_async(
+    async def get_newest_objective_seed_group_members_async(
         self, *, dataset_names: Collection[str]
     ) -> dict[str, list[SeedRecord]]:
         """
-        Read the newest logical example that contains an objective in each of several datasets, in one batch.
+        Read the newest seed group that contains an objective in each of several datasets, in one batch.
 
         For each name, the seed group is the one ``get_seed_group_page_async(dataset_names=[name], limit=1,
         seed_types=["objective"])`` returns first, with the same members in the same order, but nothing is
@@ -13395,54 +13397,54 @@ class MemoryInterface(abc.ABC):
             dataset_names (Collection[str]): Non-empty dataset names.
 
         Returns:
-            dict[str, list[SeedRecord]]: The stored members of each dataset's example, objectives first. A dataset
-                with no objective, or with no seeds, is left out.
+            dict[str, list[SeedRecord]]: The stored members of each dataset's seed group, objectives first. A
+                dataset with no objective, or with no seeds, is left out.
         """
         names = list(dict.fromkeys(dataset_names))
         if not names:
             return {}
         return await self._run_database_operation_async(
-            self._execute_get_newest_objective_examples, dataset_names=names
+            self._execute_get_newest_objective_seed_group_members, dataset_names=names
         )
 
-    async def get_seed_example_async(self, *, dataset_name: str | None, example_id: uuid.UUID) -> list[SeedRecord]:
+    async def get_seed_group_members_async(self, *, dataset_name: str | None, group_id: uuid.UUID) -> list[SeedRecord]:
         """
-        Read one complete logical seed example from one dataset.
+        Read one complete stored seed group from one dataset.
 
         Seeds are read as in ``get_seed_group_page_async``.
 
         Args:
             dataset_name: The dataset name. None or an empty string selects seeds without a dataset name.
-            example_id: The ``prompt_group_id`` of the example, or the seed ID of a seed without a group.
+            group_id: The ``prompt_group_id`` of the seed group, or the seed ID of a seed without a group.
 
         Returns:
             list[SeedRecord]: The stored members, objectives first. The list is empty if the
             dataset does not contain it.
         """
         return await self._run_database_operation_async(
-            self._execute_get_seed_example, dataset_name=dataset_name, example_id=example_id
+            self._execute_get_seed_group_members, dataset_name=dataset_name, group_id=group_id
         )
 
-    async def get_seed_examples_by_ids_async(
-        self, *, dataset_name: str | None, example_ids: Sequence[uuid.UUID]
+    async def get_seed_group_members_by_ids_async(
+        self, *, dataset_name: str | None, group_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, list[SeedRecord]]:
         """
-        Read specific logical examples from one dataset in one query.
+        Read specific stored seed groups from one dataset in one query.
 
-        This is the batch form of ``get_seed_example_async``; ``get_seed_group_page_async`` reads
+        This is the batch form of ``get_seed_group_members_async``; ``get_seed_group_page_async`` reads
         pages. Ids are not looked up in any other dataset.
 
         Args:
             dataset_name: The dataset name. None or an empty string selects seeds without a dataset name.
-            example_ids: Example ids to read. Each id is a ``prompt_group_id``, or a seed id when
+            group_ids: Group ids to read. Each id is a ``prompt_group_id``, or a seed id when
                 the seed has no group.
 
         Returns:
             dict[uuid.UUID, list[SeedRecord]]: Stored members for the ids this dataset contains,
-            in ``example_ids`` order, objectives first. Missing ids are omitted.
+            in ``group_ids`` order, objectives first. Missing ids are omitted.
         """
         return await self._run_database_operation_async(
-            self._execute_get_seed_examples_by_ids, dataset_name=dataset_name, example_ids=example_ids
+            self._execute_get_seed_group_members_by_ids, dataset_name=dataset_name, group_ids=group_ids
         )
 
     def get_seed_dataset_names(self) -> Sequence[str]:

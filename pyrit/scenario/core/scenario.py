@@ -44,7 +44,6 @@ from pyrit.models import (
     BoundedDatasetSize,
     ComponentIdentifier,
     ComponentType,
-    DatasetExampleSelectionError,
     DatasetFetchPolicy,
     DatasetLimitInput,
     DatasetLimitState,
@@ -79,6 +78,7 @@ from pyrit.models import (
     SeedGroupIssue,
     SeedGroupOutcome,
     SeedGroupRequirements,
+    SeedGroupSelectionError,
     config_hash,
 )
 from pyrit.models.dataset_limit import ResolvedDatasetLimit
@@ -1465,6 +1465,8 @@ class Scenario(ABC):
 
         Returns the class's ``REQUIREMENTS``. Override it only when a requirement depends on the run,
         such as the selected datasets; the override may read the resolved run configuration.
+        The catalog also calls it on an unconfigured instance, before any run configuration is resolved,
+        so an override must handle that state rather than raise; an exception fails the whole catalog listing.
         Bump the scenario's definition version when a released scenario newly rejects an input.
         Stored catalog facts are only hints: the selected contents are validated before sampling,
         and the stored population is checked again on resume.
@@ -1761,14 +1763,14 @@ class Scenario(ABC):
         settings.
 
         Raises:
-            DatasetExampleSelectionError: ``unsupported``, with the scenario's reason, if it doesn't
+            SeedGroupSelectionError: ``unsupported``, with the scenario's reason, if it doesn't
                 run exact seed-group lists.
             ValueError: If the scenario's parameters are invalid, or the technique selection or objective
                 target fails the scenario's requirements.
         """
         unsupported_reason = self.get_exact_selection_unsupported_reason()
         if unsupported_reason is not None:
-            raise DatasetExampleSelectionError(code="unsupported", detail=unsupported_reason)
+            raise SeedGroupSelectionError(code="unsupported", detail=unsupported_reason)
         await asyncio.to_thread(
             self._resolve_runtime_configuration, require_objective_target=False, require_minimum_selection=False
         )

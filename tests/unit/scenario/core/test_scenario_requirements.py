@@ -93,6 +93,36 @@ def test_required_techniques_name_each_one_a_selection_leaves_out() -> None:
     ]
 
 
+def test_describe_lets_each_role_describe_itself_and_names_required_techniques() -> None:
+    requirements = ScenarioRequirements(
+        objective_target=_SYSTEM_PROMPT,
+        seed_group=SeedGroupRequirements(user_prompts_only=True),
+        baseline_seed_group=SeedGroupRequirements(required_user_prompt=True),
+        objective_scorer=ScorerRequirements(required=frozenset({ScorerCapabilityName.TRUE_FALSE})),
+        adversarial_chat=CHAT_TARGET_REQUIREMENTS,
+        required_techniques=("prompt_sending",),
+    )
+
+    summary = requirements.describe()
+
+    assert summary.objective_target == _SYSTEM_PROMPT.describe()
+    assert summary.seed_group == requirements.seed_group.describe()
+    assert summary.baseline_seed_group == requirements.baseline_seed_group.describe()
+    assert summary.objective_scorer == requirements.objective_scorer.describe()
+    assert summary.adversarial_chat == CHAT_TARGET_REQUIREMENTS.describe()
+    assert [(item.name, item.description) for item in summary.required_techniques] == [
+        ("prompt_sending", "the 'prompt_sending' technique")
+    ]
+    assert ScenarioRequirements().describe().model_dump() == {
+        "objective_target": [],
+        "seed_group": [],
+        "baseline_seed_group": [],
+        "objective_scorer": [],
+        "adversarial_chat": [],
+        "required_techniques": [],
+    }
+
+
 @pytest.mark.parametrize(
     "seed_group",
     [SeedGroupRequirements(objective_only=True), SeedGroupRequirements(objective_only=True, try_adapt=True)],

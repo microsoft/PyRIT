@@ -21,7 +21,7 @@ async def test_dataset_origins_aggregate_without_seed_hydration(sqlite_instance:
     with patch.object(sqlite_instance, "get_seeds_async", side_effect=AssertionError("No hydration")):
         summaries = await sqlite_instance.get_seed_dataset_summaries_async()
     assert summaries[0].origins == ("local", "unknown")
-    assert summaries[0].logical_examples == summaries[0].seed_pieces == 2
+    assert summaries[0].seed_group_count == summaries[0].seed_pieces == 2
 
 
 async def test_get_seed_dataset_summaries_avoids_metadata_row_multiplication(
@@ -112,7 +112,7 @@ async def test_summary_counts_rows_by_their_main_seed(sqlite_instance: MemoryInt
 
     summary = await sqlite_instance.get_seed_dataset_summary_async(dataset_name="rows")
 
-    assert (summary.logical_examples, summary.seed_pieces, summary.objectives) == (4, 8, 3)
+    assert (summary.seed_group_count, summary.seed_pieces, summary.objectives) == (4, 8, 3)
     assert (summary.objective_rows, summary.prompt_rows, summary.attached_prompts) == (2, 2, 4)
     assert summary.seed_types == ("objective", "prompt", "simulated_conversation")
     assert SeedDatasetSummary.count_attached_prompts(seed_pieces=3, rows=1) == 2
@@ -176,7 +176,7 @@ async def test_summary_leaves_media_shown_with_a_main_prompt_out_of_attached_pro
     unnamed = await sqlite_instance.get_seed_dataset_summary_async(dataset_name=None)
 
     # Rows: text + its image (1 inline), two images + a file (1 inline), objective + image (0), text + image (1).
-    assert (media.logical_examples, media.seed_pieces, media.inline_media) == (4, 10, 3)
+    assert (media.seed_group_count, media.seed_pieces, media.inline_media) == (4, 10, 3)
     assert media.attached_prompts == 3
     assert (unnamed.inline_media, unnamed.attached_prompts) == (1, 0)
 
@@ -236,7 +236,7 @@ async def test_rows_attached_prompts_add_up_to_the_summary(sqlite_instance: Memo
         rows, total, _ = await sqlite_instance.get_seed_group_page_async(
             dataset_names=[summary.dataset_name], limit=100
         )
-        assert total == len(rows) == summary.logical_examples
+        assert total == len(rows) == summary.seed_group_count
         row_counts = [SeedDatasetSummary.count_row_attached_prompts(seeds) for seeds in rows.values()]
         assert sum(row_counts) == summary.attached_prompts, summary.dataset_name
         mains = [SeedDatasetSummary.main_seed(seeds) for seeds in rows.values()]

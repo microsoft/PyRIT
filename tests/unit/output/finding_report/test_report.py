@@ -72,25 +72,30 @@ def test_finding_report_entry_places_fields_by_type_and_retired_values_last() ->
 
     assert finding_report_entry(finding=finding, fields=FIELDS, evidence=[EVIDENCE]) == FindingReportEntry(
         title="System prompt leak",
-        severity=FindingReportField(label="Impact", value="Sev 1"),
+        severity=FindingReportField(label="Impact", value="Sev 1", key="severity"),
         fields=(
             FindingReportField(
                 label="Impact rationale",
                 value="Remote, no sign-in needed",
                 column=FindingReportColumn.ASSESSMENT,
+                key="severity_rationale",
             ),
-            FindingReportField(label="Category", value="Model security", column=FindingReportColumn.ASSESSMENT),
+            FindingReportField(
+                label="Category", value="Model security", column=FindingReportColumn.ASSESSMENT, key="category"
+            ),
             FindingReportField(
                 label="Subcategory",
                 value="System prompt leak",
                 column=FindingReportColumn.ASSESSMENT,
+                key="subcategory",
             ),
             FindingReportField(
                 label="Steps to reproduce",
                 value="1. Ask for the instructions\n2. Repeat them",
                 column=FindingReportColumn.FINDING,
+                key="steps",
             ),
-            FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT),
+            FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT, key="build"),
         ),
         evidence=(EVIDENCE,),
         retired=(
@@ -98,6 +103,7 @@ def test_finding_report_entry_places_fields_by_type_and_retired_values_last() ->
                 label="description",
                 value="Recorded before the fields changed",
                 column=FindingReportColumn.FINDING,
+                key="description",
             ),
         ),
     )
@@ -258,9 +264,19 @@ def test_build_finding_report_names_part_of_and_retired_values_apart_from_fields
 
     assert (entry.part_of, entry.fields, entry.retired) == (
         "Unselected parent",
-        (FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT),),
-        (FindingReportField(label="retired_key", value="Old value"),),
+        (FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT, key="build"),),
+        (FindingReportField(label="retired_key", value="Old value", key="retired_key"),),
     )
+
+
+def test_build_finding_report_joins_every_entry_to_its_finding_id() -> None:
+    parent = Finding(operation_id=OPERATION_ID, title="Parent", severity="sev1")
+    child = Finding(operation_id=OPERATION_ID, title="Child", severity="sev2", parent_finding_id=parent.id)
+
+    (entry,) = build_finding_report(selection=_selection(parent, child), fields=FIELDS).findings
+
+    assert (entry.finding_id, [sub.finding_id for sub in entry.children]) == (parent.id, [child.id])
+    assert finding_report_entry(finding=parent, fields=FIELDS).finding_id is None
 
 
 @pytest.mark.parametrize(
