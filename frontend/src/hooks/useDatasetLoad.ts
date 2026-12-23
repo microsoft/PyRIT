@@ -33,13 +33,15 @@ export function useDatasetLoad(
     const requested = datasetName
     setLoadingKey(requested)
     setFailure(null)
+    // Cleared even after the page moves on, so returning to this dataset doesn't show it loading forever.
+    const finish = (): void => { setLoadingKey((key) => key === requested ? null : key) }
     datasetsApi.loadDataset(requested, reload).then((dataset) => {
+      finish()
       if (currentKey.current !== requested) return
-      setLoadingKey(null)
       onLoadedRef.current(dataset)
     }).catch((err: unknown) => {
+      finish()
       if (currentKey.current !== requested) return
-      setLoadingKey(null)
       setFailure({ key: requested, error: toApiError(err) })
     })
   }, [datasetName, reload])

@@ -82,6 +82,8 @@ describe('useDatasetLoad', () => {
 
     expect(onLoaded).not.toHaveBeenCalled()
     expect(result.current.error).toBeNull()
+    rerender({ datasetName: 'beaver' })
+    expect(result.current.loading).toBe(false)
   })
 
   it('does not report a load that finishes after unmount', async () => {
