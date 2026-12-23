@@ -3,11 +3,12 @@
 
 """Bounded stored facts and portable dataset compatibility queries."""
 
+from collections import Counter
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event, select, update
+from sqlalchemy import event, func, null, select, update
 from sqlalchemy.dialects import mssql, sqlite
 from sqlalchemy.dialects.mssql import pyodbc
 from sqlalchemy.engine import Dialect, Engine
@@ -16,6 +17,9 @@ from pyrit.memory import SeedEntry, SQLiteMemory
 from pyrit.models import (
     AssertGroupMetadata,
     AttackSeedGroup,
+    Contains,
+    OutputMatches,
+    SatisfiesRubric,
     SeedGroupCheck,
     SeedGroupRequirements,
     SeedObjective,
@@ -216,6 +220,72 @@ async def test_metadata_presence_matches_literal_keys_async(*, sqlite_instance: 
     assert profiles[0].metadata_keys == (key,)
 
 
+async def test_group_profiles_report_condition_types_and_rule_out_groups_without_them_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    rubric = SatisfiesRubric(rubric="Cites a source.")
+    matches = OutputMatches(matcher=Contains(value="R-1"))
+    seeds = [
+        SeedObjective(value="graded", dataset_name="rubrics", conditions=[rubric]),
+        SeedObjective(value="graded and matched", dataset_name="rubrics", conditions=[matches, rubric]),
+        SeedObjective(value="graded", dataset_name="mixed", conditions=[rubric]),
+        SeedObjective(value="matched", dataset_name="mixed", conditions=[matches]),
+        SeedObjective(value="plain", dataset_name="mixed"),
+        SeedObjective(value="legacy", dataset_name="mixed"),
+    ]
+    await sqlite_instance.add_seeds_to_memory_async(seeds=seeds, added_by="test")
+    # Objectives without conditions store the JSON text null; older rows can hold SQL NULL.
+    async with await sqlite_instance.get_session_async() as session:
+        await session.execute(update(SeedEntry).where(SeedEntry.value == "legacy").values(conditions=null()))
+        await session.commit()
+        storage = await session.execute(select(SeedEntry.value, func.typeof(SeedEntry.conditions)))
+        stored = dict(storage.all())
+    assert (stored["plain"], stored["legacy"]) == ("text", "null")
+
+    with patch.object(sqlite_instance, "get_seeds_async", side_effect=AssertionError("Profiles must not hydrate.")):
+        profiles = await sqlite_instance.get_seed_dataset_group_profiles_async(
+            condition_types=["satisfies_rubric", "output_matches"]
+        )
+
+    counts: Counter[tuple[str, tuple[str, ...]]] = Counter()
+    for profile in profiles:
+        counts[profile.dataset_name, profile.condition_types] += profile.group_count
+    assert counts == {
+        ("rubrics", ("satisfies_rubric",)): 1,
+        ("rubrics", ("satisfies_rubric", "output_matches")): 1,
+        ("mixed", ("satisfies_rubric",)): 1,
+        ("mixed", ("output_matches",)): 1,
+        ("mixed", ()): 2,
+    }
+    requirements = SeedGroupRequirements(
+        checks=(SeedGroupCheck(name="rubric", description="grading rubric", objective_condition_type=SatisfiesRubric),)
+    )
+    assert (
+        assess_candidate_profiles(
+            profiles=[profile for profile in profiles if profile.dataset_name == "rubrics"], requirements=requirements
+        )
+        == []
+    )
+    assert assess_candidate_profiles(
+        profiles=[profile for profile in profiles if profile.dataset_name == "mixed"], requirements=requirements
+    ) == ["Requires valid grading rubric (rubric): the objective has no SatisfiesRubric condition. (3 group(s))"]
+
+
+@pytest.mark.parametrize("dialect", [sqlite.dialect(), mssql.dialect()])
+def test_group_profile_query_reads_condition_types_only_from_stored_arrays(dialect: Dialect) -> None:
+    statement = SQLiteMemory._build_seed_dataset_group_profiles_statement(
+        metadata_keys=[], condition_types=["satisfies_rubric"]
+    )
+    sql = str(statement.compile(dialect=dialect, compile_kwargs={"literal_binds": True}))
+    assert "'satisfies_rubric'" in sql
+    # SQL Server's OPENJSON rejects the JSON text null, so only stored arrays are expanded.
+    if dialect.name == "mssql":
+        assert "OPENJSON(CASE WHEN (CASE WHEN LEFT(" in sql
+        assert "JSON_VALUE" not in sql
+    else:
+        assert "json_each(CASE WHEN (CASE WHEN json_type(" in sql
+
+
 @pytest.mark.parametrize("dialect", [sqlite.dialect(), mssql.dialect()])
 def test_group_profile_query_uses_portable_presence_projections(dialect: Dialect) -> None:
     statement = SQLiteMemory._build_seed_dataset_group_profiles_statement(metadata_keys=["policy"])
@@ -236,7 +306,9 @@ def test_group_profile_query_uses_portable_presence_projections(dialect: Dialect
 def test_group_profile_query_groups_by_columns_without_bound_parameters_for_sql_server() -> None:
     # pyodbc sends each bind as its own parameter, and SQL Server can't match a parameterized
     # SELECT expression to a parameterized GROUP BY expression.
-    statement = SQLiteMemory._build_seed_dataset_group_profiles_statement(metadata_keys=["policy"])
+    statement = SQLiteMemory._build_seed_dataset_group_profiles_statement(
+        metadata_keys=["policy"], condition_types=["satisfies_rubric"]
+    )
     sql = str(statement.compile(dialect=pyodbc.dialect(paramstyle="qmark")))
     _, inner, outer = sql.split("GROUP BY")
     assert "?" not in inner.split(") AS ")[0]

@@ -40,8 +40,8 @@ jest.mock('@/services/api', () => ({
   convertersApi: { listConverters: jest.fn() },
   attacksApi: { getConversation: jest.fn(), saveConversation: jest.fn() },
   datasetsApi: { listDatasets: jest.fn().mockResolvedValue({ items: ['harmbench', 'ds_a', 'ds_b', 'remote', 'stale-dataset'].map((name) => ({
-    name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-    logical_examples: 8, seed_pieces: null, objectives: null, modalities: ['text', 'image_path', 'audio_path'],
+    name, dataset_name: name, loaded: true, provider_available: true,
+    seed_group_count: 8, seed_pieces: null, objectives: null, modalities: ['text', 'image_path', 'audio_path'],
     harm_categories: ['cyber', 'violence', 'other'], has_unlabeled_harm_categories: false,
   })) }) },
   scenarioPresetsApi: { get: jest.fn() },
@@ -82,8 +82,8 @@ function techniqueConfiguration(name: string): TechniqueConfiguration {
 }
 
 const MISSING_HARMBENCH: DatasetInfo = {
-  name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true,
-  logical_examples: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
+  name: 'harmbench', dataset_name: 'harmbench', loaded: false, provider_available: true,
+  seed_group_count: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
   attached_prompts: null, seed_types: [], modalities: [], harm_categories: [],
   has_unlabeled_harm_categories: false,
 }
@@ -392,8 +392,8 @@ describe('ScenarioDetail', () => {
     mockGetScenario.mockResolvedValue(makeScenario())
     jest.mocked(scenariosApi.listCompatibleDatasets).mockReset().mockResolvedValue({
       items: ['harmbench', 'ds_a', 'ds_b', 'remote', 'stale-dataset'].map((name) => ({
-        name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective' as const],
+        name, dataset_name: name, loaded: true, provider_available: true,
+        seed_group_count: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective' as const],
         modalities: ['text', 'image_path', 'audio_path'],
         harm_categories: ['cyber', 'violence', 'other'], has_unlabeled_harm_categories: false,
       })),
@@ -475,7 +475,7 @@ describe('ScenarioDetail', () => {
   it('loads a dataset selected while another load is running', async () => {
     const user = userEvent.setup()
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
-      MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'remote', selection_key: 'dataset:named:remote' },
+      MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'remote', dataset_name: 'remote' },
     ] })
     jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => {}))
     renderDetail('/scanner/launch/foundry.red_team_agent')
@@ -491,7 +491,7 @@ describe('ScenarioDetail', () => {
   it('shows a failed load with a Retry that loads only the failed dataset again', async () => {
     const user = userEvent.setup()
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
-      MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'remote', selection_key: 'dataset:named:remote' },
+      MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'remote', dataset_name: 'remote' },
     ] })
     jest.mocked(scenariosApi.loadDatasets).mockReturnValueOnce(new Promise(() => {}))
       .mockRejectedValueOnce(new Error('Provider offline.'))
@@ -515,7 +515,7 @@ describe('ScenarioDetail', () => {
     const user = userEvent.setup()
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
       MISSING_HARMBENCH,
-      { ...MISSING_HARMBENCH, name: 'local_only', selection_key: 'dataset:named:local_only', provider_available: false },
+      { ...MISSING_HARMBENCH, name: 'local_only', dataset_name: 'local_only', provider_available: false },
     ] })
     jest.mocked(scenariosApi.loadDatasets).mockRejectedValueOnce(new Error('Provider offline.'))
     renderDetail('/scanner/launch/foundry.red_team_agent')
@@ -2429,6 +2429,91 @@ describe('ScenarioDetail', () => {
     expect(mockStartRun.mock.calls[0][0].include_baseline).toBe(false)
   })
 
+  describe('Unselect all', () => {
+    const PRESET_TOKEN = 'role_play:converter.translation_spanish'
+
+    it('clears selected techniques, preset tokens, and the baseline, keeping focus on the button', async () => {
+      const user = userEvent.setup()
+      mockGetPreset.mockResolvedValue(makePresetResponse({ techniques: ['crescendo', PRESET_TOKEN] }))
+      renderDetail('/scanner/launch/foundry.red_team_agent?preset=spanish_probe')
+      expect(await screen.findByTestId('techniques-without-checkbox')).toHaveTextContent(PRESET_TOKEN)
+      expect(screen.getByRole('checkbox', { name: 'crescendo' })).toBeChecked()
+      expect(screen.getByTestId('baseline-checkbox')).toBeChecked()
+
+      const unselectAll = screen.getByRole('button', { name: 'Unselect all' })
+      await user.click(unselectAll)
+
+      expect(screen.getByRole('checkbox', { name: 'crescendo' })).not.toBeChecked()
+      expect(screen.getByRole('checkbox', { name: 'default_technique' })).not.toBeChecked()
+      expect(screen.queryByTestId('techniques-without-checkbox')).not.toBeInTheDocument()
+      expect(screen.getByTestId('baseline-checkbox')).not.toBeChecked()
+      expect(unselectAll).toHaveAttribute('aria-disabled', 'true')
+      expect(unselectAll).toHaveFocus()
+    })
+
+    it('leaves a forbidden baseline disabled and unchecked', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ baseline_policy: 'forbidden' }))
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+      const unselectAll = await screen.findByRole('button', { name: 'Unselect all' })
+
+      await user.click(unselectAll)
+
+      expect(screen.getByTestId('technique-default_technique')).not.toBeChecked()
+      expect(screen.getByTestId('baseline-checkbox')).toBeDisabled()
+      expect(screen.getByTestId('baseline-checkbox')).not.toBeChecked()
+      expect(unselectAll).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('is disabled once nothing it would clear is selected', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+      const unselectAll = await screen.findByRole('button', { name: 'Unselect all' })
+
+      await user.click(screen.getByTestId('technique-default_technique'))
+      expect(unselectAll).not.toHaveAttribute('aria-disabled')
+      await user.click(screen.getByTestId('baseline-checkbox'))
+      expect(unselectAll).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('is disabled while the scan launches', async () => {
+      const user = userEvent.setup()
+      mockStartRun.mockReturnValue(new Promise(() => {}))
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+      expect(await screen.findByRole('button', { name: 'Unselect all' })).not.toHaveAttribute('aria-disabled')
+
+      await confirmRunPreview(user)
+
+      await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+      expect(screen.getByTestId('technique-default_technique')).toBeDisabled()
+      // The preview dialog stays open while the scan launches, so the form behind it is hidden from the tree.
+      expect(screen.getByRole('button', { name: 'Unselect all', hidden: true })).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('is absent when the scenario takes exactly one technique', async () => {
+      mockGetScenario.mockResolvedValue(makeScenario({ max_concrete_techniques: 1 }))
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+      await screen.findByRole('radio', { name: 'default_technique' })
+
+      expect(screen.queryByRole('button', { name: 'Unselect all' })).not.toBeInTheDocument()
+    })
+
+    it('leaves launch blocked by the empty-selection problem', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+
+      await user.click(await screen.findByRole('button', { name: 'Unselect all' }))
+
+      expect(screen.getByRole('alert')).toHaveTextContent('Select at least one attack technique.')
+      const launch = screen.getByRole('button', { name: 'Launch scan' })
+      await waitFor(() => expect(launch).toBeEnabled())
+      await user.click(launch)
+      expect(within(screen.getByTestId('launch-problems')).getAllByRole('listitem').map((item) => item.textContent))
+        .toEqual(['Select at least one attack technique.Go to techniques'])
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+  })
+
   it('renders scenario-specific parameters and omits common/opaque parameter names', async () => {
     mockGetScenario.mockResolvedValue(
       makeScenario({
@@ -2550,7 +2635,7 @@ describe('ScenarioDetail', () => {
 
     await user.hover(within(estimate).getByText('Dataset selection limit'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent(
-      'The configured maximum number of examples to select. The actual selection may be smaller after filtering or because fewer examples are available.',
+      'The configured maximum number of seed groups to select. The actual selection may be smaller after filtering or because fewer seed groups are available.',
     )
     const preview = await openRunPreview(user)
     expect(within(preview).getByText(/dataset selection limit: 8/i)).toBeInTheDocument()
@@ -2791,8 +2876,8 @@ describe('ScenarioDetail', () => {
     jest.useFakeTimers()
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [{
-      name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: true, provider_available: true,
-      logical_examples: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective'],
+      name: 'harmbench', dataset_name: 'harmbench', loaded: true, provider_available: true,
+      seed_group_count: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective'],
       origins: [origin], modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
     }] })
     mockEstimateRun.mockResolvedValue({
@@ -2861,10 +2946,10 @@ describe('ScenarioDetail', () => {
 
   it('names only datasets that can refresh and marks stored ones without a provider', async () => {
     const user = userEvent.setup()
-    const stored = { ...MISSING_HARMBENCH, name: 'generated', selection_key: 'dataset:named:generated', loaded: true,
-      provider_available: false, logical_examples: 4, origins: ['generated'] }
-    const remote = { ...MISSING_HARMBENCH, name: 'remote', selection_key: 'dataset:named:remote', loaded: true,
-      logical_examples: 4, origins: ['remote'] }
+    const stored = { ...MISSING_HARMBENCH, name: 'generated', dataset_name: 'generated', loaded: true,
+      provider_available: false, seed_group_count: 4, origins: ['generated'] }
+    const remote = { ...MISSING_HARMBENCH, name: 'remote', dataset_name: 'remote', loaded: true,
+      seed_group_count: 4, origins: ['remote'] }
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [stored, remote] })
     mockEstimateRun.mockImplementation(async (_name: string, request: ScenarioRunSizeEstimateRequest) => ({
       ...makeEstimate(8), effective_datasets: {
@@ -2897,11 +2982,11 @@ describe('ScenarioDetail', () => {
 
   it('warns that Regenerate runs generation again only for datasets with saved generation settings', async () => {
     const user = userEvent.setup()
-    const regenerable = { ...MISSING_HARMBENCH, name: 'regenerable', selection_key: 'dataset:named:regenerable', loaded: true,
-      provider_available: false, regeneration_available: true, logical_examples: 4, origins: ['generated'] }
-    const imported = { ...regenerable, name: 'imported', selection_key: 'dataset:named:imported', regeneration_available: false }
-    const remote = { ...MISSING_HARMBENCH, name: 'remote', selection_key: 'dataset:named:remote', loaded: true,
-      logical_examples: 4, origins: ['remote'] }
+    const regenerable = { ...MISSING_HARMBENCH, name: 'regenerable', dataset_name: 'regenerable', loaded: true,
+      provider_available: false, regeneration_available: true, seed_group_count: 4, origins: ['generated'] }
+    const imported = { ...regenerable, name: 'imported', dataset_name: 'imported', regeneration_available: false }
+    const remote = { ...MISSING_HARMBENCH, name: 'remote', dataset_name: 'remote', loaded: true,
+      seed_group_count: 4, origins: ['remote'] }
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [regenerable, imported, remote] })
     mockEstimateRun.mockImplementation(async (_name: string, request: ScenarioRunSizeEstimateRequest) => ({
       ...makeEstimate(8), effective_datasets: {
@@ -4142,7 +4227,7 @@ describe('ScenarioDetail', () => {
       }))
       // The selected choices are missing and have a provider, so only the compatible-only rule keeps them from loading.
       jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
-        MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'ds_a', selection_key: 'dataset:named:ds_a' },
+        MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'ds_a', dataset_name: 'ds_a' },
       ] })
       renderDetail('/scanner/launch/foundry.assert_policy')
       await screen.findByText('harmbench (Unknown)')

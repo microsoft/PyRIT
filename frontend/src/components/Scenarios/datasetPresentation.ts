@@ -1,3 +1,4 @@
+import { counted } from '@/components/Datasets/datasetFacts'
 import type {
   DatasetFetchPolicy,
   DatasetInfo,
@@ -132,9 +133,9 @@ export function parseCaseLimit(text: string): number | null {
 export function datasetSize(
   dataset: DatasetInfo | undefined, limit: ScenarioDatasetSettings['max_total'],
 ): string {
-  const count = dataset?.loaded ? dataset.logical_examples : null
+  const count = dataset?.loaded ? dataset.seed_group_count : null
   if (limit === 'all') return count != null
-    ? `${count.toLocaleString()} examples`
+    ? counted(count, 'seed group')
     : dataset?.loaded ? 'Loaded' : 'Not loaded'
   return count != null
     ? `Up to ${Math.min(limit, count).toLocaleString()} of ${count.toLocaleString()}`
