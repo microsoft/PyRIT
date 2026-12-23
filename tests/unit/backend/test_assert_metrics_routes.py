@@ -50,7 +50,7 @@ def test_assert_metrics_computes_for_an_assert_run(client: TestClient) -> None:
 
 
 def test_assert_metrics_serializes_technique_rates(client: TestClient) -> None:
-    rate = _rate(flagged=1, applicable=4, not_applicable=1)
+    rate = _rate(flags=[("a", True), ("b", False), ("c", False), ("d", False)], not_applicable=1)
     metrics = AssertPolicyMetrics(
         scenario_result_id="saved",
         judgment_mode="category_validated",

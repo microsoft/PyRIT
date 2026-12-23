@@ -7,6 +7,7 @@ import random
 import pytest
 
 from pyrit.analytics import ClusteredSuccessRateInterval, compute_clustered_success_rate_ci
+from pyrit.analytics.clustered_outcome_statistics import compute_clustered_rate_interval
 from pyrit.models import AttackOutcome
 from pyrit.models.analytics import compute_wilson_ci
 
@@ -219,3 +220,12 @@ def test_string_outcomes_match_enum_outcomes() -> None:
 def test_unsupported_outcome_raises() -> None:
     with pytest.raises(ValueError, match="unsupported attack outcome"):
         compute_clustered_success_rate_ci(outcomes_by_cluster={"a": [S, "bogus"]})
+
+
+@pytest.mark.parametrize("confidence_level", [0.9, 0.95])
+def test_rate_interval_uses_the_requested_level(confidence_level: float) -> None:
+    # Two objectives that never agree: n_eff is 1, on 1 degree of freedom.
+    critical_value = math.tan(math.pi * confidence_level / 2)
+    size, lower, upper = compute_clustered_rate_interval(clusters=[(3, 3), (0, 3)], confidence_level=confidence_level)
+    assert size == pytest.approx(1)
+    assert (lower, upper) == pytest.approx(_half_rate_bounds(sample_size=1, critical_value=critical_value))
