@@ -191,7 +191,7 @@ class AttackExecutorResult(Generic[AttackResultT]):
             if len(self.input_indices) != len(self.completed_results):
                 raise ValueError("input_indices length must match completed_results length.")
             return dict(zip(self.input_indices, self.completed_results, strict=True))
-        if self.incomplete_objectives:
+        if self.incomplete_objectives and self.completed_results:
             raise ValueError("input_indices is required to correlate partial results with input positions.")
         return dict(enumerate(self.completed_results))
 

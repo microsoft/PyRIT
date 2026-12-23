@@ -1149,6 +1149,14 @@ class TestAttackExecutorResult:
         with pytest.raises(ValueError, match="input_indices is required"):
             partial_without_indices.results_by_input_index()
 
+        all_failed = AttackExecutorResult(
+            completed_results=[],
+            incomplete_objectives=[("Obj0", RuntimeError("failed"))],
+            input_indices=[],
+        )
+        assert all_failed.results_by_input_index() == {}
+        assert all_failed.get_result_for_input(index=0) is None
+
         with pytest.raises(ValueError, match="non-negative integer"):
             complete.get_result_for_input(index=-1)
 
