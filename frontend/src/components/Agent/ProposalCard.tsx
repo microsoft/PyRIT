@@ -3,7 +3,9 @@ import { useCallback, useId, useRef, useState, type ReactNode, type RefObject } 
 import { Button, Text } from '@fluentui/react-components'
 import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 
-import type { AgentActiveDecision, AgentCall, AgentProposalActionFailure, AgentProposalActions } from '@/types'
+import type {
+  AgentActiveDecision, AgentCall, AgentProposalAction, AgentProposalActionFailure, AgentProposalActions,
+} from '@/types'
 import { proposalCompleted } from '@/utils/agentConversationItems'
 import { fluentRef } from '@/utils/fluentRef'
 
@@ -32,9 +34,17 @@ export function ToggledRegion({ id, className, toggle, children }: ToggledRegion
   return <div id={id} className={className} ref={returnFocus}>{children}</div>
 }
 
+interface ProposalApproval {
+  readonly action: Exclude<AgentProposalAction, 'dismiss'>
+  readonly label: string
+  readonly busyLabel: string
+  readonly approve: () => Promise<AgentProposalActionFailure | null>
+}
+
 interface ProposalDecisions {
   readonly actions: AgentProposalActions
   readonly responding: boolean
+  readonly approval: ProposalApproval
 }
 
 interface ProposalCardProps {
@@ -50,6 +60,8 @@ interface ProposalCardProps {
   readonly decisions?: ProposalDecisions | undefined
   /** The proposal's recorded outcome, or what it waits on; a newer failure, or a retry in flight, replaces it. */
   readonly receipt?: ReactNode
+  /** Where to check after a failure that the backend may have acted on anyway. */
+  readonly uncertainNote?: ReactNode
   /** The details, rendered only while expanded. */
   readonly children: ReactNode
 }
@@ -60,7 +72,7 @@ interface ProposalCardProps {
  * or, when the backend may have acted, until the read after it finishes with one.
  */
 export default function ProposalCard({
-  proposal, kind, headline, status, expanded, onExpandedChange, activeDecision, decisions, receipt,
+  proposal, kind, headline, status, expanded, onExpandedChange, activeDecision, decisions, receipt, uncertainNote,
   children,
 }: ProposalCardProps) {
   const styles = useProposalCardStyles()
@@ -82,14 +94,14 @@ export default function ProposalCard({
 
   let buttons: ReactNode = null
   if (decisions !== undefined) {
-    const { actions, responding } = decisions
+    const { actions, responding, approval } = decisions
     const decisionsOff = responding || activeDecision !== null
     buttons = (
       <>
         <Button appearance="primary" size="small" className={styles.button} disabled={decisionsOff}
-          disabledFocusable={deciding === 'execute'}
-          onClick={() => { void decide(() => actions.execute(proposal.id)) }}>
-          {busy === 'execute' ? 'Executing…' : 'Execute'}
+          disabledFocusable={deciding === approval.action}
+          onClick={() => { void decide(approval.approve) }}>
+          {busy === approval.action ? approval.busyLabel : approval.label}
         </Button>
         <Button size="small" className={styles.button} disabled={decisionsOff}
           disabledFocusable={deciding === 'dismiss'} onClick={() => { void decide(() => actions.dismiss(proposal.id)) }}>
@@ -105,7 +117,12 @@ export default function ProposalCard({
 
   let outcome: ReactNode = receipt
   if (failure !== null) {
-    outcome = <Text as="p" size={200} role="alert" className={styles.error}>{failure.detail}</Text>
+    outcome = (
+      <>
+        <Text as="p" size={200} role="alert" className={styles.error}>{failure.detail}</Text>
+        {failure.uncertain && uncertainNote}
+      </>
+    )
   } else if (buttons !== null && busy !== null) {
     outcome = null
   }

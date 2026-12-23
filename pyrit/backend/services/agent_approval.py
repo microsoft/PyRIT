@@ -3,11 +3,13 @@
 
 """Owner decisions on stored REST calls. Tool providers never receive an execution capability."""
 
-from typing import Literal
+import json
+from typing import Any, Literal
 from uuid import UUID
 
 import httpx
 
+from pyrit.backend.models.common import SCENARIO_START_OUTCOME_UNKNOWN_PROBLEM_TYPE
 from pyrit.backend.services.agent_tools import AgentRestToolset
 from pyrit.memory import CentralMemory
 from pyrit.models.agent_approval import CoPyRITPendingCall
@@ -73,21 +75,28 @@ class AgentApprovalService:
     ) -> CoPyRITPendingCall:
         memory = CentralMemory.get_memory_instance()
         outcome: Literal["succeeded", "failed", "unknown"] = "unknown"
+        result: dict[str, Any] | None = None
         detail: str | None = (
             "The outcome could not be confirmed. Check the destination before requesting another change."
         )
+        arguments = call.arguments
+        if call.operation == AgentRestToolset.SCAN:
+            # A repeated start with the call's ID returns its scan instead of starting another.
+            arguments = {**arguments, "client_request_id": str(call.id)}
         try:
             text, failed = await toolset.call_async(
-                name=call.operation, arguments=call.arguments, authorization=authorization, compact=False
+                name=call.operation, arguments=arguments, authorization=authorization, compact=False
             )
             if failed:
                 code, reason = toolset.read_failure(text)
-                if 400 <= code < 500 and code != 408:
+                if 400 <= code < 500 and code != 408 and not _start_outcome_unknown(text):
                     outcome = "failed"
                     detail = reason
                     raise AgentProposalError(status_code=code, detail=detail)
-                raise AgentProposalError(status_code=500, detail=detail)
-            # The response can contain caller-private data. Only record that the request succeeded.
+                raise AgentProposalError(status_code=500, detail=f"{detail} {reason}")
+            # The response can contain caller-private data. Record only the scan a start returned.
+            if call.operation == AgentRestToolset.SCAN:
+                result = {"scenario_result_id": _started_scan(text)}
             outcome = "succeeded"
             detail = None
         except (httpx.HTTPError, OSError, ValueError) as error:
@@ -97,10 +106,23 @@ class AgentApprovalService:
         finally:
             # A lost reply or cancellation is not a refusal. Never unlock the call on that evidence.
             recorded = await memory.finish_copyrit_agent_call_async(
-                conversation_id=call.conversation_id, call_id=call.id, status=outcome, result=None, detail=detail
+                conversation_id=call.conversation_id, call_id=call.id, status=outcome, result=result, detail=detail
             )
             if not recorded:
                 raise AgentProposalError(
                     status_code=500, detail="The decision could not be recorded. Do not repeat it."
                 )
-        return call.model_copy(update={"status": outcome, "result": None, "detail": detail})
+        return call.model_copy(update={"status": outcome, "result": result, "detail": detail})
+
+
+def _start_outcome_unknown(text: str) -> bool:
+    error = json.loads(text).get("error")
+    problem_type = error.get("type") if isinstance(error, dict) else None
+    return isinstance(problem_type, str) and problem_type == SCENARIO_START_OUTCOME_UNKNOWN_PROBLEM_TYPE
+
+
+def _started_scan(text: str) -> str:
+    scan_id = json.loads(text).get("scenario_result_id")
+    if not isinstance(scan_id, str) or not scan_id:
+        raise ValueError("The start response named no scan.")
+    return scan_id

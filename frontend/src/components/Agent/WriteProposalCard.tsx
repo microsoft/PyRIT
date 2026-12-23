@@ -46,7 +46,12 @@ export default function WriteProposalCard({ proposal, current, actions, activeDe
     <ProposalCard proposal={proposal} kind={KIND} headline={proposal.operation} status={status} expanded={expanded}
       onExpandedChange={setExpanded} activeDecision={activeDecision}
       receipt={receipt !== null && <Text as="p" size={200} className={styles.note}>{receipt}</Text>}
-      decisions={open ? { actions, responding } : undefined}>
+      decisions={open ? {
+        actions, responding,
+        approval: {
+          action: 'execute', label: 'Execute', busyLabel: 'Executing…', approve: () => actions.execute(proposal.id),
+        },
+      } : undefined}>
       <Text as="h4" className={styles.sectionTitle}>Arguments</Text>
       <pre className={styles.configuration}>{JSON.stringify(proposal.arguments, null, 2)}</pre>
     </ProposalCard>

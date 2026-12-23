@@ -137,6 +137,7 @@ from pyrit.memory.memory_models import (
     ScenarioIdentifierEntry,
     ScenarioPlanSeedGroupEntry,
     ScenarioResultEntry,
+    ScenarioStartRequestEntry,
     ScorableContentEntry,
     ScoreEntry,
     ScoreObservationEntry,
@@ -584,6 +585,15 @@ class ScenarioRunStateRecord:
 
     scenario_result_id: str
     state: ScenarioRunState
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ScenarioStartRequestRecord:
+    """A client's scenario start request: its caller, its request's hash, and the run it started once confirmed."""
+
+    caller_principal: str | None
+    request_sha256: str
+    scenario_result_id: str | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2513,6 +2523,89 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session:
             header = await session.get(AgentConversationEntry, conversation_id)
             return None if header is None else self._live_turn_id(header=header, now=datetime.now(UTC))
+
+    async def reserve_scenario_start_request_async(
+        self, *, request_id: uuid.UUID, caller_principal: str | None, request_sha256: str
+    ) -> bool:
+        """
+        Reserve a client's scenario start request ID for one start.
+
+        Args:
+            request_id (uuid.UUID): The client's request ID.
+            caller_principal (str | None): The caller principal the ID is bound to.
+            request_sha256 (str): The hash of the request the ID is bound to.
+
+        Returns:
+            bool: False when the ID is already reserved.
+        """
+        entry = ScenarioStartRequestEntry(
+            id=request_id,
+            caller_principal=caller_principal,
+            request_sha256=request_sha256,
+            created_at=datetime.now(UTC),
+        )
+        try:
+            async with await self.get_session_async() as session, session.begin():
+                session.add(entry)
+        except IntegrityError:
+            return False
+        return True
+
+    async def get_scenario_start_request_async(self, *, request_id: uuid.UUID) -> ScenarioStartRequestRecord | None:
+        """
+        Read a reserved scenario start request.
+
+        Returns:
+            ScenarioStartRequestRecord | None: The request, or None when the ID isn't reserved.
+        """
+        async with await self.get_session_async() as session:
+            entry = await session.get(ScenarioStartRequestEntry, request_id)
+            if entry is None:
+                return None
+            return ScenarioStartRequestRecord(
+                caller_principal=entry.caller_principal,
+                request_sha256=entry.request_sha256,
+                scenario_result_id=entry.scenario_result_id,
+            )
+
+    async def complete_scenario_start_request_async(self, *, request_id: uuid.UUID, scenario_result_id: str) -> None:
+        """Record the run a reserved start request started, so a replay returns it."""
+        request = ScenarioStartRequestEntry
+        statement = (
+            update(request)
+            .where(request.id == request_id, request.scenario_result_id.is_(None))
+            .values(scenario_result_id=scenario_result_id)
+            .execution_options(synchronize_session=False)
+        )
+        async with await self.get_session_async() as session, session.begin():
+            await session.execute(statement)
+
+    async def release_scenario_start_request_async(self, *, request_id: uuid.UUID) -> None:
+        """Release a reserved start request whose start was refused, so the ID can be used again."""
+        request = ScenarioStartRequestEntry
+        statement = delete(request).where(request.id == request_id, request.scenario_result_id.is_(None))
+        async with await self.get_session_async() as session, session.begin():
+            await session.execute(statement)
+
+    async def get_scenario_result_id_by_metadata_async(self, *, key: str, value: str) -> str | None:
+        """
+        Find a stored scenario run by a string its start stored in its metadata.
+
+        Args:
+            key (str): The metadata key, a constant the caller owns.
+            value (str): The value the run stored at that key.
+
+        Returns:
+            str | None: The run's scenario result ID, or None when no run stored the value.
+        """
+        statement = (
+            select(ScenarioResultEntry.id)
+            .where(ScenarioResultEntry.scenario_metadata[key].as_string() == value)
+            .limit(1)
+        )
+        async with await self.get_session_async() as session:
+            found = await session.scalar(statement)
+        return None if found is None else str(found)
 
     @staticmethod
     async def _lock_copyrit_agent_conversation_async(

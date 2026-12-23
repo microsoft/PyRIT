@@ -45,11 +45,40 @@ export const useProposalCardStyles = makeStyles({
     gap: tokens.spacingVerticalS,
     paddingBottom: tokens.spacingVerticalXS,
   },
+  details: {
+    margin: 0,
+    display: 'grid',
+    gridTemplateColumns: 'max-content 1fr',
+    columnGap: tokens.spacingHorizontalM,
+    rowGap: tokens.spacingVerticalXS,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+  },
+  // Each label and value pair is one grid row.
+  row: {
+    display: 'contents',
+  },
+  label: {
+    color: tokens.colorNeutralForeground3,
+  },
+  value: {
+    margin: 0,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
   sectionTitle: {
     margin: 0,
     fontSize: tokens.fontSizeBase200,
     lineHeight: tokens.lineHeightBase200,
     fontWeight: tokens.fontWeightSemibold,
+  },
+  disclosure: {
+    alignSelf: 'flex-start',
+    minWidth: 0,
+    paddingLeft: 0,
+    fontWeight: tokens.fontWeightRegular,
+    color: tokens.colorNeutralForeground2,
+    ...mobileTouchTargetHeight,
   },
   configuration: {
     margin: 0,

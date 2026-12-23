@@ -50,7 +50,10 @@ Send a message to get a reply from the agent target; while it replies, **Stop** 
 only that reply, and the target can't be changed until the reply ends. The agent
 looks up Co-PyRIT data as you, and each reply shows what it looked up in a summary you
 can expand; a reply that is stopped or fails keeps what it looked up before it ended.
-The agent's tools are read-only. It can't start or propose scans.
+The agent's lookups are read-only. It can propose a scan, but only the conversation
+owner can start it. Review the scan's settings and attack estimate, then select **Start**,
+**Dismiss**, or **Ask for changes**. If a start is uncertain, check **Scan history** before
+trying again; the same proposal never starts a second scan.
 
 Above the message box, a chip names the attack, scan, or page you're viewing, which
 your next message shares with the agent; remove it to leave the page out, or select

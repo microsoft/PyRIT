@@ -12,20 +12,28 @@ import type {
 } from '@/types'
 import { agentAppLink } from '@/utils/agentAppLink'
 import { agentConversationItems, INTERRUPTED_TURN_TEXT, proposalCompleted } from '@/utils/agentConversationItems'
+import { SCAN_OPERATION } from '@/utils/agentScanProposal'
 import { fluentRef } from '@/utils/fluentRef'
 
 import { useAgentConversationStyles } from './AgentConversation.styles'
 import { focusAgentMessageBox } from './agentPaneIds'
 import { ToggledRegion } from './ProposalCard'
+import ScanProposalCard from './ScanProposalCard'
 import WriteProposalCard from './WriteProposalCard'
 
 function describeLookups(lookups: readonly AgentLookup[]): string {
-  const changes = lookups.filter((lookup: AgentLookup) => lookup.proposed_write).length
-  const lookedUp = lookups.length - changes
+  const scans = lookups.filter((lookup: AgentLookup) => lookup.name === SCAN_OPERATION)
+  const failedScans = scans.filter((lookup: AgentLookup) => lookup.failed).length
+  const proposedScans = scans.length - failedScans
+  const changes = lookups.filter((lookup: AgentLookup) => lookup.proposed_write && lookup.name !== SCAN_OPERATION).length
+  const lookedUp = lookups.length - scans.length - changes
   const parts: string[] = []
   if (lookedUp) parts.push(`Looked up ${lookedUp} ${lookedUp === 1 ? 'thing' : 'things'}`)
-  if (changes) parts.push(`${lookedUp ? 'proposed' : 'Proposed'} ${changes === 1 ? 'a change' : `${changes} changes`}`)
-  return [...parts, 'nothing sent'].join(' · ')
+  if (proposedScans) parts.push(`proposed ${proposedScans === 1 ? 'a scan' : `${proposedScans} scans`}`)
+  if (failedScans) parts.push(`tried to propose ${failedScans === 1 ? 'a scan' : `${failedScans} scans`}`)
+  if (changes) parts.push(`proposed ${changes === 1 ? 'a change' : `${changes} changes`}`)
+  const summary = [...parts, 'nothing sent'].join(' · ')
+  return summary.charAt(0).toUpperCase() + summary.slice(1)
 }
 
 function formatArguments(args: Record<string, unknown>): string {
@@ -85,7 +93,9 @@ function ProposalGroup({ proposals, current, ...controls }: ProposalGroupProps) 
   const [expanded, setExpanded] = useProposalExpansion(completed, current)
   const singleCurrent = current && proposals.length === 1
   const cards = proposals.map((proposal: AgentCall) => (
-    <WriteProposalCard key={proposal.id} proposal={proposal} current={singleCurrent} {...controls} />
+    proposal.operation === SCAN_OPERATION
+      ? <ScanProposalCard key={proposal.id} proposal={proposal} current={singleCurrent} {...controls} />
+      : <WriteProposalCard key={proposal.id} proposal={proposal} current={singleCurrent} {...controls} />
   ))
   if (proposals.length === 1) return <>{cards}</>
 

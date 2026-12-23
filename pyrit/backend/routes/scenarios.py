@@ -13,10 +13,14 @@ Route structure:
     /api/scenarios/runs          — scenario execution lifecycle
 """
 
+import hashlib
+import json
+import logging
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from pyrit.analytics import (
@@ -26,6 +30,7 @@ from pyrit.analytics import (
     compute_paired_outcome_statistics,
     get_paired_outcome_details,
 )
+from pyrit.backend.middleware.auth import caller_principal
 from pyrit.backend.models import (
     ConversationMessagesResponse,
     DatasetListResponse,
@@ -35,7 +40,14 @@ from pyrit.backend.models import (
     ScenarioRunListResponse,
     SeedGroupSelectionProblemDetail,
 )
-from pyrit.backend.models.common import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, CursorStr, IdentifierStr, LabelFilterStr
+from pyrit.backend.models.common import (
+    MAX_IDENTIFIER_LENGTH,
+    MAX_ITEMS,
+    SCENARIO_START_OUTCOME_UNKNOWN_PROBLEM_TYPE,
+    CursorStr,
+    IdentifierStr,
+    LabelFilterStr,
+)
 from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse, ScenarioSeedGroupSearchResponse
 from pyrit.backend.routes.common import parse_label_query_params
 from pyrit.backend.services import get_scenario_run_service, get_scenario_service
@@ -44,6 +56,7 @@ from pyrit.backend.services.scenario_run_service import (
     ScenarioRunConflictError,
     ScenarioRunNotFoundError,
 )
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     ScenarioHierarchyNode,
     ScenarioHierarchyProjection,
@@ -64,6 +77,9 @@ from pyrit.models.catalog import (
 from pyrit.models.scenario_readiness import ScenarioReadiness
 
 router = APIRouter(prefix="/scenarios", tags=["scenarios"])
+logger = logging.getLogger(__name__)
+# Stored with a fresh run, so a lost receipt doesn't allow a second start.
+_START_REQUEST_METADATA_KEY = "pyrit_scenario_start_request_id"
 
 # Statuses an exact seed-group selection error shares with other request errors.
 _SelectionOrProblemDetail = SeedGroupSelectionProblemDetail | ProblemDetail
@@ -401,8 +417,20 @@ async def load_scenario_datasets_async(
     },
 )
 async def start_scenario_run(  # pyrit-async-suffix-exempt
-    request: RunScenarioRequest, http_request: Request
-) -> ScenarioRunSummary:
+    request: RunScenarioRequest,
+    http_request: Request,
+    *,
+    client_request_id: Annotated[
+        uuid.UUID | None,
+        Query(
+            description=(
+                "Start at most one run for this ID. Repeating the same request as the same caller returns its "
+                "run. Other reuse returns 409. A running or unconfirmed start returns 409 with type "
+                f"{SCENARIO_START_OUTCOME_UNKNOWN_PROBLEM_TYPE}."
+            ),
+        ),
+    ] = None,
+) -> ScenarioRunSummary | JSONResponse:
     """
     Start a new scenario run as a background task.
 
@@ -414,16 +442,30 @@ async def start_scenario_run(  # pyrit-async-suffix-exempt
     Args:
         request: Scenario run configuration.
         http_request: HTTP admission context, captured before body parsing.
+        client_request_id: The caller's ID for this start, which a retry repeats.
 
     Returns:
-        ScenarioRunSummary: Run metadata with PENDING status.
+        ScenarioRunSummary | JSONResponse: Run metadata with PENDING status, or the problem for a start with the
+            same ``client_request_id`` whose outcome is unknown.
     """
     runtime = getattr(http_request.app.state, "runtime_lifecycle", None)
     if runtime is not None and runtime.state != "ready":
         raise HTTPException(status_code=503, detail="Scenario start was interrupted by runtime reinitialization.")
+    if client_request_id is None:
+        return await _start_run_async(request=request)
+    return await _start_run_once_async(
+        request=request, request_id=client_request_id, caller=caller_principal(http_request), path=http_request.url.path
+    )
+
+
+async def _start_run_async(*, request: RunScenarioRequest, start_marker: str | None = None) -> ScenarioRunSummary:
     service = get_scenario_run_service()
     try:
-        return await service.start_run_async(request=request)
+        if start_marker is None:
+            return await service.start_run_async(request=request)
+        return await service.start_run_async(
+            request=request, initial_metadata={_START_REQUEST_METADATA_KEY: start_marker}
+        )
     except ScenarioRunNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from None
     except ScenarioRunConflictError as e:
@@ -435,6 +477,91 @@ async def start_scenario_run(  # pyrit-async-suffix-exempt
         raise FileNotFoundError(str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from None
+
+
+async def _start_run_once_async(
+    *, request: RunScenarioRequest, request_id: uuid.UUID, caller: str | None, path: str
+) -> ScenarioRunSummary | JSONResponse:
+    memory = CentralMemory.get_memory_instance()
+    request_sha256 = _request_sha256(request)
+    if not await memory.reserve_scenario_start_request_async(
+        request_id=request_id, caller_principal=caller, request_sha256=request_sha256
+    ):
+        return await _replay_scenario_start_async(
+            request_id=request_id, caller=caller, request_sha256=request_sha256, path=path
+        )
+    try:
+        run = await _start_run_async(request=request, start_marker=str(request_id))
+    except (HTTPException, ValueError, FileNotFoundError) as exc:
+        if isinstance(exc, HTTPException) and (exc.status_code >= 500 or exc.status_code == 408):
+            raise
+        # A fresh run stores the marker with itself, so a refusal is confirmed only when no run has it. A continuation
+        # keeps its own ID, which the scheduler admits once.
+        stored = await memory.get_scenario_result_id_by_metadata_async(
+            key=_START_REQUEST_METADATA_KEY, value=str(request_id)
+        )
+        if stored is not None:
+            await memory.complete_scenario_start_request_async(request_id=request_id, scenario_result_id=stored)
+            return _start_outcome_unknown(path=path)
+        await memory.release_scenario_start_request_async(request_id=request_id)
+        raise
+    try:
+        await memory.complete_scenario_start_request_async(
+            request_id=request_id, scenario_result_id=run.scenario_result_id
+        )
+    except Exception:
+        # A repeat finds the run by its marker instead.
+        logger.exception("Recording the run of scenario start request %s failed", request_id)
+    return run
+
+
+async def _replay_scenario_start_async(
+    *, request_id: uuid.UUID, caller: str | None, request_sha256: str, path: str
+) -> ScenarioRunSummary | JSONResponse:
+    memory = CentralMemory.get_memory_instance()
+    saved = await memory.get_scenario_start_request_async(request_id=request_id)
+    if saved is None:
+        return _start_outcome_unknown(path=path)
+    if saved.caller_principal != caller or saved.request_sha256 != request_sha256:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This client_request_id was used for a different request. Use a new ID.",
+        )
+    scenario_result_id = saved.scenario_result_id or await memory.get_scenario_result_id_by_metadata_async(
+        key=_START_REQUEST_METADATA_KEY, value=str(request_id)
+    )
+    if scenario_result_id is None:
+        return _start_outcome_unknown(path=path)
+    if saved.scenario_result_id is None:
+        await memory.complete_scenario_start_request_async(request_id=request_id, scenario_result_id=scenario_result_id)
+    run = await get_scenario_run_service().get_run_async(scenario_result_id=scenario_result_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Scenario run '{scenario_result_id}' not found"
+        )
+    return run
+
+
+def _request_sha256(request: RunScenarioRequest) -> str:
+    # Only the fields the caller sent: an explicit default can start a different run than an omitted one.
+    canonical = json.dumps(request.model_dump(mode="json", exclude_unset=True), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _start_outcome_unknown(*, path: str) -> JSONResponse:
+    problem = ProblemDetail(
+        type=SCENARIO_START_OUTCOME_UNKNOWN_PROBLEM_TYPE,
+        title="Scenario start outcome unknown",
+        status=status.HTTP_409_CONFLICT,
+        detail=(
+            "A start with this client_request_id is running or may have started a run, so it isn't repeated. "
+            "Check Scan history."
+        ),
+        instance=path,
+    )
+    return JSONResponse(
+        status_code=problem.status, media_type="application/problem+json", content=problem.model_dump(exclude_none=True)
+    )
 
 
 @router.post(

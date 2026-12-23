@@ -535,6 +535,15 @@ export interface AgentLookup {
  */
 export type AgentCallStatus = 'pending' | 'executing' | 'succeeded' | 'failed' | 'unknown' | 'dismissed' | 'superseded'
 
+/** How many attacks a proposed scan runs, when the backend could already tell. */
+export interface AgentScanEstimate {
+  readonly status: string
+  readonly estimated_attack_count: number | null
+  readonly minimum_attack_count?: number | null
+  readonly maximum_attack_count?: number | null
+  readonly note?: string | null
+}
+
 /** A registered write the agent proposed, which runs only when the conversation's owner approves it. */
 export interface AgentCall {
   readonly id: string
@@ -542,11 +551,13 @@ export interface AgentCall {
   readonly sequence: number
   readonly operation: string
   readonly arguments: Record<string, unknown>
-  readonly review: Record<string, unknown>
+  /** What a specialized review shows, such as a scan's estimate; empty for a write approved as saved. */
+  readonly review: { readonly estimate?: AgentScanEstimate | null }
   readonly revises_proposal_id: string | null
   readonly superseded_by: string | null
   readonly status: AgentCallStatus
-  readonly result: Record<string, unknown> | null
+  /** For a started scan, its scenario result ID. */
+  readonly result: { readonly scenario_result_id?: string } | null
   /** Why it failed; null for readers other than the owner. */
   readonly detail: string | null
 }
@@ -558,7 +569,7 @@ export interface AgentProposalActionFailure {
   readonly uncertain: boolean
 }
 
-export type AgentProposalAction = 'dismiss' | 'execute'
+export type AgentProposalAction = 'start' | 'dismiss' | 'execute'
 
 /** The decision being sent, or confirmed by reading the conversation again; no other can be made meanwhile. */
 export interface AgentActiveDecision {
@@ -568,6 +579,7 @@ export interface AgentActiveDecision {
 
 /** What the conversation's owner can do with the agent's proposals; each decision resolves to why it failed, or null. */
 export interface AgentProposalActions {
+  readonly start: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   readonly execute: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   readonly dismiss: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   /** Has the next message ask the agent to change the proposal `label` names; sends nothing itself. */
@@ -622,7 +634,7 @@ export interface AgentConversationResponse {
   readonly pending_calls: AgentCall[]
   readonly active_turn: ActiveAgentTurn | null
   /** Present only while the backend is processing an owner action, independently of a chat turn. */
-  readonly active_decision?: { readonly proposal_id: string; readonly action: 'execute' } | null
+  readonly active_decision?: { readonly proposal_id: string; readonly action: 'execute' | 'start' } | null
   /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
   readonly interrupted: boolean
   /** Whether the caller owns the conversation, so can send and stop. */

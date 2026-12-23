@@ -95,7 +95,7 @@ export default function AgentPane({ registry, onOpenTargetSetup, agent, conversa
     : null
   // The target block or a notice already says what's wrong when the agent can't be used.
   const emptyText = opening || pickerLoading || pickerError || noAgentTargets || agent.error !== null ? null
-    : chosenTarget ? 'Ask about your targets, attacks, and scans.'
+    : chosenTarget ? 'Ask about your targets, attacks, and scans. The agent can propose scans for you to start.'
     : 'Choose an agent target, then ask about your targets, attacks, and scans.'
 
   const revision = pendingRevision(savedRevision, conversation)

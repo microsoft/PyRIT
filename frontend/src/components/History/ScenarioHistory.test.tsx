@@ -4,8 +4,10 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
+import { notifyOperationExecuted } from '@/hooks/useOperationExecuted'
 import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { labelsApi, operationsApi, scenariosApi } from '@/services/api'
+import { proposedCall, scanProposal } from '@/test-utils/agentFixtures'
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import { deferred } from '@/test-utils/deferred'
 import { makeScenario } from '@/test-utils/scenarioFixtures'
@@ -184,6 +186,22 @@ describe('ScenarioHistory', () => {
     })
     expect(screen.getByText('Enter a complete ID (UUID).')).toBeVisible()
     expect(mockedScenariosApi.listRuns).not.toHaveBeenCalled()
+  })
+
+  it('reads the history again in place when the Agent pane starts a scan, and not for other writes', async () => {
+    const empty = { items: [], pagination: { limit: 25, has_more: false } }
+    mockedScenariosApi.listRuns.mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce({ items: [RUN], pagination: { limit: 25, has_more: false } })
+    renderHistory()
+    expect(await screen.findByText('No scenario runs found')).toBeInTheDocument()
+
+    act(() => { notifyOperationExecuted(proposedCall({ status: 'succeeded' })) })
+    expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(1)
+    act(() => { notifyOperationExecuted(scanProposal({ status: 'succeeded', result: { scenario_result_id: 'run-1' } })) })
+
+    expect(await screen.findByTestId('scenario-history-row-run-1')).toBeInTheDocument()
+    expect(screen.queryByText('Loading scanner history...')).not.toBeInTheDocument()
+    expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
   })
 
   it('does not reuse a paginated cursor when an earlier ID search is restored', async () => {

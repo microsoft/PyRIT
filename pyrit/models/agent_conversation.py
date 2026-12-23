@@ -321,6 +321,16 @@ class CoPyRITAgentTurnEnd(BaseModel):
         return sent
 
 
+class CoPyRITScanEstimate(BaseModel):
+    """The count and uncertainty of a proposed scan's attacks, shown to the owner at proposal time."""
+
+    status: str
+    estimated_attack_count: int | None = None
+    minimum_attack_count: int | None = None
+    maximum_attack_count: int | None = None
+    note: str | None = None
+
+
 class CoPyRITAgentLookup(BaseModel):
     """A tool call Co-PyRIT's agent made."""
 

@@ -541,6 +541,10 @@ the dataset load endpoint, estimates, and resumed runs never generate. Requests 
 and per-source `sources[].fetch` from saved presets and older clients, without a server-side warning; both will be
 removed in 1.4.0. The GUI doesn't send them.
 
+`POST /api/scenarios/runs` accepts an optional UUID query parameter, `client_request_id`, to prevent duplicate
+starts. Reuse it only for the same request and caller. An in-progress or uncertain start cannot be repeated and
+returns **409** with `type: /errors/scenario-start-outcome-unknown`.
+
 `POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
 Operation validation run first, and sources the run could never load, such as a missing `never` source or a missing
 source without a provider, are rejected without fetching. The run is then stored, admitted to the existing queue,
@@ -1390,6 +1394,10 @@ the reason. The backend logs failures with their tracebacks, including failures 
 
 `AgentRestToolset.OPERATIONS` registers only lookups by default. If a write is explicitly
 registered, the agent can propose it but cannot run it or call its own approval endpoints.
+The pane registers `start_scenario_run`. A scan proposal is the validated request with the conversation's
+operator label and background preparation. A new scan without initializers is checked by its read-only size
+estimate first, and the card shows the estimate. Validation and estimate failures produce no proposal. Approval
+starts the scan with the call ID as its `client_request_id`, so a repeated or lost start never starts a second scan.
 Valid requests return `awaiting_approval` and a server-generated `call_id`. The owner can
 review the arguments, **Execute**, **Dismiss**, or **Ask for changes**. A revision uses the
 same tool with `revises_proposal_id` outside `body`. Omit it for independent proposals.

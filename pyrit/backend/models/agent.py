@@ -135,7 +135,7 @@ class ActiveAgentDecisionView(BaseModel):
     """An owner action still running on the backend, not a historical receipt."""
 
     proposal_id: UUID
-    action: Literal["execute"] = "execute"
+    action: Literal["execute", "start"] = "execute"
 
 
 class AgentConversationResponse(BaseModel):
