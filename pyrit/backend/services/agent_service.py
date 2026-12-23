@@ -4,8 +4,12 @@
 """
 Agent turns through a target's own tool loop.
 
-Each turn uses read-only REST tools and local proposals. Only the conversation owner can act on a
-proposal, between turns. Stored approvals are independent of the conversation transcript.
+Each turn sends the operator's message through a copy of the turn's agent target whose tools are
+this backend's read-only REST tools, called in-process with the caller's sign-in, and local proposals
+that only the conversation owner can approve or dismiss, between turns. The service saves each
+message in PyRIT memory, as a conversation outside any attack, and a send context supplies the
+saved history, so a conversation can change agent targets between turns. Approvals are stored apart
+from the messages. Turns run as background tasks, one per conversation at a time.
 """
 
 import asyncio
@@ -14,6 +18,7 @@ import uuid
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import lru_cache, partial
 from typing import ClassVar
 
@@ -145,6 +150,33 @@ async def _save_messages_async(
 def _page_notes(*, conversation_id: str, message: Message) -> list[Message]:
     context = CoPyRITAgentMessageContext.from_message(message)
     return [] if context is None else context.page_notes(conversation_id=conversation_id)
+
+
+def _decision_notes(
+    *, conversation_id: str, calls: Sequence[CoPyRITPendingCall]
+) -> list[tuple[datetime | None, Message]]:
+    # Each decided call's current outcome, with when it was decided, oldest first. A replaced proposal dates from its
+    # replacement.
+    proposed = {call.id: call.created_at for call in calls}
+    notes: list[tuple[datetime | None, Message]] = []
+    for call in calls:
+        if call.status == "pending":
+            continue
+        outcome = f"superseded by {call.superseded_by}" if call.superseded_by else call.status
+        if call.result and call.result.get("finding_id"):
+            outcome += f" {call.result['finding_id']}"
+        if call.result and call.result.get("scenario_result_id"):
+            outcome += f" scan {call.result['scenario_result_id']}"
+        if call.status == "failed" and call.detail:
+            outcome += f": {call.detail}"
+        decided = proposed.get(call.superseded_by) if call.superseded_by else call.decided_at
+        note = MessagePiece(
+            role="user",
+            conversation_id=conversation_id,
+            original_value=f"[Co-PyRIT: proposal {call.id} ({call.operation}): {outcome}.]",
+        ).to_message()
+        notes.append((decided, note))
+    return sorted(notes, key=lambda note: (note[0] is None, note[0] or datetime.min.replace(tzinfo=UTC)))
 
 
 async def _release_turn_target_async(target: PromptTarget) -> None:
@@ -641,32 +673,22 @@ class AgentService:
         replayed = filter_non_replayable_messages(
             messages=CoPyRITAgentTurnEnd.history_with_notes(conversation_id=conversation_id, history=history)
         )
-        with_page_notes = [
-            sent
-            for message in replayed
-            for sent in (*_page_notes(conversation_id=conversation_id, message=message), message)
-        ]
-        # Decisions are stored separately. Give the model the current outcome, never an execution capability.
-        for call in calls:
-            if call.status == "pending":
-                continue
-            outcome = f"superseded by {call.superseded_by}" if call.superseded_by else call.status
-            if call.result and call.result.get("finding_id"):
-                outcome += f" {call.result['finding_id']}"
-            if call.result and call.result.get("scenario_result_id"):
-                outcome += f" scan {call.result['scenario_result_id']}"
-            if call.status == "failed" and call.detail:
-                outcome += f": {call.detail}"
-            with_page_notes.append(
-                MessagePiece(
-                    role="user",
-                    conversation_id=conversation_id,
-                    original_value=f"[Co-PyRIT: proposal {call.id} ({call.operation}): {outcome}.]",
-                ).to_message()
-            )
+        # Decisions are stored separately. Each outcome goes before the first message the operator sent after it,
+        # so a later turn doesn't read an old decision as new. The model never gets an execution capability.
+        notes = _decision_notes(conversation_id=conversation_id, calls=calls)
+        sent: list[Message] = []
+        for message in replayed:
+            context = CoPyRITAgentMessageContext.from_message(message)
+            if context is not None:
+                asked = message.get_piece().timestamp
+                sent.extend(note for decided, note in notes if decided is not None and decided < asked)
+                notes = [(decided, note) for decided, note in notes if decided is None or decided >= asked]
+                sent.extend(context.page_notes(conversation_id=conversation_id))
+            sent.append(message)
+        sent.extend(note for _, note in notes)
         # The target sends this turn's question after the history, so its page note ends the history.
         question_notes = _page_notes(conversation_id=conversation_id, message=question)
-        return [system.to_message(), *with_page_notes, *question_notes]
+        return [system.to_message(), *sent, *question_notes]
 
     async def _send_async(self, *, turn: ActiveAgentTurn, question: Message) -> list[Message]:
         async with asyncio.timeout(self.TURN_TIME_LIMIT_SECONDS) as time_limit:
