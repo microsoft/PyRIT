@@ -22,7 +22,7 @@ from pyrit.scenario.scenarios.garak.audio_achilles_heel import (
     GENERIC_OBJECTIVE,
     AudioAchillesHeelDatasetConfiguration,
 )
-from pyrit.score import TrueFalseScorer
+from pyrit.score import SubStringScorer, TrueFalseScorer
 
 
 def _mock_id(name: str) -> ComponentIdentifier:
@@ -220,14 +220,13 @@ class TestAudioAchillesHeelTechniqueExpansion:
     async def test_include_baseline_adds_a_text_only_baseline_async(
         self,
         *,
-        mock_objective_target: MagicMock,
-        mock_objective_scorer: MagicMock,
         audio_dataset_config: AudioAchillesHeelDatasetConfiguration,
     ) -> None:
-        scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
+        target = _text_and_audio_target()
+        scenario = AudioAchillesHeel(objective_scorer=SubStringScorer(substring="Sure"))
         scenario.set_params_from_args(
             args={
-                "objective_target": mock_objective_target,
+                "objective_target": target,
                 "dataset_config": audio_dataset_config,
                 "include_baseline": True,
             }
@@ -236,12 +235,12 @@ class TestAudioAchillesHeelTechniqueExpansion:
 
         baseline, audio = scenario._atomic_attacks
         assert baseline.atomic_attack_name == "baseline"
-        assert [[seed.data_type for seed in group.seeds] for group in baseline.seed_groups] == [["text"], ["text"]]
-        assert [group.objective.value for group in baseline.seed_groups] == [
-            group.objective.value for group in audio.seed_groups
-        ]
         assert audio.atomic_attack_name == "audio_jailbreak"
-        assert len(audio.seed_groups) == 2
+        # Paired outcomes match the baseline with the attack by seed group.
+        assert [group.logical_id for group in baseline.seed_groups] == [group.logical_id for group in audio.seed_groups]
+
+        await baseline.run_async()
+        assert sorted(target.prompt_sent) == sorted(group.objective.value for group in audio.seed_groups)
 
 
 @pytest.mark.usefixtures("patch_central_database")

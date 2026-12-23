@@ -527,6 +527,17 @@ class TestBuildBaselineHelper:
         )
         assert [(b._seed_groups, b.display_group) for b in baselines] == [([group], "harm_a") for group in groups]
 
+    def test_objective_only_baseline_keeps_the_groups_it_adapts(self) -> None:
+        group = AttackSeedGroup(seeds=[SeedObjective(value="o1"), SeedPrompt(value="stored prompt", data_type="text")])
+        [baseline] = build_baseline_atomic_attacks(
+            objective_target=MagicMock(spec=PromptTarget),
+            objective_scorer=MagicMock(spec=TrueFalseScorer),
+            seed_groups=[group],
+            objective_only=True,
+        )
+        assert baseline.seed_groups == [group]
+        assert baseline.seed_group_adaptations == {group.logical_id: "objective_only"}
+
 
 class TestSplitSeedGroups:
     """The populations one technique cell runs as separate attacks."""

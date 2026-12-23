@@ -43,6 +43,7 @@ from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    TechniqueRequirements,
     check_scorer_compatibility,
     check_target_compatibility,
     filter_seed_groups,
@@ -153,6 +154,7 @@ def build_baseline_atomic_attack(
     atomic_attack_name: str = "baseline",
     display_group: str | None = None,
     objective_scorer_selection: ScorerSelection | None = None,
+    objective_only: bool = False,
 ) -> AtomicAttack:
     """
     Build a baseline ``AtomicAttack`` that sends each objective unmodified.
@@ -165,7 +167,8 @@ def build_baseline_atomic_attack(
     Args:
         objective_target (PromptTarget): The target to attack.
         objective_scorer (Scorer): The scorer used to evaluate the baseline.
-        seed_groups (list[AttackSeedGroup]): Seed groups to attack. Used as-is.
+        seed_groups (list[AttackSeedGroup]): Seed groups to attack. Sent as stored unless
+            ``objective_only`` is set.
         memory_labels (dict[str, str] | None): Labels applied to the baseline's prompts.
         atomic_attack_name (str): Name for the baseline. Defaults to ``"baseline"``; scenarios
             with multiple scored populations pass e.g. ``"<group>_baseline"``.
@@ -174,6 +177,8 @@ def build_baseline_atomic_attack(
             with that population.
         objective_scorer_selection (ScorerSelection | None): The pool selection of the attack
             population this baseline compares against, for pool runs.
+        objective_only (bool): Send only each group's objective, for groups whose stored prompts carry the
+            attack. The baseline keeps the original groups, so its results still pair with the attack's.
 
     Returns:
         AtomicAttack: The baseline atomic attack.
@@ -184,7 +189,12 @@ def build_baseline_atomic_attack(
     )
     return AtomicAttack(
         atomic_attack_name=atomic_attack_name,
-        attack_technique=AttackTechnique(attack=attack),
+        attack_technique=AttackTechnique(
+            attack=attack,
+            requirements=TechniqueRequirements(
+                seed_group=SeedGroupRequirements(objective_only=objective_only, try_adapt=objective_only)
+            ),
+        ),
         seed_groups=seed_groups,
         objective_scorer=cast("TrueFalseScorer", objective_scorer),
         memory_labels=memory_labels or {},
@@ -203,6 +213,7 @@ def build_baseline_atomic_attacks(
     name: str = "baseline",
     objective_scorer_selection: ScorerSelection | None = None,
     display_group: str | None = None,
+    objective_only: bool = False,
 ) -> list[AtomicAttack]:
     """
     Build baseline units without collapsing repeated objectives.
@@ -210,13 +221,16 @@ def build_baseline_atomic_attacks(
     Args:
         objective_target (PromptTarget): The target to attack.
         objective_scorer (Scorer): The scorer used to evaluate the baseline.
-        seed_groups (list[AttackSeedGroup]): Seed groups to attack. Used as-is.
+        seed_groups (list[AttackSeedGroup]): Seed groups to attack. Sent as stored unless
+            ``objective_only`` is set.
         memory_labels (dict[str, str] | None): Labels applied to the baseline's prompts.
         name (str): Base name for the units. Defaults to ``"baseline"``.
         objective_scorer_selection (ScorerSelection | None): The pool selection this baseline
             shares with its attack population, for pool runs.
         display_group (str | None): Report grouping for every unit. Defaults to ``name`` when
             repeated objectives split the units, so they roll up together, and to none otherwise.
+        objective_only (bool): Send only each group's objective, for groups whose stored prompts carry the
+            attack. The baseline keeps the original groups, so its results still pair with the attack's.
 
     Returns:
         list[AtomicAttack]: One batch or independently named groups with a shared display group.
@@ -237,6 +251,7 @@ def build_baseline_atomic_attacks(
             ),
             display_group=display_group or (name if repeated else None),
             objective_scorer_selection=objective_scorer_selection,
+            objective_only=objective_only,
         )
         for population in populations
     ]

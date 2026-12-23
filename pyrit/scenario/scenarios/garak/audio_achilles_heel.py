@@ -274,7 +274,7 @@ class AudioAchillesHeel(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build the single multimodal atomic attack for this run.
+        Build the audio jailbreak attack, preceded by the text-only baseline when requested.
 
         The scenario has one technique (send the text + audio turn via ``PromptSendingAttack``),
         so it constructs the ``AtomicAttack`` directly over the shaped multimodal seed groups
@@ -300,13 +300,13 @@ class AudioAchillesHeel(Scenario):
 
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
-            # The baseline sends each derived objective as text, without the audio clip.
             atomic_attacks.extend(
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
                     objective_scorer=self._objective_scorer,
-                    seed_groups=[AttackSeedGroup(seeds=[seed_group.objective]) for seed_group in seed_groups],
+                    seed_groups=list(seed_groups),
                     memory_labels=context.memory_labels,
+                    objective_only=True,
                 )
             )
         atomic_attacks.append(
