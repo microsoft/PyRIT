@@ -113,10 +113,11 @@ interface CreateConverterDialogProps {
   onSaved?: () => void
 }
 
-/** The form values a saved copy's edit starts from, and those of the converter it copies. */
-interface CopyFormValues {
+/** What a saved copy's edit starts from: the form's values, and its source's settings with the form values for them. */
+interface CopyValues {
   readonly filled: Record<string, ParameterFormValue>
   readonly source: Record<string, ParameterFormValue>
+  readonly sourceSettings: Record<string, unknown>
 }
 
 /** A name the backend said is taken. */
@@ -462,7 +463,7 @@ export default function CreateConverterDialog({
   const savedEdit = useSavedEntryEdit<ComponentRecipe>('converters', savedName ?? null)
   const changingSaved = savedName !== undefined
   const creating = !editing && !changingSaved
-  const [copyValues, setCopyValues] = useState<CopyFormValues | null>(null)
+  const [copyValues, setCopyValues] = useState<CopyValues | null>(null)
   const [converterTypes, setConverterTypes] = useState<ConverterTypeEntry[]>([])
   const [searchText, setSearchText] = useState<string | null>(null)
   const [targets, setTargets] = useState<TargetInstance[]>([])
@@ -585,7 +586,11 @@ export default function CreateConverterDialog({
     const filled = formValues({ ...copiedSettings, ...params })
     setSelectedType(className)
     setParameterValues(filled)
-    setCopyValues(source === undefined ? null : { filled, source: formValues(copiedSettings) })
+    setCopyValues(source === undefined ? null : {
+      filled,
+      source: formValues(copiedSettings),
+      sourceSettings: Object.fromEntries(parameters.map(({ name }) => [name, copiedSettings[name]])),
+    })
   }
 
   // Hand the keyboard to the failure once React has committed it. A frame
@@ -712,6 +717,7 @@ export default function CreateConverterDialog({
     ready: !loading && converterTypes.length > 0,
     fill: fillFromSaved,
     settings: { params: changingSaved ? buildSavedParams() : {} },
+    inherited: copyValues?.sourceSettings,
   })
 
   /** The recipe to save, or null when something the user changed can't be sent, which the form then says. */

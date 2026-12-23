@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import { unsendableReason } from '@/components/Parameters/parameterForm'
-import { rebaseRecipe, type RecipeSettings } from '@/utils/savedRecipe'
+import { rebaseRecipe, type RecipeSettings, sameJson } from '@/utils/savedRecipe'
 
 import type { SavedEntryReading } from './useSavedEntryEdit'
 
@@ -13,6 +13,8 @@ interface SavedEntryFormOptions<Recipe extends RecipeSettings> {
   readonly fill: (recipe: Recipe) => void
   /** What creating the entry would send for the form as it is now, as `buildEachParameter` gives each parameter. */
   readonly settings: Partial<Recipe> & RecipeSettings
+  /** For a copy, its source's settings, which it has too until its recipe has its own. */
+  readonly inherited?: Readonly<Record<string, unknown>> | undefined
 }
 
 export interface SavedEntryForm<Recipe> {
@@ -32,7 +34,7 @@ export interface SavedEntryForm<Recipe> {
  * it.
  */
 export function useSavedEntryForm<Recipe extends RecipeSettings>({
-  reading, ready, fill, settings,
+  reading, ready, fill, settings, inherited = {},
 }: SavedEntryFormOptions<Recipe>): SavedEntryForm<Recipe> {
   const [filled, setFilled] = useState<{
     reading: SavedEntryReading<Recipe>
@@ -47,7 +49,15 @@ export function useSavedEntryForm<Recipe extends RecipeSettings>({
   if (!reading || filled?.reading !== reading || filled.settings === null) {
     return { recipe: null, changed: false, error: null }
   }
-  const { recipe } = rebaseRecipe(filled.settings, settings, reading.draft)
+  const { params: own } = reading.draft
+  // The first change to part of an inherited setting goes on its source's, not on what the form would send for the rest.
+  const { recipe: merged } = rebaseRecipe(
+    filled.settings, settings, { ...reading.draft, params: { ...own, ...inherited, ...own } })
+  const recipe = {
+    ...merged,
+    params: Object.fromEntries(Object.entries(merged.params)
+      .filter(([name, value]) => name in own || !sameJson(value, inherited[name]))),
+  }
   return {
     recipe,
     changed: JSON.stringify(recipe) !== JSON.stringify(reading.saved),

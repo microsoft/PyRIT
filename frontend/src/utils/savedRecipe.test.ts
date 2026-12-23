@@ -49,6 +49,19 @@ describe('rebaseRecipe', () => {
     })
   })
 
+  it('replaces a dictionary that only looks like a structured setting', () => {
+    const options = (enabled: boolean) => ({ params: { body: { type: 'search', parameters: { limit: 1 }, enabled } } })
+
+    expect(rebaseRecipe(options(false), options(true), options(false)).recipe).toEqual(options(true))
+  })
+
+  it('changes a setting that is named params, as any other one', () => {
+    const settings = (params: string, suffix: string) => ({ params: { params, suffix } })
+
+    expect(rebaseRecipe(settings('old', '!'), settings('new', '?'), settings('old', '!')).recipe)
+      .toEqual(settings('new', '?'))
+  })
+
   it("replaces a structured setting whose type changed, and names a part of one that both changed", () => {
     const mode = (type: string, limit: number, strict = true) => ({ params: { mode: { type, parameters: { limit, strict } } } })
 
