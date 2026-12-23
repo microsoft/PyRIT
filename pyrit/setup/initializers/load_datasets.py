@@ -96,6 +96,7 @@ class LoadDatasets(PyRITInitializer):
                 registered provider. Nothing is fetched then.
             DatasetFetchError: If a selected dataset's provider fails to fetch it; the error names the dataset.
                 The datasets loaded before it stay stored.
+            DatasetVersionConflictError: If a dataset changed while it was reloading.
         """
         names = await self._select_dataset_names_async()
         if not names:

@@ -80,7 +80,8 @@ await load_datasets_async(names=["harmbench"], reload=True)
 ```
 
 From the command line, add `--initializers "load_datasets:dataset_names=harmbench;reload=true"` to a scan. To reload
-every stored dataset whose newest seed is older than 30 days instead, use `--initializers "refresh_datasets:days=30"`.
+every dataset PyRIT can download again whose newest stored seed is older than 30 days, use
+`--initializers "refresh_datasets:days=30"`.
 
 Reloading replaces the whole stored dataset, including manual edits. If the provider fails or returns invalid data, or
 someone changes the dataset during the reload, the stored copy stays. To reload from a provider you configured, pass it

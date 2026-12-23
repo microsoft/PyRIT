@@ -5,6 +5,7 @@
 
 import asyncio
 import uuid
+from contextlib import nullcontext
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -158,9 +159,9 @@ async def test_load_stores_the_whole_dataset_once_async(*, sqlite_instance: SQLi
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("reload", [False, True])
+@pytest.mark.parametrize("reload, changed", [(False, False), (True, False), (True, True)])
 async def test_writers_of_one_dataset_take_turns_and_recheck_storage_async(
-    *, sqlite_instance: SQLiteMemory, dataset_writer_wait: asyncio.Event, reload: bool
+    *, sqlite_instance: SQLiteMemory, dataset_writer_wait: asyncio.Event, reload: bool, changed: bool
 ) -> None:
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -192,9 +193,14 @@ async def test_writers_of_one_dataset_take_turns_and_recheck_storage_async(
         await wait_for_event_async(event=dataset_writer_wait, tasks=[waiting])
         assert not holding.done()
         waiter.fetch_dataset_async.assert_not_awaited()
+        if changed:
+            await _change_async(sqlite_instance, name="shared", change="add")
         release.set()
-        await wait_for_completion_async(future=holding)
-        await wait_for_completion_async(future=waiting)
+        conflict = pytest.raises(DatasetVersionConflictError, match="'shared' changed")
+        with conflict if changed else nullcontext():
+            await wait_for_completion_async(future=holding)
+        with conflict if reload else nullcontext():
+            await wait_for_completion_async(future=waiting)
     finally:
         release.set()
         await settle_tasks_async(*get_defined_tasks(holding, waiting))
@@ -203,7 +209,7 @@ async def test_writers_of_one_dataset_take_turns_and_recheck_storage_async(
     if reload:
         holder.fetch_dataset_async.assert_awaited_once_with(cache=False)
         waiter.fetch_dataset_async.assert_awaited_once_with(cache=False)
-        assert stored == {"waiter-0", "waiter-1"}
+        assert stored == ({"Added"} if changed else {"shared-0", "shared-1", "shared-2"})
     else:
         holder.fetch_dataset_async.assert_awaited_once_with()
         waiter.fetch_dataset_async.assert_not_awaited()

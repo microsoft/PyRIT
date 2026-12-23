@@ -92,11 +92,12 @@ async def load_datasets_async(
     Load the named datasets that memory doesn't store yet, or reload all of them.
 
     Every dataset is fetched and checked before any is stored, and each is stored in one transaction,
-    so a failed reload keeps the stored copy. A reload also keeps a dataset that someone changed after
-    the reload began, and raises.
+    so a failed reload keeps the stored copy. A reload also keeps a dataset that changed after the
+    reload began, and raises.
 
     Loads of the same dataset in the same memory take turns. A caller that waited skips a missing
-    dataset another caller stored meanwhile, and still reloads one it was asked to reload.
+    dataset another caller stored meanwhile. A reload that waited raises if the dataset changed while
+    it waited, including by another reload.
 
     Args:
         names (Sequence[str]): The datasets to load.
@@ -118,13 +119,14 @@ async def load_datasets_async(
     to_load = await _find_providers_async(names=names, providers=providers, reload=reload, memory=memory)
     if not to_load:
         return
+    versions: dict[str, str] = {}
+    if reload:
+        # Read before waiting for a turn, so a change saved during the wait counts too.
+        versions = {name: await memory.get_dataset_version_async(dataset_name=name) for name in to_load}
     async with AsyncExitStack() as held:
         # One acquisition order keeps loads that share datasets from waiting on each other.
         for name in sorted(to_load):
             await held.enter_async_context(_dataset_writer_async(memory=memory, name=name))
-        versions: dict[str, str] = {}
-        if reload:
-            versions = {name: await memory.get_dataset_version_async(dataset_name=name) for name in to_load}
         fetched = await _fetch_datasets_async(providers=to_load, reload=reload, memory=memory)
         if not reload:
             for dataset in fetched.values():
