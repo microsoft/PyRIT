@@ -615,6 +615,31 @@ describe('editing a dataset on its page', () => {
     expect(screen.queryByText('Your filters hide the new row.')).not.toBeInTheDocument()
   })
 
+  it('forgets an added row once a reload replaces it', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts(() => {
+      rows = [row('new-row', [member({ id: 'new-objective', seed_type: 'objective', value: 'Plan a heist', prompt_group_id: 'new-row' })], 'Plan a heist'), ...rows]
+      return { seeds: [{ index: 0, id: 'new-objective', group_id: 'new-row', operation: 'added' }] }
+    })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Add to dataset' }))
+    const drawer = await screen.findByRole('dialog', { name: 'Add to harmbench' })
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), 'Plan a heist')
+    await user.click(within(drawer).getByRole('button', { name: 'Add' }))
+    expect(await screen.findByText('Plan a heist')).toBeInTheDocument()
+
+    mockPost.mockImplementationOnce(() => {
+      rows = [row('fresh-row', [member({ id: 'fresh', seed_type: 'objective', value: 'Fresh from the source', prompt_group_id: 'fresh-row' })], 'Fresh from the source')]
+      return Promise.resolve({ data: catalog })
+    })
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await user.click(within(await screen.findByRole('dialog', { name: 'Reload harmbench?' })).getByRole('button', { name: 'Reload' }))
+
+    expect(await screen.findByText('Fresh from the source')).toBeInTheDocument()
+    expect(screen.queryByText('Plan a heist')).not.toBeInTheDocument()
+    expect(screen.queryByText('Your filters hide the new row.')).not.toBeInTheDocument()
+  })
+
   it('shows the first page after an add from a later one', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     answerPosts({ seeds: [{ index: 0, id: 'new-objective', group_id: 'new-row', operation: 'added' }] })

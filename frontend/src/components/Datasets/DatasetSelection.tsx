@@ -89,14 +89,13 @@ export default function DatasetSelection() {
     headingRef.current?.focus()
   }, [replace, toast])
 
-  const [reloads, setReloads] = useState(0)
   const [confirmingReload, setConfirmingReload] = useState(false)
 
   const handleReloaded = (reloaded: DatasetInfo): void => {
     replace(reloaded)
     // Every row is new, so the open row and page no longer exist, and the table reads its rows again.
     seedBrowser.commit(seedQueryWithoutPaging(seedBrowser.query), [], true)
-    setReloads((count) => count + 1)
+    editor.rowsReplaced()
     toast(`Reloaded ${reloaded.name}`)
   }
   const reload = useDatasetLoad(datasetName ?? '', handleReloaded, true)
@@ -163,7 +162,6 @@ export default function DatasetSelection() {
             />
             {dataset.loaded ? (
               <SeedGroupBrowserView
-                key={reloads}
                 dataset={dataset}
                 onCatalogStale={refresh}
                 browserState={seedBrowser}

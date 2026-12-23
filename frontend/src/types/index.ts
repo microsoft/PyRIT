@@ -2142,7 +2142,7 @@ export interface ScenarioPreset {
    */
   show_in_scanner?: boolean
   techniques?: string[] | null
-  /** Dataset sources, limits, fetch policy, and filters. Omit to use the scenario defaults. */
+  /** Dataset sources, limits, and filters. Omit to use the scenario defaults. */
   datasets?: ScenarioDatasetRequest | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null

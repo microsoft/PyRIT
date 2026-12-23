@@ -81,7 +81,8 @@ await load_datasets_async(names=["harmbench"], reload=True)
 
 Reloading replaces the whole stored dataset, including manual edits. If the provider fails or returns invalid data, the
 stored copy stays. To reload from a provider you configured, pass it as `providers={"my_dataset": provider}`. Runs that
-already started keep the seed groups they planned.
+already started keep the seed groups they planned. A few scenarios, such as `garak.prompt_inject`, build their attacks
+from a separate dataset of templates; if reloading changes those templates, an unfinished run may not resume.
 
 On the scanner page, selected datasets that aren't stored yet and have a provider load automatically when the page
 opens or when you select them, once per visit. A failed load shows its error with **Retry**. Estimating a scan never

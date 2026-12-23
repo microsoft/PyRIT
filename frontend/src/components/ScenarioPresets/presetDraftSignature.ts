@@ -19,8 +19,8 @@ export interface PresetDraft {
  * spelled out, the controls write only what the operator touched and in the order it was
  * touched, and the selectors append in click order. So the comparison ignores key order,
  * compares techniques, datasets and filter values as selections, and reads an unset field
- * as unset however it is spelled. A value is never folded away: a pinned dataset, a limit,
- * a loading policy or a filter always reads as an edit.
+ * as unset however it is spelled. A value is never folded away: a pinned dataset, a limit
+ * or a filter always reads as an edit.
  */
 export function presetDraftSignature(draft: PresetDraft): string {
   const { config } = draft

@@ -168,8 +168,8 @@ print(f"Reused {len(reused_seeds)} stored objectives without generation.")
 # seed of that dataset, including manual edits. If the provider fails or returns invalid data,
 # the stored seeds stay. Without `providers`, it uses the registered provider for that name.
 #
-# Runs that already started keep the seeds they planned, so reloading doesn't change what they
-# resume with. Use a new dataset name to keep both batches.
+# Runs that already started keep the seeds they planned, so reloading this dataset doesn't change
+# what they resume with. Use a new dataset name to keep both batches.
 #
 # This makes another generation call but runs no attacks.
 

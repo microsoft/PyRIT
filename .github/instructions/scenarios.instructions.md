@@ -263,7 +263,7 @@ Options:
   `get_required_data()` to return a `ScenarioRequiredData`, assemble groups from
   `required_data.load_async()`, and limit them with `dataset_config.select_assembled_groups()`
   (a single source-free `DatasetAttackConfiguration`; sourced and compound configurations are rejected).
-  Required data is prepared and refreshed like any source (fresh runs and explicit loads only,
+  Required data is loaded like any source (fresh runs and explicit loads only,
   never estimates or resume). Every row that remains after filtering is read, without sampling
   or size caps, and required datasets can't be deselected. Required data stays in
   the dataset settings projection and scenario identity. `ApiKey` is the reference. Older
@@ -286,8 +286,7 @@ Options:
 - Estimates expose `dataset_defaults`, `effective_datasets`, and `dataset_options`.
   These are response projections, not incoming edit state. Never read seeds for projections.
   The catalog reads options and defaults from registry metadata, never from an estimate.
-- Explicit `load_datasets_async()` remains missing-only, regardless of the scan's policy.
-  It does not refresh or change that policy.
+- `Scenario.load_datasets_async()` loads only missing datasets.
 - Resume replays the saved launch request with the seed groups stored when the run was planned;
   later changes to the population do not change the stored seed content. Referenced media files
   must still be available. Dataset names are checked by the stored identity.
