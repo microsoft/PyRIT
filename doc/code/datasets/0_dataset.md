@@ -153,18 +153,18 @@ The seed browser reads stored seeds from memory only. It does not load providers
 media or template files, render templates, or generate conversations. Members are
 `SeedRecord` projections, not reconstructed execution-ready seeds. Simulated-conversation
 configurations remain unchanged in `value`, including legacy file references and
-configurations that cannot be executed. Missing files do not remove members or examples.
+configurations that cannot be executed. Missing files do not remove members or seed groups.
 Stored IDs, hashes, nullable roles and sequences, parameters, objective conditions, and
 provenance are retained. Existing `get_seeds_async()` reconstruction is unchanged.
 
-- `GET /api/datasets/seeds?selection_key=<key>` lists one page of logical examples.
-- `GET /api/datasets/seeds/{example_id}?selection_key=<key>` returns all members of one example
+- `GET /api/datasets/seeds?dataset_name=<name>` lists one page of seed groups.
+- `GET /api/datasets/seeds/{group_id}?dataset_name=<name>` returns all members of one seed group
   as stored records, identified by `seed_type`. Configuration fields such as `num_turns`
   remain in the stored JSON `value`; browsing does not resolve them into live seed objects.
 
-Get the `selection_key` from `GET /api/datasets`. Each loaded dataset there counts its rows
+Get the `dataset_name` from `GET /api/datasets`. Each loaded dataset there counts its rows
 the way the browser lists them: `objective_rows` have an objective, `prompt_rows` have no
-objective, and `seed_types` lists the stored seed types. `GET /api/datasets?selection_key=<key>`
+objective, and `seed_types` lists the stored seed types. `GET /api/datasets?dataset_name=<name>`
 lists only that dataset and also counts its `attached_prompts`: the other stored seeds,
 leaving out the images, audio, and video a row shows with its first prompt. The full list
 leaves `attached_prompts` null, because counting them groups every stored row's seeds; in
@@ -174,22 +174,23 @@ seeds' first, and `first_added_at`, when the first seed was stored; the full lis
 Each dataset's `provider` carries the `license` and `paper` its provider declares, or null; see
 [Contributing Datasets](./4_dataset_coding.ipynb) to declare them.
 
-The unnamed key `dataset:unnamed` includes NULL and empty dataset names. The example ID is the
+The seeds stored without a dataset name, NULL or empty, are one dataset that `GET /api/datasets`
+lists with a null `dataset_name`; send an empty `dataset_name=` to read it. The `group_id` is the
 `prompt_group_id`, or the seed ID when the seed has no group. Only members in the selected
 dataset are returned.
 
 The list accepts `limit` (1 to 100), `cursor`, `search`, and repeated `modality`,
 `seed_type`, and `harm_category` parameters. Values of one parameter use OR. Different
-parameters use AND, and different members of an example can match different parameters.
+parameters use AND, and different members of a seed group can match different parameters.
 Harm categories match complete values without case sensitivity. `search` finds literal
 text in the values of text prompts and objectives; `%`, `_`, and `[` are not patterns.
 `search` ignores case for every letter, not only ASCII. It does not look in
 simulated-conversation configurations, because their stored value is JSON. Use
 `seed_type=simulated_conversation` to find them.
 
-Examples sort by the earliest member `date_added`, newest first, then by canonical textual
-example ID, descending. SQLite and Azure SQL use the same UUID order. A
-cursor is valid only for the same `selection_key` and filters. Other cursors return 400.
+Seed groups sort by the earliest member `date_added`, newest first, then by canonical textual
+group ID, descending. SQLite and Azure SQL use the same UUID order. A
+cursor is valid only for the same `dataset_name` and filters. Other cursors return 400.
 
 Each list item is one seed group, and the GUI shows it as one row tagged with its main
 seed's type, `preview_seed_type`. It previews that main seed, named by `preview_seed_id`: the

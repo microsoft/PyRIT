@@ -33,6 +33,8 @@ interface ScenarioTechniqueSectionProps {
   onTechniqueChange: (technique: SelectableTechnique, checked: boolean) => void
   onTagChange: (tag: string) => void
   onRemoveToken: (token: string) => void
+  /** Clears every selected technique, and the baseline when its checkbox can be unchecked. */
+  onUnselectAll: () => void
 }
 
 export default function ScenarioTechniqueSection({
@@ -52,6 +54,7 @@ export default function ScenarioTechniqueSection({
   onTechniqueChange,
   onTagChange,
   onRemoveToken,
+  onUnselectAll,
 }: ScenarioTechniqueSectionProps) {
   const styles = useScenarioDetailStyles()
   const identityStyles = useIdentityDisclosureStyles()
@@ -75,6 +78,9 @@ export default function ScenarioTechniqueSection({
   // Technique problems are about concrete techniques, so Go to skips the baseline when it can.
   const firstEnabled = techniques.find((technique) => !technique.isBaseline && !isDisabled(technique))
     ?? techniques.find((technique) => !isDisabled(technique))
+  // A baseline whose checkbox is locked off is not part of the selection Unselect all clears.
+  const hasSelection = selectedTechniques.length > 0
+    || techniques.some((technique) => technique.isBaseline && !technique.disabled && isSelected(technique))
   return (
     <section ref={sectionRef} className={styles.section} aria-labelledby="techniques-section-title">
       <Text id="techniques-section-title" as="h2" aria-label="Techniques" size={400} weight="semibold">
@@ -82,11 +88,20 @@ export default function ScenarioTechniqueSection({
           {HELP_DEFINITIONS.technique}
         </ContextualHelpLabel>
       </Text>
-      {supportsTechniques && <Text size={200} className={styles.hint}>
-        {singleTechnique
-          ? 'Select exactly one technique. Baseline comparison is optional and separate.'
-          : 'Select individual techniques, or use a tag to select or clear all techniques with that tag.'}
-      </Text>}
+      {supportsTechniques && (singleTechnique
+        ? <Text size={200} className={styles.hint}>
+          Select exactly one technique. Baseline comparison is optional and separate.
+        </Text>
+        : <div className={styles.sectionHeader}>
+          <Text size={200} className={styles.hint}>
+            Select individual techniques, or use a tag to select or clear all techniques with that tag.
+          </Text>
+          {/* Focusable while disabled, so focus stays here once a click clears the selection. */}
+          <Button type="button" appearance="subtle" size="small" className={styles.touchTarget}
+            disabledFocusable={disabled || !hasSelection} onClick={onUnselectAll}>
+            Unselect all
+          </Button>
+        </div>)}
       {supportsTechniques && !singleTechnique && maxConcreteTechniques != null && (
         <Text id={techniqueLimitDescriptionId} size={200} className={styles.hint}>
           Select at most {maxConcreteTechniques} concrete techniques.

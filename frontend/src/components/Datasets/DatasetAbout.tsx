@@ -23,6 +23,7 @@ import ModalityIcons from '@/components/Modality/ModalityIcons'
 import { normalizeScenarioMarkdown } from '@/components/Scenarios/scenarioMarkdown'
 import { useOverflowing } from '@/hooks/useOverflowing'
 import type { DatasetInfo, DatasetLicense, DatasetLicenseKind, DatasetPaper } from '@/types'
+import { datasetQueryName } from '@/utils/routeParams'
 
 import { useDatasetAboutStyles } from './DatasetAbout.styles'
 import {
@@ -267,7 +268,7 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
 
   return (
     <section className={styles.card} aria-label={`About ${dataset.name}`}>
-      {description ? <Description key={dataset.selection_key} description={description} /> : null}
+      {description ? <Description key={datasetQueryName(dataset)} description={description} /> : null}
       <PaperLink paper={dataset.provider?.paper} />
       <dl className={styles.facts}>
         {source ? (
@@ -298,7 +299,7 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
       </dl>
       {harmCategories.length > 0 ? (
         <HarmCategories
-          key={dataset.selection_key}
+          key={datasetQueryName(dataset)}
           categories={harmCategories}
           loaded={dataset.loaded}
           harmFilter={harmFilter}

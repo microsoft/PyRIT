@@ -17,6 +17,7 @@ from pyrit.executor.promptgen import (
 )
 from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, DecompositionPath, DecompositionSnapshot, SeedObjective, SeedPrompt
+from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.scenario import DatasetSource
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.airt import Decomposition, DecompositionDatasetConfiguration, DecompositionTechnique
@@ -85,6 +86,51 @@ def test_the_scenario_passes_its_step_settings_to_the_attack(setting: str) -> No
     else:
         assert attack._step_refusal_scorer is refusal_scorer
         assert attack.get_identifier().children["step_refusal_scorer"] == refusal_scorer.get_identifier()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("scoring_target", [False, True], ids=["no_scoring_target", "scoring_target"])
+def test_readiness_resolves_the_step_refusal_checks_chat_target(scoring_target: bool) -> None:
+    # A substring scorer has no chat target, so the step refusal check needs the scoring target.
+    target = MockPromptTarget()
+    scenario = Decomposition(objective_scorer=SubStringScorer(substring="yes"), adversarial_chat=MockPromptTarget())
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_overrides": {"sources": [{"name": "airt_hate"}]},
+            **({"scoring_target": target} if scoring_target else {}),
+        }
+    )
+
+    readiness = scenario.get_readiness()
+
+    if scoring_target:
+        assert readiness.issues == []
+        [binding] = [binding for binding in readiness.bindings if binding.role == "scoring_target"]
+        assert binding.identifier == target.get_identifier()
+    else:
+        assert [(issue.role, issue.component) for issue in readiness.issues] == [("scoring_target", "Decomposition")]
+        assert "objective_scorer_chat" in readiness.issues[0].reason
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_readiness_reports_a_scoring_target_the_step_refusal_check_cannot_use() -> None:
+    single_turn = MockPromptTarget(
+        custom_configuration=TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=False))
+    )
+    scenario = Decomposition(objective_scorer=SubStringScorer(substring="yes"), adversarial_chat=MockPromptTarget())
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "dataset_overrides": {"sources": [{"name": "airt_hate"}]},
+            "scoring_target": single_turn,
+        }
+    )
+
+    [issue] = scenario.get_readiness().issues
+
+    assert (issue.role, issue.component) == ("scoring_target", "Decomposition")
+    assert "multi_turn" in issue.reason
 
 
 def test_the_only_technique_is_decomposition() -> None:

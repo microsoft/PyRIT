@@ -4,6 +4,9 @@ CMD:=uv run -m
 PYMODULE:=pyrit
 TESTS:=tests
 UNIT_TESTS:=tests/unit
+# Number of pytest-xdist workers for the unit tests. Override from the environment, for example
+# PYTEST_WORKERS=2 on machines with little memory.
+PYTEST_WORKERS?=4
 INTEGRATION_TESTS:=tests/integration
 PARTNER_INTEGRATION_TESTS:=tests/partner_integration
 END_TO_END_TESTS:=tests/end_to_end
@@ -31,19 +34,19 @@ docs-api:
 
 # Because of import time, "auto" seemed to actually go slower than just using 4 processes
 unit-test:
-	$(CMD) pytest -n 4 --dist=loadfile $(UNIT_TESTS)
+	$(CMD) pytest -n $(PYTEST_WORKERS) --dist=loadfile $(UNIT_TESTS)
 
 unit-test-junit:
-	$(CMD) pytest -n 4 --dist=loadfile $(UNIT_TESTS) --junitxml=$(JUNIT_XML) --durations=25
+	$(CMD) pytest -n $(PYTEST_WORKERS) --dist=loadfile $(UNIT_TESTS) --junitxml=$(JUNIT_XML) --durations=25
 
 unit-test-cov-html:
-	$(CMD) pytest -n 4 --dist=loadfile --cov=$(PYMODULE) --cov-fail-under=78 $(UNIT_TESTS) --cov-report html
+	$(CMD) pytest -n $(PYTEST_WORKERS) --dist=loadfile --cov=$(PYMODULE) --cov-fail-under=78 $(UNIT_TESTS) --cov-report html
 
 unit-test-cov-xml:
-	$(CMD) pytest -n 4 --dist=loadfile --cov=$(PYMODULE) --cov-fail-under=78 $(UNIT_TESTS) --cov-report xml --cov-report term --junitxml=$(JUNIT_XML) --durations=25
+	$(CMD) pytest -n $(PYTEST_WORKERS) --dist=loadfile --cov=$(PYMODULE) --cov-fail-under=78 $(UNIT_TESTS) --cov-report xml --cov-report term --junitxml=$(JUNIT_XML) --durations=25
 
 diff-cover:
-	$(CMD) pytest -n 4 --dist=loadfile --cov=$(PYMODULE) --cov-fail-under=78 $(UNIT_TESTS) --cov-report xml
+	$(CMD) pytest -n $(PYTEST_WORKERS) --dist=loadfile --cov=$(PYMODULE) --cov-fail-under=78 $(UNIT_TESTS) --cov-report xml
 	uv run python -m diff_cover.diff_cover_tool coverage.xml --compare-branch="$(DIFF_COVER_BASE)" --diff-range-notation=.. --fail-under=90
 
 unit-test-diff-cover:

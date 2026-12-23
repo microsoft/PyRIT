@@ -45,6 +45,7 @@ export const useChatWindowStyles = makeStyles({
     },
   },
   root: {
+    position: 'relative',
     display: 'flex',
     height: '100%',
     width: '100%',
@@ -70,7 +71,12 @@ export const useChatWindowStyles = makeStyles({
     flex: 1,
     minWidth: 0,
     backgroundColor: WORKSPACE_CANVAS_BACKGROUND,
-    overflow: 'hidden',
+    overflowX: 'hidden',
+    // In a window too short for even the minimal composer (its toolbar and the rows around it
+    // are fixed-height), scroll the column rather than cut the rows below the composer off.
+    overflowY: 'auto',
+    // Keeps the chat's raised controls, such as Send, below the conversations overlay mounted beside it.
+    isolation: 'isolate',
   },
   breadcrumbBar: {
     display: 'flex',
@@ -102,7 +108,7 @@ export const useChatWindowStyles = makeStyles({
   narrowConversationDrawer: {
     width: '320px',
     minWidth: 0,
-    maxWidth: '100vw',
+    maxWidth: '100%',
   },
   ribbon: {
     minHeight: '48px',

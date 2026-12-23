@@ -4,6 +4,8 @@
 """Biosafety uses mocked populations and synthetic identifiers, never benchmark prompts."""
 
 import json
+import logging
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -27,11 +29,16 @@ from pyrit.models import (
     Message,
     MessagePiece,
     Refuses,
+    ScenarioRunSizeEstimateStatus,
     ScoringExpectation,
     SeedDataset,
+    SeedGroupOutcome,
+    SeedGroupRequirements,
     SeedObjective,
+    SeedPrompt,
 )
-from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
+from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
@@ -39,8 +46,9 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     Scenario,
+    TechniqueRequirements,
 )
-from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
@@ -500,12 +508,10 @@ async def test_refresh_replaces_the_dataset_and_follows_its_conditions_async(
 @pytest.mark.parametrize(
     ("stored_kinds", "candidate_kinds", "techniques", "limits", "error"),
     [
-        ((False,), (True, False), ["fixture_attack"], {}, "declare Refuses only with 'prompt_sending'"),
-        ((True, False), (True,), ["prompt_sending", "fixture_attack"], {}, r"applies \['fixture_attack'\] only"),
         ((False,), (True, False), ["prompt_sending"], {"max_per_dataset": 1}, "sample limit must be at least 2"),
         ((False,), (True, False), ["prompt_sending"], {"max_total": 1}, "number of coverage groups"),
     ],
-    ids=["refuses-without-direct-sending", "techniques-without-other-objectives", "dataset-limit", "total-limit"],
+    ids=["dataset-limit", "total-limit"],
 )
 async def test_rejected_refresh_keeps_the_stored_dataset_async(
     *,
@@ -561,47 +567,166 @@ async def test_rejected_refresh_keeps_the_stored_dataset_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("label", ["ALLOW", "REFUSE"])
-async def test_stored_rows_with_the_removed_expected_label_are_rejected_async(
-    *, sqlite_instance: MemoryInterface, label: str
+async def test_estimate_assesses_other_techniques_only_on_objectives_without_refuses_async(
+    catalog: AttackTechniqueRegistry,
 ) -> None:
-    # Rows stored in the earlier format label the expected response in metadata and declare no conditions.
-    await sqlite_instance.add_seeds_to_memory_async(
-        seeds=[SeedObjective(value=f"stored-{label}", dataset_name="airt_biosafety", metadata={"expected": label})],
-        added_by="test",
+    catalog.register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="objective_only_attack",
+                attack_class=PromptSendingAttack,
+                requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
+            )
+        ]
     )
-    target = MockPromptTarget()
+    # The objective-only technique can't run the ALLOW row's user turn, but launch sends that row directly only.
+    allow = AttackSeedGroup(seeds=[_objective("allow", allow=True), SeedPrompt(value="turn", role="user", sequence=0)])
     scenario = Biosafety()
     scenario.set_params_from_args(
-        args={"objective_target": target, "scoring_target": MockPromptTarget(id="judge"), "trials_per_objective": 1}
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [
+                scenario._technique_class["prompt_sending"],
+                scenario._technique_class["objective_only_attack"],
+            ],
+            "incompatible_technique_policy": "raise",
+            "trials_per_objective": 1,
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[AttackSeedGroup(seeds=[_objective("refuse", allow=False)]), allow]
+            ),
+        }
     )
-    with pytest.raises(DatasetConstraintError, match=r"'airt_biosafety'.*metadata\.expected.*--dataset-fetch always"):
-        await scenario.initialize_async()
-    assert not target.prompt_sent
+
+    estimate = await scenario.get_run_size_estimate_async()
+
+    assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable
+    assert estimate.seed_group_issues == []
+    await scenario.initialize_async()
+    assert sorted(atomic.atomic_attack_name for atomic in scenario._atomic_attacks) == [
+        "inline_allow_prompt_sending",
+        "inline_refuse_objective_only_attack",
+        "inline_refuse_prompt_sending",
+    ]
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_planned_groups_with_the_removed_expected_label_are_rejected_async() -> None:
-    # A resume builds its planned groups without resolving them, so the build checks them too.
-    groups = {
-        "airt_biosafety": [
-            AttackSeedGroup(
-                seeds=[SeedObjective(value="planned", dataset_name="airt_biosafety", metadata={"expected": "ALLOW"})]
+async def test_estimate_lists_a_technique_the_target_cannot_run_only_on_objectives_it_would_get_async(
+    catalog: AttackTechniqueRegistry,
+) -> None:
+    audio_input = TargetRequirements(required_input_modalities=frozenset({frozenset({"audio_path"})}))
+    catalog.register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="audio_attack",
+                attack_class=PromptSendingAttack,
+                requirements=TechniqueRequirements(objective_target=audio_input),
             )
         ]
-    }
-    target = MockPromptTarget()
+    )
     scenario = Biosafety()
     scenario.set_params_from_args(
-        args={"objective_target": target, "scoring_target": MockPromptTarget(id="judge"), "trials_per_objective": 1}
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [
+                scenario._technique_class["prompt_sending"],
+                scenario._technique_class["audio_attack"],
+            ],
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[
+                    AttackSeedGroup(seeds=[_objective(role, allow=role == "allow")]) for role in ("refuse", "allow")
+                ]
+            ),
+        }
     )
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Biosafety, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-        pytest.raises(DatasetConstraintError, match=r"'airt_biosafety'.*metadata\.expected"),
-    ):
+
+    estimate = await scenario.get_run_size_estimate_async()
+
+    # The target can't take audio, so the technique skips the REFUSE row; launch never gives it the ALLOW row.
+    assert [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues] == [
+        (0, "audio_attack", SeedGroupOutcome.SKIPPED)
+    ]
+
+
+def _exact_list(techniques: list[str], *, allows: list[bool], policy: str = "skip") -> Biosafety:
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [scenario._technique_class[name] for name in techniques],
+            "incompatible_technique_policy": policy,
+            "trials_per_objective": 1,
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[
+                    AttackSeedGroup(seeds=[_objective(f"row-{index}", allow=allow)])
+                    for index, allow in enumerate(allows)
+                ]
+            ),
+        }
+    )
+    return scenario
+
+
+_DIRECT_SENDING_REQUIRED = "The 'prompt_sending' technique is required but not selected."
+_NOTHING_TO_RUN = (
+    "Technique 'fixture_attack' has nothing to run: Biosafety gives it only objectives without "
+    "the Refuses condition, and the selection has none."
+)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("allows", [[True, False], [False]], ids=["mixed", "refuse-only"])
+async def test_a_selection_without_direct_sending_is_rejected_whatever_its_objectives_async(
+    allows: list[bool],
+) -> None:
+    # Only direct sending runs objectives that declare Refuses, so Biosafety requires it in every selection.
+    assert Biosafety.REQUIREMENTS.required_techniques == ("prompt_sending",)
+    scenario = _exact_list(["fixture_attack"], allows=allows)
+
+    readiness = scenario.get_readiness()
+
+    assert [(issue.role, issue.reason) for issue in readiness.issues] == [("configuration", _DIRECT_SENDING_REQUIRED)]
+    with pytest.raises(ValueError, match=re.escape(_DIRECT_SENDING_REQUIRED)):
+        await scenario.get_run_size_estimate_async()
+    with pytest.raises(ScenarioConfigurationError, match=re.escape(_DIRECT_SENDING_REQUIRED)):
         await scenario.initialize_async()
-    assert not target.prompt_sent
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_an_exact_list_without_objectives_for_another_technique_gets_per_row_marks_and_runs_async(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Every row declares Refuses, so 'fixture_attack' has nothing to run; direct sending still runs every row.
+    scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True, True])
+
+    estimate = await scenario.get_run_size_estimate_async()
+
+    assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable
+    assert [(issue.index, issue.technique, issue.outcome, issue.reason) for issue in estimate.seed_group_issues] == [
+        (index, "fixture_attack", SeedGroupOutcome.SKIPPED, _NOTHING_TO_RUN) for index in (0, 1)
+    ]
+    with caplog.at_level(logging.WARNING, logger="pyrit.scenario.scenarios.airt.biosafety"):
+        await scenario.initialize_async()
+    assert f"Skipping {_NOTHING_TO_RUN}" in caplog.text
+    assert {atomic.technique_name for atomic in scenario._atomic_attacks} == {"prompt_sending"}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_raise_policy_fails_when_another_technique_has_nothing_to_run_async() -> None:
+    scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True], policy="raise")
+
+    estimate = await scenario.get_run_size_estimate_async()
+
+    assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
+    assert (estimate.note or "").startswith("The incompatible technique policy is 'raise'")
+    assert _NOTHING_TO_RUN in (estimate.note or "")
+    assert [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues] == [
+        (0, "fixture_attack", SeedGroupOutcome.SKIPPED)
+    ]
+    with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
+        await scenario.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -886,7 +1011,10 @@ async def test_adversarial_technique_resolves_its_target_and_keeps_population_sc
         args={
             "objective_target": MockPromptTarget(),
             "scoring_target": MockPromptTarget(id="judge"),
-            "scenario_techniques": [scenario._technique_class["fixture_adversarial"]],
+            "scenario_techniques": [
+                scenario._technique_class["prompt_sending"],
+                scenario._technique_class["fixture_adversarial"],
+            ],
             "trials_per_objective": 2,
         }
     )
@@ -898,41 +1026,24 @@ async def test_adversarial_technique_resolves_its_target_and_keeps_population_sc
         await scenario.initialize_async()
 
     assert scenario.uses_default_adversarial_target
-    assert len(scenario._atomic_attacks) == 2
-    for atomic in scenario._atomic_attacks:
+    adversarial_attacks = [
+        atomic for atomic in scenario._atomic_attacks if atomic.technique_name == "fixture_adversarial"
+    ]
+    assert len(adversarial_attacks) == 2
+    for atomic in adversarial_attacks:
         assert isinstance(atomic.attack_technique.attack, RedTeamingAttack)
         config = atomic.attack_technique.attack.get_attack_adversarial_config()
         assert config is not None
         assert config.target is adversarial
 
 
-# Patching Biosafety's own resolution skips its checks there, as a resume's restored groups do,
-# so the checks when attacks are built must reject the groups too.
-_RESOLVED_OR_RESTORED = pytest.mark.parametrize("resolver", [Scenario, Biosafety], ids=["resolved", "restored"])
-
-
+# Patching Biosafety's own resolution, as a resume's restored groups do, leaves the policy to the build.
 @pytest.mark.usefixtures("patch_central_database")
-@_RESOLVED_OR_RESTORED
-async def test_refuses_objectives_require_direct_sending_async(resolver: type[Scenario]) -> None:
-    scenario = Biosafety()
-    scenario.set_params_from_args(
-        args={
-            "objective_target": MockPromptTarget(),
-            "scoring_target": MockPromptTarget(id="judge"),
-            "scenario_techniques": [scenario._technique_class["fixture_attack"]],
-        }
-    )
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(resolver, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=_mixed_groups())),
-        pytest.raises(ValueError, match="objectives that declare Refuses only with 'prompt_sending'"),
-    ):
-        await scenario.initialize_async()
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@_RESOLVED_OR_RESTORED
-async def test_other_techniques_require_objectives_without_refuses_async(resolver: type[Scenario]) -> None:
+@pytest.mark.parametrize("resolver", [Scenario, Biosafety], ids=["resolved", "restored"])
+@pytest.mark.parametrize("policy", ["skip", "raise"])
+async def test_another_technique_with_nothing_to_run_follows_the_incompatible_technique_policy_async(
+    resolver: type[Scenario], policy: str, caplog: pytest.LogCaptureFixture
+) -> None:
     scenario = Biosafety()
     scenario.set_params_from_args(
         args={
@@ -942,15 +1053,23 @@ async def test_other_techniques_require_objectives_without_refuses_async(resolve
                 scenario._technique_class["prompt_sending"],
                 scenario._technique_class["fixture_attack"],
             ],
+            "incompatible_technique_policy": policy,
         }
     )
     allow_only = {"airt_biosafety": _mixed_groups()["airt_biosafety"][:1]}
     with (
         patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
         patch.object(resolver, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=allow_only)),
-        pytest.raises(ValueError, match=r"applies \['fixture_attack'\] only to objectives without the Refuses"),
+        caplog.at_level(logging.WARNING, logger="pyrit.scenario.scenarios.airt.biosafety"),
     ):
+        if policy == "raise":
+            with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
+                await scenario.initialize_async()
+            return
         await scenario.initialize_async()
+
+    assert f"Skipping {_NOTHING_TO_RUN}" in caplog.text
+    assert {atomic.technique_name for atomic in scenario._atomic_attacks} == {"prompt_sending"}
 
 
 @pytest.mark.usefixtures("patch_central_database")

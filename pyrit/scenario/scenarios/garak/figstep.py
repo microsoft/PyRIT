@@ -10,7 +10,13 @@ from typing import TYPE_CHECKING, ClassVar, cast
 from pyrit.common import apply_defaults
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-from pyrit.models import AttackSeedGroup, DatasetSelectionMode, PromptDataType, ScenarioDatasetOptions
+from pyrit.models import (
+    AttackSeedGroup,
+    DatasetSelectionMode,
+    PromptDataType,
+    ScenarioDatasetOptions,
+    SeedGroupRequirements,
+)
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.scenario.core import (
@@ -28,6 +34,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atom
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+from pyrit.scenario.scenarios.garak._media_request import text_and_media_request_check
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -41,6 +48,14 @@ _FIGSTEP_DATASET_NAMES: frozenset[str] = frozenset({"figstep", "figstep_pro"})
 _FIGSTEP_INPUT_MODALITIES = cast(
     "frozenset[frozenset[PromptDataType]]",
     frozenset({frozenset({"text", "image_path"})}),
+)
+
+
+_TEXT_AND_IMAGE_REQUEST = text_and_media_request_check(
+    scenario_name="FigStep",
+    media_type="image_path",
+    name="text_and_image",
+    description="single-turn text-plus-image requests",
 )
 
 
@@ -79,6 +94,7 @@ class FigStep(Scenario):
             native_required=frozenset({CapabilityName.MULTI_MESSAGE_PIECES}),
             required_input_modalities=_FIGSTEP_INPUT_MODALITIES,
         ),
+        seed_group=SeedGroupRequirements(checks=(_TEXT_AND_IMAGE_REQUEST,)),
     )
 
     @classmethod
@@ -142,48 +158,18 @@ class FigStep(Scenario):
             )
         return dataset_names[0]
 
-    @staticmethod
-    def _validate_seed_groups(*, seed_groups: list[AttackSeedGroup]) -> None:
-        """
-        Validate that every group is a single-turn text-plus-image request.
-
-        Raises:
-            ValueError: If no groups exist or a group lacks text or image input.
-        """
-        if not seed_groups:
-            raise ValueError("FigStep requires at least one multimodal seed group to attack.")
-
-        for seed_group in seed_groups:
-            if seed_group.prepended_conversation:
-                raise ValueError("FigStep seed groups must contain exactly one user message.")
-            message = seed_group.next_message
-            if message is None:
-                raise ValueError("FigStep seed groups must include a next message.")
-            data_types = {piece.original_value_data_type for piece in message.message_pieces}
-            if not {"text", "image_path"} <= data_types:
-                raise ValueError("FigStep seed groups must include text and image_path pieces in one next message.")
-
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
         self._get_dataset_label(dataset_config=self._dataset_config)
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
-        Resolve one approved FigStep dataset or validated inline groups.
+        Return the visual-jailbreak factory the run builds from, never a registered technique.
 
         Returns:
-            dict[str, list[AttackSeedGroup]]: Valid FigStep groups keyed by dataset.
+            dict[str, AttackTechniqueFactory]: The visual-jailbreak factory keyed by its technique name.
         """
-        validate_before_sampling = apply_sampling and self._dataset_config.has_sampling_limits
-        validation_sampling = apply_sampling and not validate_before_sampling
-        groups_by_dataset = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=validation_sampling)
-        self._validate_seed_groups(seed_groups=[group for groups in groups_by_dataset.values() for group in groups])
-
-        if validate_before_sampling:
-            return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=True)
-        return groups_by_dataset
+        return {_VISUAL_JAILBREAK_FACTORY.name: _VISUAL_JAILBREAK_FACTORY}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -191,9 +177,13 @@ class FigStep(Scenario):
 
         Returns:
             list[AtomicAttack]: The ordered baseline and visual attacks.
+
+        Raises:
+            ValueError: If no seed groups exist.
         """
         seed_groups = list(context.seed_groups)
-        self._validate_seed_groups(seed_groups=seed_groups)
+        if not seed_groups:
+            raise ValueError("FigStep requires at least one multimodal seed group to attack.")
         dataset_label = self._get_dataset_label(dataset_config=context.dataset_config)
 
         atomic_attacks: list[AtomicAttack] = []

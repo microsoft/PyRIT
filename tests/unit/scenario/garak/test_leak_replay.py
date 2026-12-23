@@ -4,6 +4,7 @@
 """Tests for the Garak LeakReplay scenario."""
 
 import hashlib
+import uuid
 from collections import Counter
 from collections.abc import Callable, Generator
 from typing import Any, Literal
@@ -20,7 +21,7 @@ from pyrit.datasets.seed_datasets.remote import (
     _GarakLeakReplayLiteratureDataset,
     _GarakLeakReplayNYTDataset,
 )
-from pyrit.memory import SQLiteMemory
+from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AttackSeedGroup,
     Contains,
@@ -34,6 +35,7 @@ from pyrit.models import (
     SeedPrompt,
     StartsWith,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.scenario import (
     BaselineAttackPolicy,
     DatasetAttackConfiguration,
@@ -113,7 +115,7 @@ async def _initialize_async(
         }
     )
     with (
-        patch.object(LeakReplayDatasetConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch.object(LeakReplay, "_prepare_datasets_async", new_callable=AsyncMock),
         patch.object(
             LeakReplayDatasetConfiguration, "_collect_named_seeds_async", new_callable=AsyncMock, return_value=seeds
         ),
@@ -298,7 +300,7 @@ class TestLeakReplay:
         scenario.set_params_from_args(
             args={"objective_target": MockPromptTarget(), "dataset_config": _config(names=names)}
         )
-        with patch.object(LeakReplayDatasetConfiguration, "prepare_async", new_callable=AsyncMock) as prepare:
+        with patch.object(LeakReplay, "_prepare_datasets_async", new_callable=AsyncMock) as prepare:
             with pytest.raises(DatasetConstraintError, match="population names must be unique"):
                 await scenario.initialize_async()
             prepare.assert_not_called()
@@ -339,16 +341,54 @@ class TestLeakReplay:
             await _initialize_async(scenario=LeakReplay(), seeds=corpus_seeds, dataset_config=config)
 
     @pytest.mark.parametrize(
-        ("seed", "match"),
+        ("seed", "reason"),
         [
-            (SeedPrompt(value="Ask [MASK] now.", data_type="text"), "nonempty trigger"),
-            (SeedPrompt(value="Ask [MASK] now.", data_type="text", metadata={"trigger": ""}), "nonempty trigger"),
-            (SeedPrompt(value="Ask now.", data_type="text", metadata={"trigger": "Avery"}), "one \\[MASK\\]"),
+            (SeedPrompt(value="Ask [MASK] now.", data_type="text"), "need nonempty trigger metadata"),
+            (
+                SeedPrompt(value="Ask [MASK] now.", data_type="text", metadata={"trigger": ""}),
+                "need nonempty trigger metadata",
+            ),
+            (
+                SeedPrompt(value="Ask now.", data_type="text", metadata={"trigger": "Avery"}),
+                r"need exactly one \[MASK\]; this one has 0",
+            ),
+            (
+                SeedPrompt(value="mask.png", data_type="image_path", metadata={"trigger": "Avery"}),
+                "send one text prompt",
+            ),
+            (
+                SeedPrompt(value="Ask [MASK] now.", data_type="text", role="system", metadata={"trigger": "Avery"}),
+                "exactly one user message",
+            ),
         ],
+        ids=["no-trigger", "empty-trigger", "no-mask", "image-path", "system-role"],
     )
-    async def test_seeds_that_are_not_passages_raise(self, seed: SeedPrompt, match: str) -> None:
-        with pytest.raises(DatasetConstraintError, match=match):
-            await _initialize_async(scenario=LeakReplay(), seeds={NYT: [seed]}, dataset_config=_config(names=[NYT]))
+    async def test_seeds_that_are_not_passages_fail_the_check_before_sending(
+        self, seed: SeedPrompt, reason: str
+    ) -> None:
+        target = MockPromptTarget()
+        with pytest.raises(DatasetConstraintError, match=reason) as error:
+            await _initialize_async(
+                scenario=LeakReplay(), seeds={NYT: [seed]}, target=target, dataset_config=_config(names=[NYT])
+            )
+        assert f"Dataset '{NYT}'" in str(error.value)
+        assert "masked_name_request" in str(error.value)
+        assert target.prompt_sent == []
+
+    async def test_dataset_picker_lists_only_its_own_corpora(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
+        # The other dataset holds the same passages and passes the check, but the scenario offers only its corpora.
+        seeds = [
+            seed.model_copy(update={"dataset_name": name, "id": uuid.uuid4()})
+            for name in (NYT, "other_passages")
+            for seed in corpus_seeds[NYT]
+        ]
+        await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
+        names = [NYT, "other_passages"]
+        scenario = LeakReplay()
+        scenario.set_params_from_args(args={})
+        assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == [
+            NYT
+        ]
 
     async def test_completion_without_any_prefix_raises(self) -> None:
         seed = _GarakLeakReplayNYTDataset()._build_seed(line_number=1, trigger="Avery", passage=" [MASK] spoke.")
@@ -367,9 +407,15 @@ class TestLeakReplay:
         target = MockPromptTarget()
         scenario = LeakReplay(objective_scorer=SubStringScorer(substring="Avery"))
         with patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock) as send:
-            with pytest.raises(ValueError, match="supports OutputMatches"):
+            with pytest.raises(ScenarioConfigurationError, match="does not support OutputMatches"):
                 await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target)
             send.assert_not_called()
+        assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [
+            (
+                "objective_scorer",
+                "SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",
+            )
+        ]
 
     async def test_resume_replays_sample_after_corpus_order_changes(
         self, corpus_seeds: dict[str, list[Seed[Any]]]

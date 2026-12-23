@@ -43,7 +43,7 @@ def toolset() -> Iterator[RestToolset]:
         """Report the caller's credentials."""
         return {"authorization": request.headers.get("authorization")}
 
-    with patch.object(RestToolset, "OPERATIONS", ("whoami",)):
+    with patch.object(RestToolset, "OPERATIONS", {"whoami": True}):
         yield RestToolset(app=app)
 
 
