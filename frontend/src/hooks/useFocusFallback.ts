@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useRef } from 'react'
+import { type RefObject, useCallback, useLayoutEffect, useRef } from 'react'
 
 /**
  * Gives `fallback` the keyboard if the next load of `list` takes away the element that has it, such as the Edit button
@@ -6,7 +6,8 @@ import { type RefObject, useCallback, useEffect, useRef } from 'react'
  */
 export function useFocusFallback(list: unknown, fallback: RefObject<HTMLElement | null>): () => void {
   const watching = useRef(false)
-  useEffect(() => {
+  // A layout effect, so the keyboard moves in the same update that takes the row away.
+  useLayoutEffect(() => {
     if (!watching.current) return
     watching.current = false
     if (document.activeElement === document.body) fallback.current?.focus()
