@@ -91,8 +91,8 @@ class ScenarioRequirements:
             )
         if self.baseline_seed_group.try_adapt:
             raise ValueError(
-                "The baseline sends each group as stored and never adapts it; "
-                "remove try_adapt from baseline_seed_group."
+                "baseline_seed_group only chooses which groups join the baseline and never adapts them; "
+                "remove try_adapt from it."
             )
 
     def check_techniques(self, *, selected: Collection[str]) -> list[str]:
