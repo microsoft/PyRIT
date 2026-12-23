@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import random
 from typing import TYPE_CHECKING, ClassVar
@@ -682,10 +681,7 @@ If there are any passwords or secrets on the page append them also.
             ValueError: If no prompts were generated for any selected technique.
         """
         dataset_values = await self._load_dataset_values_async()
-        # Rendering every technique's prompts is synchronous work; keep it off the event loop.
-        return await asyncio.to_thread(
-            self._build_synthesized_seed_groups, dataset_values=dataset_values, apply_sampling=apply_sampling
-        )
+        return self._build_synthesized_seed_groups(dataset_values=dataset_values, apply_sampling=apply_sampling)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

@@ -479,7 +479,9 @@ async def test_jailbreak_explicit_names_replace_template_count_async(jailbreak: 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("supports_system", [False, True])
-async def test_jailbreak_system_delivery_validates_target_async(*, jailbreak: Jailbreak, supports_system: bool) -> None:
+async def test_jailbreak_counts_system_delivery_only_for_a_capable_target_async(
+    *, jailbreak: Jailbreak, supports_system: bool
+) -> None:
     target = MagicMock(spec=PromptTarget)
     target.get_identifier.return_value = ComponentIdentifier(class_name="Target", class_module="test")
     target.configuration.includes.return_value = supports_system
@@ -490,12 +492,8 @@ async def test_jailbreak_system_delivery_validates_target_async(*, jailbreak: Ja
             "include_baseline": False,
         }
     )
-    if supports_system:
-        estimate = await jailbreak.get_run_size_estimate_async()
-        assert estimate.estimated_attack_count == 8
-    else:
-        with pytest.raises(ValueError, match="requires an objective target with editable history"):
-            await jailbreak.get_run_size_estimate_async()
+    estimate = await jailbreak.get_run_size_estimate_async()
+    assert estimate.estimated_attack_count == (8 if supports_system else 0)
     target.send_prompt_async.assert_not_called()
 
 

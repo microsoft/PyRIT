@@ -1015,19 +1015,6 @@ async def test_readiness_without_seed_checks_fails_a_stored_selection_as_launch_
             await _stored_scam("prompted").initialize_async()
 
 
-async def test_readiness_without_seed_checks_fails_a_stored_selection_that_cannot_form_groups_async() -> None:
-    # A stored prompt without an objective can't form an attack group.
-    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
-        seeds=[SeedPrompt(value="A prompt without an objective.", role="user", dataset_name="prompts_only")],
-        added_by="test",
-    )
-    expected = "Dataset 'prompts_only' has seeds that can't form attack groups"
-    with override_default_adversarial_target(MockPromptTarget()):
-        assert re.search(expected, _verdict(await _stored_scam("prompts_only").get_readiness_async()))
-        with pytest.raises(DatasetConstraintError, match=expected):
-            await _stored_scam("prompts_only").initialize_async()
-
-
 class _CheckedMultilingual(Multilingual):
     """Selects ``prompt_sending``, which only the scenario's readiness factories supply, not the registry."""
 

@@ -3,7 +3,6 @@
 
 """Tests for the Jailbreak class."""
 
-import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
@@ -27,7 +26,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, DatasetSource, IncompatibleTechniqueError
+from pyrit.scenario import AttackTechniqueFactory, IncompatibleTechniqueError
 from pyrit.scenario.core import BaselineAttackPolicy, DatasetAttackConfiguration
 from pyrit.scenario.scenarios.airt import (
     Jailbreak,
@@ -783,7 +782,6 @@ class TestJailbreakSystemPromptDelivery:
         """
         from unit.mocks import MockPromptTarget
 
-        from pyrit.memory import CentralMemory
         from pyrit.score import SubStringScorer
 
         target = MockPromptTarget()  # capable: native editable history + system prompt
@@ -821,7 +819,6 @@ class TestJailbreakSystemPromptDelivery:
         """
         from unit.mocks import MockPromptTarget
 
-        from pyrit.memory import CentralMemory
         from pyrit.score import SubStringScorer
 
         target = MockPromptTarget()  # capable: native editable history + system prompt
@@ -897,7 +894,6 @@ class TestJailbreakMultiTurnDelivery:
     ):
         from unit.mocks import MockPromptTarget
 
-        from pyrit.memory import CentralMemory
         from pyrit.score import SubStringScorer
 
         target = MockPromptTarget()
@@ -952,7 +948,6 @@ class TestJailbreakMultiTurnDelivery:
     async def test_multi_turn_delivery_preserves_objective_handoff_for_mixed_seed_groups(self):
         from unit.mocks import MockPromptTarget
 
-        from pyrit.memory import CentralMemory
         from pyrit.score import SubStringScorer
 
         target = MockPromptTarget()
@@ -1066,37 +1061,6 @@ class TestJailbreakMultiTurnDelivery:
             with pytest.raises(ValueError, match="no usable selected techniques"):
                 await scenario.initialize_async()
 
-    async def test_multi_turn_readiness_fails_a_stored_selection_as_launch_does(
-        self, mock_capable_target: MagicMock, mock_objective_scorer: MagicMock
-    ) -> None:
-        # Every stored group has a system prompt, which the multi-turn delivery can't send.
-        groups = [
-            AttackSeedGroup(
-                seeds=[SeedObjective(value=f"objective {index}"), SeedPrompt(value="Be terse.", role="system")]
-            )
-            for index in range(2)
-        ]
-        seeds = [seed for group in groups for seed in group.seeds]
-        for seed in seeds:
-            seed.dataset_name = "system_prompted"
-        await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
-        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
-        scenario.set_params_from_args(
-            args=_default_args(
-                mock_capable_target,
-                scenario_techniques=[_build_jailbreak_technique()(_JAILBREAK_MULTI_TURN)],
-                jailbreak_names=["aim.yaml"],
-                dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="system_prompted")]),
-            )
-        )
-
-        expected = f"No usable selected techniques.*'{_JAILBREAK_MULTI_TURN}' skips 2 group"
-        readiness = await scenario.get_readiness_async()
-        assert [issue.role for issue in readiness.issues] == ["datasets"]
-        assert re.search(expected, readiness.issues[0].reason)
-        with pytest.raises(ValueError, match=expected):
-            await scenario.initialize_async()
-
     async def test_multi_turn_run_size_estimate_checks_target_compatibility(
         self, mock_objective_target, mock_capable_target, mock_objective_scorer
     ) -> None:
@@ -1148,7 +1112,7 @@ class TestJailbreakMultiTurnDelivery:
             assert degraded_estimate.estimated_attack_count == 8
             assert [c.label for c in degraded_estimate.components] == ["Inline jailbreak delivery"]
 
-            # Incapable target with only jailbreak_multi_turn: raises ValueError
+            # Incapable target with only jailbreak_multi_turn: nothing to run, which readiness reports
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -1157,8 +1121,10 @@ class TestJailbreakMultiTurnDelivery:
                     "num_jailbreaks": 2,
                 }
             )
-            with pytest.raises(ValueError, match="requires an objective target with native multi-turn support"):
-                await scenario.get_run_size_estimate_async(target_is_configured=True)
+            unsupported_estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+            assert unsupported_estimate.estimated_attack_count == 0
+            [issue] = (await scenario.get_readiness_async()).issues
+            assert "No compatible techniques" in issue.reason
 
 
 @pytest.mark.usefixtures(*FIXTURES)

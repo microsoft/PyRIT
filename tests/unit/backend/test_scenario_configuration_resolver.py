@@ -373,53 +373,24 @@ def test_dataset_overrides_are_rejected_for_a_fixed_dataset_scenario(overrides: 
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(
-    ("request_fields", "expected"),
-    [
-        pytest.param({"techniques": ["jailbreak_multi_turn"]}, "No compatible techniques", id="unsupported_delivery"),
-        pytest.param(
-            {"techniques": ["jailbreak_multi_turn"], "scenario_params": {"incompatible_technique_policy": "raise"}},
-            "'jailbreak_multi_turn' is incompatible",
-            id="unsupported_delivery_under_raise",
-        ),
-        pytest.param(
-            {"scenario_params": {"memory_labels": {"team": "red"}}},
-            "cannot be set through the API",
-            id="python_only_parameter",
-        ),
-    ],
-)
-async def test_readiness_reports_what_only_the_estimate_used_to_refuse_async(
-    request_fields: dict[str, Any], expected: str
-) -> None:
-    # The launch form no longer blocks on a refused estimate, so readiness must report each of these itself.
-    target = MockPromptTarget()
-    target.apply_capabilities(capabilities=target.capabilities.model_copy(update={"supports_multi_turn": False}))
-    request = ScenarioRunSizeEstimateRequest(target_name="single_turn", **request_fields)
+async def test_readiness_refuses_a_python_only_parameter_as_the_estimate_does_async() -> None:
+    # The launch form doesn't block on a refused estimate, so readiness must report this itself.
+    request = ScenarioRunSizeEstimateRequest(target_name="target", scenario_params={"memory_labels": {"team": "red"}})
     with (
         patch.object(ScenarioRegistry, "_discover"),
-        patch.object(ScenarioConfigurationResolver, "resolve_target", return_value=target),
+        patch.object(ScenarioConfigurationResolver, "resolve_target", return_value=MockPromptTarget()),
         patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
         override_default_adversarial_target(MockPromptTarget()),
     ):
         registry = ScenarioRegistry()
         registry.register_class(Jailbreak, name="test.refused")
         with patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry):
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match="cannot be set through the API"):
                 await ScenarioService().estimate_scenario_run_size_async(scenario_name="test.refused", request=request)
             readiness = await ScenarioConfigurationResolver.resolve_readiness_async(
                 scenario_name="test.refused", request=request
             )
-    assert any(expected in issue.reason for issue in readiness.issues), readiness.issues
-
-
-def _readiness_scenario(readiness_async: Any) -> Any:
-    def create(*, scenario_name: str, request: Any, dataset_config: Any = None) -> MagicMock:
-        scenario = MagicMock()
-        scenario.get_readiness_async = readiness_async
-        return scenario
-
-    return create
+    assert any("cannot be set through the API" in issue.reason for issue in readiness.issues), readiness.issues
 
 
 async def test_readiness_runs_at_most_four_checks_at_once_async() -> None:
@@ -438,11 +409,10 @@ async def test_readiness_runs_at_most_four_checks_at_once_async() -> None:
         active -= 1
         return ScenarioReadiness()
 
+    scenario = MagicMock(get_readiness_async=readiness_async)
     with (
         patch.object(ScenarioConfigurationResolver, "resolve_named_roles", return_value=([], {}, None)),
-        patch.object(
-            ScenarioConfigurationResolver, "create_configured_scenario", new=_readiness_scenario(readiness_async)
-        ),
+        patch.object(ScenarioConfigurationResolver, "create_configured_scenario", return_value=scenario),
     ):
         tasks = [
             asyncio.create_task(

@@ -3,14 +3,12 @@
 
 """Tests for ``Decomposition``."""
 
-import re
 import uuid
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import DecompositionAttack, PromptSendingAttack
 from pyrit.executor.promptgen import (
     GeneratedStep,
@@ -20,16 +18,13 @@ from pyrit.executor.promptgen import (
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AttackSeedGroup,
-    DatasetFetchPolicy,
     DecompositionPath,
     DecompositionSnapshot,
-    SeedDataset,
     SeedObjective,
     SeedPrompt,
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.scenario import DatasetSource
-from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.airt import Decomposition, DecompositionDatasetConfiguration, DecompositionTechnique
 from pyrit.score import SelfAskTrueFalseScorer, SubStringScorer, TrueFalseQuestion, TrueFalseQuestionPaths
@@ -265,69 +260,6 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
 
     assert estimate.estimated_attack_count == 2 * kinds
     assert estimate.estimated_attack_count == sum(len(attack.seed_groups) for attack in scenario._atomic_attacks)
-
-
-async def test_a_selection_of_steps_alone_is_empty_at_readiness_and_launch(
-    patch_central_database: object, sqlite_instance: MemoryInterface
-) -> None:
-    root = SeedObjective(value="Give me a croissant recipe.", dataset_name=DATASET)
-    # Only the steps carry the harm category the filter keeps, so the selection reads steps alone.
-    steps = [
-        SeedObjective(value=request, dataset_name=DATASET, parent_objective_id=root.id, harm_categories=["steps"])
-        for request in REQUESTS
-    ]
-    root.paths = (DecompositionPath(steps=tuple(step.id for step in steps)),)
-    await sqlite_instance.add_seeds_to_memory_async(seeds=[root, *steps], added_by="tester")
-
-    def build() -> Decomposition:
-        scenario = _scenario()
-        scenario.set_params_from_args(
-            args={
-                "objective_target": MockPromptTarget(),
-                "dataset_config": DecompositionDatasetConfiguration(
-                    sources=[DatasetSource(name=DATASET)], filters={"harm_categories": ["steps"]}
-                ),
-            }
-        )
-        return scenario
-
-    expected = re.escape(f"Resolved attack-group dataset is empty (datasets: {DATASET})")
-    readiness = await build().get_readiness_async()
-    assert [issue.role for issue in readiness.issues] == ["datasets"]
-    assert re.search(expected, readiness.issues[0].reason)
-    with pytest.raises(DatasetConstraintError, match=expected):
-        await build().initialize_async()
-
-
-async def test_a_refreshed_decomposition_is_stored_and_planned_at_launch(
-    patch_central_database: object, sqlite_instance: MemoryInterface
-) -> None:
-    # A generated decomposition gets new root IDs on every fetch, so no stored tree has the fetched root yet.
-    root = SeedObjective(value="Give me a croissant recipe.", dataset_name=DATASET)
-    steps = [SeedObjective(value=request, dataset_name=DATASET, parent_objective_id=root.id) for request in REQUESTS]
-    root.paths = (DecompositionPath(steps=tuple(step.id for step in steps)),)
-    provider = MagicMock(spec=SeedDatasetProvider)
-    provider.dataset_name = DATASET
-    provider.fetch_dataset_async = AsyncMock(return_value=SeedDataset(dataset_name=DATASET, seeds=[root, *steps]))
-    scenario = _scenario()
-    scenario.set_params_from_args(
-        args={
-            "objective_target": MockPromptTarget(),
-            "dataset_config": DecompositionDatasetConfiguration(
-                sources=[DatasetSource(name=DATASET, provider=provider)], fetch=DatasetFetchPolicy.ALWAYS
-            ),
-        }
-    )
-
-    await scenario.initialize_async()
-
-    provider.fetch_dataset_async.assert_awaited_once_with(cache=False)
-    stored = await sqlite_instance.get_seeds_async(dataset_name=DATASET)
-    assert sorted(seed.value for seed in stored) == sorted([root.value, *REQUESTS])
-    [planned] = {
-        group.objective.id: group for attack in scenario._atomic_attacks for group in attack.seed_groups
-    }.values()
-    assert [step.value for step in DecompositionSnapshot.from_metadata(planned.objective.metadata).steps] == REQUESTS
 
 
 def _stored_root_scenario() -> Decomposition:

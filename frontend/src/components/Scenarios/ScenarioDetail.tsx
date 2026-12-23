@@ -681,10 +681,10 @@ function ScenarioLaunchForm({
     [launchInput, prepareDatasetsInBackground, datasetSelectionMessage],
   )
   // Readiness is the library's verdict on whether the scan can launch. Loading a dataset changes what it reads, so
-  // each selected dataset's loaded state is part of the key.
+  // the selected datasets that aren't loaded are part of the key.
   const readinessKey = estimateRequestKey === null ? null : JSON.stringify([
     estimateRequestKey,
-    selectedDatasetNames.map((name) => datasetMetadata.items.find((item) => item.name === name)?.loaded ?? null),
+    selectedDatasetNames.filter((name) => datasetMetadata.items.some((item) => item.name === name && !item.loaded)),
   ])
   const checkReadiness = useCallback(
     (request: ScenarioRunSizeEstimateRequest, signal: AbortSignal) =>
@@ -1445,7 +1445,7 @@ function ScenarioLaunchForm({
             onConfirm={() => void confirmLaunch()}
             refresh={{
               checking: checkingRefreshPolicies,
-              // A request readiness refuses cannot launch, so its refresh effects do not apply.
+              // A request the form cannot build cannot launch, so its refresh effects do not apply.
               unconfirmed: unconfirmedRefreshPolicies && launchRequestResult.ok,
               refreshed: refreshDatasets,
               regenerated: regeneratedDatasets,

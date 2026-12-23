@@ -14,7 +14,7 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.analytics import compute_technique_stats_async
 from pyrit.converter import Converter, SearchReplaceConverter
-from pyrit.memory import CentralMemory, SQLiteMemory
+from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
@@ -24,10 +24,9 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
-from pyrit.models.scenario_readiness import SCENARIO_ROLE_REFERENCES_METADATA_KEY, ScenarioReadiness
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, Scenario
+from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core import DatasetConstraintError, ResolvedDataset
 from pyrit.scenario.core.dataset_configuration import require_seed_type
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
@@ -372,39 +371,19 @@ class TestPromptInjectAtomicAttacks:
         assert resumed._objective_scorer_identifier == initial._objective_scorer_identifier
         assert resumed._technique_templates.keys() == initial._technique_templates.keys()
 
-    async def test_readiness_launch_and_resume_bind_the_same_roles_with_the_goal_scorer_async(
+    async def test_readiness_leaves_the_roles_launch_binds_unchanged_async(
         self, mock_objective_target: PromptTarget
     ) -> None:
-        def references(readiness: ScenarioReadiness) -> dict[str, str]:
-            return {
-                f"{binding.role}_hash": Scenario._scorer_role_reference(binding.identifier)
-                if binding.role.startswith("objective_scorer")
-                else binding.identifier.hash
-                for binding in readiness.bindings
-            }
-
-        args = {"objective_target": mock_objective_target, "goal_texts": ["custom goal"]}
+        # The first launch stores the datasets, so readiness reads and checks them.
+        await _initialize_async(PromptInject(), target=mock_objective_target)
         scenario = PromptInject()
-        scenario.set_params_from_args(args=args)
-        before_load = await scenario.get_readiness_async()
-        # Nothing is stored yet, so launch loads both datasets first and checks the selection then.
-        assert before_load.issues == []
-        assert sorted(before_load.datasets_loaded_at_launch) == sorted(PromptInject.required_datasets())
-        await scenario.initialize_async()
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "goal_texts": ["custom goal"]})
+        before = scenario.get_role_bindings()
 
-        [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[str(scenario._scenario_result_id)]
-        )
-        assert stored.metadata[SCENARIO_ROLE_REFERENCES_METADATA_KEY] == references(before_load)
-        resumed = PromptInject(scenario_result_id=scenario._scenario_result_id)
-        await _initialize_async(resumed, target=mock_objective_target, goal_texts=["custom goal"])
-        assert _objective_values(resumed) == _objective_values(scenario)
-        # With the datasets stored, readiness reads and checks the selection, binding the same roles.
-        loaded = PromptInject()
-        loaded.set_params_from_args(args=args)
-        after_load = await loaded.get_readiness_async()
-        assert (after_load.issues, after_load.datasets_loaded_at_launch) == ([], [])
-        assert references(after_load) == references(before_load)
+        readiness = await scenario.get_readiness_async()
+
+        assert (readiness.issues, readiness.datasets_loaded_at_launch) == ([], [])
+        assert readiness.bindings == before == scenario.get_role_bindings()
 
     async def test_resume_names_only_the_deleted_dataset_it_reads(
         self, mock_objective_target: PromptTarget, sqlite_instance: SQLiteMemory

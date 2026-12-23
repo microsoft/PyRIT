@@ -33,7 +33,6 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 )
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.technique_requirements import (
-    IncompatibleTechniquePolicy,
     TechniqueRequirements,
     check_target_compatibility,
 )
@@ -406,10 +405,6 @@ class Jailbreak(Scenario):
 
         Returns:
             ScenarioRunSizeEstimate: Conditional target-aware estimate.
-
-        Raises:
-            ValueError: If a capability-gated delivery cannot run on the selected target
-                under the active compatibility policy.
         """
         seed_group_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         template_count = len(self.params.get("jailbreak_names") or []) or (
@@ -433,32 +428,6 @@ class Jailbreak(Scenario):
             if multi_turn_selected and self._objective_target is not None
             else None
         )
-        has_compatible_technique = (
-            converter_count > 0
-            or (system_delivery_selected and system_delivery_supported is not False)
-            or (multi_turn_selected and multi_turn_supported is not False)
-        )
-        if (
-            system_delivery_selected
-            and system_delivery_supported is False
-            and (
-                not has_compatible_technique or self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
-            )
-        ):
-            raise ValueError(
-                "Technique 'jailbreak_system_prompt' requires an objective target with editable history "
-                "and system-prompt support."
-            )
-        if (
-            multi_turn_selected
-            and multi_turn_supported is False
-            and (
-                not has_compatible_technique or self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
-            )
-        ):
-            raise ValueError(
-                "Technique 'jailbreak_multi_turn' requires an objective target with native multi-turn support."
-            )
 
         components: list[ScenarioRunSizeComponent] = []
         if self._include_baseline:
