@@ -39,6 +39,7 @@ const BLANK_DATASET_NAME = {
 interface Props {
   requestResult?: BuildRunRequestResult
   awaitingReadiness?: boolean
+  recheckReadiness?: (() => void) | null
   submitBlocked?: boolean
   launchBlocked?: boolean
 }
@@ -47,8 +48,12 @@ function renderLaunch(initial: Props = {}) {
   const onLaunched = jest.fn()
   const revealProblems = jest.fn()
   const view = renderHook(
-    ({ requestResult = VALID, awaitingReadiness = false, submitBlocked = false, launchBlocked = false }: Props) =>
-      useScenarioLaunch({ requestResult, awaitingReadiness, revealProblems, submitBlocked, launchBlocked, onLaunched }),
+    ({
+      requestResult = VALID, awaitingReadiness = false, recheckReadiness = null, submitBlocked = false,
+      launchBlocked = false,
+    }: Props) => useScenarioLaunch({
+      requestResult, awaitingReadiness, recheckReadiness, revealProblems, submitBlocked, launchBlocked, onLaunched,
+    }),
     { initialProps: initial },
   )
   return { view, onLaunched, revealProblems }
@@ -127,6 +132,20 @@ describe('useScenarioLaunch', () => {
     expect(view.result.current.previewOpen).toBe(true)
     expect(view.result.current.launchProblems).toEqual([])
     expect(revealProblems).not.toHaveBeenCalled()
+  })
+
+  it('lists the problems on the first press, then checks again and opens the confirmation on the next', () => {
+    const recheckReadiness = jest.fn()
+    const { view } = renderLaunch({ requestResult: invalid(NO_TECHNIQUE), recheckReadiness })
+
+    act(() => view.result.current.submitForm(submitEvent()))
+    expect(recheckReadiness).not.toHaveBeenCalled()
+    expect(view.result.current.previewOpen).toBe(false)
+    expect(view.result.current.launchProblems).toEqual([NO_TECHNIQUE])
+
+    act(() => view.result.current.submitForm(submitEvent()))
+    expect(recheckReadiness).toHaveBeenCalledTimes(1)
+    expect(view.result.current.previewOpen).toBe(true)
   })
 
   it('does not open the confirmation while submitting is blocked', () => {

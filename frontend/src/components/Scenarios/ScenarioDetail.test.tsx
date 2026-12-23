@@ -4208,6 +4208,80 @@ describe('ScenarioDetail', () => {
       expect(dialog).not.toHaveTextContent('No seed group can run.')
     })
 
+    it.each([
+      ['an issue', () => mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+        { role: 'adversarial_target', component: 'foundry.red_team_agent', reason: 'adversarial_chat is not registered.',
+          remediation: 'Register it.' },
+      ] })],
+      ['a rejected request', () => mockGetReadiness.mockRejectedValue({
+        isAxiosError: true, response: { status: 400, data: { detail: 'adversarial_chat is not registered.' } },
+      })],
+    ])('should check again when Launch scan is pressed on a list showing %s fixed outside the form', async (_, refuse) => {
+      const user = userEvent.setup()
+      refuse()
+      // The estimate can be rejected for the same reason, and it blocks the preview too.
+      mockEstimateRun.mockRejectedValue({
+        isAxiosError: true, response: { status: 400, data: { detail: 'adversarial_chat is not registered.' } },
+      })
+      renderDetail(LAUNCH_PATH)
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await act(async () => { await Promise.resolve() })
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent('adversarial_chat is not registered.')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      // Still refused: the preview shows the new answer, and closing it returns to the list.
+      let dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('Checking whether this scan can launch...')).toBeInTheDocument()
+      await waitFor(() => expect(within(dialog).queryByText('Checking whether this scan can launch...'))
+        .not.toBeInTheDocument())
+      expect(within(dialog).getByLabelText('Scan configuration issues'))
+        .toHaveTextContent('adversarial_chat is not registered.')
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(screen.getByTestId('launch-problems')).toHaveTextContent('adversarial_chat is not registered.')
+
+      // Fixed in another tab: the form is unchanged, and one press gets to a scan that can launch.
+      mockGetReadiness.mockResolvedValue(READY)
+      mockEstimateRun.mockResolvedValue(makeEstimate(8))
+      dialog = await openRunPreview(user)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(dialog).not.toHaveTextContent('adversarial_chat is not registered.')
+      expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
+    })
+
+    it('should check once and open one preview for quick repeated presses, and wait for the answer to launch', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.', remediation: 'Select another dataset.' },
+      ] })
+      renderDetail(LAUNCH_PATH)
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      const launch = await screen.findByRole('button', { name: 'Launch scan' })
+      await waitFor(() => expect(launch).toBeEnabled())
+      await user.click(launch)
+      await screen.findByTestId('launch-problems')
+      const callsBeforePress = mockGetReadiness.mock.calls.length
+      const answerPress = deferReadiness()
+
+      // Both presses land before React renders the first, and the third while its check waits.
+      act(() => {
+        fireEvent.click(launch)
+        fireEvent.click(launch)
+      })
+      fireEvent.click(launch)
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforePress))
+
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      await answerPress(READY)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(mockGetReadiness).toHaveBeenCalledTimes(callsBeforePress + 1)
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
     it('should show why readiness could not check and check again on Retry', async () => {
       const user = userEvent.setup()
       mockGetReadiness.mockRejectedValue({
@@ -4273,7 +4347,7 @@ describe('ScenarioDetail', () => {
       expect(retryDialog).not.toHaveTextContent('Could not check whether this scan can launch')
     })
 
-    it('should keep a rejection listed while an edit is checked, and list it again on Launch scan', async () => {
+    it('should keep a rejection listed while an edit is checked', async () => {
       const user = userEvent.setup()
       const rejection = 'This scenario cannot run on the selected target.'
       const rejectRequest = deferReadinessRejection()
@@ -4285,10 +4359,6 @@ describe('ScenarioDetail', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
       expect(await screen.findByTestId('launch-problems')).toHaveTextContent(rejection)
 
-      // A rejection is answered, so Launch scan reveals the list instead of reopening the preview.
-      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-      expect(screen.getByTestId('launch-problems')).toHaveTextContent(rejection)
       const callsBeforeEdit = mockGetReadiness.mock.calls.length
 
       const answerEdit = deferReadiness()

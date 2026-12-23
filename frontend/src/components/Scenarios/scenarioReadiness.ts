@@ -76,9 +76,10 @@ export function withReadinessProblems(result: BuildRunRequestResult, problems: r
 
 /**
  * Readiness roles a preset is always held to. A preset names no objective target or default adversarial target, so
- * readiness's issues about those belong to whoever launches it.
+ * readiness's issues about those belong to whoever launches it. A benchmark's `adversarial_targets` is a parameter
+ * the preset stores, so its issues are the preset's.
  */
-const PRESET_ISSUE_ROLES = new Set(['configuration', 'datasets'])
+const PRESET_ISSUE_ROLES = new Set(['configuration', 'datasets', 'adversarial_targets'])
 
 interface PresetReadinessInput {
   readiness: ScenarioReadiness

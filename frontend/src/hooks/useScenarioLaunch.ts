@@ -14,6 +14,8 @@ interface UseScenarioLaunchInput {
    * earlier request, so Launch scan opens the confirmation, which waits for the answer.
    */
   awaitingReadiness: boolean
+  /** Checks the request again, or null while the form's own fields have problems, which another check can't clear. */
+  recheckReadiness: (() => void) | null
   /**
    * Brings the list of problems into view and focuses its first entry. The form owns the list and its scroll
    * area; Launch scan calls it once the list has rendered.
@@ -62,6 +64,7 @@ function focusSoon(ref: RefObject<HTMLElement | null>): void {
 export function useScenarioLaunch({
   requestResult,
   awaitingReadiness,
+  recheckReadiness,
   revealProblems,
   submitBlocked,
   launchBlocked,
@@ -86,9 +89,13 @@ export function useScenarioLaunch({
     if (submitBlocked || isSubmittingRef.current) return
     setApiError(null)
     if (!requestResult.ok && !awaitingReadiness) {
-      setShowProblems(true)
-      runSoon(revealProblems)
-      return
+      if (!showProblems || recheckReadiness === null) {
+        setShowProblems(true)
+        runSoon(revealProblems)
+        return
+      }
+      // The list was already showing, so what it asks for may be fixed outside the form, such as in another tab.
+      recheckReadiness()
     }
     setPreviewOpen(true)
   }

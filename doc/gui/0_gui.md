@@ -178,7 +178,8 @@ This does not change the checkbox selection on the left.
 Review the run estimate, then launch the scan. As you edit the scan, the server
 checks whether it can launch. **Launch scan** lists anything that blocks the
 launch above the button, each with a link to its field when it has one, and the
-run preview's **Launch scan** waits for that check.
+run preview's **Launch scan** waits for that check. If you fix something outside the
+form, such as by registering a target, press **Launch scan** again to check again.
 The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,

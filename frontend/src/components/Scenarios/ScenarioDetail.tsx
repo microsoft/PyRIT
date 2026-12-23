@@ -870,6 +870,12 @@ function ScenarioLaunchForm({
     entry?.focus({ preventScroll: true })
   }
 
+  const recheckReadiness = (): void => {
+    retryReadiness()
+    // A rejected estimate blocks the preview too, and what readiness found may be why it was rejected.
+    if (runEstimate.rejection !== null) runEstimate.retry()
+  }
+
   const {
     previewOpen,
     submitting,
@@ -887,6 +893,7 @@ function ScenarioLaunchForm({
     // A rejected request is answered: the list shows it, as it shows an issue.
     awaitingReadiness: requestResult.ok && (readiness.state === 'loading' || readiness.state === 'idle'
       || readinessRetryable(readiness)),
+    recheckReadiness: requestResult.ok ? recheckReadiness : null,
     revealProblems: revealLaunchProblems,
     submitBlocked: conversationBusy || Boolean(techniqueEditError),
     launchBlocked: conversationBusy || Boolean(techniqueEditError) || !runtime.ready || !defaultsReady
