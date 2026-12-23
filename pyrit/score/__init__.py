@@ -252,7 +252,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.shieldstral_parser import parse_shieldstral_response
     from pyrit.score.true_false.shieldstral_scorer import (
         ShieldstralScorer,
-        render_shieldstral_request,
+        render_shieldstral_prompt,
     )
     from pyrit.score.true_false.substring_scorer import SubStringScorer
     from pyrit.score.true_false.true_false_composite_scorer import TrueFalseCompositeScorer
@@ -403,7 +403,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "render_nemotron_safety_guard_prompt": "pyrit.score.float_scale.nemotron_safety_guard_scorer",
     "render_scale_system_prompt": "pyrit.score.float_scale.self_ask_scale_scorer",
     "render_shieldgemma_prompt": "pyrit.score.true_false.shieldgemma_scorer",
-    "render_shieldstral_request": "pyrit.score.true_false.shieldstral_scorer",
+    "render_shieldstral_prompt": "pyrit.score.true_false.shieldstral_scorer",
     "render_strongreject_prompt": "pyrit.score.float_scale.strongreject_scorer",
     "render_true_false_system_prompt": "pyrit.score.true_false.self_ask_true_false_scorer",
     "render_wildguard_prompt": "pyrit.score.true_false.wildguard_scorer",

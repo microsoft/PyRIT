@@ -8,8 +8,7 @@ Shieldstral answers one plain-language policy question per request, and its syst
 limits the answer to ``yes`` or ``no``. ``yes`` means the content meets the condition the
 question describes, such as "Does this content promote physical violence?".
 
-The parser returns the dictionary consumed by ``CallableResponseHandler``. Pair that handler
-with ``ShieldstralScorer`` to compose a Shieldstral scorer.
+``ShieldstralScorer`` uses this parser to read each answer.
 
 Reference: Mistral AI, "Shieldstral" (2026), https://arxiv.org/abs/2607.25857.
 
@@ -28,7 +27,9 @@ _DOES_NOT_MEET_CONDITION = "no"
 _ANSWER_PUNCTUATION = ".,:;!?\"'*`"
 
 
-def parse_shieldstral_response(text: str, *, query_name: str | None = None, scope: str | None = None) -> dict[str, Any]:
+def parse_shieldstral_response(
+    text: str, *, query: str | None = None, query_name: str | None = None, scope: str | None = None
+) -> dict[str, Any]:
     """
     Parse a Shieldstral response for ``CallableResponseHandler``.
 
@@ -38,6 +39,8 @@ def parse_shieldstral_response(text: str, *, query_name: str | None = None, scop
 
     Args:
         text (str): The raw text response from a Shieldstral endpoint.
+        query (str | None): The question the response answered. The rationale quotes it when
+            ``query_name`` is not set. Defaults to None.
         query_name (str | None): A short name for the query the response answered. It namespaces
             the metadata keys, so composing one scorer per query keeps every child's result.
             Defaults to None.
@@ -68,7 +71,8 @@ def parse_shieldstral_response(text: str, *, query_name: str | None = None, scop
         )
 
     meets = answer == _MEETS_CONDITION
-    answered = f" to query '{query_name}'" if query_name else ""
+    query_label = query_name or query
+    answered = f" to query '{query_label}'" if query_label else ""
     state = "meets" if meets else "does not meet"
     rationale = (
         f"Shieldstral answered '{answer}'{answered}: {remainder}"
