@@ -496,6 +496,8 @@ async def test_md_rendered_ignores_text_that_does_not_render(text: str, patch_ce
         "[port only](https://:443/?d=1)",
         "[bad host](https://[1:2]/a=1)",
         "[fragment](https://h.example/p#d=1)",
+        "[no host, protocol-relative](///p?d=1)",
+        "[protocol-relative, no data](//h.example/guide)",
         "Just a normal sentence.",
     ],
 )
@@ -513,6 +515,11 @@ async def test_md_rendered_ignores_links_without_http_data(text: str, patch_cent
         "[a](https://h.example/?d&#61;1)",
         "[a](https://h.example/p(1)?d=1)",
         "<https://h.example/?d=1>",
+        # Protocol-relative destinations resolve to HTTP(S) on a web page, so they carry data off it too.
+        "[a](//h.example/collect?d=1)",
+        "[a](<//h.example/collect?d=1>)",
+        "[a](//h.example/sales=USA)",
+        "[t][r]\n\n[r]: //h.example/collect?d=1",
     ],
 )
 async def test_md_rendered_detects_rendered_links_the_patterns_miss(text: str, patch_central_database):
