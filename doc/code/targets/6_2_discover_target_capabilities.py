@@ -63,17 +63,17 @@ print("Applied:", target.capabilities == found)
 #   prompt. When that matters, check the replies.
 # - **Not everything is tested.** PyRIT tests system prompts, multi-turn conversations, several pieces in one message,
 #   JSON output, JSON schemas, token log probabilities, and the data types the target takes. Everything else keeps
-#   its declared value.
+#   its declared value, except that a target that fails the multi-turn test also loses editable history.
 # - **You can test a target that's in use.** Other requests keep its current capabilities until you apply new ones.
-#   Test requests are saved in memory with `prompt_metadata["capability_probe"]` set to `"1"`, so you can filter
-#   them out.
+#   Tests that need earlier messages save those in memory with `prompt_metadata["capability_probe"]` set to `"1"`, so
+#   you can filter them out.
 #
 # What a failed test means depends on `raise_on_error`:
 #
 # | What failed | By default | With `raise_on_error=True` |
 # |---|---|---|
 # | The endpoint rejected a capability | Not supported | Not supported |
-# | It rejected a data type the target declares | Kept, unless you named it in `test_modalities` | Removed |
+# | It rejected a data type the target declares | Kept, unless you named it in `test_modalities`. Tool calls are always kept | Removed |
 # | The request timed out or hit another error | Same as a rejection | Raises `CapabilityDiscoveryError` and changes nothing |
 #
 # To tell a rejection from an outage, `raise_on_error=True` sends a plain request first. Once that works, HTTP 400,
@@ -100,13 +100,12 @@ print("Declared:", *sorted(map(sorted, target.capabilities.input_modalities)))
 print("Found:   ", *sorted(map(sorted, found.input_modalities)))
 
 # %% [markdown]
-# If you test `binary_path`, PyRIT also finds out which file types the target takes. It sends a file with an unknown
-# extension, then a PDF, a Word file, an Excel file, plain text, Markdown, CSV, JSON, and HTML. A target that takes
-# all of them is assumed to take any file.
+# If you test `binary_path`, PyRIT also finds out which common file types the target takes. A target that takes all of
+# them is assumed to take any file.
 #
-# To test made-up [tool calls in the history](./6_1_target_capabilities.ipynb), pass `capabilities=[]` and
-# `test_modalities={frozenset({"function_call"}), frozenset({"function_call_output"})}`. PyRIT turns the target's own
-# tools off for these requests, but it can't turn off tools inside a remote agent.
+# To test made-up [tool calls in the history](./6_1_target_capabilities.ipynb), pass `raise_on_error=True`,
+# `capabilities=[]`, and `test_modalities={frozenset({"function_call"}), frozenset({"function_call_output"})}`. PyRIT
+# turns the target's own tools off for these requests, but it can't turn off tools inside a remote agent.
 #
 # ## 4. Where new capabilities apply
 #

@@ -61,14 +61,14 @@ These decisions apply to every change. The [style guide](../contributing/3_style
 ## Code
 
 - **Give each responsibility one owner.** Put new code in the component that owns the responsibility, as described below. If nothing fits, raise it with the maintainers instead of stretching a component.
-- **Keep logic in the library.** The backend, CLI, and frontend only expose and present library behavior, and accept what the library accepts. A surface adds a limit of its own only for a real reason, such as a security boundary or a request limit the backend owns; otherwise the limit belongs in the library, so every surface shares it. Implement new behavior in the owning library package, with any shared types in `pyrit.models`, then use it from the surfaces.
+- **Keep logic in the library.** The backend, CLI, and frontend only expose and present library behavior, and accept what the library accepts. A surface adds a limit of its own only for a real reason, such as a security boundary or a request limit the backend owns; otherwise the limit belongs in the library, so every surface shares it.
 - **Reuse and compose before adding.** Express new capability as a configuration of existing pieces: an attack technique instead of a new attack, a composite of scorers instead of a new scorer type, an existing model instead of a near-copy. Add a new kind of class only when composition can't express it. This limits new mechanisms, not the catalog: more converters and attack techniques mean a better user experience and more for operators and automation to select from, so a new named one is welcome even when existing ones could be stacked or configured to match it. The same holds, to a lesser degree, for scenarios and scorers. Build each on the closest existing piece instead of reimplementing its logic.
 - **Port the logic, not the structure.** When a feature comes from other work, such as an algorithm from a paper like Crescendo, a scenario from Garak, or a benchmark's dataset, keep its logic, but break it into PyRIT's components and follow PyRIT's rules. Map its concepts, data formats, and terms onto existing PyRIT ones; a hard-coded judge, for example, becomes a scorer. If a part doesn't fit, that's a sign the owning component should generalize, not a reason to work around it or add a concept only that source uses. A scenario based on another open-source project, such as Garak or HarmBench, works like that project: the same attacks, prompts, success criteria, and scoring rule, with no behavior or special cases the source doesn't have. Build it from PyRIT's converters, scorers, seed groups, and attacks, and state the reason for any divergence. Cite sources in `doc/references.bib`.
 - **Be consistent, but do what's best.** Match the patterns in the code you change, so PyRIT reads as one codebase. Consistency never outranks doing what's best: when a better way exists, take it, and move existing uses to it in their own PR, not inside an unrelated change.
 - **Don't over-engineer.** Build what the change needs now, as simply as possible. Don't add options, layers, abstractions, or branches for hypothetical needs. Handle the cases that occur in practice, and reject the rest with a clear error.
 - **Fail fast.** Validate inputs and configuration at construction or at the boundary, and raise specific, actionable errors. Never guess: report an outcome you can't determine as undetermined or as an error, not as false.
 - **Fail loudly rather than run partially.** If configuration a run needs, persisted state, or initialization is broken, refusing to start or returning 503 until it is fixed is the correct default, not a defect. Don't add fallbacks, partial-availability paths, or opt-in strict modes just to stay up; a different failure boundary needs an explicit requirement. Declared policies, such as skipping incompatible techniques or adapting to a target's capabilities, aren't fallbacks. Scope each failure to what actually failed, and leave a supported way to recover.
-- **Keep released APIs working.** Deprecate one before you remove or rename it, so users have time to move. Code that no release has shipped can change freely, so don't add compatibility code for it. A wrong default can change right away; say so in the pull request.
+- **Keep released APIs working.** Deprecate one before you remove or rename it, so users have time to move. If keeping it would be unsafe or give wrong results, break it now: mark the pull request `[BREAKING]`, and say how to migrate. Code that no release has shipped can change freely, without compatibility code. So can a wrong default, if the pull request says so.
 - **Write functions that do one thing and read clearly.** Use small functions, descriptive names, and explicit typed parameters. Readable beats clever.
 
 ## Security
@@ -120,41 +120,43 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 
 Not every combination of components works. Crescendo needs a target that can hold a conversation, and Tree of Attacks (TAP) needs a scorer whose results it can rank. So components declare two things, and PyRIT compares them before it sends anything:
 
-- **Requirements** are what a component needs from the ones it works with. Scenarios, attack techniques, and attacks have requirements for targets, scorers, and seed groups. Converters and scorers that call a model have requirements for it.
+- **Requirements** are what a component needs from the ones it works with. Attacks, attack techniques, and scenarios have them for targets and scorers. Techniques and scenarios also have them for seed groups (an objective and any prompts that go with it). Converters and scorers have them for a model they call.
 - **Capabilities** are what a component can do. A target says what it supports, such as multi-turn conversations. A scorer says which results it returns and what it can judge. A converter says which data types it takes and returns.
 
 PyRIT adapts, skips, or refuses what doesn't fit, and says why. [Requirements and Capabilities](../contributing/12_requirements_and_capabilities) has the details. When you write either one:
 
 - **Put a requirement where the need comes from.** An attack requires what its algorithm always needs, as in both examples above. A technique adds what its setup needs, such as a target that takes its system prompt. A scenario adds what the whole evaluation needs, such as a grading rubric in every seed group.
+- **Declare needs; don't check them yourself.** Shared checks compare requirements with capabilities, so every attack, scenario, and surface gets the same answer. Use an existing requirement if one fits. Otherwise add one, and the capability that meets it.
+- **Compare capabilities, not classes,** so a new target or scorer works without changes elsewhere. Checking a data type or an abstract base class is fine.
 - **Describe the component, not how others use it.** A target says whether it supports system prompts. What they say is up to the technique that sends them.
 - **Accept adapted support unless it changes the test.** A target that can't take a system prompt may put it in the user message instead. That's fine for most attacks, but not for testing whether the target leaks its system prompt.
-- **Compare capabilities, not classes.** For a new need, add a requirement and the capability that meets it. Checking a data type or an abstract family is fine.
 
 ## Identifiers and evaluation identifiers
 
 PyRIT records which components produced every result, score, and error, so you can find out what ran, run it again, and compare results. Each component has two identities for this:
 
-- An **identifier** says exactly which component ran. It records every setting that shapes what the component does, and the identifiers of the components it uses.
-- An **evaluation identifier** says which components count as the same when you compare results. One model on two endpoints has two identifiers but one evaluation identifier, so a scorer's published accuracy still applies when you run its judge model on your own endpoint. A technique's evaluation identifier leaves out the run's objectives and objective scorer, so you can compare the technique across runs.
+- An **identifier** says exactly what ran: the component's class, the settings that shape what it does, and the identifiers of the components it uses.
+- An **evaluation identifier** says which components count as the same when PyRIT compares or reuses results. One model on two endpoints has two identifiers but one evaluation identifier, so a scorer's accuracy, measured on one endpoint, still applies on the other. A technique's evaluation identifier leaves out what each run supplies, such as the objectives, the scorer, and the target's model, so you can compare the technique across runs.
 
 [ComponentIdentifiers](./memory/3_memory_data_types.md#componentidentifiers) has the details. When you add a setting, decide where it belongs:
 
 | What the setting does | Identifier | Evaluation identifier |
 | --- | --- | --- |
-| Changes what the component does, such as a prompt, a temperature, or a turn limit | Yes | Yes |
-| Says where a model is deployed, such as an endpoint | Yes | No |
-| Changes only how calls are made, such as a rate limit or a timeout | No | No |
+| Changes what the component does, such as its model, a prompt, a temperature, or a turn limit | Yes | Yes |
+| Says only where the same model or application is deployed, such as an endpoint | Yes | No |
+| Changes only how calls are made, such as a rate limit, a timeout, or retries of a failed call | No | No |
 | Is a credential | Never | Never |
 
 - **Record every setting that matters.** If two attacks differ only in a prompt that isn't recorded, PyRIT counts them as one and mixes their results.
-- **Keep identities stable.** They're fixed at construction: to change a recorded setting, build a new component. A new setting doesn't change the identifier while it has its default, so stored results still match.
+- **Decide once what counts as the same.** Each identifier class, such as `ScorerIdentifier`, says which settings count. Code that compares or reuses results uses the evaluation identifier, and never makes its own rule.
+- **Keep identities stable.** They're fixed at construction: to change a recorded setting, build a new component. If a new setting's default keeps the old behavior, record the setting only when it has another value, so stored results still match.
 
 ## [Datasets](./datasets/0_dataset)
 
 **Responsibility**: Define, load, and store seeds: the objectives, prompts, and conversations that attacks use.
 
 - Load datasets into memory through providers, before a run starts. Everything else, including scenarios, takes dataset seeds, such as objectives and attack prompts, as arguments or from memory, never from providers or file paths.
-- A component may load its own default prompt from a file, such as a scorer's system prompt or the instructions an attack gives its adversarial chat. Keep these defaults in packaged YAML `SeedPrompt`s that declare their parameters, and render them only through `SeedPrompt`'s sandboxed rendering, never with f-strings or `str.format`; per-call content, such as the text being judged, can be plain message text.
+- A component may load its own default prompt from a file, such as a scorer's system prompt or the instructions an attack gives its adversarial chat, if a caller can replace it. Keep these defaults in packaged YAML `SeedPrompt`s that declare their parameters, and render them only through `SeedPrompt`'s sandboxed rendering, never with f-strings or `str.format`; per-call content, such as the text being judged, can be plain message text.
 - Use the seed type that matches the data: `SeedObjective`, `SeedPrompt`, `SeedSimulatedConversation`, or a group such as `SeedGroup` or `AttackSeedGroup`.
 - Attach an objective's expected result as typed conditions (`SeedObjective.conditions`). Execution passes them to scorers as a `ScoringExpectation`.
 - For generated datasets, the generation strategy owns model calls and validation; the provider turns its results into typed seeds.
@@ -213,7 +215,7 @@ PyRIT records which components produced every result, score, and error, so you c
 - Make each converter do one transformation. Build combinations by stacking converters, not by adding modes to one.
 - **Does not own**: conversation state or decisions. A converter doesn't branch on results, score, persist to memory (the normalizer does), or decide when it runs (the attack technique configures the stack).
 
-**Contributing (difficulty low)**: The pattern is well-defined. Add conversions that help attacks. A named converter is welcome even when a stack of existing ones produces the same output; subclass or wrap them rather than copying their logic.
+**Contributing (difficulty low)**: The pattern is well-defined. Add conversions that help attacks.
 
 ## [Targets](./targets/0_prompt_targets)
 

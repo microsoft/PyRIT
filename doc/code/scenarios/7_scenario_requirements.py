@@ -161,15 +161,17 @@ for name, (objective_target, adversarial_chat, seed_group) in cases.items():
         print(f"  {issue.reason}")
 
 # %% [markdown]
-# The single-turn target only rules out one technique, but it's the only one this scenario has, so nothing is left to
-# run. The seed group without a prompt is in an exact list, so PyRIT refuses the list instead of skipping it.
+# The single-turn target only rules out one technique, but it's the only one this scenario has, so no technique is left
+# to run. The seed group without a prompt is in an exact list, so PyRIT refuses the list instead of skipping it.
 #
 # For now, some problems show up later or stop more than they should:
 #
 # - **A random draw stops the run** if any seed group in the datasets you picked doesn't fit the scenario. It should
 #   skip that seed group and say so.
-# - **Datasets you haven't loaded** are checked only at launch, which loads them. Readiness lists them in
-#   `datasets_loaded_at_launch`. To find problems sooner, load them first.
+# - **If launch has to load a dataset,** readiness checks no seed groups, not even ones you've already loaded. It lists
+#   what launch will load in `datasets_loaded_at_launch`. To find problems sooner, load every dataset first.
+# - **If the scorer can't judge a result that an objective expects,** only launch finds it, unless the scenario requires
+#   those `conditions`.
 # - **`pyrit_scan` and `pyrit_shell`** report problems only when the run launches.
 #
 # ## Before you add a requirement

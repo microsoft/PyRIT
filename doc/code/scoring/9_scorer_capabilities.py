@@ -13,7 +13,7 @@
 #
 # A scorer can have both [requirements and capabilities](../../contributing/12_requirements_and_capabilities.md).
 # Attacks and scenarios check its capabilities before they use it. If it asks a model to judge, it also has
-# requirements for that model.
+# requirements for that model, which are checked when you create the scorer.
 
 # %% [markdown] class="col-page-right"
 # ![A scorer has requirements for the model that judges, and capabilities that attacks and scenarios need](../../assets/scorer-capabilities.svg)
@@ -97,27 +97,7 @@ for scorer in (OutputMatchesScorer(), threshold):
 # when each dataset needs its own scorer. See
 # [Judging Each Dataset With Its Own Scorer](../scenarios/1_common_scenario_parameters.ipynb#judging-each-dataset-with-its-own-scorer).
 #
-# ## 4. What a scorer requires from its model
-#
-# A scorer that asks a model to judge declares `TARGET_REQUIREMENTS`, just as an attack does. You find out about a
-# mismatch when you create the scorer. See [Target Capabilities](../targets/6_1_target_capabilities.ipynb).
-
-# %%
-from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
-
-single_turn = OpenAIChatTarget(
-    model_name="gpt-4o",
-    endpoint="https://example.invalid/",
-    api_key="sk-not-a-real-key",
-    custom_configuration=TargetConfiguration(capabilities=TargetCapabilities()),
-)
-try:
-    SelfAskScaleScorer.from_scale(chat_target=single_turn)
-except ValueError as error:
-    print(error)
-
-# %% [markdown]
-# ## 5. Write your own scorer
+# ## 4. Write your own scorer
 #
 # | What to declare | How |
 # |---|---|
@@ -125,7 +105,7 @@ except ValueError as error:
 # | Which condition it judges | Set `CONDITION_TYPE` |
 # | Which evidence it reads | Set `SUPPORTED_SCORABLE_TYPES`, unless the base class already does |
 # | Which roles and data types it reads in a message | Set them in its `ScorerPromptValidator`, so callers don't filter messages for it |
-# | What the judging model must support | Set `TARGET_REQUIREMENTS`, and pass it to `TargetJudge` |
+# | What the judging model must support | Set [`TARGET_REQUIREMENTS`](../targets/6_1_target_capabilities.ipynb), and pass it to `TargetJudge` |
 # | Each true/false result keeps a number from 0 to 1 | Override `_preserves_float_scale_value`. Scoring raises an error if a result breaks that promise |
 #
 # A scorer that wraps others subclasses `TrueFalseScorer` or `FloatScaleScorer`, and returns them from

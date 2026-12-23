@@ -78,18 +78,12 @@ factory = AttackTechniqueFactory(
 )
 
 # %% [markdown]
-# `required` accepts a target that supports system prompts, or one that
-# [adapts](../targets/6_1_target_capabilities.ipynb) by putting them in the user message. `native_required` accepts
-# only the first. Here's [how to choose](../../contributing/12_requirements_and_capabilities.md#rules-to-follow).
+# `required` also accepts a target that [adapts](../targets/6_1_target_capabilities.ipynb) by putting the system
+# prompt in the user message. Here's
+# [when not to use it](../../contributing/12_requirements_and_capabilities.md#rules-to-follow).
 
 # %%
-from pyrit.prompt_target import (
-    CapabilityHandlingPolicy,
-    OpenAIChatTarget,
-    TargetCapabilities,
-    TargetConfiguration,
-    UnsupportedCapabilityBehavior,
-)
+from pyrit.prompt_target import OpenAIChatTarget, TargetCapabilities, TargetConfiguration
 
 
 def make_target(configuration=None):
@@ -101,16 +95,9 @@ def make_target(configuration=None):
     )
 
 
-adapts_system_prompts = CapabilityHandlingPolicy(
-    behaviors={
-        CapabilityName.SYSTEM_PROMPT: UnsupportedCapabilityBehavior.ADAPT,
-        CapabilityName.MULTI_TURN: UnsupportedCapabilityBehavior.RAISE,
-    }
-)
 targets = {
     "supports system prompts": make_target(),
     "does not": make_target(TargetConfiguration(capabilities=TargetCapabilities())),
-    "adapts them": make_target(TargetConfiguration(capabilities=TargetCapabilities(), policy=adapts_system_prompts)),
 }
 for name, target in targets.items():
     problems = factory.requirements.check_target(target=target, attack_class=factory.attack_class)
@@ -139,6 +126,9 @@ for name, target in targets.items():
 #
 # `AttackTechniqueFactory.with_simulated_conversation` sets `objective_only` for you. If you pass your own
 # `requirements` to it, include `objective_only` in them.
+#
+# A technique's converters also limit which seed groups fit: each must take the data types it's given. For now, PyRIT
+# doesn't check this before the run, so a converter that can't take an image stops the run partway.
 
 # %%
 from pyrit.executor.attack import AttackScoringConfig

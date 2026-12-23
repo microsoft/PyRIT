@@ -51,7 +51,8 @@ print("Returns:", *sorted(map(sorted, target.capabilities.output_modalities)))
 # %% [markdown]
 # ## 2. Set what a target supports
 #
-# Each target class has defaults. When PyRIT knows the model, such as `gpt-4o`, they come from that model's profile.
+# Each target class has defaults. If you set `underlying_model` to a model PyRIT knows, such as `gpt-4o`, they come
+# from that model's profile. `model_name` alone doesn't do this, because it can be a deployment's name.
 #
 # If your endpoint is different, for example because a gateway drops features, pass what it really supports as
 # `custom_configuration`. If you don't know, [ask the endpoint](./6_2_discover_target_capabilities.ipynb).
@@ -70,7 +71,8 @@ for name, candidate in {"text_only": text_only, "no_images": no_images}.items():
 
 # %% [markdown]
 # `TargetCapabilities()` is a target that takes one text message and returns text. To change only part of what a
-# target supports, copy its capabilities, as `no_images` does.
+# target supports, copy its capabilities, as `no_images` does. If your endpoint takes only some file types, list them
+# in `input_file_types`. PyRIT then refuses other files before it sends them.
 #
 # ## 3. Require capabilities
 #
@@ -134,8 +136,8 @@ for name, candidate in {"supports it": target, "adapts": adapts, "neither": text
 
 # %% [markdown]
 # Use `required` unless adapting would change what you're testing. See
-# [the rules](../../contributing/12_requirements_and_capabilities.md#rules-to-follow). PyRIT can't adapt the other
-# capabilities, so for those the two fields mean the same.
+# [the rules](../../contributing/12_requirements_and_capabilities.md#rules-to-follow). PyRIT has no built-in way to
+# adapt the other capabilities, so for those the two fields mean the same.
 #
 # Here's what the adapting target sends for a conversation. The messages in memory don't change.
 
@@ -153,22 +155,7 @@ print(f"{len(conversation)} messages become {len(sent)}:\n")
 print(sent[0].get_value())
 
 # %% [markdown]
-# ## 5. Limit file types
-#
-# A target that takes files lists the types it accepts in `input_file_types`: a type such as `application/pdf`, a
-# family such as `text/*`, or `*/*` for any file, which is the default. Narrow it when you know what your endpoint
-# accepts. PyRIT then refuses other files before it sends them.
-
-# %%
-pdf_only = make_target(
-    TargetConfiguration(
-        capabilities=target.capabilities.model_copy(update={"input_file_types": frozenset({"application/pdf"})})
-    )
-)
-print(*TargetRequirements(required_input_file_types=frozenset({"text/csv"})).check(target=pdf_only))
-
-# %% [markdown]
-# ## 6. Require tool-call history
+# ## 5. Require tool-call history
 #
 # Some attacks put made-up tool calls and results in the history. A target that accepts them lists `function_call`
 # and `function_call_output` in its `input_modalities`. That says which history it takes, not which tools it can

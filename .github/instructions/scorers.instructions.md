@@ -99,8 +99,9 @@ These are the scorer's capabilities. See
 ## Identity
 
 In `_build_identifier`, record every setting that can change a score, such as prompts, patterns, and
-thresholds. PyRIT looks up published metrics by the scorer's evaluation hash, so if one is missing, the
-scorer shows another scorer's accuracy. See
+thresholds. When the scorer's fixed rules change, record a version, such as `excerpt_rule_version` in
+`SystemPromptExtractionScorer`. PyRIT looks up published metrics by the scorer's evaluation hash, so if
+something is missing, the scorer shows another scorer's accuracy. See
 [Identifiers and evaluation identifiers](../../doc/code/framework.md#identifiers-and-evaluation-identifiers).
 
 ## Common pitfalls

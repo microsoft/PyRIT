@@ -161,7 +161,7 @@ An operator's message records the agent target and optional page reference in `p
 (componentidentifiers)=
 ## ComponentIdentifiers
 
-A [`ComponentIdentifier`](../../../pyrit/models/identifiers/component_identifier.py) records exactly which component produced a result and how it was configured. Targets, converters, scorers, attacks, and scenarios all use this one type, so PyRIT stores and compares them the same way. Every component returns its own from `get_identifier()`.
+A [`ComponentIdentifier`](../../../pyrit/models/identifiers/component_identifier.py) records exactly which component produced a result and how it was configured. Targets, converters, scorers, attacks, and scenarios all use this one type, so PyRIT stores and compares them the same way. Call a component's `get_identifier()` to see its own. A scenario's is on its result, as `ScenarioResult.scenario_identifier`.
 
 **Key Fields:**
 
@@ -183,14 +183,14 @@ For atomic attacks, `AtomicAttackIdentifier.build` composes a tree of identifier
 
 ### Evaluation Identifiers
 
-Two components can have different identifiers and still behave the same, such as one model deployed at two endpoints. An [`EvaluationIdentifier`](../../../pyrit/models/identifiers/evaluation_identifier.py) counts them as one. It computes a second hash, the **evaluation hash** (`eval_hash`), which leaves out what doesn't matter when you compare results:
+Two components can have different identifiers and still behave the same, such as one model deployed at two endpoints. An [`EvaluationIdentifier`](../../../pyrit/models/identifiers/evaluation_identifier.py) counts them as one. It computes a second hash, the **evaluation hash** (`eval_hash`), which leaves out what doesn't matter when PyRIT compares or reuses results:
 
 | Component | What its evaluation hash leaves out | What uses it |
 |---|---|---|
-| Target | Its endpoint and deployment name | Comparing targets in [attack analytics](../analytics/0_attack_results.md) |
+| Target | Its endpoint and deployment name | Reusing results in the adversarial benchmark. [Attack analytics](../analytics/0_attack_results.md) keeps its own saved version |
 | Scorer | The endpoint and deployment name of the model that judges | [Scorer metrics](../scoring/4_scorer_metrics.ipynb) |
-| Technique | The objectives, the objective scorer, and the objective target's endpoint and model | Success rates by technique, and [adaptive scenarios](../scenarios/3_adaptive_scenarios.ipynb) |
-| Scenario | The endpoints and deployment names of its target and scorer | [Resuming a run](../scenarios/2_custom_scenario_parameters.ipynb#resume-validation) |
+| Technique | The objectives, the objective scorer, and everything about the objective target except its class and `temperature` | Success rates by technique (across every target), and [adaptive scenarios](../scenarios/3_adaptive_scenarios.ipynb) |
+| Scenario | The endpoints and deployment names of its target and scorer | [Comparing reruns](../analytics/0_attack_results.md#compare-reruns-of-the-same-scenario). [Resuming a run](../scenarios/2_custom_scenario_parameters.ipynb#resume-validation) also needs the exact identifiers to match |
 
 If a deployment has its own name, set the target's `underlying_model` to the model it runs. Otherwise PyRIT uses the deployment name, and the target doesn't match others that run the same model.
 
@@ -207,8 +207,16 @@ Markers never change the identifier's own `hash`.
 The framework says [where each kind of setting belongs](../framework.md#identifiers-and-evaluation-identifiers). To record one:
 
 1. **Pass it to `_create_identifier`** in the component's `_build_identifier`. For a component it uses, pass that component's identifier.
-2. **Leave a new setting out while it has its default,** so stored results still match. In an attack, `_non_default_params` does this. If the default changes later, record the setting from then on, because the component now does something else.
-3. **If the evaluation hash shouldn't count it, mark it `Evaluate.Exclude()`** on the typed identifier. A new typed field also needs a database column and a migration.
-4. **Test that changing the setting changes the hash.**
+2. **Leave a new setting out while it has its default,** if that default keeps the old behavior, so stored results still match. In an attack, `_non_default_params` does this. If the default changes later, record the setting every time, because the component now does something else.
+3. **Check what the evaluation hash counts.** On a target, it counts only the fields that `TargetIdentifier` declares, so add a field for a setting that changes what the target does. On other components, it counts every setting you record. To leave one out, add a field marked `Evaluate.Exclude()` to the component's identifier type, and set `eval_keeps_undeclared_params = True` there, or settings without a field stop counting too. A new field also needs a database column and a migration.
+4. **Test both hashes.** Changing the setting changes the identifier's hash, and changes the evaluation hash only if it should.
 
-For now, targets differ from the framework in two ways. A target's identifier also records `max_requests_per_minute`. And its evaluation hash counts only the model, `temperature`, `top_p`, and the request of an HTTP target, so two targets with different reasoning efforts count as the same.
+When a component's fixed rules change, rather than a setting, record a version, as `SystemPromptExtractionScorer` does with `excerpt_rule_version`. Then old scores and metrics don't count as the new rule's.
+
+A target's identifier leaves out its [`TargetConfiguration`](../targets/6_1_target_capabilities.ipynb): what the target supports, and how it adapts.
+
+For now, targets differ from the framework in three ways:
+
+- **The identifier records some limits on calls,** such as `max_requests_per_minute`.
+- **The evaluation hash ignores some settings that matter,** such as the reasoning effort. It counts only the model, `temperature`, `top_p`, and the request of an HTTP target.
+- **The evaluation hash ignores every endpoint,** even one that picks a different application, such as another agent behind `A2ATarget`. Attack analytics avoids this for targets without a model name.

@@ -13,12 +13,12 @@ So components declare two things. **Requirements** are what a component needs fr
 
 ## What each component declares
 
-An attack runs the conversation. A technique is a named setup of one attack. A scenario runs techniques against a target, using seed groups: an objective and any prompts that go with it.
+An attack runs the conversation. Some attacks use an adversarial chat, a model that writes their prompts. A technique is a named setup of one attack. A scenario runs techniques against a target, using seed groups: an objective and any prompts that go with it. You pick them with a random draw from datasets, an exact list, or a generator that writes new ones.
 
 | Component | Requirements | Capabilities | Guide |
 |---|---|---|---|
 | Scenario | What the whole evaluation needs from its target, scorer, adversarial chat, and seed groups, and which techniques it can't run without | | [Scenario Requirements](../code/scenarios/7_scenario_requirements.ipynb) |
-| Technique | What its setup needs from the target, scorer, and seed groups | | [Technique Requirements](../code/scenarios/6_technique_requirements.ipynb) |
+| Technique | What its setup needs from the target, scorer, adversarial chat, and seed groups | | [Technique Requirements](../code/scenarios/6_technique_requirements.ipynb) |
 | Attack | What its algorithm always needs from the target, scorer, and adversarial chat | | [Technique Requirements](../code/scenarios/6_technique_requirements.ipynb) |
 | Scorer | What it needs from the model that judges | Which results it returns, and what it can judge | [Scorer Capabilities](../code/scoring/9_scorer_capabilities.ipynb) |
 | Converter | What it needs from a model it calls | Which data types it takes and returns | [Converters](../code/converters/0_converters.ipynb) |
@@ -26,9 +26,7 @@ An attack runs the conversation. A technique is a named setup of one attack. A s
 
 The guides have examples you can run, and say where PyRIT doesn't work this way yet.
 
-Seed groups declare nothing. PyRIT reads their objective and prompts instead.
-
-A component can have both. A scorer that asks a model to judge has requirements for that model, and capabilities that an attack checks before it uses the scorer.
+Seed groups declare nothing. PyRIT reads their objective and prompts instead. For example, a technique's converters must take the data types in the prompts, and the scorer must be able to judge any result that the objective expects.
 
 ## When PyRIT checks
 
@@ -41,30 +39,30 @@ A component can have both. A scorer that asks a model to judge has requirements 
 
 Before launch, call `await scenario.get_readiness_async()`. It checks everything you picked, including every seed group, and sends nothing. The GUI, CLI, and API use the same call, so they all report the same problems.
 
-Launch repeats those checks. It adds only what didn't exist sooner, such as the random sample, so a run that looks ready can still be refused.
+Launch repeats those checks. It adds only what can't be checked sooner: it draws the random sample and builds the attacks. A problem there can still stop a run that looked ready.
 
 ## When something doesn't fit
 
-PyRIT adapts it if a setting allows that. A target's `CapabilityHandlingPolicy` can put the system prompt in the user message. A technique's `try_adapt` can drop a seed group's extra prompts and use only its objective. Otherwise:
+PyRIT adapts it if a setting allows that. A target's `CapabilityHandlingPolicy` can put the system prompt in the user message, unless the requirement asks for native support. A technique's `try_adapt` can drop a seed group's extra prompts and use only its objective. Otherwise:
 
 | Requirement | If it isn't met |
 |---|---|
 | A scorer's or converter's, for the model it calls | You get an error when you create the scorer or converter |
 | The scenario's, for the target, scorer, adversarial chat, or techniques | The run is refused |
 | The scenario's, for seed groups | A random draw or a generator skips the seed group, and says how many it skipped and why. An exact list is refused |
-| The baseline's, for seed groups | Only the baseline leaves the seed group out |
-| An attack's or technique's, for the target, scorer, or seed groups | The run skips just that technique or seed group, or is refused. [You choose which](../code/scenarios/1_common_scenario_parameters.ipynb#incompatible-techniques) |
-| An attack's, for its adversarial chat | The run is refused |
+| The baseline's, for seed groups | Only the baseline, the plain run that techniques are compared with, leaves the seed group out |
+| An attack's or technique's, for the target or scorer | The run skips just that technique, or is refused. [You choose which](../code/scenarios/1_common_scenario_parameters.ipynb#incompatible-techniques) |
+| A technique's, for seed groups | The run skips that seed group for that technique, or is refused. The same setting decides |
+| An attack's or technique's, for its adversarial chat | The run is refused |
 
-If nothing is left to run, the run is refused too.
+The run is also refused if the scorer can't judge a result that an objective expects, or if none of the techniques you picked can run. A baseline alone isn't enough.
 
 ## Rules to follow
 
-- **Put a requirement where the need comes from,** as the first table shows. A technique's requirements are added to its attack's, and a scenario's apply whichever techniques run, so never repeat one.
-- **Describe the component, not how others use it.** A target declares whether it supports system prompts. It has no rules about what they say, because another run may be using the same target.
-- **Accept adapted support unless it would change the test.** Use `required` by default. Use `native_required` only when adapting would change what you're testing. For example, a test of whether a target leaks its system prompt means nothing if that prompt was moved into the user message.
-- **Compare capabilities, not classes.** Checking a data type or an abstract base class is fine.
-- **Check as soon as the facts are known,** using the seed groups the run will use.
+Follow [the framework's rules](../code/framework.md#requirements-and-capabilities). In practice:
+
+- **Don't repeat a requirement.** A technique's requirements are added to its attack's, and a scenario's apply whichever techniques run.
+- **Use `required` by default.** It accepts a target that adapts. Use `native_required` only when adapting would change what you're testing.
 
 ## Add a requirement
 

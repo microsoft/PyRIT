@@ -23,7 +23,7 @@
 # PyRIT stores and looks up metrics by a scorer's **evaluation hash**. It covers what can change a score:
 # - Scorer type (e.g., `SelfAskRefusalScorer`)
 # - System and user prompt templates
-# - The model that judges, and its temperature
+# - The model that judges, and its temperature and `top_p`. For now, its other settings, such as its reasoning effort, don't change the hash
 # - Any scorer-specific configuration
 #
 # Changing *any* of these gives a new hash, because it _might_ change performance. Does a higher temperature increase or decrease accuracy? Metrics let you experiment and find out.

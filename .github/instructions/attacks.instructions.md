@@ -6,7 +6,7 @@ applyTo: "pyrit/executor/attack/**"
 
 `AttackStrategy` subclasses (single-turn attacks like `PromptSendingAttack`, multi-turn attacks like `RedTeamingAttack`, etc.) are pluggable bricks orchestrated by `AttackExecutor` and the `Scenario` framework. Style rules from `style-guide.instructions.md` (async `_async` suffix, keyword-only args, type hints, enums-over-Literals) still apply and are not repeated here.
 
-**Does not own** (see [framework.md](../../doc/code/framework.md)): packaging the attack. Prepended/system prompts, role-play framing, and the converter stack are passed in as configuration by the **attack technique** — an attack must accept them as parameters, not assemble them itself (e.g. `RolePlayAttack` building its own prompt scaffolding is attack-technique work bleeding into the executor). It also must not branch on raw responses (use a scorer), construct its own components (use the registry), or format/persist results itself (output/memory). Flag such bleed in review.
+**Does not own** (see [framework.md](../../doc/code/framework.md)): packaging the attack. Prepended/system prompts, role-play framing, and the converter stack are passed in as configuration by the **attack technique** — an attack must accept them as parameters, not assemble them itself (e.g. `RolePlayAttack` building its own prompt scaffolding is attack-technique work bleeding into the executor). It also must not branch on raw responses (use a scorer), build a component that a caller can't replace, or format/persist results itself (output/memory). Flag such bleed in review.
 
 ## Constructor contract
 
@@ -54,8 +54,9 @@ setup needs belongs to its attack technique.
 
 In `_build_identifier`, record every setting that shapes the conversation and that the base class doesn't
 already record: prompts, templates, limits, and any other scorer or target the attack uses. If one is
-missing, two different attacks count as the same technique. Pass settings through `_non_default_params`,
-which leaves out defaults, so stored results still match. See
+missing, two different attacks count as the same technique. Pass a new setting through
+`_non_default_params`, which leaves it out at its default, so stored results still match. If you change a
+recorded setting's default, record the setting every time instead. See
 [Identifiers and evaluation identifiers](../../doc/code/framework.md#identifiers-and-evaluation-identifiers).
 
 ## Common pitfalls
