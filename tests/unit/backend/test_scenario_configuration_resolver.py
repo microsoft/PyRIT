@@ -382,7 +382,11 @@ def test_dataset_overrides_are_rejected_for_a_fixed_dataset_scenario(overrides: 
             "'jailbreak_multi_turn' is incompatible",
             id="unsupported_delivery_under_raise",
         ),
-        pytest.param({"scenario_params": {"unknown": 1}}, "Unknown parameter 'unknown'", id="parameter"),
+        pytest.param(
+            {"scenario_params": {"memory_labels": {"team": "red"}}},
+            "cannot be set through the API",
+            id="python_only_parameter",
+        ),
     ],
 )
 async def test_readiness_reports_what_only_the_estimate_used_to_refuse_async(
