@@ -554,8 +554,8 @@ Use the arrow keys on a stage's reorder button to move it. Focus stays on that
 stage, including when the same converter occurs more than once.
 
 **Convert** processes each input piece separately, including multiple attachments
-of the same type. **Add converted value** replaces the applied selection with the
-current successful results. Failed pieces remain unconverted and show an error.
+of the same type, and puts the successful results into the prompt, which then shows
+the original and converted values. Failed pieces remain unconverted and show an error.
 Changing an input or its pipeline clears the affected results and selections;
 late responses cannot restore them.
 

@@ -13,10 +13,10 @@ jest.mock('@/services/api', () => ({
 
 const mockLookup = jest.mocked(promptGenerationsApi.getRequestFromDataset)
 
-function renderLink(selectionKey: string) {
+function renderLink(datasetName: string | null) {
   render(
     <FluentProvider theme={webLightTheme}>
-      <MemoryRouter><RegenerateDatasetLink selectionKey={selectionKey} /></MemoryRouter>
+      <MemoryRouter><RegenerateDatasetLink datasetName={datasetName} /></MemoryRouter>
     </FluentProvider>,
   )
 }
@@ -29,15 +29,15 @@ describe('RegenerateDatasetLink', () => {
 
   it('links to the generator that made a named dataset', async () => {
     mockLookup.mockResolvedValue({ generator: 'target_objective', request: {}, source_dataset_name: 'refunds' })
-    renderLink('dataset:named:refunds')
+    renderLink('refunds')
 
     expect(await screen.findByRole('link', { name: /Edit & regenerate/ })).toHaveAttribute(
-      'href', '/datasets/generate/new?generator=target_objective&selection_key=dataset%3Anamed%3Arefunds',
+      'href', '/datasets/generate/new?generator=target_objective&dataset_name=refunds',
     )
   })
 
   it('does not look up the unnamed dataset', () => {
-    renderLink('dataset:unnamed')
+    renderLink(null)
 
     expect(mockLookup).not.toHaveBeenCalled()
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
@@ -45,7 +45,7 @@ describe('RegenerateDatasetLink', () => {
 
   it('shows nothing for a dataset no generator made', async () => {
     mockLookup.mockRejectedValue({ isAxiosError: true, response: { status: 404, data: { detail: 'Not generated' } } })
-    renderLink('dataset:named:harmbench')
+    renderLink('harmbench')
 
     await waitFor(() => expect(mockLookup).toHaveBeenCalledTimes(1))
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
@@ -57,7 +57,7 @@ describe('RegenerateDatasetLink', () => {
     mockLookup
       .mockRejectedValueOnce({ isAxiosError: true, response: { status: 503, data: { detail: 'Backend restarting' } } })
       .mockResolvedValueOnce({ generator: 'assert', request: {}, source_dataset_name: 'returns' })
-    renderLink('dataset:named:returns')
+    renderLink('returns')
 
     const unavailable = await screen.findByTestId('regenerate-dataset-unavailable')
     expect(unavailable).toHaveTextContent('Backend restarting')

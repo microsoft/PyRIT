@@ -194,11 +194,9 @@ def test_from_dataset_returns_the_recorded_request(client: TestClient, service: 
             generator="assert", request={"behavior_name": "support"}, source_dataset_name="support_policy"
         )
     )
-    response = client.get(
-        "/api/prompt-generations/from-dataset", params={"selection_key": "dataset:named:support_policy"}
-    )
+    response = client.get("/api/prompt-generations/from-dataset", params={"dataset_name": "support_policy"})
     assert response.json()["generator"] == "assert"
-    service.request_from_dataset_async.assert_awaited_once_with("dataset:named:support_policy")
+    service.request_from_dataset_async.assert_awaited_once_with("support_policy")
 
 
 def test_batch_create_returns_records(client: TestClient, service: MagicMock) -> None:

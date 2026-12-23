@@ -62,6 +62,7 @@ jest.mock('@/services/api', () => ({
   labelsApi: { getLabels: jest.fn().mockResolvedValue({ labels: {} }) },
   versionApi: { getVersion: jest.fn().mockResolvedValue({ version: 'test' }) },
   authApi: { getAccess: jest.fn().mockResolvedValue({ isAdmin: false }) },
+  agentApi: { getStatus: jest.fn(() => new Promise(() => {})) },
 }))
 
 const targetA = makeTarget({ target_registry_name: 'target-a', capabilities: { supports_multi_turn: true } })

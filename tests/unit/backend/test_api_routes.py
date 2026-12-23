@@ -2344,16 +2344,14 @@ class TestConverterRoutes:
 
             assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
 
-    @pytest.mark.parametrize("is_admin", [False, True])
-    def test_preview_conversion_url_input_requires_admin(self, client: TestClient, is_admin: bool) -> None:
-        with (
-            patch("pyrit.backend.routes.converters.has_admin_access", return_value=is_admin),
-            patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service,
-        ):
+    def test_preview_conversion_url_input_allowed_for_non_admin(self, client: TestClient) -> None:
+        assert client.get("/api/config").status_code == status.HTTP_403_FORBIDDEN
+
+        with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
             mock_service = MagicMock()
             mock_service.preview_conversion_async = AsyncMock(
                 return_value=ConverterPreviewResponse(
-                    original_value="http://127.0.0.1/image.png",
+                    original_value="https://example.com/image.png",
                     original_value_data_type="url",
                     converted_value="converted.png",
                     converted_value_data_type="image_path",
@@ -2365,20 +2363,14 @@ class TestConverterRoutes:
             response = client.post(
                 "/api/converters/preview",
                 json={
-                    "original_value": "http://127.0.0.1/image.png",
+                    "original_value": "https://example.com/image.png",
                     "original_value_data_type": "url",
                     "converter_ids": ["conv-1"],
                 },
             )
 
-            if is_admin:
-                assert response.status_code == status.HTTP_200_OK
-                mock_service.preview_conversion_async.assert_awaited_once()
-            else:
-                assert response.status_code == status.HTTP_403_FORBIDDEN
-                assert response.json()["title"] == "Forbidden"
-                assert "administrator" in response.json()["detail"]
-                mock_service.preview_conversion_async.assert_not_awaited()
+            assert response.status_code == status.HTTP_200_OK
+            mock_service.preview_conversion_async.assert_awaited_once()
 
 
 # ============================================================================
@@ -3088,3 +3080,15 @@ class TestLabelsRoutes:
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"source": "scenarios", "labels": {"operator": ["alice"]}}
         mock_memory.get_unique_scenario_labels_async.assert_called_once_with()
+
+    async def test_get_agent_conversation_label_options(self, client: TestClient) -> None:
+        """Test that agent conversation labels list the operators of saved agent conversations."""
+        with patch("pyrit.backend.routes.labels.CentralMemory") as mock_central_memory:
+            mock_memory = MagicMock(spec=MemoryInterface)
+            mock_memory.get_copyrit_agent_conversation_operators_async = AsyncMock(return_value=["alice", "bob"])
+            mock_central_memory.get_memory_instance.return_value = mock_memory
+
+            response = client.get("/api/labels?source=agent_conversations")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {"source": "agent_conversations", "labels": {"operator": ["alice", "bob"]}}

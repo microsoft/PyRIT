@@ -152,7 +152,6 @@ class Multilingual(Scenario):
     """
 
     VERSION: int = 1
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     # The translation converters chat with the default adversarial target.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(adversarial_chat=CHAT_TARGET_REQUIREMENTS)
@@ -380,9 +379,6 @@ class Multilingual(Scenario):
         metadata = super()._build_initial_scenario_metadata()
         metadata[_LANGUAGES_METADATA_KEY] = list(self._resolved_languages)
         return metadata
-
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {**super()._get_readiness_factories(), **_extra_default_factories()}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
