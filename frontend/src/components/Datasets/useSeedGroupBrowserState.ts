@@ -13,17 +13,17 @@ import {
   seedNavigationState,
   seedQueryWithoutPaging,
   type SeedBrowserQuery,
-} from './seedExampleQuery'
+} from './seedGroupQuery'
 
 function pagingDirty(query: SeedBrowserQuery, cursors: readonly (string | null)[]): boolean {
   return query.cursor != null
-    || query.exampleId != null
+    || query.groupId != null
     || query.cursorRepeated
-    || query.exampleRepeated
+    || query.groupRepeated
     || cursors.length > 0
 }
 
-export interface SeedExampleBrowserState {
+export interface SeedGroupBrowserState {
   readonly query: SeedBrowserQuery
   readonly visitedCursors: readonly (string | null)[]
   readonly generation: string
@@ -42,12 +42,12 @@ function recordedSeedCursorGeneration(state: unknown): string | null {
 }
 
 /**
- * Owns the example table URL: filters, page cursor, and open example.
+ * Owns the seed-group table URL: filters, page cursor, and open seed group.
  * Paging resets only when one known runtime generation is replaced by another.
  * The generation is stored on the history entry as soon as it is known so a
  * catalog reload can unmount the table without forgetting which runtime owned the page.
  */
-export function useSeedExampleBrowserState(selectionKey: string): SeedExampleBrowserState {
+export function useSeedGroupBrowserState(datasetName: string | null): SeedGroupBrowserState {
   const runtime = useRuntime()
   const { generation, ready } = runtime
   const location = useLocation()
@@ -91,14 +91,14 @@ export function useSeedExampleBrowserState(selectionKey: string): SeedExampleBro
     cursors: readonly (string | null)[],
     replace: boolean,
   ): void => {
-    setSearchParams(seedBrowserSearchParams(selectionKey, next), {
+    setSearchParams(seedBrowserSearchParams(datasetName, next), {
       replace,
       state: seedNavigationState(location.state, cursors, stateGeneration),
     })
   }
 
   useEffect(() => {
-    if (!runtimeKnown || dropPaging || selectionKey === '') return
+    if (!runtimeKnown || dropPaging || datasetName === null) return
     if (recordedSeedCursorGeneration(location.state) != null) return
     setSearchParams(searchParams, {
       replace: true,
@@ -113,18 +113,18 @@ export function useSeedExampleBrowserState(selectionKey: string): SeedExampleBro
     location.state,
     runtimeKnown,
     searchParams,
-    selectionKey,
+    datasetName,
     setSearchParams,
     stateGeneration,
   ])
 
   useEffect(() => {
-    if (!dropPaging || selectionKey === '') return
-    const nextParams = seedBrowserSearchParams(selectionKey, seedQueryWithoutPaging(rawQuery)).toString()
+    if (!dropPaging || datasetName === null) return
+    const nextParams = seedBrowserSearchParams(datasetName, seedQueryWithoutPaging(rawQuery)).toString()
     const cursorsRemain = seedCursorsFromNavigationState(location.state).length > 0
     const stillStale = seedCursorIsStale(location.state, generation, ready)
     if (searchParams.toString() === nextParams && !cursorsRemain && !stillStale) return
-    setSearchParams(seedBrowserSearchParams(selectionKey, seedQueryWithoutPaging(rawQuery)), {
+    setSearchParams(seedBrowserSearchParams(datasetName, seedQueryWithoutPaging(rawQuery)), {
       replace: true,
       state: seedNavigationState(location.state, [], stateGeneration),
     })
@@ -135,7 +135,7 @@ export function useSeedExampleBrowserState(selectionKey: string): SeedExampleBro
     rawQuery,
     ready,
     searchParams,
-    selectionKey,
+    datasetName,
     setSearchParams,
     stateGeneration,
   ])

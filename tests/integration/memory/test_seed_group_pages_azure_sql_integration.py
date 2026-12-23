@@ -64,14 +64,16 @@ async def test_seed_group_page_on_azure_sql(azuresql_instance: AzureSQLMemory):
         assert last is None
         assert [group_id for _, group_id in [*first, *rest]] == await ids()
 
-        detail = await azuresql_instance.get_seed_example_async(dataset_name=dataset, example_id=group)
+        detail = await azuresql_instance.get_seed_group_members_async(dataset_name=dataset, group_id=group)
         assert [seed.id for seed in detail] == [seeds[1].id, seeds[0].id]
-        batched = await azuresql_instance.get_seed_examples_by_ids_async(
-            dataset_name=dataset, example_ids=[group, newer, older]
+        batched = await azuresql_instance.get_seed_group_members_by_ids_async(
+            dataset_name=dataset, group_ids=[group, newer, older]
         )
         assert list(batched) == [group, newer, older]
         assert batched[group] == detail
-        assert batched[newer] == await azuresql_instance.get_seed_example_async(dataset_name=dataset, example_id=newer)
+        assert batched[newer] == await azuresql_instance.get_seed_group_members_async(
+            dataset_name=dataset, group_id=newer
+        )
     finally:
         async with await azuresql_instance.get_session_async() as session:
             await session.execute(delete(SeedEntry).where(SeedEntry.added_by == test_id))
@@ -175,9 +177,9 @@ async def test_seed_group_reads_of_a_name_in_another_case_on_azure_sql(azuresql_
 
     try:
         page, total, _ = await azuresql_instance.get_seed_group_page_async(dataset_names=[requested], limit=10)
-        detail = await azuresql_instance.get_seed_example_async(dataset_name=requested, example_id=split)
-        by_id = await azuresql_instance.get_seed_examples_by_ids_async(
-            dataset_name=requested, example_ids=[group, split]
+        detail = await azuresql_instance.get_seed_group_members_async(dataset_name=requested, group_id=split)
+        by_id = await azuresql_instance.get_seed_group_members_by_ids_async(
+            dataset_name=requested, group_ids=[group, split]
         )
         # Rows name the dataset as requested, and every reader returns each seed group whole.
         assert list(page) == [(requested, group), (requested, split)]

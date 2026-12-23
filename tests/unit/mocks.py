@@ -10,8 +10,8 @@ import uuid
 from collections.abc import AsyncGenerator, Callable, MutableSequence, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
-from unittest.mock import MagicMock, patch
+from typing import TYPE_CHECKING, Any, TypeVar
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
@@ -23,6 +23,7 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     AttackResultRole,
+    AttackSeedGroup,
     ComponentIdentifier,
     CoPyRITAgentConversation,
     Message,
@@ -59,9 +60,58 @@ from pyrit.prompt_target.common.tool_loop import (
     dispatch_tool_call_async,
     run_tool_loop_async,
 )
-from pyrit.scenario import ScenarioTechnique, TechniqueRequirements
+from pyrit.scenario import (
+    DatasetAttackConfiguration,
+    DatasetSource,
+    DatasetSourceKind,
+    ScenarioTechnique,
+    TechniqueRequirements,
+)
+from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
+
+if TYPE_CHECKING:
+    from unittest.mock import _patch
 
 T = TypeVar("T")
+
+
+def _resolve_attack_groups(
+    *, configuration: DatasetAttackConfiguration, groups_by_dataset: dict[str, list[AttackSeedGroup]]
+) -> _ResolvedAttackGroups:
+    if configuration.source_kind is not DatasetSourceKind.INLINE:
+        sources = {source.name: source for source in configuration.sources}
+        configuration = configuration.with_overrides(
+            sources=[sources.get(name, DatasetSource(name=name)) for name in groups_by_dataset]
+        )
+    # Each read builds new lists, as a stored read does.
+    groups = {name: list(values) for name, values in groups_by_dataset.items()}
+    return _ResolvedAttackGroups(configuration=configuration, groups=groups)
+
+
+def patch_resolved_attack_groups(
+    groups_by_dataset: dict[str, list[AttackSeedGroup]],
+) -> "_patch[MagicMock | AsyncMock]":
+    """
+    Resolve every ``DatasetAttackConfiguration`` to these groups, as if they were its stored datasets.
+
+    Launch checks and samples what the configuration resolves, so its limits still apply. A named
+    configuration samples these datasets as its sources, keeping a configured source's own limit.
+    """
+
+    async def resolve_async(configuration: DatasetAttackConfiguration) -> _ResolvedAttackGroups:
+        return _resolve_attack_groups(configuration=configuration, groups_by_dataset=groups_by_dataset)
+
+    return patch.object(
+        DatasetAttackConfiguration, "_resolve_attack_groups_async", autospec=True, side_effect=resolve_async
+    )
+
+
+def mock_resolved_attack_groups(groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> AsyncMock:
+    """Stand in for a mock configuration's dataset read: these groups, as named datasets with no limits."""
+    configuration = DatasetAttackConfiguration(sources=[DatasetSource(name=name) for name in groups_by_dataset])
+    return AsyncMock(
+        side_effect=lambda: _resolve_attack_groups(configuration=configuration, groups_by_dataset=groups_by_dataset)
+    )
 
 
 async def add_legacy_attack_results_async(memory: MemoryInterface, *, attack_results: Sequence[AttackResult]) -> None:

@@ -80,6 +80,11 @@ dataset_config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=2
 # configured limits. Seed groups you pass in all run, in the order you pass them. `max_total`
 # caps them to a random subset only when you set it, as the `max_total=2` above does.
 #
+# Before it samples, initialization checks every seed group in the selection against the selected
+# techniques (see **Incompatible techniques** below). It leaves out groups that no selected technique
+# or the baseline can use, with a warning that says why, and the sample keeps at least one group that a
+# selected technique can use.
+#
 # The scenario below runs three seed groups you pass in. It has two atomic attacks, Base64 and the
 # automatic baseline (see **Baseline Execution** below), and each runs all three objectives:
 
@@ -263,9 +268,11 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # Use `--incompatible-technique-policy raise` on the CLI or
 # `incompatible_technique_policy: raise` in YAML. `None` uses the scenario class default.
 #
-# This policy does not enable adaptation. Initialization fails if no selected technique can run,
-# even with a baseline. Other construction errors are not skipped. The policy covers selected
-# techniques only: an optional baseline skips groups it can't use under either policy.
+# This policy does not enable adaptation. It covers the whole selection, not only the sample: `raise`
+# stops a run when a selected technique would skip any selected group, even one the sample would leave
+# out. Initialization fails if no selected technique can run any selected group, even with a baseline.
+# Other construction errors are not skipped. The policy covers selected techniques only: an optional
+# baseline skips groups it can't use under either policy.
 
 # %% [markdown]
 # ## Trials Per Objective

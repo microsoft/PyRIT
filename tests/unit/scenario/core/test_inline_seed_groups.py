@@ -18,13 +18,13 @@ from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
-    DatasetExampleSelectionError,
     DatasetSelectionMode,
     ScenarioDatasetOptions,
     ScenarioRunSizeEstimateStatus,
     SeedGroup,
     SeedGroupOutcome,
     SeedGroupRequirements,
+    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
 )
@@ -97,7 +97,7 @@ class _MatrixScenario(Scenario):
 
 
 class _UserPromptsOnlyScenario(_MatrixScenario):
-    """Declares seed group requirements, so its population is checked against every technique before sampling."""
+    """Declares a ``user_prompts_only`` seed group requirement."""
 
     REQUIREMENTS = ScenarioRequirements(seed_group=SeedGroupRequirements(user_prompts_only=True))
 
@@ -207,14 +207,21 @@ async def test_scenario_runs_and_estimates_every_inline_group_in_order() -> None
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_technique_skips_an_inline_group_it_cannot_run_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("scenario_class", [_MatrixScenario, _UserPromptsOnlyScenario])
+async def test_technique_skips_an_inline_group_it_cannot_run_with_a_warning(
+    caplog: pytest.LogCaptureFixture, scenario_class: type[_MatrixScenario]
+) -> None:
+    # Seed group requirements don't change which groups are left out.
     config = DatasetAttackConfiguration(seed_groups=[_conversation("conversation goal"), _objective("goal")])
 
     with caplog.at_level(logging.WARNING):
-        scenario = await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY)
+        scenario = await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY, scenario_class=scenario_class)
 
     assert _planned(scenario) == [[("goal", 0)]]
-    assert "Technique 'direct', dataset 'inline': skipped 1 seed group(s)" in caplog.text
+    assert (
+        "Dataset 'inline': excluding 1 group(s) that no selected technique or baseline can use before sampling. "
+        "'direct' skips 1 group(s): Technique accepts only an objective" in caplog.text
+    )
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -239,21 +246,6 @@ async def test_technique_that_cannot_run_an_inline_group_raises_under_the_raise_
 
     with pytest.raises(IncompatibleTechniqueError, match="'direct'"):
         await _initialize(dataset_config=config, factory=_OBJECTIVE_ONLY, policy=IncompatibleTechniquePolicy.RAISE)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_scenario_with_dataset_requirements_excludes_an_inline_group_no_technique_can_use(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    config = DatasetAttackConfiguration(seed_groups=[_objective("goal"), _conversation("conversation goal")])
-
-    with caplog.at_level(logging.WARNING):
-        scenario = await _initialize(
-            dataset_config=config, factory=_OBJECTIVE_ONLY, scenario_class=_UserPromptsOnlyScenario
-        )
-
-    assert _planned(scenario) == [[("goal", 0)]]
-    assert "Dataset 'inline': excluding 1 group(s) that no selected technique or baseline can use" in caplog.text
 
 
 async def _estimate_issues(
@@ -651,7 +643,7 @@ async def test_a_scenario_without_exact_lists_refuses_their_settings_with_its_re
     scenario = _OwnDataScenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
 
-    with pytest.raises(DatasetExampleSelectionError, match="Builds its prompts from its own corpus.") as caught:
+    with pytest.raises(SeedGroupSelectionError, match="Builds its prompts from its own corpus.") as caught:
         await scenario.validate_exact_selection_settings_async()
 
     assert caught.value.code == "unsupported"

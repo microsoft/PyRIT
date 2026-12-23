@@ -18,17 +18,17 @@ const OPTIONS: ScenarioDatasetOptions = {
   mode: 'any', allowed_names: [], per_dataset_limit: true, total_limit: true, supports_overrides: true, filters: true,
 }
 const STORED: DatasetInfo = {
-  name: 'stored', selection_key: 'dataset:named:stored', loaded: true, provider_available: false,
-  origins: ['local'], logical_examples: 8, seed_pieces: 8, objectives: 8,
+  name: 'stored', dataset_name: 'stored', loaded: true, provider_available: false,
+  origins: ['local'], seed_group_count: 8, seed_pieces: 8, objectives: 8,
   objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective'],
   modalities: ['text'], harm_categories: ['hate', 'violence'], has_unlabeled_harm_categories: false,
 }
 const REMOTE: DatasetInfo = {
-  ...STORED, name: 'remote', selection_key: 'dataset:named:remote', loaded: false,
-  provider_available: true, logical_examples: null, origins: [], modalities: [], harm_categories: [],
+  ...STORED, name: 'remote', dataset_name: 'remote', loaded: false,
+  provider_available: true, seed_group_count: null, origins: [], modalities: [], harm_categories: [],
   objective_rows: null, prompt_rows: null, seed_types: [],
 }
-const DATASETS = [STORED, REMOTE, { ...STORED, name: 'other', selection_key: 'dataset:named:other' }]
+const DATASETS = [STORED, REMOTE, { ...STORED, name: 'other', dataset_name: 'other' }]
 
 interface HarnessProps {
   options?: ScenarioDatasetOptions
@@ -108,7 +108,7 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.queryByRole('button', { name: 'Reset datasets', exact: true })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Load datasets', exact: true })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Remove stored' })).toBeInTheDocument()
-    // Compatible choices are already stored, so there is no loading rule to pick.
+    // Nothing selected has a provider to refresh from, so there is no loading rule to pick.
     expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()
     // Without the loading rule, one divider separates the selection from the total limit.
     expect(screen.getAllByRole('separator')).toHaveLength(1)
@@ -159,6 +159,24 @@ describe('ScenarioDatasetTable', () => {
       initialRequest={linked} />)
     expect(screen.getByText('Not in the compatible list')).toBeInTheDocument()
     expect(screen.queryByText('Not stored in memory')).not.toBeInTheDocument()
+  })
+
+  it('offers a removed compatible default again before it is stored', async () => {
+    const user = userEvent.setup()
+    const onChange = jest.fn()
+    render(<Harness compatibleOnly onChange={onChange} datasets={[REMOTE]}
+      options={{ ...OPTIONS, mode: 'subset', allowed_names: ['remote'] }}
+      defaults={{ ...DEFAULTS, sources: [{ name: 'remote', max_size: 'all', fetch: 'if_missing', configured_provider: false }] }} />)
+    expect(screen.getByText('Not stored in memory')).toBeInTheDocument()
+    expect(screen.queryByText('Not in the compatible list')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Remove remote' }))
+    expect(screen.queryByText('No compatible datasets available.')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    await user.click(screen.getByRole('option', { name: 'remote (Unknown)', exact: true }))
+
+    expect(screen.getByRole('button', { name: 'Remove remote' })).toBeInTheDocument()
+    expect(onChange).toHaveBeenLastCalledWith({ sources: [{ name: 'remote' }] })
   })
 
   it('preserves generic default fallback, final-source guard, Reset and metadata refresh', async () => {
@@ -224,7 +242,7 @@ describe('ScenarioDatasetTable', () => {
 
   it('keeps required reference sources complete and does not expose source edits', () => {
     render(<Harness options={{ ...OPTIONS, mode: 'fixed', per_dataset_limit: false }} />)
-    expect(screen.getByText('8 examples')).toBeInTheDocument()
+    expect(screen.getByText('8 seed groups')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Edit stored objective limit' })).not.toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Remove stored' })).not.toBeInTheDocument()
@@ -480,7 +498,7 @@ describe('ScenarioDatasetTable', () => {
     const defaults = { ...DEFAULTS, sources: [{ name: 'remote', max_size: 4 as const, fetch: 'if_missing' as const, configured_provider: false }] }
     const view = render(<Harness defaults={defaults} onChange={onChange} />)
     expect(screen.getByRole('radio', { name: 'Cached' })).toBeChecked()
-    view.rerender(<Harness defaults={defaults} onChange={onChange} datasets={[{ ...REMOTE, loaded: true, logical_examples: 100 }]} />)
+    view.rerender(<Harness defaults={defaults} onChange={onChange} datasets={[{ ...REMOTE, loaded: true, seed_group_count: 100 }]} />)
     await user.click(screen.getByRole('radio', { name: 'Regenerate' }))
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual({ fetch: 'always' })
     expect(screen.queryByText('Uses stored copy')).not.toBeInTheDocument()
@@ -541,7 +559,7 @@ describe('ScenarioDatasetTable', () => {
   it('offers Regenerate for generated datasets alone and says they regenerate with saved settings', async () => {
     const user = userEvent.setup()
     const generated: DatasetInfo = {
-      ...STORED, name: 'generated', selection_key: 'dataset:named:generated', origins: ['generated'],
+      ...STORED, name: 'generated', dataset_name: 'generated', origins: ['generated'],
       regeneration_available: true,
     }
     render(<Harness datasets={[STORED, generated]} initialRequest={{ sources: [{ name: 'generated' }] }} />)
@@ -557,7 +575,7 @@ describe('ScenarioDatasetTable', () => {
     const user = userEvent.setup()
     const onReload = jest.fn()
     const generated: DatasetInfo = {
-      ...STORED, name: 'generated', selection_key: 'dataset:named:generated', origins: ['generated'],
+      ...STORED, name: 'generated', dataset_name: 'generated', origins: ['generated'],
       regeneration_available: true,
     }
     render(<Harness compatibleOnly onReload={onReload} defaults={{ ...DEFAULTS, sources: [] }}
@@ -626,7 +644,7 @@ describe('ScenarioDatasetTable', () => {
     const user = userEvent.setup()
     const onRetryLoad = jest.fn()
     render(<Harness onRetryLoad={onRetryLoad}
-      datasets={[STORED, REMOTE, { ...REMOTE, name: 'second', selection_key: 'dataset:named:second' }]}
+      datasets={[STORED, REMOTE, { ...REMOTE, name: 'second', dataset_name: 'second' }]}
       initialRequest={{ sources: [{ name: 'stored' }, { name: 'remote' }, { name: 'second' }] }}
       loadErrors={{ remote: 'Provider offline.', second: 'Provider offline.', removed: 'Not selected.' }} />)
     const alert = screen.getByRole('alert')

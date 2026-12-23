@@ -66,6 +66,7 @@ from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_
 from pyrit.scenario.scenarios.garak import (
     AudioAchillesHeel,
     FigStep,
+    LeakReplay,
     SystemPromptExtraction,
     SystemPromptExtractionTechnique,
 )
@@ -189,6 +190,21 @@ def test_readiness_accepts_a_capable_objective_target(scenario_class: type[Scena
     scenario = scenario_class(objective_scorer=_scorer())
     scenario.set_params_from_args(args={"objective_target": _target()})
     assert "objective_target" not in _issue_roles(scenario)
+
+
+async def test_leak_replay_rejects_a_target_that_cannot_answer_in_text_async() -> None:
+    image_only = TargetCapabilities(supports_multi_turn=True, output_modalities=frozenset({frozenset({"image_path"})}))
+    # LeakReplay keeps its default OutputMatches scorer, which needs no scoring target.
+    scenario = LeakReplay()
+    scenario.set_params_from_args(args={"objective_target": _target(image_only)})
+    assert _issue_roles(scenario) == {"objective_target"}
+    launch = LeakReplay()
+    launch.set_params_from_args(args={"objective_target": _target(image_only)})
+    with (
+        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("Prepared datasets")),
+        pytest.raises(IncompatibleTechniqueError),
+    ):
+        await launch.initialize_async()
 
 
 def _target_without(capability: CapabilityName, *, adapt: bool = False) -> MockPromptTarget:
@@ -376,6 +392,57 @@ async def test_assert_policy_rejects_a_case_it_cannot_deliver_whatever_the_techn
         await _assert_policy(dataset_config=config, incompatible_technique_policy="skip").initialize_async()
 
 
+async def test_assert_policy_with_target_system_prompt_rejects_each_case_that_stores_its_own_async() -> None:
+    owned = make_assert_config(group_count=2, include_adversarial_prompt=False, target_owns_instructions=True)
+    stored = make_assert_config(group_count=1, include_adversarial_prompt=False)
+    stored_groups = list(make_assert_result(config=stored, system_prompt="Stored instructions.").seed_groups)
+    groups = [*make_assert_result(config=owned).seed_groups, *stored_groups]
+    config = DatasetAttackConfiguration(seed_groups=groups, max_per_dataset="all", max_total="all")
+    args = {"dataset_config": config, "target_system_prompt": "Owned instructions."}
+    # The estimate marks the case with a stored system prompt rejected by position; launch fails on it.
+    estimate = await _assert_policy(**args).get_run_size_estimate_async()
+    assert [(issue.index, issue.outcome) for issue in estimate.seed_group_issues if issue.technique is None] == [
+        (len(groups) - 1, SeedGroupOutcome.REJECTED)
+    ]
+    with pytest.raises(DatasetConstraintError, match="assert_target_owned_instructions"):
+        await _assert_policy(**args).initialize_async()
+    # A listing configured the same way checks stored facts only, so it still offers that dataset.
+    await _store_async("stored_instructions", stored_groups)
+    scenario = AssertPolicy()
+    scenario.set_params_from_args(args={"target_system_prompt": "Owned instructions."})
+    names = ["stored_instructions"]
+    assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == names
+
+
+@pytest.mark.parametrize("supplied", [True, False], ids=["supplied_chat", "default_chat"])
+@pytest.mark.parametrize(
+    ("technique", "missing", "rejected"),
+    [
+        pytest.param("assert_package", None, False, id="capable"),
+        # The tester is a RedTeamingAttack, which needs the chat's own system prompt.
+        pytest.param("assert_package", CapabilityName.SYSTEM_PROMPT, True, id="no_system_prompt"),
+        pytest.param("assert_package", CapabilityName.EDITABLE_HISTORY, False, id="no_editable_history"),
+        # The Spanish package also translates on the chat, which needs editable history.
+        pytest.param("assert_package_spanish", CapabilityName.EDITABLE_HISTORY, True, id="spanish_no_editable_history"),
+    ],
+)
+def test_assert_policy_readiness_checks_its_chat_against_every_consumer_built_on_it(
+    supplied: bool, technique: str, missing: CapabilityName | None, rejected: bool
+) -> None:
+    chat = _target() if missing is None else _target_without(missing)
+    scenario = AssertPolicy(adversarial_chat=chat if supplied else None, objective_scorer=_scorer())
+    scenario.set_params_from_args(
+        args={
+            "objective_target": _target(),
+            "scenario_techniques": [_build_assert_policy_technique()(technique)],
+            **_REQUIRED_ARGS["foundry.assert_policy"],
+        }
+    )
+    with override_default_adversarial_target(_target() if supplied else chat):
+        roles = _issue_roles(scenario)
+    assert roles == ({"adversarial_target"} if rejected else set())
+
+
 def _keeps_only(pool: CompatibleScorers) -> DeletionResidue:
     scenario = DeletionResidue(objective_scorer=pool)
     scenario.set_params_from_args(
@@ -415,6 +482,13 @@ _READINESS_EXCEPTIONS: dict[str, set[str]] = {
     # Sweep has no built-in objective scorer; a run passes one or registers a default.
     "technique.sweep": {"objective_scorer"},
 }
+
+
+def test_every_registered_scenario_requires_its_class_requirements_before_it_is_configured() -> None:
+    # The catalog and the dataset picker read requirements from an instance they never configure.
+    registry = ScenarioRegistry.get_registry_singleton()
+    unconfigured = {name: registry.get_class(name) for name in registry.get_class_names()}
+    assert [name for name, cls in unconfigured.items() if cls().get_requirements() != cls.REQUIREMENTS] == []
 
 
 def test_every_registered_scenario_offers_only_compatible_datasets_exactly_when_it_constrains_seed_groups() -> None:
@@ -516,7 +590,7 @@ def test_a_shared_chat_needs_editable_history_only_when_a_selected_consumer_does
     assert roles == ({"adversarial_target"} if rejected else set())
 
 
-@pytest.mark.parametrize("scenario_class", [Psychosocial, RedTeamAgent])
+@pytest.mark.parametrize("scenario_class", [AssertPolicy, Psychosocial, RedTeamAgent])
 def test_a_scenario_without_a_selection_requires_what_any_selection_could_build(
     scenario_class: type[Scenario],
 ) -> None:

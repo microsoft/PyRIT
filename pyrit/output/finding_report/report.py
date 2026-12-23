@@ -52,11 +52,17 @@ class FindingReportColumn(StrEnum):
 
 @dataclass(frozen=True)
 class FindingReportField:
-    """A labelled value, such as a finding's severity or an evidence item's score."""
+    """
+    A labelled value, such as a finding's severity or an evidence item's score.
+
+    ``key`` is the finding field's key for a finding's own values, including retired ones, and ``None`` for other
+    values. Labels aren't unique, so code that picks fields, such as ``render_finding``'s ``omit``, matches keys.
+    """
 
     label: str
     value: str
     column: FindingReportColumn = FindingReportColumn.FINDING
+    key: str | None = None
 
 
 NO_EVIDENCE = FindingReportField(label=EVIDENCE_LABEL, value="none attached")
@@ -159,7 +165,9 @@ class FindingReportEntry:
 
     ``number`` places the finding in the report, for example ``1.2`` for the second sub-finding of the first
     finding, so path steps can refer to sub-findings. ``part_of`` names the parent of a sub-finding listed without
-    it. ``retired`` holds the stored values that no finding field uses, each labelled by its key.
+    it. ``retired`` holds the stored values that no finding field uses, each labelled by its key. ``finding_id`` is the
+    saved finding's ID, which ``build_finding_report`` sets so other output, such as a publish plan, can join an entry
+    to its finding. No report format shows it.
     """
 
     title: str
@@ -172,6 +180,7 @@ class FindingReportEntry:
     children: tuple["FindingReportEntry", ...] = ()
     part_of: str | None = None
     retired: tuple[FindingReportField, ...] = ()
+    finding_id: UUID | None = None
 
     @property
     def heading(self) -> str:
@@ -220,7 +229,8 @@ def finding_report_entry(
     Lay out a finding for a report, labelled by finding fields.
 
     Multi-line fields go in the Finding column; choices and single-line text go in the Assessment column. Values that
-    no configured field uses are retired values in the Finding column, labelled by their stored keys.
+    no configured field uses are retired values in the Finding column, labelled by their stored keys. Every field
+    carries its key.
 
     Args:
         finding (FindingCreate): The finding's title, severity, field values and demonstrated flag.
@@ -237,16 +247,19 @@ def finding_report_entry(
             label=row.label,
             value=row.value,
             column=FindingReportColumn.FINDING if row.multiline else FindingReportColumn.ASSESSMENT,
+            key=row.key,
         )
         for row in description.rows
     )
     return FindingReportEntry(
         title=finding.title,
-        severity=FindingReportField(label=fields.severity.label, value=description.severity_label),
+        severity=FindingReportField(
+            label=fields.severity.label, value=description.severity_label, key=fields.severity.key
+        ),
         fields=tuple(current),
         evidence=tuple(evidence),
         demonstrated=finding.demonstrated,
-        retired=tuple(FindingReportField(label=key, value=value) for key, value in description.retired),
+        retired=tuple(FindingReportField(label=key, value=value, key=key) for key, value in description.retired),
     )
 
 
@@ -409,6 +422,7 @@ def _project_entries(
                 for index, path in enumerate(finding.paths, start=1)
             ),
             children=tuple(entries[child] for child in tree.get_children(finding_id)),
+            finding_id=finding_id,
         )
     return tuple(entries[root] for root in tree.roots)
 

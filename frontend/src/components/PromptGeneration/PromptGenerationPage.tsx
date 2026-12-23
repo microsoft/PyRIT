@@ -34,7 +34,6 @@ import { toApiError } from '@/services/errors'
 import type { PromptGenerationDetail, PromptGeneratorDescriptor } from '@/types'
 import {
   datasetDetailPath,
-  namedDatasetSelectionKey,
   routerPathParamValue,
   scenarioLaunchRoutePath,
 } from '@/utils/routeParams'
@@ -338,7 +337,7 @@ function CompletionPanel({ generation, descriptor }: CompletionPanelProps) {
         )}
         <Link
           className={scenario ? styles.secondaryLink : styles.primaryLink}
-          to={datasetDetailPath(namedDatasetSelectionKey(generation.dataset_name))}
+          to={datasetDetailPath(generation.dataset_name)}
           data-testid="generation-browse-dataset-link"
         >
           Browse dataset

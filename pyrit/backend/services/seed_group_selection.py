@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Resolve dataset example selections from memory into the seed groups a run receives."""
+"""Resolve exact seed-group selections from memory into the seed groups a run receives."""
 
 from __future__ import annotations
 
@@ -10,31 +10,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pyrit.backend.services.dataset_example_fingerprint import (
-    dataset_example_fingerprint,
-    parse_dataset_selection_key,
-)
 from pyrit.backend.services.media_persistence import (
     persist_media_value_async,
     results_container_url,
     validate_blob_media_url,
     validate_local_media_path_async,
 )
+from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     STAGED_UPLOAD_PREFIX,
     AttackSeedGroup,
-    DatasetExampleProblem,
-    DatasetExampleReference,
-    DatasetExampleSelection,
-    DatasetExampleSelectionError,
     ScenarioDatasetRequest,
     SeedGroupInput,
+    SeedGroupSelection,
+    SeedGroupSelectionError,
+    SeedGroupSelectionProblem,
     SeedObjective,
     SeedPrompt,
     SeedRecord,
     SeedSimulatedConversation,
+    StoredSeedGroupReference,
 )
 from pyrit.models.seeds.seed_record import _build_seed, _reject_objective_only_fields, _simulated_conversation_config
 from pyrit.scenario import DatasetAttackConfiguration
@@ -45,7 +42,7 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from pyrit.memory import MemoryInterface
-    from pyrit.models import DatasetExampleSelectionErrorCode, SeedGroup, SeedGroupInputMedia
+    from pyrit.models import SeedGroup, SeedGroupInputMedia, SeedGroupSelectionErrorCode
     from pyrit.scenario import ResolvedDataset
 
 _GONE_MEDIA_DETAIL = "A media file this seed group uses no longer exists."
@@ -73,10 +70,10 @@ _INSPECTION_FIELDS = {
 
 
 @dataclass(frozen=True)
-class ResolvedDatasetExample:
-    """One selected example and the stored records it resolved to."""
+class ResolvedStoredSeedGroup:
+    """One selected stored seed group and the stored records it resolved to."""
 
-    reference: DatasetExampleReference
+    reference: StoredSeedGroupReference
     members: tuple[SeedRecord, ...]
 
 
@@ -85,7 +82,7 @@ def selection_conflicts_with_datasets(datasets: ScenarioDatasetRequest | None) -
     Return whether named-dataset fields would change a selected population.
 
     Any field that departs from its default conflicts, so a field added to
-    ``ScenarioDatasetRequest`` later cannot silently combine with an example selection.
+    ``ScenarioDatasetRequest`` later cannot silently combine with a seed-group selection.
 
     Returns:
         bool: True when sources, filters, limits, fetch, or a future field are set.
@@ -93,16 +90,16 @@ def selection_conflicts_with_datasets(datasets: ScenarioDatasetRequest | None) -
     return datasets is not None and datasets != ScenarioDatasetRequest()
 
 
-async def resolve_dataset_example_selection_async(
+async def resolve_seed_group_selection_async(
     *,
-    selection: DatasetExampleSelection,
+    selection: SeedGroupSelection,
     memory: MemoryInterface | None = None,
-) -> tuple[ResolvedDatasetExample | SeedGroupInput, ...]:
+) -> tuple[ResolvedStoredSeedGroup | SeedGroupInput, ...]:
     """
     Resolve selected references to stored records in request order; typed seed groups pass through.
 
     The read is scoped to each reference's dataset. Missing rows are not filled from
-    another dataset, regenerated, or written back. An invalid or repeated key fails at once;
+    another dataset, regenerated, or written back. A repeated reference fails at once;
     every missing or changed row is reported together.
 
     Args:
@@ -110,121 +107,110 @@ async def resolve_dataset_example_selection_async(
         memory: Memory to read. Defaults to the central memory instance.
 
     Returns:
-        tuple[ResolvedDatasetExample | SeedGroupInput, ...]: One result per entry, in request order.
+        tuple[ResolvedStoredSeedGroup | SeedGroupInput, ...]: One result per entry, in request order.
 
     Raises:
-        DatasetExampleSelectionError: If a key is invalid or duplicated, or rows are missing or stale.
+        SeedGroupSelectionError: If a reference is repeated, or rows are missing or stale.
     """
-    parsed = _parse_references(selection)
-    loaded = await _load_references_async(parsed=parsed.values(), memory=memory or CentralMemory.get_memory_instance())
-    resolved: list[ResolvedDatasetExample | SeedGroupInput] = []
-    problems: list[DatasetExampleProblem] = []
-    for index, entry in enumerate(selection.examples):
+    references = _stored_references(selection)
+    loaded = await _load_references_async(references=references, memory=memory or CentralMemory.get_memory_instance())
+    resolved: list[ResolvedStoredSeedGroup | SeedGroupInput] = []
+    problems: list[SeedGroupSelectionProblem] = []
+    for index, entry in enumerate(selection.seed_groups):
         if isinstance(entry, SeedGroupInput):
             resolved.append(entry)
             continue
-        members = loaded.get((parsed[index][1], entry.example_id))
+        members = loaded.get((entry.dataset_name, entry.group_id))
         problem = _reference_problem(index=index, reference=entry, members=members)
         if problem is not None:
             problems.append(problem)
         elif members:
-            resolved.append(ResolvedDatasetExample(reference=entry, members=tuple(members)))
+            resolved.append(ResolvedStoredSeedGroup(reference=entry, members=tuple(members)))
     if problems:
-        raise DatasetExampleSelectionError.from_problems(problems)
+        raise SeedGroupSelectionError.from_problems(problems)
     return tuple(resolved)
 
 
-def _parse_references(selection: DatasetExampleSelection) -> dict[int, tuple[DatasetExampleReference, str | None]]:
+def _stored_references(selection: SeedGroupSelection) -> list[StoredSeedGroupReference]:
     """
-    Parse each stored reference's dataset, by position.
+    List the stored references, in selection order.
 
     Returns:
-        dict[int, tuple[DatasetExampleReference, str | None]]: Each reference and its dataset scope.
+        list[StoredSeedGroupReference]: The references to stored seed groups.
 
     Raises:
-        DatasetExampleSelectionError: At the first invalid or repeated key.
+        SeedGroupSelectionError: At the first repeated reference.
     """
-    parsed: dict[int, tuple[DatasetExampleReference, str | None]] = {}
+    references: list[StoredSeedGroupReference] = []
     seen: set[tuple[str | None, UUID]] = set()
-    for index, reference in enumerate(selection.examples):
+    for index, reference in enumerate(selection.seed_groups):
         if isinstance(reference, SeedGroupInput):
             continue
-        try:
-            scope = parse_dataset_selection_key(reference.selection_key)
-        except ValueError as exc:
-            raise _entry_error(
-                index=index,
-                code="invalid_key",
-                detail="The selection key is not a dataset browse key.",
-                reference=reference,
-            ) from exc
-        if (scope, reference.example_id) in seen:
+        if (reference.dataset_name, reference.group_id) in seen:
             raise _entry_error(
                 index=index,
                 code="duplicate",
-                detail="The same dataset example is selected more than once.",
+                detail="The same stored seed group is selected more than once.",
                 reference=reference,
             )
-        seen.add((scope, reference.example_id))
-        parsed[index] = (reference, scope)
-    return parsed
+        seen.add((reference.dataset_name, reference.group_id))
+        references.append(reference)
+    return references
 
 
 async def _load_references_async(
-    *, parsed: Iterable[tuple[DatasetExampleReference, str | None]], memory: MemoryInterface
+    *, references: Iterable[StoredSeedGroupReference], memory: MemoryInterface
 ) -> dict[tuple[str | None, UUID], list[SeedRecord]]:
-    ids_by_scope: dict[str | None, list[UUID]] = {}
-    for reference, scope in parsed:
-        ids_by_scope.setdefault(scope, []).append(reference.example_id)
+    ids_by_dataset: dict[str | None, list[UUID]] = {}
+    for reference in references:
+        ids_by_dataset.setdefault(reference.dataset_name, []).append(reference.group_id)
     loaded: dict[tuple[str | None, UUID], list[SeedRecord]] = {}
-    for scope, example_ids in ids_by_scope.items():
-        found = await memory.get_seed_examples_by_ids_async(dataset_name=scope, example_ids=example_ids)
-        for example_id, members in found.items():
-            loaded[(scope, example_id)] = members
+    for dataset_name, group_ids in ids_by_dataset.items():
+        found = await memory.get_seed_group_members_by_ids_async(dataset_name=dataset_name, group_ids=group_ids)
+        for group_id, members in found.items():
+            loaded[(dataset_name, group_id)] = members
     return loaded
 
 
 def _reference_problem(
-    *, index: int, reference: DatasetExampleReference, members: Sequence[SeedRecord] | None
-) -> DatasetExampleProblem | None:
+    *, index: int, reference: StoredSeedGroupReference, members: Sequence[SeedRecord] | None
+) -> SeedGroupSelectionProblem | None:
     if not members:
-        code: DatasetExampleSelectionErrorCode = "missing"
-        detail = "The dataset does not contain this example."
+        code: SeedGroupSelectionErrorCode = "missing"
+        detail = "The dataset does not contain this seed group."
     elif (
-        dataset_example_fingerprint(
-            selection_key=reference.selection_key, example_id=reference.example_id, members=members
-        )
+        seed_group_fingerprint(dataset_name=reference.dataset_name, group_id=reference.group_id, members=members)
         != reference.fingerprint
     ):
         code = "stale"
-        detail = "The stored example changed. Refresh the dataset or choose the example again."
+        detail = "The stored seed group changed. Refresh the dataset or choose the seed group again."
     else:
         return None
-    return DatasetExampleProblem(
-        index=index, code=code, selection_key=reference.selection_key, example_id=reference.example_id, detail=detail
+    return SeedGroupSelectionProblem(
+        index=index, code=code, dataset_name=reference.dataset_name, group_id=reference.group_id, detail=detail
     )
 
 
 def _entry_error(
     *,
     index: int,
-    code: DatasetExampleSelectionErrorCode,
+    code: SeedGroupSelectionErrorCode,
     detail: str,
-    reference: DatasetExampleReference | None = None,
-) -> DatasetExampleSelectionError:
+    reference: StoredSeedGroupReference | None = None,
+) -> SeedGroupSelectionError:
     """
     Build the error for one entry at fault, naming its stored row when it has one.
 
     Returns:
-        DatasetExampleSelectionError: The error with the entry as its one problem.
+        SeedGroupSelectionError: The error with the entry as its one problem.
     """
-    return DatasetExampleSelectionError.from_problems(
+    return SeedGroupSelectionError.from_problems(
         [
-            DatasetExampleProblem(
+            SeedGroupSelectionProblem(
                 index=index,
                 code=code,
-                selection_key=None if reference is None else reference.selection_key,
-                example_id=None if reference is None else reference.example_id,
+                dataset_name=None if reference is None else reference.dataset_name,
+                group_id=None if reference is None else reference.group_id,
                 detail=detail,
             )
         ]
@@ -232,8 +218,8 @@ def _entry_error(
 
 
 async def persist_selection_media_async(
-    selection: DatasetExampleSelection, *, created_paths: list[str]
-) -> DatasetExampleSelection:
+    selection: SeedGroupSelection, *, created_paths: list[str]
+) -> SeedGroupSelection:
     """
     Save the media of every typed seed group to results storage, for a launch.
 
@@ -248,24 +234,24 @@ async def persist_selection_media_async(
         created_paths: Receives each file this call writes, so a failed launch can remove them.
 
     Returns:
-        DatasetExampleSelection: The selection with stored media values, or the same selection without media.
+        SeedGroupSelection: The selection with stored media values, or the same selection without media.
 
     Raises:
-        DatasetExampleSelectionError: ``media_unavailable`` with the entry's index, if an upload expired or
+        SeedGroupSelectionError: ``media_unavailable`` with the entry's index, if an upload expired or
             is unknown, a stored file is gone or outside results storage, or a URL isn't stored media.
     """
     if not any(
-        isinstance(entry, SeedGroupInput) and any(turn.media for turn in entry.turns) for entry in selection.examples
+        isinstance(entry, SeedGroupInput) and any(turn.media for turn in entry.turns) for entry in selection.seed_groups
     ):
         return selection
     stored: dict[tuple[str, str, str | None], str] = {}
-    examples = [
+    seed_groups = [
         await _persist_group_media_async(group=entry, index=index, created_paths=created_paths, stored=stored)
         if isinstance(entry, SeedGroupInput)
         else entry
-        for index, entry in enumerate(selection.examples)
+        for index, entry in enumerate(selection.seed_groups)
     ]
-    return selection.model_copy(update={"examples": examples})
+    return selection.model_copy(update={"seed_groups": seed_groups})
 
 
 async def _persist_group_media_async(
@@ -337,21 +323,21 @@ async def _stored_media_url_async(*, url: str) -> str:
     return stored
 
 
-def selected_examples_dataset_configuration(
-    examples: Sequence[ResolvedDatasetExample | SeedGroupInput], *, inspect_only: bool = False
+def selection_dataset_configuration(
+    entries: Sequence[ResolvedStoredSeedGroup | SeedGroupInput], *, inspect_only: bool = False
 ) -> DatasetAttackConfiguration:
     """
     Build the inline configuration that runs every selected entry, in request order within each dataset.
 
-    Each stored example or typed seed group becomes one seed group, keyed by the dataset it was
+    Each stored or typed seed group becomes one seed group, keyed by the dataset it was
     selected from; typed groups are keyed as inline. The scenario's techniques
     meet these groups the way they meet dataset groups: under the incompatible-technique policy
     a technique skips or adapts a group it can't run, with a warning. A resumed run passes no
-    examples, since it runs the seed groups stored with it. Building may open a legacy prompt
+    entries, since it runs the seed groups stored with it. Building may open a legacy prompt
     file, so call this off the event loop.
 
     Args:
-        examples: The resolved selection, in request order.
+        entries: The resolved selection, in request order.
         inspect_only: Represent a simulated conversation by its stored inspection data instead
             of rebuilding it, so no prompt template is loaded. Estimates and readiness previews
             use this; launch builds the executable seeds.
@@ -360,42 +346,42 @@ def selected_examples_dataset_configuration(
         DatasetAttackConfiguration: The selected seed groups, keyed by the dataset each was selected from.
 
     Raises:
-        DatasetExampleSelectionError: ``unsupported``, listing every entry that can't be built into one seed group.
+        SeedGroupSelectionError: ``unsupported``, listing every entry that can't be built into one seed group.
     """
-    groups, failures = build_selected_seed_groups(examples, inspect_only=inspect_only)
+    groups, failures = build_selected_seed_groups(entries, inspect_only=inspect_only)
     if failures:
         problems = [problem for failure in failures for problem in failure.problems]
-        raise DatasetExampleSelectionError.from_problems(problems) from failures[0].__cause__
+        raise SeedGroupSelectionError.from_problems(problems) from failures[0].__cause__
     return selected_groups_dataset_configuration(list(groups.values()))
 
 
 def build_selected_seed_groups(
-    examples: Sequence[ResolvedDatasetExample | SeedGroupInput], *, inspect_only: bool = False
-) -> tuple[dict[int, AttackSeedGroup], list[DatasetExampleSelectionError]]:
+    entries: Sequence[ResolvedStoredSeedGroup | SeedGroupInput], *, inspect_only: bool = False
+) -> tuple[dict[int, AttackSeedGroup], list[SeedGroupSelectionError]]:
     """
     Build each selected entry's seed group, keeping the error of each entry that can't be built.
 
     Building may open a legacy prompt file, so call this off the event loop.
 
     Args:
-        examples: The resolved selection, in request order.
+        entries: The resolved selection, in request order.
         inspect_only: Represent a simulated conversation by its stored inspection data, as
-            ``selected_examples_dataset_configuration`` does.
+            ``selection_dataset_configuration`` does.
 
     Returns:
-        tuple[dict[int, AttackSeedGroup], list[DatasetExampleSelectionError]]: The built groups by
+        tuple[dict[int, AttackSeedGroup], list[SeedGroupSelectionError]]: The built groups by
             entry position, and an ``unsupported`` error for each entry that can't be built.
     """
     groups: dict[int, AttackSeedGroup] = {}
-    failures: list[DatasetExampleSelectionError] = []
-    for index, example in enumerate(examples):
+    failures: list[SeedGroupSelectionError] = []
+    for index, entry in enumerate(entries):
         try:
             groups[index] = (
-                _build_typed_group(group=example, index=index)
-                if isinstance(example, SeedGroupInput)
-                else _build_attack_group(example=example, index=index, inspect_only=inspect_only)
+                _build_typed_group(group=entry, index=index)
+                if isinstance(entry, SeedGroupInput)
+                else _build_attack_group(stored=entry, index=index, inspect_only=inspect_only)
             )
-        except DatasetExampleSelectionError as exc:
+        except SeedGroupSelectionError as exc:
             failures.append(exc)
     return groups, failures
 
@@ -405,9 +391,9 @@ def selected_groups_dataset_configuration(groups: Sequence[SeedGroup]) -> Datase
     Build the configuration that runs already-built selected seed groups, keyed by their datasets.
 
     Returns:
-        DatasetAttackConfiguration: The groups, keyed as ``selected_examples_dataset_configuration`` keys them.
+        DatasetAttackConfiguration: The groups, keyed as ``selection_dataset_configuration`` keys them.
     """
-    return _SelectedExamplesConfiguration(seed_groups=list(groups))
+    return _SelectedSeedGroupsConfiguration(seed_groups=list(groups))
 
 
 def _build_typed_group(*, group: SeedGroupInput, index: int) -> AttackSeedGroup:
@@ -418,7 +404,7 @@ def _build_typed_group(*, group: SeedGroupInput, index: int) -> AttackSeedGroup:
         AttackSeedGroup: The typed group.
 
     Raises:
-        DatasetExampleSelectionError: ``unsupported`` with the entry's index, if the models reject it.
+        SeedGroupSelectionError: ``unsupported`` with the entry's index, if the models reject it.
     """
     try:
         return group.to_attack_seed_group()
@@ -426,13 +412,13 @@ def _build_typed_group(*, group: SeedGroupInput, index: int) -> AttackSeedGroup:
         raise _entry_error(index=index, code="unsupported", detail=_public_group_build_reason(exc)) from exc
 
 
-class _SelectedExamplesConfiguration(DatasetAttackConfiguration):
+class _SelectedSeedGroupsConfiguration(DatasetAttackConfiguration):
     """
-    Selected examples' seed groups, keyed by the dataset each example was selected from.
+    Selected seed groups, keyed by the dataset each was selected from.
 
     A plain inline configuration keys its groups by ``INLINE_DATASET_NAME``. A selection keeps
     each dataset's name, so scenarios that group or name attacks by dataset treat a selected
-    example like one drawn from its dataset. An example from an unnamed dataset keeps the inline key.
+    seed group like one drawn from its dataset. One stored without a dataset name keeps the inline key.
     """
 
     async def _build_groups_by_dataset_async(self) -> tuple[dict[str, list[AttackSeedGroup]], ResolvedDataset]:
@@ -444,27 +430,27 @@ class _SelectedExamplesConfiguration(DatasetAttackConfiguration):
         return keyed, resolved
 
 
-def _build_attack_group(*, example: ResolvedDatasetExample, index: int, inspect_only: bool) -> AttackSeedGroup:
+def _build_attack_group(*, stored: ResolvedStoredSeedGroup, index: int, inspect_only: bool) -> AttackSeedGroup:
     """
-    Build one selected example's seed group.
+    Build one selected stored seed group.
 
     A group the scenario models can't construct becomes ``unsupported`` here, with the
-    example id and the reason, instead of an untyped constructor error.
+    group id and the reason, instead of an untyped constructor error.
 
     Returns:
-        AttackSeedGroup: The group for this selected example.
+        AttackSeedGroup: The group for this selected stored seed group.
 
     Raises:
-        DatasetExampleSelectionError: If the stored members can't be built into one group.
+        SeedGroupSelectionError: If the stored members can't be built into one group.
     """
-    reference = example.reference
+    reference = stored.reference
     try:
         seeds = [
             _seed_from_record(record=member, reference=reference, index=index, inspect_only=inspect_only)
-            for member in example.members
+            for member in stored.members
         ]
         return AttackSeedGroup(seeds=seeds)
-    except DatasetExampleSelectionError:
+    except SeedGroupSelectionError:
         raise
     except (OSError, ValueError) as exc:
         raise _entry_error(
@@ -473,7 +459,7 @@ def _build_attack_group(*, example: ResolvedDatasetExample, index: int, inspect_
 
 
 def _seed_from_record(
-    *, record: SeedRecord, reference: DatasetExampleReference, index: int, inspect_only: bool
+    *, record: SeedRecord, reference: StoredSeedGroupReference, index: int, inspect_only: bool
 ) -> SeedPrompt | SeedObjective | SeedSimulatedConversation:
     """
     Build a seed from stored fields with the builder ``SeedEntry.get_seed`` uses.
@@ -489,7 +475,7 @@ def _seed_from_record(
         MemoryDataException: If the stored record fails its own checks: a non-objective seed has
             conditions or decomposition fields, or a simulated conversation's stored configuration
             isn't a JSON object with valid ``num_turns`` and ``sequence``.
-        DatasetExampleSelectionError: ``unsupported``, if the stored record can't be built, such as
+        SeedGroupSelectionError: ``unsupported``, if the stored record can't be built, such as
             a legacy simulated conversation whose prompt file this machine doesn't have.
     """
     is_simulated = record.seed_type == "simulated_conversation"
@@ -577,4 +563,4 @@ def _public_group_build_reason(exc: BaseException) -> str:
         message = message.split(" Seeds (", 1)[0].strip()
         if message and message not in cleaned:
             cleaned.append(message)
-    return "; ".join(cleaned) or "The stored example cannot be built into one attack group."
+    return "; ".join(cleaned) or "The stored seed group cannot be built into one attack group."
