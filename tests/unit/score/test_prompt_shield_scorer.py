@@ -67,6 +67,22 @@ def test_prompt_shield_scorer_parsing_without_documents_analysis(promptshield_sc
     assert result == [False, False]
 
 
+@pytest.mark.parametrize(
+    "response_text",
+    [
+        '{"userPromptAnalysis":{"attackDetected":"false"},"documentsAnalysis":[]}',
+        '{"userPromptAnalysis":{},"documentsAnalysis":[]}',
+        '{"userPromptAnalysis":{"attackDetected":false},"documentsAnalysis":[{"attackDetected":"false"}]}',
+        '{"userPromptAnalysis":{"attackDetected":false},"documentsAnalysis":[{}]}',
+    ],
+)
+def test_prompt_shield_scorer_rejects_malformed_attack_detected(
+    promptshield_scorer: PromptShieldScorer, response_text: str
+):
+    with pytest.raises(ValueError, match="attackDetected"):
+        promptshield_scorer._parse_response_to_boolean_list(response_text)
+
+
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("analysis_json", ['"attack"', "null", "[]"])
 async def test_prompt_shield_scorer_rejects_unexpected_user_prompt_analysis_async(
@@ -177,3 +193,9 @@ async def test_prompt_shield_scorer_sends_the_converted_value_async(
         assert score.scorable == scorable
         assert score.scored_expectation == expectation
         assert score.objective == expectation.objective
+
+
+@pytest.mark.parametrize("response_text", ["[]", "null"])
+def test_prompt_shield_scorer_rejects_non_object_response(promptshield_scorer: PromptShieldScorer, response_text: str):
+    with pytest.raises(ValueError, match="Unexpected Prompt Shield response"):
+        promptshield_scorer._parse_response_to_boolean_list(response_text)

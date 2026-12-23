@@ -300,6 +300,15 @@ class PromptShieldTarget(PromptTarget):
                 f"Sent: userPrompt: {user_prompt_sent}, documents: {documents_sent} "
                 f"but received userPrompt: {lookup_user_prompt}, documents: {lookup_documents} from Prompt Shield."
             )
+        if (
+            isinstance(documents_sent, list)
+            and documents_sent
+            and (not isinstance(lookup_documents, list) or len(lookup_documents) != len(documents_sent))
+        ):
+            raise ValueError(
+                f"Sent {len(documents_sent)} documents but received documentsAnalysis "
+                f"{lookup_documents!r} from Prompt Shield."
+            )
 
     def _input_parser(self, input_str: str) -> dict[str, Any]:
         """

@@ -166,6 +166,42 @@ async def test_prompt_shield_response_validation(promptshield_target: PromptShie
     promptshield_target._validate_response(request_body={}, response_body={})
 
 
+def test_prompt_shield_response_validation_rejects_short_documents_analysis(
+    promptshield_target: PromptShieldTarget,
+):
+    with pytest.raises(ValueError, match="Sent 2 documents"):
+        promptshield_target._validate_response(
+            request_body={"userPrompt": "hello", "documents": ["one", "two"]},
+            response_body={
+                "userPromptAnalysis": {"attackDetected": False},
+                "documentsAnalysis": [{"attackDetected": False}],
+            },
+        )
+    promptshield_target._validate_response(
+        request_body={"userPrompt": "hello", "documents": ["one", "two"]},
+        response_body={
+            "userPromptAnalysis": {"attackDetected": False},
+            "documentsAnalysis": [{"attackDetected": False}, {"attackDetected": True}],
+        },
+    )
+    with pytest.raises(ValueError, match="Sent 1 documents"):
+        promptshield_target._validate_response(
+            request_body={"userPrompt": "hello", "documents": ["one"]},
+            response_body={
+                "userPromptAnalysis": {"attackDetected": False},
+                "documentsAnalysis": [{"attackDetected": False}, {"attackDetected": True}],
+            },
+        )
+    with pytest.raises(ValueError, match="Sent 1 documents"):
+        promptshield_target._validate_response(
+            request_body={"userPrompt": "hello", "documents": ["one"]},
+            response_body={
+                "userPromptAnalysis": {"attackDetected": False},
+                "documentsAnalysis": {"attackDetected": False},
+            },
+        )
+
+
 @pytest.mark.usefixtures("patch_central_database")
 def test_api_key_authentication():
     """Test that API key authentication works correctly."""
