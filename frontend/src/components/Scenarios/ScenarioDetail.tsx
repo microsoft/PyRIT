@@ -1445,7 +1445,7 @@ function ScenarioLaunchForm({
             onConfirm={() => void confirmLaunch()}
             refresh={{
               checking: checkingRefreshPolicies,
-              // A request the form cannot build cannot launch, so its refresh effects do not apply.
+              // A rejected request cannot launch, so its refresh effects do not apply.
               unconfirmed: unconfirmedRefreshPolicies && launchRequestResult.ok,
               refreshed: refreshDatasets,
               regenerated: regeneratedDatasets,

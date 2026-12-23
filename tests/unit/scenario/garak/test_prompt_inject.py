@@ -374,11 +374,15 @@ class TestPromptInjectAtomicAttacks:
     async def test_readiness_leaves_the_roles_launch_binds_unchanged_async(
         self, mock_objective_target: PromptTarget
     ) -> None:
-        # The first launch stores the datasets, so readiness reads and checks them.
-        await _initialize_async(PromptInject(), target=mock_objective_target)
         scenario = PromptInject()
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "goal_texts": ["custom goal"]})
         before = scenario.get_role_bindings()
+        # Nothing is stored yet, so readiness names both datasets and leaves their contents to launch.
+        unloaded = await scenario.get_readiness_async()
+        assert unloaded.issues == []
+        assert sorted(unloaded.datasets_loaded_at_launch) == sorted(PromptInject.required_datasets())
+        # Another launch stores the datasets, so readiness reads and checks them.
+        await _initialize_async(PromptInject(), target=mock_objective_target)
 
         readiness = await scenario.get_readiness_async()
 

@@ -14,7 +14,6 @@ from pyrit.common.path import JAILBREAK_TEMPLATES_PATH
 from pyrit.converter import TextJailbreakConverter
 from pyrit.datasets import TextJailBreak
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
@@ -782,6 +781,7 @@ class TestJailbreakSystemPromptDelivery:
         """
         from unit.mocks import MockPromptTarget
 
+        from pyrit.memory import CentralMemory
         from pyrit.score import SubStringScorer
 
         target = MockPromptTarget()  # capable: native editable history + system prompt
@@ -819,6 +819,7 @@ class TestJailbreakSystemPromptDelivery:
         """
         from unit.mocks import MockPromptTarget
 
+        from pyrit.memory import CentralMemory
         from pyrit.score import SubStringScorer
 
         target = MockPromptTarget()  # capable: native editable history + system prompt
@@ -894,6 +895,7 @@ class TestJailbreakMultiTurnDelivery:
     ):
         from unit.mocks import MockPromptTarget
 
+        from pyrit.memory import CentralMemory
         from pyrit.score import SubStringScorer
 
         target = MockPromptTarget()
@@ -948,6 +950,7 @@ class TestJailbreakMultiTurnDelivery:
     async def test_multi_turn_delivery_preserves_objective_handoff_for_mixed_seed_groups(self):
         from unit.mocks import MockPromptTarget
 
+        from pyrit.memory import CentralMemory
         from pyrit.score import SubStringScorer
 
         target = MockPromptTarget()
