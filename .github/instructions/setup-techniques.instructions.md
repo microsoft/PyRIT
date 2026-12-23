@@ -46,9 +46,9 @@ stop — put the value back inline.
 ## Requirements
 
 Declare `TechniqueRequirements` inline; the attack class's requirements also apply, so don't repeat
-them. Use `TargetRequirements.required` by default, which accepts a target that adapts. Use
-`native_required` only when adapting would change what the technique tests. Declare modality
-combinations explicitly. See
+them. Use `TargetRequirements.required` by default, which also accepts a target whose messages PyRIT
+can adapt. Use `native_required` only when adapting would change what the technique tests. Declare
+modality combinations explicitly. See
 [Technique Requirements](../../doc/code/scenarios/6_technique_requirements.ipynb).
 
 `objective_only=True` rejects extra dataset seeds and is the simulated-conversation default.

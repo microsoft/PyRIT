@@ -4,7 +4,7 @@ applyTo: "pyrit/prompt_target/**"
 
 # Prompt Target Development Guidelines
 
-**Responsibility**: A prompt target is "the thing we're sending the prompt to" — often an LLM, but it can be any endpoint (e.g. a storage account for cross-domain prompt injection). Targets use `message_normalizer` together with `TargetConfiguration` to transform `Message`s into the format the target supports.
+**Responsibility**: A prompt target is "the thing we're sending the prompt to" — often an LLM, but it can be any endpoint (e.g. a storage account for cross-domain prompt injection). A target turns each prepared `Message` into its API's request. It declares what it supports in its `TargetConfiguration`, and message normalizers, not the target, work around what's missing.
 
 **Does not own** (see [framework.md](../../doc/code/framework.md)): what to send or what to do with the response. A target sends a prepared `Message` and returns a response; it must not convert prompts (converters), score (scorers), or manage the conversation / decide the next turn (attacks). Flag such bleed in review.
 

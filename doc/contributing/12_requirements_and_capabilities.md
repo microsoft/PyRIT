@@ -43,7 +43,7 @@ Launch repeats those checks. It adds only what can't be checked sooner: it draws
 
 ## When something doesn't fit
 
-PyRIT adapts it if a setting allows that. A target's `CapabilityHandlingPolicy` can put the system prompt in the user message, unless the requirement asks for native support. A technique's `try_adapt` can drop a seed group's extra prompts and use only its objective. Otherwise:
+PyRIT adapts it if a setting allows that. With a `CapabilityHandlingPolicy`, a message normalizer can put the system prompt in the user message, unless the requirement asks for native support. A technique's `try_adapt` can drop a seed group's extra prompts and use only its objective. Otherwise:
 
 | Requirement | If it isn't met |
 |---|---|
@@ -62,7 +62,7 @@ The run is also refused if the scorer can't judge a result that an objective exp
 The framework has [the main rules](../code/framework.md#requirements-and-capabilities). Two more:
 
 - **Don't repeat a requirement.** A technique's requirements are added to its attack's, and a scenario's apply whichever techniques run.
-- **Use `required` by default.** It accepts a target that adapts. Use `native_required` only when adapting would change what you're testing. For example, a test of whether a target leaks its system prompt means nothing if that prompt was moved into the user message.
+- **Use `required` by default.** It also accepts a target whose messages PyRIT can adapt. Use `native_required` only when adapting would change what you're testing. For example, a test of whether a target leaks its system prompt means nothing if that prompt was moved into the user message.
 
 ## Add a requirement
 

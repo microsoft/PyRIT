@@ -78,8 +78,8 @@ factory = AttackTechniqueFactory(
 )
 
 # %% [markdown]
-# `required` also accepts a target that [adapts](../targets/6_1_target_capabilities.ipynb) by putting the system
-# prompt in the user message. Here's
+# `required` also accepts a target if PyRIT can
+# [put the system prompt in the user message](../targets/6_1_target_capabilities.ipynb) instead. Here's
 # [when not to use it](../../contributing/12_requirements_and_capabilities.md#rules-to-follow).
 #
 # For now, a technique can't declare what its setup needs from the adversarial chat. Declare that in

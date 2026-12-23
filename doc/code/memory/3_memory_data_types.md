@@ -222,7 +222,7 @@ Then record it:
 
 When a component's fixed rules change, rather than a setting, record a version, as `SystemPromptExtractionScorer` does with `excerpt_rule_version`. Then old scores and metrics don't count as the new rule's.
 
-What a target supports and how it adapts, its [`TargetConfiguration`](../targets/6_1_target_capabilities.ipynb), isn't part of its identifier.
+A target's identifiers leave out its [`TargetConfiguration`](../targets/6_1_target_capabilities.ipynb): what it supports, and how PyRIT adapts messages to it. Adapting isn't the target's job, so it doesn't change which target ran.
 
 For now, PyRIT doesn't follow these rules in three places:
 

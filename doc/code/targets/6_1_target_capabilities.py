@@ -15,8 +15,8 @@
 # and scorers compare that with what they need before they send anything. For the idea behind it, see
 # [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md).
 #
-# This page shows how to read, set, and require capabilities, and how a target adapts to one it lacks. For what
-# each capability means, see [the list](./0_prompt_targets.md#target-capabilities).
+# This page shows how to read, set, and require capabilities, and how PyRIT adapts messages when a target lacks
+# one. For what each capability means, see [the list](./0_prompt_targets.md#target-capabilities).
 #
 # ## 1. See what a target supports
 #
@@ -81,7 +81,7 @@ for name, candidate in {"text_only": text_only, "no_images": no_images}.items():
 #
 # | Field | The target must |
 # |---|---|
-# | `required` | Support each capability, or adapt to it (see step 4) |
+# | `required` | Support each capability, or let PyRIT adapt its messages (see step 4) |
 # | `native_required` | Support each capability itself |
 # | `required_input_modalities` | Take each set of data types in one message |
 # | `required_output_modalities` | Return each set of data types |
@@ -101,8 +101,9 @@ for name, candidate in {"gpt-4o": target, "no_images": no_images, "text_only": t
 # %% [markdown]
 # ## 4. Adapt to what's missing
 #
-# PyRIT can work around some missing capabilities. The target's `CapabilityHandlingPolicy` says whether to do that
-# (`ADAPT`) or raise an error (`RAISE`):
+# PyRIT can work around some missing capabilities by changing the messages before the target gets them. A
+# `CapabilityHandlingPolicy` says whether to do that (`ADAPT`) or raise an error (`RAISE`). For now, you set it in the
+# target's configuration:
 #
 # | Missing capability | What `ADAPT` does | Default |
 # |---|---|---|
@@ -110,7 +111,7 @@ for name, candidate in {"gpt-4o": target, "no_images": no_images, "text_only": t
 # | `MULTI_TURN` | Writes the earlier turns into the user message | `RAISE` |
 # | `JSON_SCHEMA` | Writes the schema into the prompt | `ADAPT` |
 #
-# `required` accepts a target that adapts. `native_required` doesn't.
+# `required` also accepts a target whose messages PyRIT can adapt. `native_required` doesn't.
 
 # %%
 from pyrit.prompt_target import CapabilityHandlingPolicy, UnsupportedCapabilityBehavior
@@ -140,7 +141,7 @@ for name, candidate in {"supports it": target, "adapts": adapts, "neither": text
 # [the rules](../../contributing/12_requirements_and_capabilities.md#rules-to-follow). PyRIT has no built-in way to
 # adapt the other capabilities, so for those the two fields mean the same.
 #
-# Here's what the adapting target sends for a conversation. The messages in memory don't change.
+# Here's what the target gets after PyRIT adapts a conversation. The messages in memory don't change.
 
 # %%
 from pyrit.models import Message

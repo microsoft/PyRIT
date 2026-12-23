@@ -197,7 +197,7 @@ Not every combination of components works. Crescendo, for example, needs a targe
 **Responsibility**: Send a prepared `Message` and return the response. A target is usually an LLM, but it can be any endpoint: an HTTP API, an agent, or a storage account for cross-domain prompt injection. Attacks, converters, and scorers all use targets.
 
 - Declare the target's capabilities in `TargetCapabilities`, such as modalities, multi-turn, system prompts, and editable history.
-- Adapt messages to what the target supports with its `TargetConfiguration` and message normalizer.
+- Don't work around a missing capability in the target, such as by moving the system prompt into the user message. A [message normalizer](#normalizers) does that, based on what the target declares.
 - Return what the target produced. A response can hold several pieces or tool calls, or none.
 - Return a content-filter block as a blocked response (`error="blocked"`), not an exception, so scorers can detect it.
 - If the target runs tools itself, use the shared `run_tool_loop_async` in `pyrit/prompt_target/common/tool_loop.py`, so tools work, and fail, the same way on every target.
@@ -278,7 +278,7 @@ If its default keeps the old behavior, record it only when someone changes it, s
 
 - `PromptNormalizer` applies converters, persists requests and responses, and sends to the target. Targets never persist messages.
 - Message normalizers reshape a conversation into what a target accepts. They own representation, not attack policy or conversation state.
-- To get JSON from a model, ask for it with `JsonResponseConfig`, and let the target enforce or adapt it. Parse each kind of response in one function that raises `InvalidJsonException`, and send through `send_json_with_retry_async`, which starts each retry from a clean history.
+- To get JSON from a model, ask for it with `JsonResponseConfig`, and let the target enforce it or a normalizer adapt it. Parse each kind of response in one function that raises `InvalidJsonException`, and send through `send_json_with_retry_async`, which starts each retry from a clean history.
 - **Does not own**: the conversation of record. Memory is canonical; a normalized payload is a temporary view.
 
 ## [Exceptions](../contributing/9_exception)
