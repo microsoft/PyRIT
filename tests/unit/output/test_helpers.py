@@ -102,6 +102,21 @@ async def test_output_attack_async_markdown_auto_detects_sink(mock_cls):
     mock_printer.write_async.assert_called_once()
 
 
+@patch("pyrit.output.helpers.JsonAttackResultMemoryPrinter")
+async def test_output_attack_async_json(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+    result = MagicMock()
+
+    await output_attack_async(result, format="json")
+
+    mock_cls.assert_called_once()
+    call_kwargs = mock_cls.call_args[1]
+    assert isinstance(call_kwargs["sink"], StdoutSink)
+    mock_printer.write_async.assert_awaited_once()
+
+
 @patch("pyrit.output.helpers.PrettyAttackResultMemoryPrinter")
 async def test_output_attack_async_explicit_sink(mock_cls):
     mock_printer = MagicMock()
@@ -157,7 +172,7 @@ async def test_output_attack_async_forwards_reasoning_summaries(mock_cls):
     assert mock_printer.write_async.call_args.kwargs["include_reasoning_summaries"] is True
 
 
-@pytest.mark.parametrize("fmt", ["json", "html", "jsno"])
+@pytest.mark.parametrize("fmt", ["html", "jsno"])
 async def test_output_attack_async_rejects_unsupported_format_before_writing_async(fmt, tmp_path) -> None:
     path = tmp_path / "attack.md"
     path.write_text("existing report")

@@ -24,7 +24,7 @@ from pyrit.analytics.scenario_statistics import (
     recorded_objective_scorer_identifier,
     select_execution_attack_result_ids,
 )
-from pyrit.models import ScenarioObjectiveScorerAttribution
+from pyrit.models import MessageScorable, ScenarioObjectiveScorerAttribution
 
 if TYPE_CHECKING:
     from pyrit.models import (
@@ -344,6 +344,38 @@ def resolve_scorer_name(score: Score, *, none_value: str | None = None) -> str |
     """
     identifier = score.scorer_class_identifier
     return identifier.class_name if identifier else none_value
+
+
+def group_scores_by_piece(*, pieces: list[MessagePiece], scores: list[Score]) -> dict[str, list[Score]]:
+    """
+    Group scores under every message piece they cover, matching how memory looks up a piece's scores.
+
+    A score covers the piece it is stored on and every piece its ``MessageScorable`` names. A piece's
+    own scores come before scores that only name it. A duplicated piece has its original's scores.
+
+    Args:
+        pieces (list[MessagePiece]): The pieces to group scores for.
+        scores (list[Score]): The scores read for those pieces.
+
+    Returns:
+        dict[str, list[Score]]: The scores of each piece that has any, keyed by piece id.
+    """
+    own_scores: dict[str, dict[str, Score]] = {}
+    naming_scores: dict[str, dict[str, Score]] = {}
+    for score in scores:
+        if score.message_piece_id is not None:
+            own_scores.setdefault(str(score.message_piece_id), {})[str(score.id)] = score
+        if isinstance(score.scorable, MessageScorable):
+            for piece_id in score.scorable.message_piece_ids:
+                naming_scores.setdefault(str(piece_id), {})[str(score.id)] = score
+
+    grouped: dict[str, list[Score]] = {}
+    for piece in pieces:
+        owner_id = str(piece.original_prompt_id or piece.id)
+        piece_scores = own_scores.get(owner_id, {}) | naming_scores.get(owner_id, {})
+        if piece_scores:
+            grouped[str(piece.id)] = list(piece_scores.values())
+    return grouped
 
 
 def select_objective_scores(
