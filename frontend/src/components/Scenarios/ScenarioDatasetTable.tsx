@@ -37,7 +37,7 @@ interface ScenarioDatasetTableProps {
   loadErrors?: Readonly<Record<string, string>>
   /** Load the named datasets again after a failure. Without it, no Retry is offered. */
   onRetryLoad?: (names: string[]) => void
-  /** The server lists only datasets the scenario may be able to run, so load, reset and loading rules don't apply. */
+  /** The server lists only datasets the scenario may be able to run, so none load automatically or reset as a group. */
   compatibleOnly?: boolean
   /** Marks the picker required until the first dataset is chosen. */
   required?: boolean
@@ -157,7 +157,7 @@ export default function ScenarioDatasetTable({
     datasetCanRefresh(datasets.find((item) => item.name === name), settingsFor(name))
   const regenerates = (name: string): boolean =>
     datasetRegenerates(datasets.find((item) => item.name === name), settingsFor(name))
-  // Compatible choices don't load automatically, but a stored one can still refresh or be generated again.
+  // Compatible choices don't load automatically, but Regenerate can still fetch or generate them at launch.
   const showLoadingChoice = options.supports_overrides && selected.some((source) => canRefresh(source.name))
   const loadingChoice = datasetLoadingChoice(request, defaults)
   const loadingSelected = selected.some((source) => loadingNames.includes(source.name))

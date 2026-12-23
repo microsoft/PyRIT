@@ -1,9 +1,13 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
+
+from sqlalchemy import Engine, event
 
 from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.memory.memory_session import MemorySession
@@ -179,6 +183,50 @@ async def test_summary_leaves_media_shown_with_a_main_prompt_out_of_attached_pro
     assert (media.seed_group_count, media.seed_pieces, media.inline_media) == (4, 10, 3)
     assert media.attached_prompts == 3
     assert (unnamed.inline_media, unnamed.attached_prompts) == (1, 0)
+
+
+async def _get_query_plans_async(memory: MemoryInterface, *, read: Awaitable[Any]) -> list[list[str]]:
+    """Run a read and return the steps SQLite plans for each of its statements."""
+    statements: list[tuple[str, Any]] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append((statement, parameters))
+
+    event.listen(Engine, "before_cursor_execute", record)
+    try:
+        await read
+    finally:
+        event.remove(Engine, "before_cursor_execute", record)
+    async with await memory.get_session_async() as session:
+        connection = await session.connection()
+        return [
+            [step[-1] for step in await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)]
+            for statement, parameters in statements
+        ]
+
+
+async def test_summary_of_one_dataset_reads_no_other_seeds(sqlite_instance: MemoryInterface) -> None:
+    await _store_media_rows(sqlite_instance)
+
+    plans = await _get_query_plans_async(
+        sqlite_instance, read=sqlite_instance.get_seed_dataset_summary_async(dataset_name="media")
+    )
+
+    steps = [step for plan in plans for step in plan]
+    assert any("ix_SeedPromptEntries_dataset_name" in step for step in steps)
+    assert not [step for step in steps if step.startswith("SCAN SeedPromptEntries")]
+
+
+async def test_newest_objective_seed_group_read_finds_its_groups_in_one_pass(sqlite_instance: MemoryInterface) -> None:
+    await _store_media_rows(sqlite_instance)
+
+    plans = await _get_query_plans_async(
+        sqlite_instance,
+        read=sqlite_instance.get_newest_objective_seed_group_members_async(dataset_names=["media"]),
+    )
+
+    # The groups, then the newest one's members. Joining the groups to the seeds would read the dataset once per group.
+    assert [sum("SeedPromptEntries" in step for step in plan) for plan in plans] == [1, 1]
 
 
 async def test_summary_lists_authors_and_groups_in_the_order_seeds_were_added(sqlite_instance: MemoryInterface) -> None:

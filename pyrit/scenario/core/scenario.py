@@ -1696,8 +1696,8 @@ class Scenario(ABC):
         outside a subset or fixed selection are dropped. Without scenario requirements every remaining
         name qualifies. Otherwise required ingredient datasets are kept, stored datasets are kept
         unless their stored structure facts rule them out, and datasets that aren't stored are kept
-        only for a subset or fixed selection. Datasets with filters or custom grouping are never ruled
-        out, since the facts describe their raw contents.
+        only for a subset or fixed selection or as one of the scenario's defaults. Datasets with filters
+        or custom grouping are never ruled out, since the facts describe their raw contents.
 
         Args:
             dataset_names (Sequence[str]): Named catalog datasets, in the order to return them.
@@ -1732,11 +1732,13 @@ class Scenario(ABC):
             ):
                 profiles.setdefault(profile.dataset_name, []).append(profile)
 
+        defaults = {source.name for source in self.get_default_dataset_settings().sources}
+
         def is_offered(name: str) -> bool:
             if name in required:
                 return True
             if name not in loaded_dataset_names:
-                return allowed is not None
+                return allowed is not None or name in defaults
             return not assess_candidate_profiles(profiles=profiles.get(name, []), requirements=requirements)
 
         return [name for name in names if is_offered(name)]

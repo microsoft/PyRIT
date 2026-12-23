@@ -7229,7 +7229,7 @@ class MemoryInterface(abc.ABC):
     _MAX_GROUPED_KEYWORD: ClassVar[int] = 64
 
     @staticmethod
-    def _seed_inline_media_counts(scope: "ColumnElement[bool] | None" = None) -> Any:
+    def _seed_inline_media_counts(scope: "ColumnElement[bool]") -> Any:
         """
         Build a subquery counting, per dataset, the media prompts rows show with their main prompt.
 
@@ -7242,7 +7242,7 @@ class MemoryInterface(abc.ABC):
         share the key ``""``.
 
         Args:
-            scope (ColumnElement[bool] | None): Restricts the count to the matching seeds, such as one dataset's.
+            scope (ColumnElement[bool]): The seeds to count: every seed of one or more datasets.
 
         Returns:
             Any: A subquery with ``dataset_key`` and ``inline_media`` columns.
@@ -7257,9 +7257,6 @@ class MemoryInterface(abc.ABC):
             unsequenced = func.max(case((and_(leads, SeedEntry.sequence.is_(None)), 1), else_=0))
             return case((unsequenced == 1, null()), else_=func.min(case((leads, SeedEntry.sequence))))
 
-        grouped_seeds = [SeedEntry.prompt_group_id.is_not(None), SeedEntry.seed_type != "simulated_conversation"]
-        if scope is not None:
-            grouped_seeds.append(scope)
         led_by_text = func.max(case((is_text, 1), else_=0))
         rows = (
             select(
@@ -7268,7 +7265,7 @@ class MemoryInterface(abc.ABC):
                 led_by_text.label("led_by_text"),
                 case((led_by_text == 1, first_turn(is_text)), else_=first_turn(is_media)).label("main_turn"),
             )
-            .where(*grouped_seeds)
+            .where(SeedEntry.prompt_group_id.is_not(None), SeedEntry.seed_type != "simulated_conversation", scope)
             .group_by(SeedEntry.prompt_group_id, dataset_key)
             .having(func.max(case((SeedEntry.seed_type == "objective", 1), else_=0)) == 0)
             .subquery()
@@ -7287,7 +7284,13 @@ class MemoryInterface(abc.ABC):
         return (
             select(rows.c.dataset_key, (func.count() - media_led_rows).label("inline_media"))
             .select_from(rows.join(media, and_(same_row, same_turn)))
-            .where(media.seed_type == "prompt", media.data_type.in_(media_types))
+            .where(
+                # The join alone would read every stored seed. Compared by name instead of ID, SQLite would read
+                # the whole dataset again for each row.
+                media.id.in_(select(SeedEntry.id).where(scope)),
+                media.seed_type == "prompt",
+                media.data_type.in_(media_types),
+            )
             .group_by(rows.c.dataset_key)
             .subquery()
         )
@@ -7893,12 +7896,6 @@ class MemoryInterface(abc.ABC):
             batch = max(1, self._MAX_BIND_VARS // 2)
             for start in range(0, len(dataset_names), batch):
                 names = list(dataset_names[start : start + batch])
-                with_objective = (
-                    select(SeedEntry.dataset_name.label("dataset_name"), logical_id.label("group_id"))
-                    .where(SeedEntry.dataset_name.in_(names), SeedEntry.seed_type == "objective")
-                    .distinct()
-                    .subquery()
-                )
                 grouped = (
                     select(
                         SeedEntry.dataset_name.label("dataset_name"),
@@ -7906,15 +7903,9 @@ class MemoryInterface(abc.ABC):
                         logical_id_key.label("group_id_key"),
                         func.min(SeedEntry.date_added).label("first_added"),
                     )
-                    .join(
-                        with_objective,
-                        and_(
-                            SeedEntry.dataset_name == with_objective.c.dataset_name,
-                            logical_id == with_objective.c.group_id,
-                        ),
-                    )
                     .where(SeedEntry.dataset_name.in_(names))
                     .group_by(SeedEntry.dataset_name, logical_id, logical_id_key)
+                    .having(func.max(case((SeedEntry.seed_type == "objective", 1), else_=0)) == 1)
                     .subquery()
                 )
                 ranked = select(

@@ -71,6 +71,7 @@ from pyrit.scenario.scenarios.garak import (
     Glitch,
     LeakReplay,
 )
+from pyrit.scenario.scenarios.owasp import CostAmplification
 from pyrit.score import SubStringScorer
 from unit.assert_mocks import make_assert_config, make_assert_result
 from unit.async_utils import (
@@ -319,7 +320,9 @@ async def test_compatible_listing_offers_a_stored_dataset_that_only_its_contents
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [Divergence, Glitch, LeakReplay, FigStep, AudioAchillesHeel])
+@pytest.mark.parametrize(
+    "scenario_class", [Divergence, Glitch, LeakReplay, FigStep, AudioAchillesHeel, CostAmplification]
+)
 async def test_compatible_listing_offers_a_scenarios_own_datasets_before_they_are_stored_async(
     scenario_class: type[Scenario],
 ) -> None:
@@ -336,8 +339,10 @@ async def test_compatible_listing_offers_a_scenarios_own_datasets_before_they_ar
         ):
             result = await ScenarioService().list_compatible_datasets_async(scenario_name="test.own_datasets")
 
+    # Cost Amplification accepts any dataset, so only its default is its own.
+    own = scenario_class.DATASET_OPTIONS.allowed_names or CostAmplification.required_datasets()
     assert result is not None
-    assert {item.name for item in result.items} == set(scenario_class.DATASET_OPTIONS.allowed_names)
+    assert {item.name for item in result.items} == set(own)
     assert all(not item.loaded and item.provider_available for item in result.items)
 
 

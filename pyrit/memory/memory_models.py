@@ -483,7 +483,7 @@ class PromptGenerationEntry(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
     generator: Mapped[str] = mapped_column(String(64), nullable=False)
-    dataset_name: Mapped[str] = mapped_column(Unicode(256), nullable=False)
+    dataset_name: Mapped[str] = mapped_column(Unicode(MAX_DATASET_NAME_LENGTH), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     execution_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
     request: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
