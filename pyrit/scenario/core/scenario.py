@@ -1863,6 +1863,7 @@ class Scenario(ABC):
                 skip groups under the RAISE policy. The message names each technique's reasons.
         """
         outcomes = self._get_dataset_population_outcomes(population, factories=factories)
+        outcomes = self._skip_unjudged_datasets(population, outcomes=outcomes, factories=factories)
         coverage = self._get_population_coverage(outcomes)
         if coverage.failure is not None:
             raise IncompatibleTechniqueError(coverage.failure)
@@ -1873,6 +1874,49 @@ class Scenario(ABC):
                 population, outcomes=outcomes, eligible_ids=coverage.eligible_ids
             ),
         )
+
+    def _skip_unjudged_datasets(
+        self,
+        population: dict[str, list[AttackSeedGroup]],
+        *,
+        outcomes: PopulationOutcomes,
+        factories: Mapping[str, "AttackTechniqueFactory"],
+    ) -> PopulationOutcomes:
+        """
+        Skip a technique's groups in each dataset where no objective scorer can judge it, as building does.
+
+        Each technique and dataset is checked once, from requirements alone. Under the RAISE policy the
+        skipped groups fail launch, as building would.
+
+        Args:
+            population (dict[str, list[AttackSeedGroup]]): The selected groups, by dataset.
+            outcomes (PopulationOutcomes): Each selected technique's and the baseline's outcomes.
+            factories (Mapping[str, AttackTechniqueFactory]): The selected techniques' factories.
+
+        Returns:
+            PopulationOutcomes: The outcomes, with those groups skipped for the scorer's reason.
+        """
+        unjudged: dict[tuple[str | None, str | None], str] = {}
+        for name, factory in factories.items():
+            errors = factory.check_objective_scorer()
+            verdicts = (
+                dict.fromkeys(population, " ".join(errors))
+                if errors
+                else self._judge_technique_by_dataset(factory, dataset_names=list(population))
+            )
+            unjudged.update(((name, dataset), reason) for dataset, reason in verdicts.items() if reason is not None)
+        if not unjudged:
+            return outcomes
+        dataset_by_id = {id(group): name for name, groups in population.items() for group in groups}
+
+        def skip(outcome: GroupOutcome) -> GroupOutcome:
+            dataset = dataset_by_id.get(id(outcome.group))
+            reason = unjudged.get((outcome.technique, dataset))
+            if reason is None or outcome.outcome is SeedGroupOutcome.SKIPPED:
+                return outcome
+            return replace(outcome, outcome=SeedGroupOutcome.SKIPPED, reason=reason, dataset_name=dataset)
+
+        return replace(outcomes, techniques=[skip(outcome) for outcome in outcomes.techniques])
 
     def _get_population_coverage(self, outcomes: PopulationOutcomes) -> PopulationCoverage:
         """
@@ -1900,7 +1944,7 @@ class Scenario(ABC):
         if self._scenario_techniques and not usable_ids:
             summary = (
                 "No usable selected techniques. A usable baseline alone is not enough; select a suitable "
-                "technique or target, or generate the inputs the selected technique needs."
+                "technique, target or objective scorer, or generate the inputs the selected technique needs."
             )
         elif not eligible_ids:
             summary = "No selected technique or baseline has usable inputs."
@@ -2299,18 +2343,48 @@ class Scenario(ABC):
         errors = factory.check_objective_scorer()
         if errors:
             return errors, False
+        verdicts = self._judge_technique_by_dataset(
+            factory, dataset_names=self._dataset_config.dataset_names or [INLINE_DATASET_NAME]
+        )
+        datasets_by_reason: dict[str, list[str]] = {}
+        for dataset_name, reason in verdicts.items():
+            if reason is not None:
+                datasets_by_reason.setdefault(reason, []).append(dataset_name)
+        reasons = [
+            f"Dataset{'s' if len(names) > 1 else ''} {', '.join(repr(name) for name in names)}: {reason}"
+            for reason, names in datasets_by_reason.items()
+        ]
+        return reasons, None in verdicts.values() or not reasons
+
+    def _judge_technique_by_dataset(
+        self, factory: "AttackTechniqueFactory", *, dataset_names: Sequence[str]
+    ) -> dict[str, str | None]:
+        """
+        Check in each dataset whether some objective scorer candidate can judge a technique, as building does.
+
+        Checks requirements only, without reading groups: the scenario's, the technique's and the dataset's
+        together. A dataset no candidate can judge on its own is left out, since that fails the whole run,
+        not one technique.
+
+        Args:
+            factory (AttackTechniqueFactory): The selected attack technique.
+            dataset_names (Sequence[str]): The datasets to check.
+
+        Returns:
+            dict[str, str | None]: For each checked dataset, why no candidate can judge the technique there,
+                or None when one can. Empty when the scorer isn't checked or doesn't resolve.
+        """
         try:
             pool = objective_scorer_pool(self._objective_scorer_input)
         except ValueError:
             # Readiness reports the unresolved scorer.
-            return [], True
+            return {}
         if pool is None:
-            return [], True
+            return {}
         scenario_requirements = self.get_requirements().objective_scorer
         dataset_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
-        datasets_by_reason: dict[str, list[str]] = {}
-        judged = False
-        for dataset_name in self._dataset_config.dataset_names or [INLINE_DATASET_NAME]:
+        verdicts: dict[str, str | None] = {}
+        for dataset_name in dataset_names:
             try:
                 requirements = ScorerRequirements.combine(scenario_requirements, dataset_requirements.get(dataset_name))
                 select_dataset_objective_scorer(
@@ -2321,14 +2395,10 @@ class Scenario(ABC):
             try:
                 select_technique_objective_scorer(pool=pool, factory=factory, requirements=requirements, seed_groups=[])
             except NoCompatibleScorerError as exc:
-                datasets_by_reason.setdefault(str(exc), []).append(dataset_name)
+                verdicts[dataset_name] = str(exc)
             else:
-                judged = True
-        reasons = [
-            f"Dataset{'s' if len(names) > 1 else ''} {', '.join(repr(name) for name in names)}: {reason}"
-            for reason, names in datasets_by_reason.items()
-        ]
-        return reasons, judged or not reasons
+                verdicts[dataset_name] = None
+        return verdicts
 
     def _requires_default_adversarial_target(self) -> bool:
         if self._supplied_adversarial_target is not None:
