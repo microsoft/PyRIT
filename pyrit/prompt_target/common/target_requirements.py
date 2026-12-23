@@ -53,6 +53,35 @@ class TargetRequirements:
     required_output_modalities: frozenset[frozenset[PromptDataType]] = field(default_factory=frozenset)
     required_input_file_types: frozenset[str] = field(default_factory=frozenset)
 
+    @classmethod
+    def combine(cls, *requirements: TargetRequirements) -> TargetRequirements:
+        """
+        Merge the requirements of several consumers that share one target.
+
+        Each field is the union of every consumer's. A capability that must be native leaves
+        ``required``, since native support already satisfies it.
+
+        Args:
+            *requirements (TargetRequirements): The consumers' requirements.
+
+        Returns:
+            TargetRequirements: Requirements a target meets only when it meets every consumer's.
+
+        Raises:
+            TypeError: If an item is not exactly ``TargetRequirements``. A subclass validates
+                with its own rule, which a field-wise union would drop.
+        """
+        if any(type(item) is not TargetRequirements for item in requirements):
+            raise TypeError("TargetRequirements.combine accepts only TargetRequirements instances, not subclasses.")
+        native_required = frozenset().union(*(item.native_required for item in requirements))
+        return TargetRequirements(
+            required=frozenset().union(*(item.required for item in requirements)) - native_required,
+            native_required=native_required,
+            required_input_modalities=frozenset().union(*(item.required_input_modalities for item in requirements)),
+            required_output_modalities=frozenset().union(*(item.required_output_modalities for item in requirements)),
+            required_input_file_types=frozenset().union(*(item.required_input_file_types for item in requirements)),
+        )
+
     def check(self, *, target: PromptTarget) -> list[str]:
         """
         Return requirement failures without raising for a target mismatch.

@@ -1183,11 +1183,21 @@ class MessageScorer(Scorer):
         if not scores and scoring_message.message_pieces and not self._get_supported_pieces(scoring_message):
             scores = self._build_fallback_score(message=message, objective=objective)
 
+        # A MessageScorable anchor names a stored message that matches what was acquired. A view
+        # that keeps those piece ids, such as a refusal or partial-content substitution, is still
+        # about that message, so its scores keep the stored link. A view piece with a new id is a
+        # different piece and does not inherit it.
+        preserve_acquired_message = (
+            not scoring_view_matches_acquired_message
+            and isinstance(anchor, MessageScorable)
+            and {piece.id for piece in scoring_message.message_pieces} <= {piece.id for piece in message.message_pieces}
+        )
+
         (
             await self._finalize_message_scores_async(
-                message=scoring_message,
+                message=message if preserve_acquired_message else scoring_message,
                 scores=scores,
-                anchor=anchor if scoring_view_matches_acquired_message else None,
+                anchor=anchor if scoring_view_matches_acquired_message or preserve_acquired_message else None,
                 expectation=effective_expectation,
             )
         )

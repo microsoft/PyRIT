@@ -39,11 +39,11 @@ const datasetSummary = {
 
 const compatibleDataset = {
   name: "harmbench",
-  selection_key: "dataset:named:harmbench",
+  dataset_name: "harmbench",
   loaded: true,
   provider_available: true,
   origins: ["remote"],
-  logical_examples: 5,
+  seed_group_count: 5,
   seed_pieces: 5,
   objectives: 5,
   objective_rows: 5,

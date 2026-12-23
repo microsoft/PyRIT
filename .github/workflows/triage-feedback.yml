@@ -1,4 +1,4 @@
-# Triage workflow for issues filed by the Co-PyRIT GUI's feedback dialog.
+# Triage workflow for issues filed by the CoPyRIT GUI's feedback dialog.
 #
 # The dialog tags every new issue with the umbrella label `GUI` plus the
 # template-specific label that matches the chosen category (e.g. `praise`,

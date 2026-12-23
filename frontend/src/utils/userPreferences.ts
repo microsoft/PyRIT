@@ -1,5 +1,9 @@
 import { isThemeMode } from '@/themes/themePresets'
-import type { RegisteredComponentReference, OperationSelection, TargetPreferences, TargetReference, UserPreferences } from '@/types'
+import type {
+  AgentPanePreferences, RegisteredComponentReference, OperationSelection, TargetPreferences, TargetReference, UserPreferences,
+} from '@/types'
+
+import { AGENT_PANE_MIN_WIDTH_PX } from './agentPaneWidth'
 
 const STORAGE_PREFIX = 'pyrit.userPreferences.v1.'
 
@@ -43,6 +47,20 @@ function isScorerReference(value: unknown): value is RegisteredComponentReferenc
   )
 }
 
+function isAgentPanePreferences(
+  value: unknown,
+): value is Omit<AgentPanePreferences, 'conversationId'> & { readonly conversationId?: unknown } {
+  return isRecord(value)
+    && typeof value.open === 'boolean'
+    && typeof value.width === 'number' && Number.isFinite(value.width) && value.width >= AGENT_PANE_MIN_WIDTH_PX
+    && isTargetReference(value.target)
+}
+
+/** A bad saved conversation is forgotten rather than costing the other preferences. */
+function savedConversationId(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
 /** Earlier versions kept the Operation's name as a label. It becomes a name selection that the user must resolve. */
 function withMigratedOperation(preferences: UserPreferences): UserPreferences {
   if (!('operation' in preferences.labels)) return preferences
@@ -67,6 +85,7 @@ function parsePreferences(raw: string): UserPreferences {
     || (value.sidebarExpanded !== undefined && typeof value.sidebarExpanded !== 'boolean')
     || (value.chatScorer !== undefined && !isScorerReference(value.chatScorer))
     || (value.operation !== undefined && !isOperationSelection(value.operation))
+    || (value.agentPane !== undefined && !isAgentPanePreferences(value.agentPane))
     || (
       value.hiddenTargetRegistryNames !== undefined
       && (
@@ -92,6 +111,10 @@ function parsePreferences(raw: string): UserPreferences {
     chatMarkdown: value.chatMarkdown,
     ...(value.sidebarExpanded !== undefined ? { sidebarExpanded: value.sidebarExpanded } : {}),
     ...(value.chatScorer !== undefined ? { chatScorer: value.chatScorer } : {}),
+    ...(value.agentPane !== undefined ? { agentPane: {
+      open: value.agentPane.open, width: value.agentPane.width, target: value.agentPane.target,
+      conversationId: savedConversationId(value.agentPane.conversationId),
+    } } : {}),
   }
 }
 
