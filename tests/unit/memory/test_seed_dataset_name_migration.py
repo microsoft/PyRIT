@@ -91,13 +91,15 @@ def test_migration_round_trips_the_limit_and_index_and_keeps_every_seed(connecti
     check_schema_migrations(engine=connection.engine)
 
 
-@pytest.mark.parametrize("too_long", [_LONGEST_NAME + "x", _TOO_MANY_EMOJI])
+# SQLite's length() stops at a NUL.
+@pytest.mark.parametrize("too_long", [_LONGEST_NAME + "x", _TOO_MANY_EMOJI, "\0" + _LONGEST_NAME])
 def test_migration_refuses_to_shorten_a_stored_name(connection: sa.Connection, too_long: str) -> None:
     seeds = _add_seeds(connection, "stored", too_long, too_long)
 
-    with pytest.raises(ValueError, match=f"1 stored dataset name.*Rename or delete.*'{too_long}'"):
+    with pytest.raises(ValueError, match="1 stored dataset name.*remove_seeds_from_memory_async") as refused:
         command.upgrade(_make_config(connection=connection), _REVISION)
 
+    assert str(refused.value).endswith(repr(too_long))
     assert _schema(connection)[0] is None
     assert _stored_seeds(connection) == seeds
 

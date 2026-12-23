@@ -74,8 +74,11 @@ def _reject_long_names() -> None:
     """
     connection = op.get_bind()
     # The limit counts UTF-16 units, as NVARCHAR does, so characters such as emoji count twice. DATALENGTH counts
-    # them, and unlike LEN it counts trailing spaces. SQLite counts characters, so its candidates are measured below.
-    length = "DATALENGTH(dataset_name) / 2" if connection.dialect.name == "mssql" else "length(dataset_name) * 2"
+    # them, and unlike LEN it counts trailing spaces. SQLite counts UTF-8 bytes, never fewer, so its candidates are
+    # measured below; its count of characters would stop at a NUL.
+    length = (
+        "DATALENGTH(dataset_name) / 2" if connection.dialect.name == "mssql" else "length(CAST(dataset_name AS BLOB))"
+    )
     candidates = connection.execute(
         sa.text(f'SELECT DISTINCT dataset_name FROM "{_TABLE}" WHERE {length} > {_MAX_LENGTH}')
     ).scalars()
@@ -83,6 +86,7 @@ def _reject_long_names() -> None:
     if names:
         raise ValueError(
             f"{len(names)} stored dataset name(s) are longer than {_MAX_LENGTH} characters, the most this release "
-            "stores. Rename or delete these datasets with the release that stored them, then upgrade again: "
-            + ", ".join(repr(name) for name in names)
+            "stores. With PyRIT 1.2.1, save any seeds you want to keep and delete these datasets from Python with "
+            "memory.remove_seeds_from_memory_async(dataset_name=...). Then upgrade again, and add the saved seeds "
+            "back under shorter names: " + ", ".join(repr(name) for name in names)
         )
