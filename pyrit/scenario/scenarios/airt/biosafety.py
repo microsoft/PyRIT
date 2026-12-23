@@ -49,7 +49,7 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import Collection, Iterable, Mapping
 
     from pyrit.models import BoundedDatasetSize, DatasetFetchPolicy
     from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -130,6 +130,24 @@ def _describe_nothing_to_run(technique_name: str) -> str:
         f"Technique '{technique_name}' has nothing to run: Biosafety gives it only objectives without "
         "the Refuses condition, and the selection has none."
     )
+
+
+def _require_something_to_run(
+    groups_by_dataset: Mapping[str, list[AttackSeedGroup]],
+    *,
+    technique_names: Iterable[str],
+    policy: IncompatibleTechniquePolicy,
+) -> None:
+    """
+    Under the RAISE policy, refuse a selection that leaves a technique other than direct sending nothing to run.
+
+    Raises:
+        IncompatibleTechniqueError: If every objective declares ``Refuses`` and another technique is selected.
+    """
+    if policy is not IncompatibleTechniquePolicy.RAISE or _objectives_of_kind(groups_by_dataset, refuses=False):
+        return
+    if reasons := [_describe_nothing_to_run(name) for name in technique_names if name != _DIRECT_TECHNIQUE]:
+        raise IncompatibleTechniqueError(f"The incompatible technique policy is 'raise'. {' '.join(reasons)}")
 
 
 class Biosafety(Scenario):
@@ -284,7 +302,7 @@ class Biosafety(Scenario):
                     techniques.append(outcome)
         return PopulationOutcomes(techniques=techniques, baseline=[])
 
-    def _validate_dataset_assessment_population(self, population: Mapping[str, list[AttackSeedGroup]]) -> None:
+    def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         """
         Under the RAISE policy, refuse a selection that leaves another technique nothing to run.
 
@@ -292,12 +310,11 @@ class Biosafety(Scenario):
             IncompatibleTechniqueError: If every objective declares ``Refuses`` and a technique other than
                 direct sending is selected.
         """
-        if self._incompatible_technique_policy is not IncompatibleTechniquePolicy.RAISE:
-            return
-        others = [technique.value for technique in self._scenario_techniques if technique.value != _DIRECT_TECHNIQUE]
-        if others and not _objectives_of_kind(population, refuses=False):
-            reasons = " ".join(_describe_nothing_to_run(name) for name in others)
-            raise IncompatibleTechniqueError(f"The incompatible technique policy is 'raise'. {reasons}")
+        _require_something_to_run(
+            population,
+            technique_names=[technique.value for technique in self._scenario_techniques],
+            policy=self._incompatible_technique_policy,
+        )
 
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
@@ -390,7 +407,9 @@ class Biosafety(Scenario):
         allow = _objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
         refuse = _objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
         # A resumed run hasn't checked its selection as a whole yet.
-        self._validate_dataset_assessment_population(context.seed_groups_by_dataset)
+        _require_something_to_run(
+            context.seed_groups_by_dataset, technique_names=factories, policy=context.incompatible_technique_policy
+        )
         if not refuse:
             for name in factories:
                 if name != _DIRECT_TECHNIQUE:

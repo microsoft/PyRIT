@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -47,7 +48,7 @@ from pyrit.scenario import (
     DatasetSource,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError
+from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError, IncompatibleTechniquePolicy
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
@@ -1110,6 +1111,20 @@ async def test_another_technique_with_nothing_to_run_follows_the_incompatible_te
 
     assert f"Skipping {_NOTHING_TO_RUN}" in caplog.text
     assert {atomic.technique_name for atomic in scenario._atomic_attacks} == {"prompt_sending"}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_the_build_reads_the_incompatible_technique_policy_from_its_context_async() -> None:
+    scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True], policy="skip")
+    await scenario.initialize_async()
+    groups = scenario._dataset_config._passed_seed_groups()
+    context = replace(
+        scenario._build_scenario_context(seed_groups_by_dataset={"airt_biosafety": groups}),
+        incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE,
+    )
+
+    with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
+        await scenario._build_atomic_attacks_async(context=context)
 
 
 @pytest.mark.usefixtures("patch_central_database")
