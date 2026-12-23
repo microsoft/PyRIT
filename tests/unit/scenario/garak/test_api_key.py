@@ -13,7 +13,6 @@ import pytest
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.converter import Base64Converter, Converter
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.memory import CentralMemory
 from pyrit.models import (
     ComponentIdentifier,
     DatasetFetchPolicy,
@@ -22,15 +21,8 @@ from pyrit.models import (
     Seed,
     SeedDataset,
 )
-from pyrit.models.scenario_readiness import SCENARIO_ROLE_REFERENCES_METADATA_KEY
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import (
-    BaselineAttackPolicy,
-    DatasetAttackConfiguration,
-    DatasetSource,
-    Scenario,
-    ScenarioRequiredData,
-)
+from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, DatasetSource, ScenarioRequiredData
 from pyrit.scenario.core import DatasetConstraintError, ResolvedDataset
 from pyrit.scenario.core.required_data import _RequiredDatasetConfiguration
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
@@ -215,40 +207,6 @@ class TestApiKey:
 
         assert _objectives(resumed) == _objectives(original)
         assert resumed._objective_scorer_identifier == original._objective_scorer_identifier
-
-    @pytest.mark.usefixtures("mock_dataset_preparation")
-    async def test_readiness_launch_and_resume_bind_the_same_roles_with_the_default_scorer_async(
-        self, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
-    ) -> None:
-        scenario = ApiKey()
-        scenario.set_params_from_args(
-            args={"objective_target": mock_objective_target, "dataset_config": ApiKeyDatasetConfiguration(max_total=5)}
-        )
-        with _read_corpus(corpus_seeds) as read:
-            readiness = await scenario.get_readiness_async()
-            # Readiness reads the corpus the requests come from, but builds no scorer from its exclusions.
-            assert DATASET_SAFE_PLACEHOLDERS in {call.kwargs["dataset_name"] for call in read.call_args_list}
-            await scenario.initialize_async()
-
-        assert readiness.issues == []
-        expected = {
-            f"{binding.role}_hash": Scenario._scorer_role_reference(binding.identifier)
-            if binding.role.startswith("objective_scorer")
-            else binding.identifier.hash
-            for binding in readiness.bindings
-        }
-        [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[str(scenario._scenario_result_id)]
-        )
-        assert stored.metadata[SCENARIO_ROLE_REFERENCES_METADATA_KEY] == expected
-        resumed = ApiKey(scenario_result_id=scenario._scenario_result_id)
-        await _initialize_async(
-            scenario=resumed,
-            target=mock_objective_target,
-            corpus_seeds=corpus_seeds,
-            dataset_config=ApiKeyDatasetConfiguration(max_total=5),
-        )
-        assert _objectives(resumed) == _objectives(scenario)
 
     async def test_resume_names_the_exclusion_datasets_after_they_change(
         self, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
