@@ -160,7 +160,7 @@ An operator's message records the agent target, optional page reference, and opt
 
 Memory saves a proposed change in `AgentCallEntries` in the same transaction as its tool round. The tool result references the call by ID. The call holds the validated arguments, status, and outcome. Only the conversation owner can approve or dismiss it.
 
-The database admits one turn or approval at a time for a conversation. A confirmed refusal allows another attempt. An unknown outcome does not. Replacing a proposal requires its exact ID and leaves the earlier call in history.
+The database admits one turn or approval at a time for a conversation, through a short lease that the worker running it renews. A confirmed refusal allows another attempt. An unknown outcome does not. Replacing a proposal requires its exact ID and leaves the earlier call in history.
 
 (componentidentifiers)=
 ## ComponentIdentifiers

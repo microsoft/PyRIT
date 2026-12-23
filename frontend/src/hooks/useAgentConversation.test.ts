@@ -456,4 +456,32 @@ describe('useAgentConversation', () => {
       expect(result.current.activeDecision).toBeNull()
     })
   })
+
+  it('should still announce a call whose answer was lost after the owner opened another conversation', async () => {
+    const call = proposedCall()
+    const executed = jest.fn<void, [AgentCall]>()
+    const stalled = deferred<AgentConversationResponse>()
+    const confirmed = deferred<AgentConversationResponse>()
+    saveAgentPane({ conversationId: 'c1' })
+    api.getConversation
+      .mockResolvedValueOnce(read(PROPOSAL_MESSAGES, null, false, { calls: [call] }))
+      .mockReturnValueOnce(stalled.promise)
+      .mockReturnValueOnce(confirmed.promise)
+      .mockResolvedValueOnce(read([], null, false, { id: 'c2' }))
+    api.executeCall.mockRejectedValueOnce({ isAxiosError: true, code: 'ECONNABORTED' })
+    const { result } = renderHook(() => {
+      useOperationExecuted(executed)
+      return useAgentConversation('alice')
+    }, { wrapper })
+    await waitFor(() => expect(result.current.conversation?.id).toBe('c1'))
+
+    await act(async () => { await result.current.proposalActions.execute(call.id) })
+    act(() => { result.current.open('c2') })
+    await act(async () => { confirmed.resolve(read([], null, false, { calls: [proposedCall({ status: 'succeeded' })] })) })
+
+    await waitFor(() => expect(executed).toHaveBeenCalledWith(proposedCall({ status: 'succeeded' })))
+    expect(api.getConversation).toHaveBeenNthCalledWith(3, 'c1', PROPOSAL_MESSAGES.at(-1)?.turn_number, expect.anything())
+    expect(result.current.conversation?.id).toBe('c2')
+    expect(executed).toHaveBeenCalledTimes(1)
+  })
 })

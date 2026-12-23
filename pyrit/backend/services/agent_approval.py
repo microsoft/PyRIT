@@ -3,7 +3,11 @@
 
 """Owner decisions on stored REST calls. Tool providers never receive an execution capability."""
 
+import asyncio
 import json
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Any, Literal
 from uuid import UUID
 
@@ -15,6 +19,47 @@ from pyrit.backend.services.agent_tools import AgentRestToolset
 from pyrit.memory import CentralMemory
 from pyrit.models import CoPyRITFindingProposal, CoPyRITFindingValues
 from pyrit.models.agent_approval import CoPyRITPendingCall
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def hold_agent_lease_async(*, conversation_id: UUID, holder_id: UUID) -> AsyncGenerator[None, None]:
+    """
+    Renew a conversation's lease for the turn or approved call holding it while the block runs.
+
+    Renewing well before the lease expires keeps a long turn or call from being read as abandoned, while a worker
+    that stops renewing, as after a crash, frees the conversation within one lease.
+
+    Args:
+        conversation_id (UUID): The agent conversation.
+        holder_id (UUID): The turn or approved call holding its lease.
+
+    Yields:
+        None: While the lease is renewed.
+    """
+    renewal = asyncio.create_task(_renew_agent_lease_async(conversation_id=conversation_id, holder_id=holder_id))
+    try:
+        yield
+    finally:
+        renewal.cancel()
+        # Waiting doesn't raise the renewal's cancellation, so a cancellation of the caller still propagates.
+        await asyncio.wait([renewal])
+
+
+async def _renew_agent_lease_async(*, conversation_id: UUID, holder_id: UUID) -> None:
+    memory = CentralMemory.get_memory_instance()
+    interval = memory.COPYRIT_AGENT_LEASE.total_seconds() / 3
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            renewed = await memory.renew_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=holder_id)
+        except Exception:
+            logger.exception("Renewing the lease of %s in agent conversation %s failed", holder_id, conversation_id)
+            continue
+        if not renewed:
+            logger.warning("Agent conversation %s no longer holds the lease of %s", conversation_id, holder_id)
+            return
 
 
 class AgentProposalConflictError(RuntimeError):
@@ -101,9 +146,10 @@ class AgentApprovalService:
             "The outcome could not be confirmed. Check the destination before requesting another change."
         )
         try:
-            text, failed = await toolset.call_async(
-                name=call.operation, arguments=arguments, authorization=authorization, compact=False
-            )
+            async with hold_agent_lease_async(conversation_id=call.conversation_id, holder_id=call.id):
+                text, failed = await toolset.call_async(
+                    name=call.operation, arguments=arguments, authorization=authorization, compact=False
+                )
             if failed:
                 code, reason = toolset.read_failure(text)
                 if 400 <= code < 500 and code != 408:

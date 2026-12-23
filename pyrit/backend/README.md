@@ -1402,7 +1402,9 @@ the reviewed finding version at write time. A **409** with type `/errors/stale-f
 the owner must review a fresh proposal. A confirmed save returns `result.finding_id` and, for a
 create or update, `result.values`.
 
-The database coordinates turns and owner decisions across workers. An approval claims its
+The database coordinates turns and owner decisions across workers. A running turn or approval
+holds the conversation with a 60-second lease that its worker renews, so after a crash the
+conversation can continue within a minute and an unfinished approval reads as `unknown`. An approval claims its
 call before contacting the destination and records the outcome afterward. No transaction stays
 open during the request. Keep worker affinity for stopping a live reply, which runs in its
 original process. Live runtime reinitialization is refused during a turn or decision. Shutdown
