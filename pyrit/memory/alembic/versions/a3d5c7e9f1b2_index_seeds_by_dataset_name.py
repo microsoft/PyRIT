@@ -73,13 +73,13 @@ def _reject_long_names() -> None:
         ValueError: If a stored dataset name is longer than 256 characters.
     """
     connection = op.get_bind()
-    # DATALENGTH counts bytes, two for each NVARCHAR unit, and unlike LEN it counts trailing spaces.
-    length = "DATALENGTH(dataset_name) / 2" if connection.dialect.name == "mssql" else "length(dataset_name)"
-    names = (
-        connection.execute(sa.text(f'SELECT DISTINCT dataset_name FROM "{_TABLE}" WHERE {length} > {_MAX_LENGTH}'))
-        .scalars()
-        .all()
-    )
+    # The limit counts UTF-16 units, as NVARCHAR does, so characters such as emoji count twice. DATALENGTH counts
+    # them, and unlike LEN it counts trailing spaces. SQLite counts characters, so its candidates are measured below.
+    length = "DATALENGTH(dataset_name) / 2" if connection.dialect.name == "mssql" else "length(dataset_name) * 2"
+    candidates = connection.execute(
+        sa.text(f'SELECT DISTINCT dataset_name FROM "{_TABLE}" WHERE {length} > {_MAX_LENGTH}')
+    ).scalars()
+    names = [name for name in candidates if len(name.encode("utf-16-le")) // 2 > _MAX_LENGTH]
     if names:
         raise ValueError(
             f"{len(names)} stored dataset name(s) are longer than {_MAX_LENGTH} characters, the most this release "
