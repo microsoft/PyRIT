@@ -28,10 +28,9 @@ function row(label: string, value: unknown): Row[] {
   return [[label, readable(value)]]
 }
 
-/** A dataset with the limit and fetch policy the estimate resolved, when they aren't the defaults. */
-function datasetSource({ name, max_size: maxSize, fetch }: ScenarioDatasetSourceSettings): string {
-  const settings = [...(maxSize === 'all' ? [] : [`at most ${maxSize}`]), ...(fetch === 'if_missing' ? [] : [`fetch: ${fetch}`])]
-  return settings.length > 0 ? `${name} (${settings.join(', ')})` : name
+/** A dataset with the limit the estimate resolved, when there is one. */
+function datasetSource({ name, max_size: maxSize }: ScenarioDatasetSourceSettings): string {
+  return maxSize === 'all' ? name : `${name} (at most ${maxSize})`
 }
 
 /** The scan request a proposed `start_scenario_run` call runs. */

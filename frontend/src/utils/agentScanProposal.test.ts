@@ -3,9 +3,7 @@ import type { AgentScanEstimate, ScenarioDatasetSettings } from '@/types'
 import { describeScanEstimate, describeScanReview } from './agentScanProposal'
 
 const BASE = { scenario_name: 'airt.jailbreak', target_name: 'chat' }
-const DATASETS: ScenarioDatasetSettings = {
-  sources: [], max_per_dataset: 'all', max_total: 'all', fetch: 'if_missing', filters: {},
-}
+const DATASETS: ScenarioDatasetSettings = { sources: [], max_per_dataset: 'all', max_total: 'all', filters: {} }
 const ESTIMATE: AgentScanEstimate = {
   status: 'exact', estimated_attack_count: 4, effective_datasets: DATASETS,
   components: [
@@ -32,22 +30,22 @@ describe('describeScanReview', () => {
     ])
   })
 
-  it('should show resolved dataset limits, fetch policies, filters, and parameters that differ from the defaults', () => {
+  it('should show resolved dataset limits, filters, and parameters that differ from the defaults', () => {
     const estimate: AgentScanEstimate = {
       ...ESTIMATE,
       effective_datasets: {
         sources: [
-          { name: 'harmbench', max_size: 5, fetch: 'always', configured_provider: false },
-          { name: 'stored', max_size: 'all', fetch: 'if_missing', configured_provider: false },
+          { name: 'harmbench', max_size: 5, configured_provider: false },
+          { name: 'stored', max_size: 'all', configured_provider: false },
         ],
-        max_per_dataset: 3, max_total: 6, fetch: 'if_missing', filters: { harm_categories: ['cyber', 'fraud'] },
+        max_per_dataset: 3, max_total: 6, filters: { harm_categories: ['cyber', 'fraud'] },
       },
       effective_parameters: { max_turns: 4 },
     }
 
     const rows = describeScanReview({ ...BASE, max_concurrency: 2 }, { estimate, max_concurrency: 10 })
 
-    expect(rows).toContainEqual(['Datasets', 'harmbench (at most 5, fetch: always), stored'])
+    expect(rows).toContainEqual(['Datasets', 'harmbench (at most 5), stored'])
     expect(rows).toContainEqual(['Objectives', '3 per dataset · 6 in total · 2 at a time'])
     expect(rows).toContainEqual(['Dataset filters', 'harm_categories: cyber, fraud'])
     expect(rows).toContainEqual(['Scenario parameters', 'max_turns: 4'])
