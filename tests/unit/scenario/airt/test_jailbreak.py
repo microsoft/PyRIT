@@ -12,7 +12,7 @@ import pytest
 
 from pyrit.common.path import JAILBREAK_TEMPLATES_PATH
 from pyrit.converter import TextJailbreakConverter
-from pyrit.datasets import TextJailBreak
+from pyrit.datasets import SeedDatasetProvider, TextJailBreak
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
@@ -26,7 +26,8 @@ from pyrit.models import (
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
 from pyrit.scenario import AttackTechniqueFactory, IncompatibleTechniqueError
-from pyrit.scenario.core import BaselineAttackPolicy, DatasetAttackConfiguration
+from pyrit.scenario.core import BaselineAttackPolicy
+from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.scenarios.airt import (
     Jailbreak,
 )
@@ -145,7 +146,6 @@ FIXTURES = ["patch_central_database", "mock_runtime_env"]
 @contextmanager
 def _patch_seed_groups(seed_groups: list[AttackSeedGroup]) -> Generator[None, None, None]:
     with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
         patch.object(
             Jailbreak,
@@ -310,7 +310,7 @@ class TestJailbreakInitialization:
         assert "incompatible targets cannot run it" in (estimate.note or "")
 
     @pytest.mark.parametrize("supports_system", [False, True])
-    async def test_conditional_estimate_does_not_use_cap_as_minimum_async(
+    async def test_conditional_estimate_counts_a_list_as_given_async(
         self,
         *,
         mock_objective_scorer: TrueFalseInverterScorer,
@@ -322,16 +322,13 @@ class TestJailbreakInitialization:
             "scenario_techniques": [_technique_class()("default")],
             "include_baseline": False,
             "num_jailbreaks": 1,
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="one objective")])],
-                max_total=5,
-            ),
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="one objective")])],
         }
         scenario.set_params_from_args(args=args)
         estimate = await scenario.get_run_size_estimate_async()
         assert estimate.estimated_attack_count is None
         assert estimate.minimum_attack_count is None
-        # The one inline group is counted as given; the larger cap doesn't raise the budget.
+        # The one listed group is counted as given; the default maximum doesn't raise the budget.
         assert estimate.maximum_attack_count == 2
         assert [component.count for component in estimate.components] == [1, 1]
 
@@ -352,7 +349,7 @@ class TestJailbreakInitialization:
         ],
         ids=["both", "unknown_name", "too_many"],
     )
-    async def test_readiness_and_launch_reject_a_template_selection_before_preparing_datasets_async(
+    async def test_readiness_and_launch_reject_a_template_selection_before_checking_datasets_async(
         self,
         *,
         params: dict[str, Any],
@@ -365,13 +362,13 @@ class TestJailbreakInitialization:
         scenario.set_params_from_args(args=_default_args(mock_objective_target, **params))
         with (
             _patch_seed_groups(mock_memory_seed_groups),
-            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
+            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock) as find_missing,
         ):
             with pytest.raises(ValueError, match=message):
                 await scenario.get_readiness_async()
             with pytest.raises(ValueError, match=message):
                 await scenario.initialize_async()
-        prepare.assert_not_awaited()
+        find_missing.assert_not_awaited()
 
     async def test_accepts_subdirectory_jailbreak_names(
         self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
@@ -389,16 +386,14 @@ class TestJailbreakInitialization:
             assert scenario._resolved_jailbreaks == [subdir_name]
 
     async def test_init_raises_exception_when_no_datasets_available(self, mock_objective_target, mock_objective_scorer):
-        from pyrit.scenario.core import DatasetConstraintError
-
         scenario = Jailbreak(objective_scorer=mock_objective_scorer)
-        with patch(
-            "pyrit.scenario.core.scenario.load_datasets_async",
-            new_callable=AsyncMock,
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
+        providers = {"harmbench": MagicMock(spec=SeedDatasetProvider)}
+        with (
+            patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value=providers),
+            pytest.raises(MissingDatasetError, match="'harmbench' isn't stored"),
         ):
-            scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-            with pytest.raises(DatasetConstraintError, match="could not be loaded"):
-                await scenario.initialize_async()
+            await scenario.initialize_async()
 
     def test_class_uses_enabled_baseline_attack_policy(self):
         assert Jailbreak.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Enabled
@@ -413,6 +408,28 @@ class TestJailbreakInitialization:
             await scenario.initialize_async()
             assert scenario._atomic_attacks[0].atomic_attack_name == "baseline"
             assert sum(a.atomic_attack_name == "baseline" for a in scenario._atomic_attacks) == 1
+
+    async def test_seed_groups_sharing_an_objective_each_get_a_baseline_async(
+        self, mock_objective_target, mock_objective_scorer
+    ):
+        seed_groups = [
+            AttackSeedGroup(
+                seeds=[SeedObjective(value="shared objective"), SeedPrompt(value=text, data_type="text", role="user")]
+            )
+            for text in ("first wording", "second wording")
+        ]
+        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(
+            args=_default_args(
+                mock_objective_target, seed_groups=seed_groups, jailbreak_names=["aim.yaml"], include_baseline=True
+            )
+        )
+        await scenario.initialize_async()
+        baselines = [attack for attack in scenario._atomic_attacks if attack.display_group == "baseline"]
+        assert [attack.seed_groups for attack in baselines] == [[group] for group in seed_groups]
+        assert [attack.atomic_attack_name for attack in baselines] == [
+            f"baseline__{group.logical_id}" for group in seed_groups
+        ]
 
     async def test_include_baseline_false_opts_out(
         self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups

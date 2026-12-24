@@ -1488,9 +1488,7 @@ describe("api service", () => {
       const request = {
         target_name: "my-target",
         techniques: ["prompt_sending"],
-        dataset_names: ["harmbench"],
-        max_dataset_size: 4,
-        dataset_filters: { harm_categories: ["violence"] },
+        seed_groups: { dataset_names: ["harmbench"], max_seed_groups: 4, harm_categories: ["violence"] },
         include_baseline: false,
         scenario_params: { num_jailbreaks: 2, num_attempts_per_template: 1 },
       };

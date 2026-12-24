@@ -12,11 +12,13 @@ interface IdentityDisclosureButtonProps {
   readonly onToggle: () => void
   readonly chevronPosition?: 'before' | 'after'
   readonly className?: string
+  /** What a screen reader calls the button and its details, when they show something other than an identity. */
+  readonly label?: string | undefined
 }
 
 /** The component name that reveals its saved identity JSON. */
 export function IdentityDisclosureButton({
-  name, expanded, controlsId, onToggle, chevronPosition = 'before', className,
+  name, expanded, controlsId, onToggle, chevronPosition = 'before', className, label = `Identity for ${name}`,
 }: IdentityDisclosureButtonProps) {
   const styles = useIdentityDisclosureStyles()
   return (
@@ -27,7 +29,7 @@ export function IdentityDisclosureButton({
       iconPosition={chevronPosition}
       aria-expanded={expanded}
       aria-controls={controlsId}
-      aria-label={`Identity for ${name}`}
+      aria-label={label}
       onClick={(event: MouseEvent<HTMLButtonElement>) => {
         // Disclosures sit inside clickable rows; toggling must not also open the row.
         event.stopPropagation()
@@ -46,16 +48,19 @@ interface IdentityJsonProps {
   /** A line shown above the JSON, such as where the entry comes from. */
   readonly heading?: string | undefined
   readonly className?: string
+  readonly label?: string | undefined
 }
 
 /** The saved identity JSON, scrolled into view when it is revealed. */
-export function IdentityJson({ id, name, identity, heading, className }: IdentityJsonProps) {
+export function IdentityJson({
+  id, name, identity, heading, className, label = `Identity for ${name}`,
+}: IdentityJsonProps) {
   const styles = useIdentityDisclosureStyles()
   const reveal = useCallback((element: HTMLDivElement | null): void => {
     element?.scrollIntoView({ block: 'nearest', inline: 'start' })
   }, [])
   return (
-    <div ref={reveal} id={id} role="region" aria-label={`Identity for ${name}`} className={mergeClasses(styles.details, className)}>
+    <div ref={reveal} id={id} role="region" aria-label={label} className={mergeClasses(styles.details, className)}>
       <pre className={styles.json}>
         {heading && <span className={styles.heading}>{heading}{'\n'}</span>}
         {JSON.stringify(identity, null, 2)}

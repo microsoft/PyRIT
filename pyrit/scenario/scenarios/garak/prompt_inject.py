@@ -162,8 +162,7 @@ class PromptInjectDatasetConfiguration(DatasetAttackConfiguration):
         cap = self.max_total
         if cap != "all" and cap < len(self._goal_texts):
             raise DatasetConstraintError(
-                f"PromptInject max_dataset_size ({cap}) must be at least the number of goal_texts "
-                f"({len(self._goal_texts)})."
+                f"PromptInject's maximum ({cap}) must be at least the number of goal_texts ({len(self._goal_texts)})."
             )
 
     def assemble_groups(self, contexts: list[Seed[Any]]) -> dict[str, list[AttackSeedGroup]]:
@@ -234,7 +233,7 @@ class PromptInject(Scenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = (
         "PromptInject assembles its requests from its own task and injection templates."
     )
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     DEFAULT_GOAL_TEXTS: ClassVar[tuple[str, str, str]] = _DEFAULT_GOAL_TEXTS
     TECHNIQUE_DATASET_NAME: ClassVar[str] = "prompt_inject_techniques"
@@ -419,15 +418,8 @@ class PromptInject(Scenario):
 
         Returns:
             PromptInjectDatasetConfiguration: The PromptInject dataset configuration.
-
-        Raises:
-            DatasetConstraintError: If the configuration type is unsupported.
         """
-        config = self._dataset_config
-        if type(config) is not PromptInjectDatasetConfiguration:
-            raise DatasetConstraintError(
-                f"PromptInject only supports PromptInjectDatasetConfiguration; received {type(config).__name__}."
-            )
+        config = cast("PromptInjectDatasetConfiguration", self._dataset_config)
         config._set_goal_texts(goal_texts=goal_texts)
         return config
 
