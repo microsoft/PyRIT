@@ -57,9 +57,13 @@ def test_each_run_covers_every_python_and_every_os_with_each_extras(*, merge_que
         assert shards == ALL_SHARDS
 
 
-def test_pr_and_merge_queue_together_cover_every_python_on_every_os() -> None:
+def test_pr_and_merge_queue_together_cover_every_python_on_every_os_and_with_each_extras() -> None:
     for os_name, python in product(OPERATING_SYSTEMS, PYTHONS):
         shards = _shards(os_names=[os_name], pythons=[python], extras=EXTRAS, merge_queue=(False, True))
+        assert shards == ALL_SHARDS
+    # Tests of optional features skip without the extras, so each needs a dev_all job on every Python version.
+    for extra, python in product(EXTRAS, PYTHONS):
+        shards = _shards(os_names=OPERATING_SYSTEMS, pythons=[python], extras=[extra], merge_queue=(False, True))
         assert shards == ALL_SHARDS
 
 

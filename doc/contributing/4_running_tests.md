@@ -39,8 +39,8 @@ including failed test runs, with those dimensions in each artifact name.
 version, and extras set. Each job runs a quarter of the test files, rotated so that
 every test runs on every Python version, and on each OS with and without the extras.
 The merge queue rotates differently from the PR checks, so between them every test
-also runs on every pair of OS and Python version. Test files are assigned
-automatically. To run the same files as one job, list them first:
+also runs on every Python version on each OS, and with and without the extras. Test
+files are assigned automatically. To run the same files as one job, list them first:
 
 ```bash
 python -m build_scripts.choose_test_shard --os windows-latest --python 3.12 --extras dev --event pull_request --output test_shard.txt

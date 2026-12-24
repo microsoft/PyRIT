@@ -8,7 +8,8 @@ The workflow has one job for each OS, Python version, and extras set. Each runs 
 files, rotated so that every file runs on:
 
 - every Python version, and each OS with and without the optional extras, in every run;
-- every pair of OS and Python version, between a PR's checks and its merge-queue run.
+- every Python version on each OS, and with and without the extras, between a PR's checks and its
+  merge-queue run.
 
 The rotation needs at least four consecutive Python versions. unit_tests_full.yml runs the whole
 suite in every combination on main.
@@ -24,7 +25,9 @@ SHARD_COUNT = 4
 def choose_shard(*, os_name: str, python_version: str, extras: str, merge_queue: bool) -> int:
     """Get the job's shard, from 0."""
     minor = int(python_version.split(".")[1])
-    return (minor + 2 * (os_name == "windows-latest") + (extras == "dev_all") + 2 * merge_queue) % SHARD_COUNT
+    offset = 2 * (os_name == "windows-latest") + (extras == "dev_all")
+    # Reversing the offsets gives each Python version's jobs the shards that the PR checks left out.
+    return (minor + (SHARD_COUNT - 1 - offset if merge_queue else offset)) % SHARD_COUNT
 
 
 def shard_files(*, shard: int, root: Path) -> list[str]:

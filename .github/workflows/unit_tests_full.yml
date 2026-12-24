@@ -58,8 +58,6 @@ jobs:
           # The macOS runners have 3 CPUs and 7 GB of memory, against 4 CPUs and 16 GB on the
           # others. Four workers make them swap, which slows the suite and trips timing tests.
           PYTEST_WORKERS: ${{ runner.os == 'macOS' && '2' || '4' }}
-          # Retry once, so that the issue reports failures that repeat rather than timing flakes.
-          PYTEST_ARGS: --reruns 1
         run: make unit-test-junit
 
       - name: Upload JUnit results
@@ -89,7 +87,7 @@ jobs:
         run: |
           jobs=$(gh run view "$GITHUB_RUN_ID" --json jobs \
             --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "- [\(.name)](\(.url))"')
-          body=$(printf 'These unit-test jobs failed on %s, after one retry of each failed test:\n\n%s\n\nThe merge queue runs only part of this matrix, so the cause may be any change since the last full run that passed.\n' \
+          body=$(printf 'These unit-test jobs failed on %s:\n\n%s\n\nThe merge queue runs only part of this matrix, so the cause may be any change since the last full run that passed.\n' \
             "$GITHUB_SHA" "$jobs")
           # Only issues this workflow filed: anyone can open an issue with the same title.
           number=$(gh issue list --state open --app github-actions --search "\"$TITLE\" in:title" --json number,title \
