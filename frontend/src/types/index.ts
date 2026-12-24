@@ -525,8 +525,6 @@ export interface AgentLookup {
   readonly arguments: Record<string, unknown>
   /** Whether the call didn't run, or ran and reported an error. */
   readonly failed: boolean
-  /** Whether a registered operation returned a generic approval card rather than a lookup result. */
-  readonly proposed_write?: boolean
 }
 
 /**
@@ -571,7 +569,7 @@ export interface AgentProposalActionFailure {
   readonly uncertain: boolean
 }
 
-export type AgentProposalAction = 'start' | 'dismiss' | 'execute'
+export type AgentProposalAction = 'start' | 'dismiss'
 
 /** The decision being sent, or confirmed by reading the conversation again; no other can be made meanwhile. */
 export interface AgentActiveDecision {
@@ -582,7 +580,6 @@ export interface AgentActiveDecision {
 /** What the conversation's owner can do with the agent's proposals; each decision resolves to why it failed, or null. */
 export interface AgentProposalActions {
   readonly start: (proposalId: string) => Promise<AgentProposalActionFailure | null>
-  readonly execute: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   readonly dismiss: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   /** Has the next message ask the agent to change the proposal `label` names; sends nothing itself. */
   readonly askForChanges: (proposalId: string, label: string) => void

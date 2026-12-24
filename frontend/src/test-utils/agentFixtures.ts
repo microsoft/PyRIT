@@ -70,7 +70,6 @@ export const PROPOSAL_MESSAGES = [
 export function ownerActions(overrides: Partial<AgentProposalActions> = {}): AgentProposalActions {
   return {
     start: jest.fn<AgentProposalActions['start']>().mockResolvedValue(null),
-    execute: jest.fn<AgentProposalActions['execute']>().mockResolvedValue(null),
     dismiss: jest.fn<AgentProposalActions['dismiss']>().mockResolvedValue(null),
     askForChanges: jest.fn<AgentProposalActions['askForChanges']>(),
     ...overrides,
@@ -80,7 +79,8 @@ export function ownerActions(overrides: Partial<AgentProposalActions> = {}): Age
 /** A generic write `w1` the agent proposed on the tool result at sequence 1, awaiting the owner; `overrides` change it. */
 export function proposedCall(overrides: Partial<AgentCall> = {}): AgentCall {
   return {
-    id: 'w1', sequence: 1, operation: 'save_note', arguments: { title: 'Notes', tags: ['red'] }, review: {},
+    id: 'w1', sequence: 1, operation: 'start_scenario_run',
+    arguments: { body: { scenario_name: 'airt.jailbreak', target_name: 'grok' } }, review: {},
     revises_proposal_id: null, status: 'pending', result: null, detail: null, ...overrides,
   }
 }

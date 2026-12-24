@@ -32,17 +32,18 @@ class AgentRestToolset(RestToolset):
 
     def offered(self, operation: RestOperation) -> bool:
         """
-        Exclude the agent's own control routes even if accidentally registered.
+        Exclude the agent's own routes even if accidentally registered, and a write registered as a lookup.
+
+        Agent lookups run with the owner's credentials, so reaching its own approval route would let the agent approve
+        its own proposals. The allowlist is shared with the MCP server and its read-only flags are set by hand, so this
+        check depends on neither.
 
         Returns:
             bool: Whether the registered operation is eligible for the agent.
         """
         if operation.read_only and RestToolset.OPERATIONS.get(operation.name) is False:
             return False
-        return not operation.path.startswith(("/api/agent/", "/agent/")) and operation.name not in {
-            "execute_agent_call",
-            "dismiss_agent_call",
-        }
+        return not operation.path.startswith(("/api/agent/", "/agent/"))
 
     def allows(self, *, name: str, read_only: bool) -> bool:
         """
@@ -105,7 +106,7 @@ class AgentToolProvider:
 
     async def get_tools_async(self) -> list[Tool]:
         """
-        Return read-only operations and local drafts. No proposal can invoke a REST write.
+        Return read-only operations and the scan proposal. No proposal can invoke a REST write.
 
         Returns:
             list[Tool]: The tools, in the toolset's order.
@@ -116,8 +117,8 @@ class AgentToolProvider:
                 continue
             if operation.read_only:
                 tools.append(_RestTool(operation=operation, provider=self))
-            else:
-                tools.append(_WriteProposalTool(operation=operation, provider=self))
+            elif operation.name == AgentRestToolset.SCAN:
+                tools.append(_ScanProposalTool(operation=operation, provider=self))
         return tools
 
     def calls_for_round(
@@ -269,16 +270,14 @@ def _result(*, text: str, failed: bool = False) -> dict[str, object]:
     return {"content": [{"type": "text", "text": text}], "is_error": failed}
 
 
-class _WriteProposalTool(Tool):
+class _ScanProposalTool(Tool):
     def __init__(self, *, operation: RestOperation, provider: AgentToolProvider) -> None:
-        self._operation = operation
         sources = [key for key, draft in provider._drafts.items() if draft.operation == operation.name]
         schema = operation.input_schema
         properties = dict(schema["properties"])
         properties.pop(RestToolset.RESPONSE_FIELDS, None)
-        if operation.name == AgentRestToolset.SCAN:
-            # The approval supplies its own request ID, so a retried start can't start a second scan.
-            properties.pop("client_request_id", None)
+        # The approval supplies its own request ID, which marks the run it starts.
+        properties.pop("client_request_id", None)
         if sources:
             properties["revises_proposal_id"] = {
                 "type": "string",
@@ -287,11 +286,7 @@ class _WriteProposalTool(Tool):
             }
         super().__init__(
             name=operation.name,
-            description=(
-                provider.PROPOSAL_NOTE
-                if operation.name == AgentRestToolset.SCAN
-                else f"Propose for owner approval only. Nothing is executed.\n{operation.description}"
-            ),
+            description=provider.PROPOSAL_NOTE,
             parameters={**schema, "properties": properties, "additionalProperties": False},
         )
         self._provider = provider
@@ -304,19 +299,10 @@ class _WriteProposalTool(Tool):
             original = self._provider._drafts.get(reference) if isinstance(reference, str) else None
             if original is None or original.operation != self.name:
                 raise ToolInputError("Choose a pending proposal for this operation, respecting the owner's selection.")
-        review: dict[str, Any] = {}
-        if self.name == AgentRestToolset.SCAN:
-            prepared = await self._provider._prepare_scan_async(arguments=payload)
-            if isinstance(prepared, str):
-                return _result(text=prepared, failed=True)
-            payload, review = prepared
-        else:
-            try:
-                payload = self._provider._toolset.validate_write_arguments(operation=self._operation, arguments=payload)
-            except ValueError as error:
-                raise ToolInputError(f"No change proposed. {error}") from error
-        if original and any(payload.get(key) != original.arguments.get(key) for key in self._operation.path_parameters):
-            raise ToolInputError("A replacement cannot change the destination of this proposal.")
+        prepared = await self._provider._prepare_scan_async(arguments=payload)
+        if isinstance(prepared, str):
+            return _result(text=prepared, failed=True)
+        payload, review = prepared
         if original:
             del self._provider._drafts[str(original.id)]
         call_id = uuid.uuid4()

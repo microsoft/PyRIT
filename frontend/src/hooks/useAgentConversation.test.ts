@@ -324,8 +324,8 @@ describe('useAgentConversation', () => {
     }, { wrapper })
     await waitFor(() => expect(result.current.conversation?.id).toBe('c1'))
 
-    await act(async () => { await result.current.proposalActions.execute(call.id) })
-    expect(result.current.activeDecision).toEqual({ proposalId: call.id, action: 'execute' })
+    await act(async () => { await result.current.proposalActions.start(call.id) })
+    expect(result.current.activeDecision).toEqual({ proposalId: call.id, action: 'start' })
     expect(executed).not.toHaveBeenCalled()
     expect(api.getConversation).toHaveBeenLastCalledWith('c1', 2, expect.anything(), undefined)
 
@@ -359,7 +359,7 @@ describe('useAgentConversation', () => {
     }, { wrapper })
     await waitFor(() => expect(result.current.conversation?.id).toBe('c1'))
 
-    await act(async () => { await result.current.proposalActions.execute(call.id) })
+    await act(async () => { await result.current.proposalActions.start(call.id) })
     act(() => { result.current.open('c2') })
     await act(async () => { confirmed.resolve(read([], null, false, { calls: [proposedCall({ status: 'succeeded' })] })) })
 

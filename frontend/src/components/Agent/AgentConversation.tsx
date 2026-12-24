@@ -19,19 +19,16 @@ import { useAgentConversationStyles } from './AgentConversation.styles'
 import { focusAgentMessageBox } from './agentPaneIds'
 import { ToggledRegion } from './ProposalCard'
 import ScanProposalCard from './ScanProposalCard'
-import WriteProposalCard from './WriteProposalCard'
 
 function describeLookups(lookups: readonly AgentLookup[]): string {
   const scans = lookups.filter((lookup: AgentLookup) => lookup.name === SCAN_OPERATION)
   const failedScans = scans.filter((lookup: AgentLookup) => lookup.failed).length
   const proposedScans = scans.length - failedScans
-  const changes = lookups.filter((lookup: AgentLookup) => lookup.proposed_write && lookup.name !== SCAN_OPERATION).length
-  const lookedUp = lookups.length - scans.length - changes
+  const lookedUp = lookups.length - scans.length
   const parts: string[] = []
   if (lookedUp) parts.push(`Looked up ${lookedUp} ${lookedUp === 1 ? 'thing' : 'things'}`)
   if (proposedScans) parts.push(`proposed ${proposedScans === 1 ? 'a scan' : `${proposedScans} scans`}`)
   if (failedScans) parts.push(`tried to propose ${failedScans === 1 ? 'a scan' : `${failedScans} scans`}`)
-  if (changes) parts.push(`proposed ${changes === 1 ? 'a change' : `${changes} changes`}`)
   const summary = [...parts, 'nothing sent'].join(' · ')
   return summary.charAt(0).toUpperCase() + summary.slice(1)
 }
@@ -95,7 +92,7 @@ function ProposalGroup({ proposals, current, ...controls }: ProposalGroupProps) 
   const cards = proposals.map((proposal: AgentCall) => (
     proposal.operation === SCAN_OPERATION
       ? <ScanProposalCard key={proposal.id} proposal={proposal} current={singleCurrent} {...controls} />
-      : <WriteProposalCard key={proposal.id} proposal={proposal} current={singleCurrent} {...controls} />
+      : null
   ))
   if (proposals.length === 1) return <>{cards}</>
 

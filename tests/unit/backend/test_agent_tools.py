@@ -3,9 +3,9 @@
 
 import json
 from typing import Any
+from unittest.mock import patch
 
 import pytest
-from fastapi import FastAPI
 
 from pyrit.backend.main import app
 from pyrit.backend.rest_tools import RestToolset
@@ -26,16 +26,21 @@ async def test_the_agent_exposes_only_read_only_rest_operations_and_scan_proposa
     assert "client_request_id" not in proposal.parameters["properties"]
 
 
-async def test_only_lookups_are_dispatched_and_registered_writes_are_intercepted() -> None:
+async def test_only_lookups_are_dispatched_and_a_scan_start_is_only_proposed() -> None:
     toolset = MockRestToolset(
-        results={"list_targets": {"items": []}, "new_write": {}, "get_target": {"name": "chat"}},
-        writes={"new_write"},
+        results={
+            "list_targets": {"items": []},
+            "start_scenario_run": {},
+            "get_target": {"name": "chat"},
+            "estimate_scenario_run_size": {},
+        },
+        writes={"start_scenario_run"},
         failing={"get_target"},
     )
     provider = AgentToolProvider(toolset=toolset, authorization="Bearer alice-token")
 
-    list_targets, write, get_target = await provider.get_tools_async()
-    proposal = await write.execute_async(arguments={})
+    list_targets, start, get_target, _ = await provider.get_tools_async()
+    proposal = await start.execute_async(arguments={"body": {"scenario_name": "airt.jailbreak", "target_name": "chat"}})
     assert isinstance(proposal, dict)
     assert json.loads(proposal["content"][0]["text"])["status"] == "awaiting_approval"
     output = await list_targets.execute_async(arguments={})
@@ -48,42 +53,23 @@ async def test_only_lookups_are_dispatched_and_registered_writes_are_intercepted
     # The shape of an MCP tool result, which saved conversations already hold.
     assert output == {"content": [{"type": "text", "text": json.dumps({"items": []})}], "is_error": False}
     assert failed == {"content": [{"type": "text", "text": json.dumps({"name": "chat"})}], "is_error": True}
-    assert toolset.calls == [
-        ("list_targets", {}, "Bearer alice-token"),
-        ("get_target", {"name": "chat"}, "Bearer alice-token"),
-    ]
+    assert [call[0] for call in toolset.calls] == ["estimate_scenario_run_size", "list_targets", "get_target"]
 
 
-async def test_control_endpoints_are_not_agent_tools_even_if_registered() -> None:
-    toolset = MockRestToolset(
-        results={"execute_agent_call": {}, "dismiss_agent_call": {}, "start_scenario_run": {}, "list_notes": {}},
-        writes={"execute_agent_call"},
-    )
-    tools = await AgentToolProvider(toolset=toolset, authorization=None).get_tools_async()
-    assert [tool.name for tool in tools] == ["list_notes"]
+def test_no_agent_route_is_registered_as_a_tool() -> None:
+    for toolset in (RestToolset(app=app), AgentRestToolset(app=app)):
+        assert [operation.name for operation in toolset.operations if operation.path.startswith("/api/agent/")] == []
 
 
-async def test_registered_write_checks_its_schema_and_never_dispatches() -> None:
-    application = FastAPI()
+async def test_the_agents_own_routes_are_never_its_tools_even_if_registered() -> None:
+    own = {"get_agent_conversation": True, "execute_agent_call": True, "dismiss_agent_call": False}
+    with patch.object(AgentRestToolset, "OPERATIONS", {**AgentRestToolset.OPERATIONS, **own}):
+        toolset = AgentRestToolset(app=app)
+        assert own.keys() <= {operation.name for operation in toolset.operations}
+        tools = await AgentToolProvider(toolset=toolset, authorization=None).get_tools_async()
 
-    @application.post("/api/notes/{note_id}")
-    async def save_note_async(note_id: int, body: dict[str, str]) -> None:
-        pytest.fail("Proposing a note must not execute the write")
-
-    class NoteTools(AgentRestToolset):
-        OPERATIONS = {"save_note": False}
-
-    (draft,) = await AgentToolProvider(toolset=NoteTools(app=application), authorization=None).get_tools_async()
-    with pytest.raises(ToolInputError, match="required"):
-        await draft.execute_async(arguments={"note_id": 1})
-    with pytest.raises(ToolInputError, match="note_id"):
-        await draft.execute_async(arguments={"note_id": "bad", "body": {"title": "Review"}})
-    proposed = await draft.execute_async(arguments={"note_id": 1, "body": {"title": "Review"}})
-    assert isinstance(proposed, dict)
-    assert json.loads(proposed["content"][0]["text"]) == {
-        "status": "awaiting_approval",
-        "call_id": proposed["pending_call_id"],
-    }
+    assert not own.keys() & {tool.name for tool in tools}
+    assert not any(toolset.allows(name=name, read_only=read_only) for name, read_only in own.items())
 
 
 async def _propose_async(toolset: MockRestToolset, arguments: dict[str, object]) -> tuple[bool, str]:

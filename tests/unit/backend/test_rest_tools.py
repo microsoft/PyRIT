@@ -158,17 +158,6 @@ def test_tools_are_rest_operations_named_after_their_route_functions(toolset: Re
     assert operations["create_thing"].input_schema["required"] == ["body"]
 
 
-def test_proposed_write_uses_route_validation_without_running_the_handler(toolset: RestToolset) -> None:
-    operation = next(item for item in toolset.operations if item.name == "create_thing")
-    with pytest.raises(ValueError, match="body"):
-        toolset.validate_write_arguments(operation=operation, arguments={"body": {}})
-    with pytest.raises(ValueError, match="Unexpected"):
-        toolset.validate_write_arguments(operation=operation, arguments={"body": {"name": "Notes"}, "id": "extra"})
-    assert toolset.validate_write_arguments(operation=operation, arguments={"body": {"name": "Notes"}}) == {
-        "body": {"name": "Notes"}
-    }
-
-
 async def test_an_owner_receipt_does_not_truncate_reviewed_text(toolset: RestToolset) -> None:
     body = {"name": "a" * (RestToolset.MAX_TEXT_CHARS + 1)}
     text, failed = await toolset.call_async(

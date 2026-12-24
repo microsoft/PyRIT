@@ -468,10 +468,11 @@ async def test_a_reply_its_tool_loop_stops_ends_as_failed_with_why_and_the_next_
 async def test_reading_during_a_turn_lists_its_lookups_by_the_rule_its_saved_messages_follow(
     agent_target: MockAgentTarget, lookup_tools: MockRestToolset, sqlite_instance: MemoryInterface
 ) -> None:
+    scan = {"body": {"scenario_name": "airt.jailbreak", "target_name": "chat"}}
     lookup_tools.failing.add("get_target")
-    lookup_tools.results["save_note"] = {}
-    lookup_tools.writes.add("save_note")
-    agent_target.calls = [("list_targets", {}), ("get_target", {"name": "chat"}), ("save_note", {})]
+    lookup_tools.results.update({"start_scenario_run": {}, "estimate_scenario_run_size": {}})
+    lookup_tools.writes.add("start_scenario_run")
+    agent_target.calls = [("list_targets", {}), ("get_target", {"name": "chat"}), ("start_scenario_run", scan)]
     agent_target.hold = asyncio.Event()
     service = AgentService()
     conversation, _ = await _send_async(service, toolset=lookup_tools, wait=False)
@@ -486,9 +487,9 @@ async def test_reading_during_a_turn_lists_its_lookups_by_the_rule_its_saved_mes
     assert running.active_turn.lookups == [
         CoPyRITAgentLookup(name="list_targets", arguments={}, failed=False),
         CoPyRITAgentLookup(name="get_target", arguments={"name": "chat"}, failed=True),
-        CoPyRITAgentLookup(name="save_note", arguments={}, failed=False, proposed_write=True),
+        CoPyRITAgentLookup(name="start_scenario_run", arguments=scan, failed=False),
     ]
-    assert [name for name, _, _ in lookup_tools.calls] == ["list_targets", "get_target"]
+    assert [name for name, _, _ in lookup_tools.calls] == ["list_targets", "get_target", "estimate_scenario_run_size"]
     assert [lookup for detail in saved.message_details for lookup in detail.lookups] == running.active_turn.lookups
 
 
@@ -876,37 +877,24 @@ async def test_a_turn_that_loses_its_lease_stops_and_saves_nothing_more(
 
 
 async def test_an_approved_call_renews_its_lease_and_reads_as_a_decision_not_a_turn(
-    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
 ) -> None:
-    toolset = MockRestToolset(results={"save_note": {}}, writes={"save_note"})
-    agent_target.calls = [("save_note", {})]
     service = AgentService()
-    conversation, _ = await _send_async(service, toolset=toolset)
-    (call,) = (await _read_async(service, conversation.id)).calls
+    conversation, call_id, start = await _propose_scan_async(service, agent_target, scan_tools)
     holders, renewed, (short_lease, recorded) = _recording_renewals(sqlite_instance)
-    toolset.hold = asyncio.Event()
+    scan_tools.hold = asyncio.Event()
 
     with short_lease, recorded:
-        decision = asyncio.create_task(
-            service.decide_call_async(
-                conversation_id=conversation.id,
-                call_id=call.id,
-                owner_principal=None,
-                dismiss=False,
-                toolset=toolset,
-                authorization=None,
-            )
-        )
+        decision = asyncio.create_task(start())
         await asyncio.wait_for(renewed.wait(), timeout=TEST_WATCHDOG_SECONDS)
         running = await _read_async(service, conversation.id)
-        toolset.hold.set()
+        scan_tools.hold.set()
         decided = await asyncio.wait_for(decision, timeout=TEST_WATCHDOG_SECONDS)
 
-    assert [item.status for item in running.calls] == ["executing"]
-    assert [(item.id, item.status) for item in running.calls] == [(call.id, "executing")]
+    assert [(item.id, item.status) for item in running.calls] == [(call_id, "executing")]
     assert running.active_turn is None and not running.interrupted
     assert decided.status == "succeeded"
-    assert set(holders) == {call.id}
+    assert set(holders) == {call_id}
     assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation.id) is None
 
 

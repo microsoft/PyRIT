@@ -337,7 +337,6 @@ class CoPyRITAgentLookup(BaseModel):
     name: str = Field(..., description="The tool called")
     arguments: dict[str, Any] = Field(..., description="The arguments it was called with")
     failed: bool = Field(..., description="Whether the call didn't run, or ran and reported an error")
-    proposed_write: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class CoPyRITAgentMessageDetails(BaseModel):
@@ -388,7 +387,6 @@ class CoPyRITAgentMessageDetails(BaseModel):
                     name=function.name,
                     arguments=_arguments(function.arguments),
                     failed=piece.id not in succeeded,
-                    proposed_write=piece.id in succeeded and succeeded[piece.id].pending_id is not None,
                 )
                 for piece in message.message_pieces
                 if piece.converted_value_data_type == "function_call"

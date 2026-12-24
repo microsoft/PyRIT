@@ -17,7 +17,6 @@ import type {
   AgentTurnStarted,
   BackendMessage,
 } from '@/types'
-import { SCAN_OPERATION } from '@/utils/agentScanProposal'
 import { mergeBackendMessages } from '@/utils/messageMapper'
 
 import { useAgentPane } from './useAgentPane'
@@ -28,10 +27,6 @@ const READ_RETRY_DELAY_MS = 2_000
 const UNREACHABLE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504])
 const UNREACHABLE_TEXT = "Can't reach the backend. Retrying…"
 
-/** The button that approves a proposal of this operation, whose decision an executing call shows. */
-function approvalAction(operation: string): Exclude<AgentProposalAction, 'dismiss'> {
-  return operation === SCAN_OPERATION ? 'start' : 'execute'
-}
 
 interface ReadFailure {
   readonly detail: string
@@ -234,7 +229,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
       setReadError(null)
       const executing = response.calls.find((call: AgentCall) => call.status === 'executing')
       if (deciding.current !== visit.current) {
-        setDecision(executing ? { proposalId: executing.id, action: approvalAction(executing.operation) } : null)
+        setDecision(executing ? { proposalId: executing.id, action: 'start' } : null)
       }
       confirmCalls(response)
       firstRead = false
@@ -394,8 +389,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
     activeDecision: decision,
     proposalActions: {
       start: (id: string) => decide(id, 'start'),
-      execute: (id: string) => decide(id, 'execute'),
-      dismiss: (id: string) => decide(id, 'dismiss'),
+        dismiss: (id: string) => decide(id, 'dismiss'),
     },
     open,
     startNew,

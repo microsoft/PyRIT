@@ -686,7 +686,7 @@ describe('AgentPane', () => {
   })
 
   describe('Proposals', () => {
-    const CARD = 'Proposed action: save_note'
+    const CARD = 'Proposed scan: airt.jailbreak on grok'
     const NOTE = proposedCall()
 
     /** An incremental read updates the existing proposals without repeating the turn. */
@@ -702,38 +702,10 @@ describe('AgentPane', () => {
       return user
     }
 
-    it.each([
-      ['return focus to the collapsed proposal', false],
-      ['leave focus in the message box if the owner moved it', true],
-    ])('should execute from the keyboard and %s', async (_case: string, moveFocus: boolean) => {
-      const user = renderProposals()
-      const reread = deferred<AgentConversationResponse>()
-      getConversation.mockReturnValueOnce(reread.promise)
-      const executed = proposedCall({ status: 'succeeded' })
-      executeCall.mockResolvedValueOnce(executed)
-      const execute = await screen.findByRole('button', { name: 'Execute' })
-      const box = screen.getByRole('textbox', { name: 'Message the agent' })
-
-      execute.focus()
-      await user.keyboard('{Enter}')
-      expect(execute).toHaveFocus()
-      expect(execute).toHaveAttribute('aria-disabled', 'true')
-      if (moveFocus) await user.click(box)
-      await act(async () => { reread.resolve(updated([executed])) })
-
-      expect(executeCall).toHaveBeenCalledWith('c1', NOTE.id)
-      expect(getConversation).toHaveBeenLastCalledWith('c1', 2, expect.anything(), 0)
-      const toggle = screen.getByRole('button', { name: CARD, expanded: false })
-      await waitFor(() => expect(moveFocus ? box : toggle).toHaveFocus())
-      await user.click(toggle)
-      expect(screen.getByText('Executed')).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: 'Execute' })).not.toBeInTheDocument()
-    })
-
     it('should not offer actions to another reader', async () => {
       renderProposals(false)
-      expect(await screen.findByText('Not executed')).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: /^(Execute|Dismiss|Ask for changes)$/ })).not.toBeInTheDocument()
+      expect(await screen.findByText('Not started')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^(Start|Dismiss|Ask for changes)$/ })).not.toBeInTheDocument()
     })
 
     it('should drop a dismissed proposal reference without losing the message draft', async () => {

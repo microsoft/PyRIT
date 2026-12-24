@@ -195,7 +195,7 @@ describe('ScenarioHistory', () => {
     renderHistory()
     expect(await screen.findByText('No scenario runs found')).toBeInTheDocument()
 
-    act(() => { notifyOperationExecuted(proposedCall({ status: 'succeeded' })) })
+    act(() => { notifyOperationExecuted(proposedCall({ operation: 'create_operation_finding', status: 'succeeded' })) })
     expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(1)
     act(() => { notifyOperationExecuted(scanProposal({ status: 'succeeded', result: { scenario_result_id: 'run-1' } })) })
 

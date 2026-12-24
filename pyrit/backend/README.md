@@ -1376,8 +1376,7 @@ The remaining states are `succeeded`, `dismissed`, and `superseded`. A supersede
 whose `revises_proposal_id` names it.
 
 Each lookup contains the tool `name`, its `arguments`, and `failed`, which is true if the call didn't run, has no
-matching result, or returned an error. `proposed_write` marks a generic proposal, not a completed
-write. `active_turn.lookups` lists calls in completed rounds.
+matching result, or returned an error. `active_turn.lookups` lists calls in completed rounds.
 
 Anyone can list and read conversations, but only the owner can send a message, stop a reply, or
 act on a proposal (others get **403**). The owner is the signed-in user who started the conversation, or the local
@@ -1393,9 +1392,9 @@ even when a turn stops, fails, or is interrupted. Exceeding five minutes or 10 t
 or requesting tool calls the target can't read, ends the turn as failed. The message gives
 the reason. The backend logs failures with their tracebacks, including failures to save a turn end.
 
-`AgentRestToolset.OPERATIONS` registers only lookups by default. If a write is explicitly
-registered, the agent can propose it but cannot run it or call its own approval endpoints.
-The pane registers `start_scenario_run`. A scan proposal is the validated request with the conversation's
+`AgentRestToolset.OPERATIONS` registers only lookups by default. The pane adds `start_scenario_run`, which the
+agent can only propose. It never offers another write or the agent's own routes, even if one is registered.
+A scan proposal is the validated request with the conversation's
 operator label and background preparation. A new scan without initializers is checked by its read-only size
 estimate first, and the card shows the estimate. A new scan that leaves `max_concurrency` out shows the route's
 default instead. Validation and estimate failures produce no proposal. Approval
@@ -1403,7 +1402,7 @@ starts the scan with the call ID as its `client_request_id`, so a refusal after 
 A call is claimed before the start is sent and never sent again unless its refusal was confirmed, so one approval
 starts at most one scan.
 Valid requests return `awaiting_approval` and a server-generated `call_id`. The owner can
-review the arguments, **Execute**, **Dismiss**, or **Ask for changes**. A revision uses the
+review the request, **Start**, **Dismiss**, or **Ask for changes**. A revision uses the
 same tool with `revises_proposal_id` outside `body`. Omit it for independent proposals.
 
 The database coordinates turns and owner decisions across workers. A running turn or approval
