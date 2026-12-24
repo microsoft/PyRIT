@@ -51,10 +51,7 @@ _MIGRATED_ENUMS: dict[str, tuple[str, ...]] = {
     "pyrit.models.parameter": ("ParameterDestination",),
     "pyrit.models.prompt_generation": ("PromptGenerationStatus",),
     "pyrit.models.results.attack_result": ("AttackResultRole",),
-    "pyrit.models.scenario_dataset": (
-        "DatasetFetchPolicy",
-        "DatasetSelectionMode",
-    ),
+    "pyrit.models.scenario_dataset": ("DatasetSelectionMode",),
     "pyrit.models.scenario_dataset_size_estimate": (
         "ScenarioDatasetSizeEstimateKind",
         "DatasetLimitState",

@@ -17,7 +17,6 @@ from sqlalchemy import (
     and_,
     create_engine,
     event,
-    exists,
     func,
     literal_column,
     text,
@@ -39,7 +38,6 @@ from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
     AtomicAttackSeedIdentifierEntry,
     AttackResultEntry,
-    PromptMemoryEntry,
     ScenarioResultEntry,
     UTCDateTime,
 )
@@ -463,44 +461,6 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
 
             # add the encoded token
             cparams["attrs_before"] = {self.SQL_COPT_SS_ACCESS_TOKEN: packed_azure_token}
-
-    def _get_message_pieces_memory_label_conditions(self, *, memory_labels: dict[str, str]) -> list[Any]:
-        """
-        Generate SQL conditions for filtering message pieces by memory labels.
-
-        Uses JSON_VALUE() function specific to SQL Azure to query label fields in JSON format.
-
-        Matches labels on an AttackResultEntry that shares the same conversation_id.
-
-        Args:
-            memory_labels (dict[str, str]): Dictionary of label key-value pairs to filter by.
-
-        Returns:
-            list: List containing a single SQLAlchemy OR condition with bound parameters.
-        """
-        are_label_parts: list[str] = []
-        are_bindparams: dict[str, str] = {}
-
-        for key_index, (key, value) in enumerate(memory_labels.items()):
-            path_param = f"are_ml_path_{key_index}"
-            are_param = f"are_ml_{key_index}"
-            are_label_parts.append(f'JSON_VALUE("AttackResultEntries".labels, :{path_param}) = :{are_param}')
-            are_bindparams[path_param] = f'$."{key}"'
-            are_bindparams[are_param] = str(value)
-
-        combined_are = " AND ".join(are_label_parts)
-        are_match = exists().where(
-            and_(
-                AttackResultEntry.conversation_id == PromptMemoryEntry.conversation_id,
-                AttackResultEntry.labels.isnot(None),
-                cast(
-                    "ColumnElement[bool]",
-                    text(f'ISJSON("AttackResultEntries".labels) = 1 AND {combined_are}').bindparams(**are_bindparams),
-                ),
-            )
-        )
-
-        return [are_match]
 
     def _get_metadata_conditions(self, *, prompt_metadata: dict[str, str | int]) -> list[TextClause]:
         """

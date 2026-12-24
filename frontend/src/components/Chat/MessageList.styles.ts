@@ -57,6 +57,10 @@ export const useMessageListStyles = makeStyles({
     backgroundColor: tokens.colorBrandBackground2,
     border: `1px solid ${tokens.colorBrandStroke2}`,
   },
+  errorMessageContent: {
+    backgroundColor: tokens.colorStatusDangerBackground1,
+    border: `1px solid ${tokens.colorStatusDangerBorder1}`,
+  },
   messageText: {
     whiteSpace: 'pre-wrap',
     wordBreak: 'break-word',
@@ -380,9 +384,44 @@ export const useMessageListStyles = makeStyles({
   errorContainer: {
     marginTop: tokens.spacingVerticalS,
   },
+  errorSummaryRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+  },
   errorDetails: {
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
+  },
+  errorEndpoint: {
+    marginTop: tokens.spacingVerticalXXS,
+    fontFamily: tokens.fontFamilyMonospace,
+    color: tokens.colorStatusDangerForeground1,
+    overflowWrap: 'anywhere',
+  },
+  errorTracebackContainer: {
+    marginTop: tokens.spacingVerticalXS,
+  },
+  errorTracebackToggle: {
+    paddingLeft: 0,
+    paddingRight: 0,
+    minWidth: 'auto',
+    color: tokens.colorStatusDangerForeground1,
+    ...mobileTouchTargetHeight,
+  },
+  errorTracebackBlock: {
+    margin: `${tokens.spacingVerticalXS} 0 0`,
+    padding: tokens.spacingHorizontalS,
+    backgroundColor: tokens.colorNeutralBackground1,
+    border: `1px solid ${tokens.colorStatusDangerBorder1}`,
+    borderRadius: tokens.borderRadiusMedium,
+    fontFamily: tokens.fontFamilyMonospace,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    maxHeight: '320px',
+    overflowY: 'auto',
   },
   mediaActions: {
     display: 'flex',

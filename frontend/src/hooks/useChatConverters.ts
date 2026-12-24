@@ -463,6 +463,7 @@ export function usePieceConverters(
         updates: { ...updates, ...applied },
       }
     }
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a concurrent conversion run can null the ref before this completes
     if (!currentState.current) return
     const completion = completeRun(currentState.current)
     currentState.current = completion.state

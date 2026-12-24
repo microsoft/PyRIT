@@ -21,7 +21,7 @@ import pytest
 from sqlalchemy import ARRAY, DateTime, Integer, String, create_engine, event, inspect, select, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.dialects.sqlite import CHAR, JSON
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.sql.sqltypes import NullType
 
 from pyrit.common import Singleton
@@ -42,6 +42,7 @@ from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
     Conversation,
+    CoPyRITAgentConversation,
     EmbeddingData,
     EmbeddingResponse,
     EmbeddingUsageInformation,
@@ -492,6 +493,72 @@ class _MockEmbeddingGenerator:
             usage=EmbeddingUsageInformation(prompt_tokens=0, total_tokens=0),
             data=[EmbeddingData(embedding=[0.5], index=0, object="mock_object")],
         )
+
+
+@pytest.mark.parametrize("failure", ["provider", "insert"])
+@pytest.mark.parametrize("batch", ["first question", "reply", "multiple messages"])
+async def test_embedding_failure_rolls_back_the_batch_and_allows_retry_async(
+    sqlite_instance: SQLiteMemory, failure: str, batch: str
+) -> None:
+    generator = _MockEmbeddingGenerator()
+    sqlite_instance.memory_embedding = MemoryEmbedding(embedding_model=generator)
+    conversation = CoPyRITAgentConversation(title="Hello")
+    question = MessagePiece(role="user", conversation_id=str(conversation.id), original_value="Hello").to_message()
+    earlier: list[Message] = []
+    messages = [question]
+    if batch != "first question":
+        await sqlite_instance.add_copyrit_agent_conversation_async(conversation=conversation, first_message=question)
+        earlier = [question]
+        messages = [
+            MessagePiece(role="assistant", conversation_id=str(conversation.id), original_value=value).to_message()
+            for value in (["Reply"] if batch == "reply" else ["First", "Second"])
+        ]
+
+    async def save_async() -> None:
+        if batch == "first question":
+            await sqlite_instance.add_copyrit_agent_conversation_async(
+                conversation=conversation, first_message=question
+            )
+        elif batch == "reply":
+            await sqlite_instance.add_message_to_memory_async(request=messages[0])
+        else:
+            await sqlite_instance.add_messages_to_memory_async(messages=messages)
+
+    if failure == "provider":
+        results = [generator.generate_text_embedding("First")] if len(messages) > 1 else []
+        with (
+            patch.object(
+                generator, "generate_text_embedding", side_effect=[*results, RuntimeError("embedding unavailable")]
+            ),
+            pytest.raises(RuntimeError, match="embedding unavailable"),
+        ):
+            await save_async()
+    else:
+        async with await sqlite_instance.get_session_async() as session, session.begin():
+            await session.execute(
+                text(
+                    "CREATE TRIGGER fail_embedding BEFORE INSERT ON EmbeddingData "
+                    "BEGIN SELECT RAISE(ABORT, 'embedding insert failed'); END"
+                )
+            )
+        with pytest.raises(IntegrityError, match="embedding insert failed"):
+            await save_async()
+        async with await sqlite_instance.get_session_async() as session, session.begin():
+            await session.execute(text("DROP TRIGGER fail_embedding"))
+
+    if not earlier:
+        assert await sqlite_instance.get_copyrit_agent_conversations_async(limit=10) == []
+        assert await sqlite_instance.get_conversation_metadata_async(conversation_id=str(conversation.id)) is None
+    assert await sqlite_instance.get_conversation_messages_async(conversation_id=str(conversation.id)) == earlier
+    assert {entry.id for entry in await sqlite_instance.get_all_embeddings_async()} == {
+        m.get_piece().id for m in earlier
+    }
+    await save_async()
+    [(header, saved)] = await sqlite_instance.get_copyrit_agent_conversations_async(limit=10)
+    assert header == conversation and saved == messages[-1]
+    assert {entry.id for entry in await sqlite_instance.get_all_embeddings_async()} == {
+        m.get_piece().id for m in [*earlier, *messages]
+    }
 
 
 async def test_add_multimodal_message_with_embedding_persists_and_skips_non_text_pieces_async(

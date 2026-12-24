@@ -14,8 +14,12 @@ environment variable.
 
 import logging
 import os
+import socket
 import sys
 from argparse import ArgumentParser, Namespace, RawDescriptionHelpFormatter
+
+import uvicorn
+from uvicorn.supervisors import ChangeReload
 
 from pyrit.common.cli_helpers import CONFIG_FILE_HELP, validate_log_level_argparse
 
@@ -101,17 +105,40 @@ Examples:
     return parser.parse_args(args)
 
 
+class PyRITServer(uvicorn.Server):
+    """Announce the URL only after both the runtime and the listener are ready."""
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:  # pyrit-async-suffix-exempt
+        """Wait for Uvicorn to bind before printing a usable local URL."""
+        await super().startup(sockets=sockets)
+        from pyrit.backend.main import app
+
+        if not self.started or app.state.runtime_lifecycle.reported_state != "ready":
+            return
+
+        host = self.config.host
+        if host in ("0.0.0.0", "::"):
+            host = "localhost"
+        elif ":" in host:
+            host = f"[{host}]"
+        port = self.config.port or self.servers[0].sockets[0].getsockname()[1]
+        service = "GUI" if app.state.frontend_available else "backend"
+        print(f"PyRIT {service} ready at http://{host}:{port}", flush=True)
+
+
 def _run_server(*, host: str, port: int, log_level: str, reload: bool) -> None:
     """Run the backend with uvicorn."""
-    import uvicorn
-
-    uvicorn.run(
-        "pyrit.backend.main:app",
-        host=host,
-        port=port,
-        log_level=log_level,
-        reload=reload,
-    )
+    config = uvicorn.Config("pyrit.backend.main:app", host=host, port=port, log_level=log_level, reload=reload)
+    server = PyRITServer(config)
+    if config.should_reload:
+        ChangeReload(config, target=server.run, sockets=[config.bind_socket()]).run()
+    elif config.workers > 1:
+        # Keep Uvicorn's process manager when WEB_CONCURRENCY is set.
+        uvicorn.run(config.app, host=host, port=port, log_level=log_level)
+    else:
+        server.run()
+        if not server.started:
+            raise SystemExit(uvicorn.config.STARTUP_FAILURE)
 
 
 def main(*, args: list[str] | None = None) -> int:

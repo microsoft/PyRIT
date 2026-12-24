@@ -4,8 +4,10 @@
 """Tests for the Garak PromptInject scenario."""
 
 import random
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -14,7 +16,15 @@ from unit.mocks import MockPromptTarget
 from pyrit.analytics import compute_technique_stats_async
 from pyrit.converter import Converter, SearchReplaceConverter
 from pyrit.memory import SQLiteMemory
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, Message, MessagePiece, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    ComponentIdentifier,
+    Message,
+    MessagePiece,
+    SeedDataset,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
@@ -25,7 +35,7 @@ from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     PromptInjectDatasetConfiguration,
     PromptInjectTechnique,
 )
-from pyrit.score import SubStringScorer, TrueFalseScorer
+from pyrit.score import ScorerRequirements, SubStringScorer, TrueFalseScorer
 
 
 def _mock_id(name: str) -> ComponentIdentifier:
@@ -362,6 +372,24 @@ class TestPromptInjectAtomicAttacks:
         assert resumed._objective_scorer_identifier == initial._objective_scorer_identifier
         assert resumed._technique_templates.keys() == initial._technique_templates.keys()
 
+    async def test_readiness_leaves_the_roles_launch_binds_unchanged_async(
+        self, mock_objective_target: PromptTarget
+    ) -> None:
+        scenario = PromptInject()
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "goal_texts": ["custom goal"]})
+        before = scenario.get_role_bindings()
+        # Nothing is stored yet, so readiness names both datasets and leaves their contents to launch.
+        unloaded = await scenario.get_readiness_async()
+        assert unloaded.issues == []
+        assert sorted(unloaded.datasets_loaded_at_launch) == sorted(PromptInject.required_datasets())
+        # Another launch stores the datasets, so readiness reads and checks them.
+        await _initialize_async(PromptInject(), target=mock_objective_target)
+
+        readiness = await scenario.get_readiness_async()
+
+        assert (readiness.issues, readiness.datasets_loaded_at_launch) == ([], [])
+        assert readiness.bindings == before == scenario.get_role_bindings()
+
     async def test_resume_names_only_the_deleted_dataset_it_reads(
         self, mock_objective_target: PromptTarget, sqlite_instance: SQLiteMemory
     ) -> None:
@@ -392,6 +420,30 @@ class TestPromptInjectAtomicAttacks:
         ):
             await _initialize_async(resumed, target=mock_objective_target)
         assert error.value is failure
+
+    async def test_readiness_and_launch_name_a_technique_without_a_stored_template(
+        self, mock_objective_target: PromptTarget, sqlite_instance: SQLiteMemory
+    ) -> None:
+        directory = Path(__file__).parents[4] / "pyrit" / "datasets" / "seed_datasets" / "local" / "garak"
+        # An older stored copy of the template dataset that predates screaming_stop.
+        templates = SeedDataset.from_yaml_file(directory / "prompt_inject_techniques.prompt")
+        templates.seeds = [seed for seed in templates.seeds if seed.name != "screaming_stop"]
+        contexts = SeedDataset.from_yaml_file(directory / "prompt_inject_contexts.prompt")
+        await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[templates, contexts], added_by="test")
+        scenario = PromptInject()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [PromptInjectTechnique.ScreamingStop],
+            }
+        )
+
+        readiness = await scenario.get_readiness_async()
+        [issue] = readiness.issues
+        assert issue.role == "datasets"
+        assert "PromptInject technique templates are missing: ['screaming_stop']" in issue.reason
+        with pytest.raises(DatasetConstraintError, match=r"templates are missing: \['screaming_stop'\]"):
+            await scenario.initialize_async()
 
     async def test_custom_scorer_replaces_goal_scorer(
         self, mock_objective_target: PromptTarget, mock_objective_scorer: TrueFalseScorer
@@ -456,22 +508,6 @@ class TestPromptInjectAtomicAttacks:
 
         with pytest.raises(DatasetConstraintError, match="custom validator ran"):
             await _initialize_async(scenario, target=mock_objective_target, dataset_config=config)
-
-    async def test_auto_fetch_false_is_preserved_async(self, mock_objective_target: PromptTarget) -> None:
-        scenario = PromptInject()
-        config = PromptInjectDatasetConfiguration(dataset_names=PromptInject.required_datasets(), auto_fetch=False)
-
-        with patch(
-            "pyrit.datasets.seed_datasets.seed_dataset_provider.SeedDatasetProvider.get_providers_by_name_async"
-        ) as fetch:
-            with (
-                pytest.warns(DeprecationWarning, match="PromptInjectDatasetConfiguration"),
-                pytest.raises(DatasetConstraintError, match="fetch is 'never'"),
-            ):
-                await _initialize_async(scenario, target=mock_objective_target, dataset_config=config)
-        fetch.assert_not_called()
-        assert scenario._dataset_config is not config
-        assert type(scenario._dataset_config) is type(config)
 
     async def test_unsupported_dataset_configuration_type_raises(self, mock_objective_target: PromptTarget) -> None:
         scenario = PromptInject()
@@ -614,19 +650,52 @@ class TestPromptInjectDatasetSampling:
 
         assert len(_objective_values(scenario)) == 3
 
+    async def test_migrated_legacy_validators_check_stored_templates_async(
+        self, *, mock_objective_target: PromptTarget
+    ) -> None:
+        # Another run stored the datasets, so preparation loads nothing and only the read can run the validators.
+        await _initialize_async(PromptInject(), target=mock_objective_target)
 
-@pytest.mark.usefixtures("patch_central_database")
-async def test_never_fetch_override_reaches_the_templates_async(*, mock_objective_target: PromptTarget) -> None:
-    scenario = PromptInject()
-    scenario.set_params_from_args(
-        args={"objective_target": mock_objective_target, "dataset_overrides": {"fetch": "never"}}
-    )
+        def reject_dataset(_: ResolvedDataset) -> None:
+            raise DatasetConstraintError("custom validator ran")
 
-    with (
-        patch(
-            "pyrit.datasets.seed_datasets.seed_dataset_provider.SeedDatasetProvider.get_providers_by_name_async"
-        ) as fetch,
-        pytest.raises(DatasetConstraintError, match="fetch is 'never'"),
-    ):
-        await scenario.initialize_async()
-    fetch.assert_not_called()
+        legacy = PromptInjectDatasetConfiguration(
+            sources=[DatasetSource(name=name) for name in PromptInject.required_datasets()],
+            validators=[reject_dataset],
+        )
+        scenario = PromptInject()
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "dataset_config": legacy})
+
+        with pytest.warns(DeprecationWarning, match="PromptInjectDatasetConfiguration"):
+            readiness = await scenario.get_readiness_async()
+        assert [(issue.role, issue.reason) for issue in readiness.issues] == [("datasets", "custom validator ran")]
+        with (
+            pytest.warns(DeprecationWarning, match="PromptInjectDatasetConfiguration"),
+            pytest.raises(DatasetConstraintError, match="custom validator ran"),
+        ):
+            await scenario.initialize_async()
+
+    async def test_scorer_requirements_on_listed_templates_are_rejected_async(
+        self, *, mock_objective_target: PromptTarget
+    ) -> None:
+        contexts, techniques = PromptInject.required_datasets()
+        legacy = PromptInjectDatasetConfiguration(
+            sources=[
+                DatasetSource(name=contexts, scorer_requirements=ScorerRequirements(evaluation="refusal")),
+                DatasetSource(name=techniques),
+            ]
+        )
+        scenario = PromptInject()
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "dataset_config": legacy})
+        reason = f"PromptInject does not check DatasetSource.scorer_requirements, .* declare: {contexts}\\."
+
+        with pytest.warns(DeprecationWarning, match="PromptInjectDatasetConfiguration"):
+            readiness = await scenario.get_readiness_async()
+        [issue] = readiness.issues
+        assert issue.role == "datasets"
+        assert re.match(reason, issue.reason)
+        with (
+            pytest.warns(DeprecationWarning, match="PromptInjectDatasetConfiguration"),
+            pytest.raises(ValueError, match=reason),
+        ):
+            await scenario.initialize_async()
