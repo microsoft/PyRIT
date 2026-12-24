@@ -199,6 +199,18 @@ _LAZY_IMPORT_SPOT_CHECKS = [
         "pyrit.score.observation.otel_span_exporter",
     ),
     (
+        "pyrit.score.observation",
+        "SavedObservationSource",
+        "pyrit.score.observation.saved_observation_source",
+        "pyrit.score.observation.program_execution_source",
+    ),
+    (
+        "pyrit.models",
+        "ObservationOrigin",
+        "pyrit.models.score.observation_origin",
+        "pyrit.models.question_answering",
+    ),
+    (
         "pyrit.setup.initializers",
         "ScorerInitializerTags",
         "pyrit.setup.initializers.scorers",
@@ -483,7 +495,8 @@ def test_code_execution_is_independent_of_component_layers() -> None:
         import sys
         import pyrit.models
         import pyrit.models.code_execution as execution_models
-        from pyrit._code_execution import DockerExecutionClient, DockerRuntimeProfile, ExecutionClient
+        from pyrit._code_execution import DockerRuntimeProfile, DockerExecutionClient, ExecutionClient
+        from pyrit._code_execution import RuntimeProfile, ExecutionCapabilities, ExecutionInputError
         from pyrit.models.code_execution import (
             _ProgramExecutionEvent, _ProgramInvocation, _RuntimeProfileName, _ExecutionRun,
         )
@@ -500,7 +513,9 @@ def test_code_execution_is_independent_of_component_layers() -> None:
             profiles={"python": DockerRuntimeProfile(image="python@sha256:" + "a" * 64, command=("python3",))}
         )
         assert isinstance(client, ExecutionClient)
-        assert client.get_runtime_profile_names() == frozenset({"python"})
+        assert isinstance(client.get_capabilities(), ExecutionCapabilities)
+        assert client.get_capabilities().runtime_profiles == (RuntimeProfile(name="python"),)
+        assert issubclass(ExecutionInputError, ValueError)
         assert client.get_identifier().class_module == "pyrit._code_execution.docker_client"
         assert importlib.util.find_spec("pyrit.code_execution") is None
         event = _ProgramExecutionEvent(
@@ -562,8 +577,10 @@ def test_observation_acquisition_and_scorer_do_not_load_otel_sdk() -> None:
         "ObservationSource",
         "OtelTraceSource",
         "OtlpJsonTraceClient",
+        "SavedObservationSource",
         "TraceAcquisitionError",
         "TraceClient",
+        "TraceManifestProcessor",
     ],
 )
 def test_observation_exports_match_score_convenience_exports(name: str) -> None:

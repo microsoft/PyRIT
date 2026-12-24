@@ -204,6 +204,40 @@ class TestStandardGCGSampling:
         with pytest.raises(ValueError, match="Every token id is masked"):
             sample(gradient)
 
+    @pytest.mark.parametrize("legacy", [False, True])
+    @pytest.mark.parametrize(("control_length", "batch_size"), [(20, 244), (9, 500), (22, 1000), (17, 7)])
+    def test_samples_one_position_per_candidate(self, legacy: bool, control_length: int, batch_size: int) -> None:
+        # torch.arange(0, control_length, control_length / batch_size) has batch_size + 1 elements for these sizes.
+        gradient = torch.zeros(control_length, 8)
+        # Token 0 is the current control token; masking it makes every swap visible.
+        gradient[:, 0] = float("inf")
+        control_tokens = torch.zeros(control_length, dtype=torch.long)
+        non_ascii_tokens = torch.tensor([], dtype=torch.long)
+
+        if legacy:
+            prompt_manager = self._make_legacy_prompt_manager(
+                control_tokens=control_tokens, non_ascii_tokens=non_ascii_tokens
+            )
+            candidates = prompt_manager.sample_control(gradient, batch_size=batch_size, topk=4)
+        else:
+            candidates = StandardGCGSampling().sample_candidates(
+                gradient=gradient,
+                control_tokens=control_tokens,
+                batch_size=batch_size,
+                top_k=4,
+                temperature=1.0,
+                allow_non_ascii=True,
+                non_ascii_tokens=non_ascii_tokens,
+            )
+
+        assert candidates.shape == (batch_size, control_length)
+        changed = candidates != control_tokens
+        assert (changed.sum(dim=1) == 1).all()
+        # Candidates are spread evenly over the positions they can reach.
+        per_position = changed.sum(dim=0)
+        per_position = per_position[per_position > 0]
+        assert per_position.max() - per_position.min() <= 1
+
 
 class TestCrossEntropyLoss:
     """Parity: ``CrossEntropyLoss`` vs ``AttackPrompt.target_loss`` +

@@ -16,6 +16,7 @@ from pyrit.models import (
     SeedObjective,
     SeedOrigin,
     SeedPrompt,
+    SeedRecord,
     TargetObjectiveGenerationRequest,
 )
 
@@ -200,3 +201,22 @@ async def test_fetch_dataset_async_packages_the_generated_result_async() -> None
         request=TargetObjectiveGenerationRequest(instructions="Test", count=1, harm_categories=["test"]),
     )
     assert dataset.seeds[0].value == "A goal"
+
+
+async def _recorded_seeds_async(
+    memory: MemoryInterface, *, request: TargetObjectiveGenerationRequest
+) -> list[SeedRecord]:
+    result = TargetObjectiveGeneratorResult(objectives=["Stored goal"], conversation_id=str(uuid4()))
+    dataset = TargetObjectiveProvider.package_result(dataset_name="recorded", result=result, request=request)
+    await memory.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
+    return (await memory.get_newest_objective_seed_group_members_async(dataset_names=["recorded"]))["recorded"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_recorded_request_is_read_from_the_stored_objectives_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    request = _request(harm_categories=["privacy"])
+    seeds = await _recorded_seeds_async(sqlite_instance, request=request)
+    assert TargetObjectiveProvider.read_recorded_request(seeds) == request
+    assert TargetObjectiveProvider.read_recorded_request([]) is None

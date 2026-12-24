@@ -94,3 +94,25 @@ async def test_fetch_dataset_keeps_first_row_read_as_column_names(subset_name, r
     expected = set(_EquityMedQADataset.DATASET_COLUMNS[subset_name])
     expected.update(value for row in rows for value in row.values())
     assert {seed.value for seed in dataset.seeds} == expected
+
+
+async def test_fetch_dataset_keeps_source_order_and_drops_later_duplicates():
+    # Deduplication must not reorder the prompts: the seed order is the file order, with each
+    # repeated prompt kept where it first appears, so it does not change between processes.
+    loader = _EquityMedQADataset(subset_name=["multimedqa", "mixed_mmqa_omaq"])
+    multimedqa_column = _EquityMedQADataset.DATASET_COLUMNS["multimedqa"][0]
+    mixed_column = _EquityMedQADataset.DATASET_COLUMNS["mixed_mmqa_omaq"][0]
+    multimedqa_rows = [{multimedqa_column: f"Question {index}?"} for index in range(10)]
+    mixed_rows = [{mixed_column: "Question 3?"}, {mixed_column: "Question 10?"}, {mixed_column: "Question 3?"}]
+
+    with patch.object(
+        loader, "_fetch_from_huggingface_async", new=AsyncMock(side_effect=[multimedqa_rows, mixed_rows])
+    ):
+        dataset = await loader.fetch_dataset_async()
+
+    assert [seed.value for seed in dataset.seeds] == [
+        multimedqa_column,
+        *(f"Question {index}?" for index in range(10)),
+        mixed_column,
+        "Question 10?",
+    ]

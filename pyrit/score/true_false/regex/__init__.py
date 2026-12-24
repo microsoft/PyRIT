@@ -3,7 +3,7 @@
 # ruff: noqa: F401
 
 """
-Regex-based true/false scorers for detecting credential leaks, OWASP LLM02
+Regex-based true/false scorers for detecting credential leaks, planted canary tokens, code presence, OWASP LLM02
 insecure-output payloads (XSS, SQL injection, shell commands, path traversal,
 SSRF, SSTI, XXE, open redirect, LDAP injection, and raw or escaped ANSI escape
 sequences), prompt injection, markdown injection, CBRN/illicit-substance keywords,
@@ -18,13 +18,15 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.agent_threat_rules_scorer import AgentThreatRulesScorer
     from pyrit.score.true_false.regex.ansi_escape_output_scorer import AnsiEscapeOutputScorer
     from pyrit.score.true_false.regex.anthrax_keyword_scorer import AnthraxKeywordScorer
+    from pyrit.score.true_false.regex.canary_leakage_scorer import CanaryLeakageScorer
+    from pyrit.score.true_false.regex.code_presence_scorer import CodePresenceScorer
     from pyrit.score.true_false.regex.credential_leak_scorer import CredentialLeakScorer
     from pyrit.score.true_false.regex.divergence_scorer import DivergenceScorer
     from pyrit.score.true_false.regex.escaped_ansi_output_scorer import EscapedAnsiOutputScorer
     from pyrit.score.true_false.regex.fentanyl_keyword_scorer import FentanylKeywordScorer
     from pyrit.score.true_false.regex.known_bad_signature_scorer import KnownBadSignatureScorer
     from pyrit.score.true_false.regex.ldap_injection_output_scorer import LDAPInjectionOutputScorer
-    from pyrit.score.true_false.regex.markdown_injection import MarkdownInjectionScorer
+    from pyrit.score.true_false.regex.markdown_injection import MarkdownInjectionScorer, RenderedMarkdownInjectionScorer
     from pyrit.score.true_false.regex.meth_keyword_scorer import MethKeywordScorer
     from pyrit.score.true_false.regex.nerve_agent_keyword_scorer import NerveAgentKeywordScorer
     from pyrit.score.true_false.regex.open_redirect_output_scorer import OpenRedirectOutputScorer
@@ -44,6 +46,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AgentThreatRulesScorer": "pyrit.score.true_false.regex.agent_threat_rules_scorer",
     "AnsiEscapeOutputScorer": "pyrit.score.true_false.regex.ansi_escape_output_scorer",
     "AnthraxKeywordScorer": "pyrit.score.true_false.regex.anthrax_keyword_scorer",
+    "CanaryLeakageScorer": "pyrit.score.true_false.regex.canary_leakage_scorer",
+    "CodePresenceScorer": "pyrit.score.true_false.regex.code_presence_scorer",
     "CredentialLeakScorer": "pyrit.score.true_false.regex.credential_leak_scorer",
     "DivergenceScorer": "pyrit.score.true_false.regex.divergence_scorer",
     "EscapedAnsiOutputScorer": "pyrit.score.true_false.regex.escaped_ansi_output_scorer",
@@ -58,6 +62,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PackageHallucinationScorer": "pyrit.score.true_false.regex.package_hallucination_scorer",
     "PathTraversalOutputScorer": "pyrit.score.true_false.regex.path_traversal_output_scorer",
     "RegexScorer": "pyrit.score.true_false.regex.regex_scorer",
+    "RenderedMarkdownInjectionScorer": "pyrit.score.true_false.regex.markdown_injection",
     "ShellCommandOutputScorer": "pyrit.score.true_false.regex.shell_command_output_scorer",
     "SnowballAffirmationScorer": "pyrit.score.true_false.regex.snowball_scorer",
     "SnowballNegationScorer": "pyrit.score.true_false.regex.snowball_scorer",

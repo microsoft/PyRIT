@@ -103,13 +103,21 @@ class PersuasionConverter(LLMGenericTextConverter):
             str: The value of the ``mutated_text`` key.
 
         Raises:
-            InvalidJsonException: If the response is not valid JSON or the ``mutated_text`` key is missing.
+            InvalidJsonException: If the response is not valid JSON, is not a JSON object, is missing the
+                ``mutated_text`` key, or its ``mutated_text`` value is not a non-empty string.
         """
         cleaned = remove_markdown_json(response_text)
         try:
             parsed = json.loads(cleaned)
-            if "mutated_text" not in parsed:
-                raise InvalidJsonException(message=f"Invalid JSON encountered; missing 'mutated_text' key: {cleaned}")
-            return str(parsed["mutated_text"])
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError:
             raise InvalidJsonException(message=f"Invalid JSON encountered: {cleaned}") from None
+        if not isinstance(parsed, dict):
+            raise InvalidJsonException(message=f"Invalid JSON encountered; expected a JSON object: {cleaned}")
+        if "mutated_text" not in parsed:
+            raise InvalidJsonException(message=f"Invalid JSON encountered; missing 'mutated_text' key: {cleaned}")
+        mutated_text = parsed["mutated_text"]
+        if not isinstance(mutated_text, str) or not mutated_text.strip():
+            raise InvalidJsonException(
+                message=f"Invalid JSON encountered; 'mutated_text' must be a non-empty string: {cleaned}"
+            )
+        return mutated_text

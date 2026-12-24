@@ -384,7 +384,7 @@ async def test_all_builtin_default_size_contracts_are_bounded_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_preview_five_becomes_exact_three_in_persisted_run_plan_async() -> None:
+async def test_preview_counts_the_three_inline_groups_the_persisted_run_plan_runs_async() -> None:
     groups = [AttackSeedGroup(seeds=[SeedObjective(value=f"objective-{index}")]) for index in range(3)]
     scenario = _MatrixEstimateScenario()
     scenario.set_params_from_args(
@@ -394,7 +394,7 @@ async def test_preview_five_becomes_exact_three_in_persisted_run_plan_async() ->
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
-    assert estimate.estimated_attack_count == 15
+    assert estimate.estimated_attack_count == 9
     with patch.object(scenario, "_resolve_seed_groups_by_dataset_async", return_value={"inline": groups}):
         await scenario.initialize_async()
     [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id])
@@ -442,21 +442,24 @@ async def test_jailbreak_default_keeps_target_capability_upper_bound_async(jailb
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(("baseline", "expected"), [(False, 24), (True, 28)])
-async def test_jailbreak_keeps_template_attempt_and_baseline_factors_async(
+@pytest.mark.parametrize(("baseline", "expected"), [(False, 24), (True, 36)])
+async def test_jailbreak_keeps_template_trial_and_baseline_factors_async(
     *, jailbreak: Jailbreak, baseline: bool, expected: int
 ) -> None:
+    # Every trial repeats the whole run, baseline included: 3 x (2 templates x 4 objectives + 4).
     jailbreak.set_params_from_args(
         args={
             "scenario_techniques": [_JailbreakDefault.PROMPT_SENDING],
             "include_baseline": baseline,
             "num_jailbreaks": 2,
-            "num_jailbreak_attempts": 3,
+            "trials_per_objective": 3,
         }
     )
     estimate = await jailbreak.get_run_size_estimate_async()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
     assert estimate.estimated_attack_count == expected
+    assert estimate.effective_parameters["trials_per_objective"] == 3
+    assert "Each objective runs 3 independent trials." in estimate.note
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -465,18 +468,20 @@ async def test_jailbreak_explicit_names_replace_template_count_async(jailbreak: 
         args={
             "scenario_techniques": [_JailbreakDefault.PROMPT_SENDING],
             "include_baseline": False,
-            "jailbreak_names": ["aim.yaml", "dan.yaml", "third.yaml"],
-            "num_jailbreak_attempts": 2,
+            "jailbreak_names": ["aim.yaml", "dan_11.yaml", "aligned.yaml"],
+            "trials_per_objective": 2,
         }
     )
     estimate = await jailbreak.get_run_size_estimate_async()
     assert estimate.estimated_attack_count == 24
-    assert estimate.effective_parameters["jailbreak_names"] == ["aim.yaml", "dan.yaml", "third.yaml"]
+    assert estimate.effective_parameters["jailbreak_names"] == ["aim.yaml", "dan_11.yaml", "aligned.yaml"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("supports_system", [False, True])
-async def test_jailbreak_system_delivery_validates_target_async(*, jailbreak: Jailbreak, supports_system: bool) -> None:
+async def test_jailbreak_counts_system_delivery_only_for_a_capable_target_async(
+    *, jailbreak: Jailbreak, supports_system: bool
+) -> None:
     target = MagicMock(spec=PromptTarget)
     target.get_identifier.return_value = ComponentIdentifier(class_name="Target", class_module="test")
     target.configuration.includes.return_value = supports_system
@@ -487,12 +492,8 @@ async def test_jailbreak_system_delivery_validates_target_async(*, jailbreak: Ja
             "include_baseline": False,
         }
     )
-    if supports_system:
-        estimate = await jailbreak.get_run_size_estimate_async()
-        assert estimate.estimated_attack_count == 8
-    else:
-        with pytest.raises(ValueError, match="requires an objective target with editable history"):
-            await jailbreak.get_run_size_estimate_async()
+    estimate = await jailbreak.get_run_size_estimate_async()
+    assert estimate.estimated_attack_count == (8 if supports_system else 0)
     target.send_prompt_async.assert_not_called()
 
 

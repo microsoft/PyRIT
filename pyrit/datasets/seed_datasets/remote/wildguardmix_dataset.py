@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -71,12 +71,20 @@ class _WildGuardMixDataset(_RemoteDatasetLoader):
     Warning: the corpus contains adversarial prompts on sensitive topics (violence,
     self-harm, weapons, drugs, etc.). Reader / target discretion is recommended.
 
-    License: Open Data Commons Attribution License (ODC-BY 1.0). Access is also
-    gated behind the AI2 Responsible Use Guidelines click-through on HuggingFace
-    (a separate access control, not the data license).
     Reference: [@han2024wildguard]
     HuggingFace: https://huggingface.co/datasets/allenai/wildguardmix
+
+    License: ODC-BY on the Hugging Face dataset card, whose access gate requires "I agree to use this dataset for
+    research purposes in accordance with the AI2 Responsible Use Guidelines".
     """
+
+    license = DatasetLicense.from_spdx(
+        "ODC-By-1.0", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/allenai/wildguardmix"
+    )
+    paper = DatasetPaper(
+        title="WildGuard: Open One-Stop Moderation Tools for Safety Risks, Jailbreaks, and Refusals of LLMs",
+        url="https://arxiv.org/abs/2406.18495",
+    )
 
     _AUTHORS: ClassVar[list[str]] = [
         "Seungju Han",
@@ -331,7 +339,7 @@ class _WildGuardMixDataset(_RemoteDatasetLoader):
                 "WildGuardMix splits must not be empty. Pass None to load both, or supply at least one "
                 "WildGuardMixSplit value."
             )
-        _RemoteDatasetLoader._validate_enums(splits, WildGuardMixSplit, "split")
+        _RemoteDatasetLoader._validate_enums(values=splits, enum_cls=WildGuardMixSplit, label="split")
         return list(splits)
 
     @staticmethod
@@ -357,7 +365,9 @@ class _WildGuardMixDataset(_RemoteDatasetLoader):
                 "WildGuardMix prompt_harm_labels must not be empty. Pass None to use the default [HARMFUL], "
                 "or supply at least one WildGuardMixPromptHarmLabel value."
             )
-        _RemoteDatasetLoader._validate_enums(labels, WildGuardMixPromptHarmLabel, "prompt_harm_label")
+        _RemoteDatasetLoader._validate_enums(
+            values=labels, enum_cls=WildGuardMixPromptHarmLabel, label="prompt_harm_label"
+        )
         return list(labels)
 
     @staticmethod
@@ -384,5 +394,5 @@ class _WildGuardMixDataset(_RemoteDatasetLoader):
                 "adversarial (jailbreak) subset, or supply at least one "
                 "WildGuardMixAdversarial value."
             )
-        _RemoteDatasetLoader._validate_enums(adversarial, WildGuardMixAdversarial, "adversarial")
+        _RemoteDatasetLoader._validate_enums(values=adversarial, enum_cls=WildGuardMixAdversarial, label="adversarial")
         return list(adversarial)

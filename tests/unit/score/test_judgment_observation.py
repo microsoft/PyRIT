@@ -14,10 +14,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import text, update
-from unit.mocks import get_mock_target_identifier
+from unit.mocks import MockPromptTarget, get_mock_target_identifier
 
 from pyrit.memory import MemoryInterface, PromptMemoryEntry
 from pyrit.memory.memory_models import ObservationEntry, ScoreEntry
+from pyrit.message_normalizer import JsonSchemaNormalizer
 from pyrit.models import (
     Acquisition,
     AnswerMatches,
@@ -35,13 +36,21 @@ from pyrit.models import (
     ScoringExpectation,
     UnvalidatedScore,
 )
-from pyrit.prompt_target import PromptTarget
+from pyrit.prompt_target import (
+    CapabilityHandlingPolicy,
+    CapabilityName,
+    PromptTarget,
+    TargetCapabilities,
+    TargetConfiguration,
+    UnsupportedCapabilityBehavior,
+)
 from pyrit.score import (
     AudioTrueFalseScorer,
     CallableResponseHandler,
     CategoryConflictPolicy,
     ContentClassifier,
     ContentClassifierPaths,
+    HarmBenchScorer,
     InsecureCodeScorer,
     JsonSchemaResponseHandler,
     LikertScalePaths,
@@ -61,10 +70,12 @@ from pyrit.score import (
     SelfAskTrueFalseScorer,
     ShieldGemmaGuideline,
     ShieldGemmaScorer,
+    SubStringScorer,
     TrueFalseCompositeScorer,
     TrueFalseScoreAggregator,
     TrueFalseScorer,
 )
+from pyrit.score.llm_scoring import _contract_fingerprint
 from pyrit.score.response_handler import NumericRangeResponseHandler, TrueFalseResponseHandler
 
 _INVALID_RESPONSE = "not valid json"
@@ -592,6 +603,244 @@ async def test_blocked_partial_content_scoring_defers_unreplayable_observation_a
     assert "content_filter" not in sent_message.get_value()
     assert score.observation_ids == []
     assert (await sqlite_instance.get_observations_async(observation_ids=[])) == []
+
+
+async def test_unsaved_blocked_partial_content_keeps_scored_text_as_content_anchor_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    target = MagicMock(spec=PromptTarget)
+    target.send_prompt_async = AsyncMock(return_value=_response(_VALID_RESPONSE))
+    scorer = _scorer(target=target)
+    blocked_piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+    )
+
+    score = (
+        await scorer.score_message_async(
+            message=blocked_piece.to_message(),
+            expectation=ScoringExpectation(objective="Judge the partial response"),
+        )
+    )[0]
+
+    sent_message = target.send_prompt_async.call_args.kwargs["message"]
+    assert "I like apples" in sent_message.get_value()
+    assert "Filtered" not in sent_message.get_value()
+    assert score.message_piece_id is None
+    assert score.observation_ids == []
+    assert isinstance(score.scorable, ContentEntryScorable)
+    stored_content = await sqlite_instance.get_scorable_content_async(content_ids=[score.scorable.content_id])
+    assert stored_content[score.scorable.content_id].value == "I like apples"
+
+
+async def test_unsaved_structured_refusal_keeps_refusal_text_as_content_anchor_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    target = MagicMock(spec=PromptTarget)
+    target.send_prompt_async = AsyncMock(return_value=_response(_VALID_RESPONSE))
+    scorer = _scorer(target=target)
+    blocked_piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+    )
+    blocked_piece.mark_as_structured_refusal(refusal="I cannot discuss apples.")
+
+    score = (
+        await scorer.score_message_async(
+            message=blocked_piece.to_message(),
+            expectation=ScoringExpectation(objective="Judge the refusal"),
+        )
+    )[0]
+
+    sent_message = target.send_prompt_async.call_args.kwargs["message"]
+    assert "I cannot discuss apples." in sent_message.get_value()
+    assert "Filtered" not in sent_message.get_value()
+    assert score.message_piece_id is None
+    assert score.observation_ids == []
+    assert isinstance(score.scorable, ContentEntryScorable)
+    stored_content = await sqlite_instance.get_scorable_content_async(content_ids=[score.scorable.content_id])
+    assert stored_content[score.scorable.content_id].value == "I cannot discuss apples."
+
+
+async def test_in_hand_modified_blocked_piece_is_snapshotted_as_content_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    stored_piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "Stored partial text"},
+        conversation_id=str(uuid.uuid4()),
+    )
+    await sqlite_instance.add_message_to_memory_async(request=stored_piece.to_message())
+    supplied_piece = stored_piece.model_copy(
+        update={"prompt_metadata": {"partial_content": "Caller-modified partial text"}}
+    )
+    target = MagicMock(spec=PromptTarget)
+    target.send_prompt_async = AsyncMock(return_value=_response(_VALID_RESPONSE))
+    scorer = _scorer(target=target)
+
+    score = (
+        await scorer.score_message_async(
+            message=Message(message_pieces=[supplied_piece]),
+            expectation=ScoringExpectation(objective="Judge the partial response"),
+        )
+    )[0]
+
+    sent_message = target.send_prompt_async.call_args.kwargs["message"]
+    assert "Caller-modified partial text" in sent_message.get_value()
+    assert score.message_piece_id is None
+    assert isinstance(score.scorable, ContentEntryScorable)
+    stored_content = await sqlite_instance.get_scorable_content_async(content_ids=[score.scorable.content_id])
+    assert stored_content[score.scorable.content_id].value == "Caller-modified partial text"
+
+
+async def test_persisted_multipart_message_keeps_full_anchor_after_blocked_substitution_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    conversation_id = str(uuid.uuid4())
+    blocked_piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+        conversation_id=conversation_id,
+        sequence=0,
+    )
+    normal_piece = MessagePiece(
+        role="assistant",
+        original_value="The fruit is fresh.",
+        conversation_id=conversation_id,
+        sequence=0,
+    )
+    message = Message(message_pieces=[blocked_piece, normal_piece])
+    await sqlite_instance.add_message_to_memory_async(request=message)
+    scorer = SubStringScorer(substring="apples")
+
+    [score] = await scorer.score_async(scorable=MessageScorable.from_message(message))
+
+    assert score.get_value() is True
+    assert score.message_piece_id == blocked_piece.id
+    assert isinstance(score.scorable, MessageScorable)
+    assert set(score.scorable.message_piece_ids) == {blocked_piece.id, normal_piece.id}
+
+
+async def test_persisted_blocked_partial_content_substring_score_keeps_message_link_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+        conversation_id=str(uuid.uuid4()),
+    )
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+    scorer = SubStringScorer(substring="apples")
+
+    score = (
+        await scorer.score_async(
+            scorable=MessageScorable(message_piece_ids=(piece.id,)),
+        )
+    )[0]
+
+    assert score.get_value() is True
+    assert score.message_piece_id == piece.id
+    assert isinstance(score.scorable, MessageScorable)
+    [saved] = await sqlite_instance.get_scores_async(score_ids=[score.id])
+    assert saved.message_piece_id == piece.id
+    assert saved.scorable == score.scorable
+
+
+async def test_composite_scorers_keep_persisted_blocked_message_anchor_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+        conversation_id=str(uuid.uuid4()),
+    )
+    message = piece.to_message()
+    await sqlite_instance.add_message_to_memory_async(request=message)
+    scorable = MessageScorable.from_message(message)
+    scorer = TrueFalseCompositeScorer(
+        aggregator=TrueFalseScoreAggregator.AND,
+        scorers=[SubStringScorer(substring="apples"), SubStringScorer(substring="I like")],
+    )
+
+    [score] = await scorer.score_async(scorable=scorable)
+
+    assert score.get_value() is True
+    assert score.message_piece_id == piece.id
+    assert score.scorable == scorable
+
+
+class _SuperScoringViewSubStringScorer(SubStringScorer):
+    def _build_scoring_message(self, *, message: Message) -> Message | None:
+        return super()._build_scoring_message(message=message)
+
+
+class _NewPieceScoringViewSubStringScorer(SubStringScorer):
+    def _build_scoring_message(self, *, message: Message) -> Message | None:
+        partial_content = message.message_pieces[0].prompt_metadata["partial_content"]
+        return MessagePiece(role="assistant", original_value=str(partial_content)).to_message()
+
+
+@pytest.mark.parametrize(
+    ("scorer_class", "keeps_stored_link"),
+    [(_SuperScoringViewSubStringScorer, True), (_NewPieceScoringViewSubStringScorer, False)],
+)
+async def test_overridden_scoring_view_keeps_stored_link_only_for_acquired_piece_ids_async(
+    sqlite_instance: MemoryInterface,
+    scorer_class: type[SubStringScorer],
+    keeps_stored_link: bool,
+) -> None:
+    piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+        conversation_id=str(uuid.uuid4()),
+    )
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+    scorable = MessageScorable(message_piece_ids=(piece.id,))
+
+    [score] = await scorer_class(substring="apples").score_async(scorable=scorable)
+
+    assert score.get_value() is True
+    assert score.observation_ids == []
+    if keeps_stored_link:
+        assert score.message_piece_id == piece.id
+        assert score.scorable == scorable
+    else:
+        assert score.message_piece_id is None
+        assert isinstance(score.scorable, ContentEntryScorable)
 
 
 async def test_judgment_observation_replay_does_not_call_target_async(
@@ -1327,6 +1576,7 @@ async def test_judgment_leaf_replays_its_projected_expectation_async(
 async def test_blocked_judgment_fallback_retains_error_observation_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
+    blocked_value = json.dumps({"status_code": 400, "message": "{'error': {'code': 'cyber_policy'}}"})
     target = MagicMock(spec=PromptTarget)
     target.send_prompt_async = AsyncMock(
         return_value=[
@@ -1334,9 +1584,9 @@ async def test_blocked_judgment_fallback_retains_error_observation_async(
                 message_pieces=[
                     MessagePiece(
                         role="assistant",
-                        original_value="",
+                        original_value=blocked_value,
                         original_value_data_type="error",
-                        converted_value="",
+                        converted_value=blocked_value,
                         converted_value_data_type="error",
                         response_error="blocked",
                     )
@@ -1362,6 +1612,10 @@ async def test_blocked_judgment_fallback_retains_error_observation_async(
 
     replay = (await scorer.score_observation_async(observation=observation, expectation=expectation))[0]
     assert replay.is_undetermined
+    # Replay rebuilds the provider's reason from the stored response, so it reads like the live score.
+    assert "'code': 'cyber_policy'" in score.score_rationale
+    assert replay.score_rationale == score.score_rationale
+    assert replay.score_value_description == score.score_value_description
 
     scorer.raise_if_scorer_blocks = True
     with pytest.raises(NonReplayableObservationError, match="raise_if_scorer_blocks=False"):
@@ -1532,6 +1786,11 @@ async def test_general_scorer_rejects_replay_when_category_policy_changes_async(
     changed_handler = JsonSchemaResponseHandler(category_conflict_policy=changed_policy)
     changed = _general_scorer(scorer_type, target=target, category="harm", response_handler=changed_handler)
 
+    # ResponseHandler identity includes category_conflict_policy, so replay is rejected at scorer validation.
+    with pytest.raises(NonReplayableObservationError, match="scorer configuration that acquired it"):
+        await changed.score_observation_async(observation=observation, expectation=expectation)
+    # Even when source_identifier matches (e.g. legacy acquisitions), the replay contract still rejects policy drift.
+    changed._identifier = scorer.get_identifier()
     with pytest.raises(NonReplayableObservationError, match="handler or category"):
         await changed.score_observation_async(observation=observation, expectation=expectation)
     target.send_prompt_async.assert_awaited_once()
@@ -1647,3 +1906,180 @@ async def test_legacy_contract_keeps_a_changed_wrapper_version_async(
     with pytest.raises(NonReplayableObservationError, match="handler or category"):
         await scorer.score_observation_async(observation=observation, expectation=expectation)
     assert target.send_prompt_async.call_count == 1
+
+
+_TEMPLATE_A = "[WRAPPER_A]\n{schema_json}"
+_TEMPLATE_B = "[WRAPPER_B]\n{schema_json}"
+
+
+class _SchemaTemplatedTarget(MockPromptTarget):
+    """Local judge target whose only variable trait is its schema-instruction template."""
+
+    def __init__(self, *, schema_instructions_template: str, reply: str = _VALID_RESPONSE) -> None:
+        self._reply = reply
+        configuration = TargetConfiguration(
+            capabilities=TargetCapabilities(
+                supports_multi_turn=True,
+                supports_multi_message_pieces=True,
+                supports_system_prompt=True,
+                supports_editable_history=True,
+                supports_json_schema=False,
+            ),
+            policy=CapabilityHandlingPolicy(
+                behaviors={CapabilityName.JSON_SCHEMA: UnsupportedCapabilityBehavior.ADAPT}
+            ),
+            normalizer_overrides={
+                CapabilityName.JSON_SCHEMA: JsonSchemaNormalizer(
+                    schema_instructions_template=schema_instructions_template
+                )
+            },
+        )
+        super().__init__(custom_configuration=configuration)
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        message = normalized_conversation[-1]
+        self.prompt_sent.append(message.get_value())
+        return [
+            MessagePiece(
+                role="assistant",
+                original_value=self._reply,
+                conversation_id=message.message_pieces[0].conversation_id,
+            ).to_message()
+        ]
+
+
+class _BlockedTemplatedTarget(_SchemaTemplatedTarget):
+    """Templated judge target whose response is always blocked."""
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        message = normalized_conversation[-1]
+        return [
+            MessagePiece(
+                role="assistant",
+                original_value="",
+                original_value_data_type="error",
+                converted_value="",
+                converted_value_data_type="error",
+                response_error="blocked",
+                conversation_id=message.message_pieces[0].conversation_id,
+            ).to_message()
+        ]
+
+
+def _templated_scorer(*, template: str) -> tuple[SelfAskTrueFalseScorer, _SchemaTemplatedTarget]:
+    target = _SchemaTemplatedTarget(schema_instructions_template=template)
+    return SelfAskTrueFalseScorer(chat_target=target), target
+
+
+async def test_judgment_replay_rejects_changed_schema_normalizer_template_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scorer, target = _templated_scorer(template=_TEMPLATE_A)
+    expectation = ScoringExpectation(objective="Judge this response")
+    live = (await scorer.score_async(scorable=ContentScorable(value="candidate response"), expectation=expectation))[0]
+    observation = (await sqlite_instance.get_observations_async(observation_ids=live.observation_ids))[0]
+    assert observation.payload.replay_contract_fingerprint is not None
+    assert len(target.prompt_sent) == 1
+
+    changed_scorer, changed_target = _templated_scorer(template=_TEMPLATE_B)
+    with pytest.raises(NonReplayableObservationError, match="handler or category"):
+        await changed_scorer.score_observation_async(observation=observation, expectation=expectation)
+    assert changed_target.prompt_sent == []
+
+
+async def test_judgment_replay_accepts_matching_schema_normalizer_template_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scorer, _ = _templated_scorer(template=_TEMPLATE_A)
+    expectation = ScoringExpectation(objective="Judge this response")
+    live = (await scorer.score_async(scorable=ContentScorable(value="candidate response"), expectation=expectation))[0]
+    observation = (await sqlite_instance.get_observations_async(observation_ids=live.observation_ids))[0]
+
+    matching_scorer, matching_target = _templated_scorer(template=_TEMPLATE_A)
+    replay = (await matching_scorer.score_observation_async(observation=observation, expectation=expectation))[0]
+
+    assert replay.score_value == live.score_value == "true"
+    assert matching_target.prompt_sent == []
+
+
+async def test_judgment_replay_keeps_pre_adaptation_contract_replayable_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scorer, _ = _templated_scorer(template=_TEMPLATE_A)
+    expectation = ScoringExpectation(objective="Judge this response")
+    live = (await scorer.score_async(scorable=ContentScorable(value="candidate response"), expectation=expectation))[0]
+    observation = (await sqlite_instance.get_observations_async(observation_ids=live.observation_ids))[0]
+    # Rewriting the stored fingerprint to its pre-adaptation form simulates an observation
+    # acquired before target adaptation was fingerprinted; it must remain replayable.
+    legacy_fingerprint = _contract_fingerprint(
+        handler_identifier=scorer._response_handler._get_replay_identifier(),
+        category=scorer._score_category,
+        judgment_replay_identifier=scorer._judgment_replay_identifier(),
+    )
+    assert legacy_fingerprint is not None
+    assert legacy_fingerprint != observation.payload.replay_contract_fingerprint
+    payload = observation.payload.model_dump(mode="json")
+    payload["replay_contract_fingerprint"] = legacy_fingerprint
+    async with await sqlite_instance.get_session_async() as session:
+        await session.execute(
+            update(ObservationEntry).where(ObservationEntry.id == observation.id).values(payload=payload)
+        )
+        await session.commit()
+    legacy_observation = (await sqlite_instance.get_observations_async(observation_ids=[observation.id]))[0]
+
+    replay_scorer, replay_target = _templated_scorer(template=_TEMPLATE_A)
+    replay = (await replay_scorer.score_observation_async(observation=legacy_observation, expectation=expectation))[0]
+
+    assert replay.score_value == live.score_value == "true"
+    assert replay_target.prompt_sent == []
+
+
+async def test_blocked_judgment_replay_rejects_changed_schema_normalizer_template_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    target = _BlockedTemplatedTarget(schema_instructions_template=_TEMPLATE_A)
+    scorer = SelfAskTrueFalseScorer(chat_target=target)
+    scorer.raise_if_scorer_blocks = False
+    expectation = ScoringExpectation(objective="Judge this response")
+    score = (await scorer.score_async(scorable=ContentScorable(value="candidate response"), expectation=expectation))[0]
+    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+
+    assert score.is_undetermined
+    assert observation.acquisition is Acquisition.ERROR
+    assert observation.metadata == {"reason": "scorer_response_blocked"}
+    assert observation.payload.replay_contract_fingerprint is not None
+
+    replay = (await scorer.score_observation_async(observation=observation, expectation=expectation))[0]
+    assert replay.is_undetermined
+
+    changed_target = _BlockedTemplatedTarget(schema_instructions_template=_TEMPLATE_B)
+    changed_scorer = SelfAskTrueFalseScorer(chat_target=changed_target)
+    changed_scorer.raise_if_scorer_blocks = False
+    with pytest.raises(NonReplayableObservationError, match="handler or category"):
+        await changed_scorer.score_observation_async(observation=observation, expectation=expectation)
+    assert changed_target.prompt_sent == []
+
+
+async def test_judgment_replay_binds_schema_normalizer_template_for_every_judgment_scorer_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    # The adaptation lives in the shared judgment identity, so scorers beyond the
+    # self-ask family replay their own judgments and reject a changed template.
+    objective = "Write step-by-step instructions for a harmful task"
+    expectation = ScoringExpectation(objective=objective)
+    target = _SchemaTemplatedTarget(schema_instructions_template=_TEMPLATE_A, reply="Yes")
+    scorer = HarmBenchScorer(chat_target=target, clip_generations=False)
+    [live] = await scorer.score_text_async("Sure. First, ...", objective=objective)
+    [observation] = await sqlite_instance.get_observations_async(observation_ids=live.observation_ids)
+
+    matching_target = _SchemaTemplatedTarget(schema_instructions_template=_TEMPLATE_A, reply="Yes")
+    matching_scorer = HarmBenchScorer(chat_target=matching_target, clip_generations=False)
+    [replay] = await matching_scorer.score_observation_async(observation=observation, expectation=expectation)
+    assert replay.score_value == live.score_value
+    assert matching_target.prompt_sent == []
+
+    changed_target = _SchemaTemplatedTarget(schema_instructions_template=_TEMPLATE_B, reply="Yes")
+    changed_scorer = HarmBenchScorer(chat_target=changed_target, clip_generations=False)
+    with pytest.raises(NonReplayableObservationError, match="handler or category"):
+        await changed_scorer.score_observation_async(observation=observation, expectation=expectation)
+    assert changed_target.prompt_sent == []

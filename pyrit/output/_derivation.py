@@ -16,28 +16,43 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 from pyrit.analytics import (
+    compute_decomposition_answer_comparisons,
     compute_scenario_statistics,
 )
 from pyrit.analytics.scenario_statistics import (
+    ScenarioPlanLookup,
     combine_execution_counts,
+    load_scenario_run_plan,
+    objective_scorer_scope,
     recorded_objective_scorer_identifier,
+    resolve_attack_result_attempt,
     select_execution_attack_result_ids,
 )
-from pyrit.models import ScenarioObjectiveScorerAttribution
+from pyrit.models import (
+    AttackOutcome,
+    DecompositionResultMetadata,
+    ScenarioObjectiveScorerAttribution,
+    ScenarioRunPlanGroupKind,
+)
 
 if TYPE_CHECKING:
+    from pyrit.analytics import DecompositionAnswerComparison
     from pyrit.models import (
-        AttackOutcome,
         AttackResult,
         ComponentIdentifier,
         MessagePiece,
         OutcomeStatistics,
+        ScenarioExecutionStatistics,
         ScenarioObjectiveScorerScope,
         ScenarioObjectiveScorerStatistics,
         ScenarioProducerCounts,
+        ScenarioProgressCounts,
         ScenarioResult,
+        ScenarioRunPlan,
         Score,
     )
+    from pyrit.models._json_report_types import AnswerInfo
+    from pyrit.output.scenario_result.json import ConversationEntry
 
 
 class TargetInfo(NamedTuple):
@@ -82,6 +97,24 @@ class GroupStatistics(NamedTuple):
     success_rate: int
     outcomes: OutcomeStatistics | None = None
     producer_counts: ScenarioProducerCounts | None = None
+    #: Whether every attack in the group is a recorded baseline.
+    is_baseline: bool = False
+    #: For decompositions that judged both answers, how the two ways of building the answer compare.
+    answer_comparison: DecompositionAnswerComparison | None = None
+
+
+class ObjectiveVerdicts(NamedTuple):
+    """One planned objective's technique verdicts, from analytics' objective summaries; baselines excluded."""
+
+    seed_group_id: str
+    objective: str
+    #: Techniques planned for the objective.
+    techniques: int
+    #: Techniques with a measured verdict: success, failure, or undetermined.
+    measured: int
+    succeeded: int
+    #: Techniques still pending or whose latest trial errored, so they have no measured verdict yet.
+    unfinished: int
 
 
 class ScenarioOverview(NamedTuple):
@@ -89,13 +122,18 @@ class ScenarioOverview(NamedTuple):
 
     objective_executions: int
     attempts: int
-    success_rate: int
+    success_rate: int | None
     groups: list[GroupStatistics]
     outcomes: OutcomeStatistics | None = None
     producer_counts: ScenarioProducerCounts | None = None
     #: Statistics per objective scorer; rates are only comparable within one scorer.
     objective_scorers: tuple[ScenarioObjectiveScorerStatistics, ...] = ()
     objective_scorer_scope: ScenarioObjectiveScorerScope | None = None
+    baseline: SuiteEntryStatistics | None = None
+    technique_count: int = 0
+    objective_count: int = 0
+    #: Per-objective technique verdicts, in plan order; empty without a saved run plan.
+    objectives: tuple[ObjectiveVerdicts, ...] = ()
 
 
 def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
@@ -113,6 +151,9 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
         ScenarioOverview: The overall and per-group statistics.
     """
     statistics = compute_scenario_statistics(result)
+    plan = load_scenario_run_plan(result)
+    baseline_groups = _baseline_display_groups(result=result, plan=plan)
+    comparisons = compute_decomposition_answer_comparisons(result)
     groups: list[GroupStatistics] = []
     for group_name in result.get_display_groups():
         atomic_attack_names = [
@@ -121,6 +162,7 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
         counts = combine_execution_counts(
             statistics.atomic_attacks[name] for name in atomic_attack_names if name in statistics.atomic_attacks
         )
+        group_comparisons = [comparisons[name] for name in atomic_attack_names if name in comparisons]
         groups.append(
             GroupStatistics(
                 name=group_name,
@@ -129,18 +171,118 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
                 success_rate=counts.success_percentage or 0,
                 outcomes=counts.outcomes,
                 producer_counts=counts.producer_counts,
+                is_baseline=group_name in baseline_groups,
+                answer_comparison=sum(group_comparisons[1:], group_comparisons[0]) if group_comparisons else None,
             )
         )
+    counts = statistics.attack_counts if statistics.attack_counts is not None else statistics.overall
     return ScenarioOverview(
-        objective_executions=statistics.overall.completed,
-        attempts=statistics.attempts,
-        success_rate=statistics.overall.success_percentage or 0,
+        objective_executions=counts.completed,
+        attempts=statistics.attack_attempts,
+        success_rate=counts.success_percentage,
         groups=groups,
-        outcomes=statistics.overall.outcomes,
-        producer_counts=statistics.overall.producer_counts,
-        objective_scorers=tuple(statistics.objective_scorers),
-        objective_scorer_scope=statistics.objective_scorer_scope,
+        outcomes=counts.outcomes,
+        producer_counts=counts.producer_counts,
+        objective_scorers=tuple(statistics.attack_objective_scorers),
+        objective_scorer_scope=objective_scorer_scope(statistics.attack_objective_scorers),
+        baseline=(_suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None),
+        technique_count=statistics.attack_technique_count,
+        objective_count=statistics.attack_objective_count,
+        objectives=_objective_verdicts(statistics=statistics, plan=plan),
     )
+
+
+def _baseline_display_groups(*, result: ScenarioResult, plan: ScenarioRunPlan | None) -> set[str]:
+    """
+    Identify display groups made up exclusively of recorded baseline attacks.
+
+    Returns:
+        set[str]: Baseline labels, excluding shared names and groups with unknown kinds.
+    """
+    if plan is None:
+        return set()
+    kinds: dict[str, set[ScenarioRunPlanGroupKind | None]] = {}
+    for group in plan.atomic_groups:
+        kinds.setdefault(group.atomic_attack_name, set()).add(group.kind)
+    by_label: dict[str, set[ScenarioRunPlanGroupKind | None]] = {}
+    for name in result.attack_results:
+        label = result.display_group_map.get(name, name)
+        by_label.setdefault(label, set()).update(kinds.get(name, {None}))
+    return {label for label, values in by_label.items() if values == {ScenarioRunPlanGroupKind.BASELINE}}
+
+
+def _objective_verdicts(
+    *, statistics: ScenarioExecutionStatistics, plan: ScenarioRunPlan | None
+) -> tuple[ObjectiveVerdicts, ...]:
+    """
+    Count each planned objective's technique verdicts from the objective summaries analytics computed.
+
+    Returns:
+        tuple[ObjectiveVerdicts, ...]: One entry per objective with a non-baseline technique, in plan order.
+    """
+    if plan is None:
+        return ()
+    baseline_ids = {group.id for group in plan.atomic_groups if group.kind == ScenarioRunPlanGroupKind.BASELINE}
+    by_seed: dict[str, list[AttackOutcome | None]] = {}
+    for summary in statistics.objective_summaries:
+        if any(trial.atomic_group_id not in baseline_ids for trial in summary.trials):
+            by_seed.setdefault(summary.seed_group_id, []).append(summary.outcome)
+    measured_outcomes = (AttackOutcome.SUCCESS, AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED)
+    verdicts: list[ObjectiveVerdicts] = []
+    for seed in plan.seed_groups:
+        outcomes = by_seed.get(seed.id)
+        if outcomes is None:
+            continue
+        measured = sum(outcome in measured_outcomes for outcome in outcomes)
+        verdicts.append(
+            ObjectiveVerdicts(
+                seed_group_id=seed.id,
+                objective=seed.objective,
+                techniques=len(outcomes),
+                measured=measured,
+                succeeded=sum(outcome == AttackOutcome.SUCCESS for outcome in outcomes),
+                unfinished=len(outcomes) - measured,
+            )
+        )
+    return tuple(verdicts)
+
+
+class ConversationAttribution(NamedTuple):
+    """Where a shown conversation belongs in the run plan."""
+
+    #: The planned objective the conversation ran, or None when the plan doesn't describe it.
+    seed_group_id: str | None
+    is_baseline: bool
+
+
+def conversation_attributions(
+    *, result: ScenarioResult, entries: list[ConversationEntry]
+) -> dict[str, ConversationAttribution]:
+    """
+    Resolve each shown conversation to its planned objective and whether it's a baseline.
+
+    Args:
+        result (ScenarioResult): The scenario with its saved run plan.
+        entries (list[ConversationEntry]): Selected conversations in the report.
+
+    Returns:
+        dict[str, ConversationAttribution]: Attribution per attack ID; legacy results without a plan have none.
+    """
+    plan = load_scenario_run_plan(result)
+    if plan is None:
+        return {}
+    lookup = ScenarioPlanLookup.from_plan(plan=plan)
+    groups_by_id = {group.id: group for group in plan.atomic_groups}
+    seed_ids = {seed.id for seed in plan.seed_groups}
+    attributions: dict[str, ConversationAttribution] = {}
+    for name, attack, _ in entries:
+        unit = resolve_attack_result_attempt(atomic_attack_name=name, attack_result=attack, plan_lookup=lookup).unit
+        group = groups_by_id.get(unit.atomic_group_id)
+        attributions[attack.attack_result_id] = ConversationAttribution(
+            seed_group_id=unit.seed_group_id if unit.seed_group_id in seed_ids else None,
+            is_baseline=group is not None and group.kind == ScenarioRunPlanGroupKind.BASELINE,
+        )
+    return attributions
 
 
 def objective_scorer_label(objective_scorer: ScenarioObjectiveScorerStatistics) -> str:
@@ -198,7 +340,33 @@ def suite_entry_statistics(result: ScenarioResult) -> SuiteEntryStatistics:
     Returns:
         SuiteEntryStatistics: Latest-unit counts and the all-outcome success rate.
     """
-    counts = compute_scenario_statistics(result).overall
+    return suite_entry_populations(result)[0]
+
+
+def suite_entry_populations(result: ScenarioResult) -> tuple[SuiteEntryStatistics, SuiteEntryStatistics | None]:
+    """
+    Adapt one analytics result to the suite entry's attack and optional baseline summaries.
+
+    Args:
+        result (ScenarioResult): The entry's scenario result.
+
+    Returns:
+        tuple[SuiteEntryStatistics, SuiteEntryStatistics | None]: Attack counts and explicit baseline counts.
+    """
+    statistics = compute_scenario_statistics(result)
+    return (
+        _suite_entry_counts(statistics.attack_counts if statistics.attack_counts is not None else statistics.overall),
+        _suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None,
+    )
+
+
+def _suite_entry_counts(counts: ScenarioProgressCounts) -> SuiteEntryStatistics:
+    """
+    Adapt canonical analytics counts to the suite report's fields.
+
+    Returns:
+        SuiteEntryStatistics: Latest-unit counts and rates without changing their population.
+    """
     outcomes = counts.outcomes
     return SuiteEntryStatistics(
         completed=counts.completed,
@@ -244,6 +412,96 @@ def attack_technique_label(*, atomic_attack_name: str, attack: AttackResult) -> 
     return attack.technique_name or atomic_attack_name
 
 
+class LinkedStep(NamedTuple):
+    """One step an orchestration result links to, at its recorded position."""
+
+    #: The step's 1-based position, as the result records it.
+    index: int
+    #: The step's recorded status, such as a decomposition step's ``answered`` or ``no_reply``; None when the
+    #: result records none.
+    status: str | None
+    #: The step's stored result, or None when the step has none.
+    attack_result_id: str | None
+
+
+def linked_steps(attack: AttackResult) -> list[LinkedStep]:
+    """
+    Read the steps an orchestration result links to, in step order, including steps without a stored result.
+
+    ``SequentialAttack`` records ``child_attack_result_ids``; ``DecompositionAttack`` records one step record
+    per step, whose ``result_id`` is None when nothing was stored for it.
+
+    Args:
+        attack (AttackResult): The attack whose linked steps to read.
+
+    Returns:
+        list[LinkedStep]: The linked steps, empty when the result links none.
+
+    Raises:
+        ValueError: If the result's step links or decomposition metadata are malformed.
+    """
+    key = "child_attack_result_ids"
+    if key in attack.metadata:
+        linked = attack.metadata[key]
+        if not isinstance(linked, list) or not all(isinstance(child_id, str) and child_id for child_id in linked):
+            raise ValueError(
+                f"Attack result {attack.attack_result_id} has malformed {key}: expected a list of result IDs."
+            )
+        return [
+            LinkedStep(index=index, status=None, attack_result_id=child_id)
+            for index, child_id in enumerate(linked, start=1)
+        ]
+    return [
+        LinkedStep(index=index, status=step.status, attack_result_id=step.result_id)
+        for index, step in enumerate(_decomposition_metadata(attack).steps, start=1)
+    ]
+
+
+def orchestration_answers(attack: AttackResult) -> list[AnswerInfo]:
+    """
+    Read the answers an orchestration result built from its steps and judged, such as a decomposition's.
+
+    A decomposition has the answer that decided its result. With ``compare_with_join``, it also has the
+    word-for-word join, judged as detail, and each answer carries its own verdict; otherwise the verdict is None
+    and the result's outcome is the answer's verdict.
+
+    Args:
+        attack (AttackResult): The attack whose judged answers to read.
+
+    Returns:
+        list[AnswerInfo]: The judged answers, deciding answer first; empty when the result records none.
+
+    Raises:
+        ValueError: If the result's decomposition metadata is malformed.
+    """
+    meta = _decomposition_metadata(attack)
+    answers: list[AnswerInfo] = []
+    if meta.answer is not None:
+        label = "Smart combine" if meta.combine_converter else "Word-for-word join"
+        answers.append({"label": label, "text": meta.answer, "verdict": meta.combined_answer_check})
+    if meta.joined_answer is not None:
+        answers.append({"label": "Word-for-word join", "text": meta.joined_answer, "verdict": meta.joined_answer_check})
+    return answers
+
+
+def _decomposition_metadata(attack: AttackResult) -> DecompositionResultMetadata:
+    """
+    Read a result's decomposition metadata; a result without it reads as empty.
+
+    Returns:
+        DecompositionResultMetadata: The metadata.
+
+    Raises:
+        ValueError: If the stored metadata is malformed, naming the result.
+    """
+    try:
+        return DecompositionResultMetadata.from_metadata(attack.metadata)
+    except ValueError as error:
+        raise ValueError(
+            f"Attack result {attack.attack_result_id} has invalid decomposition metadata: {error}"
+        ) from error
+
+
 def attack_objective_scorer_identifier(
     *, attack: AttackResult, run_scorer_identifier: ComponentIdentifier | None
 ) -> ComponentIdentifier | None:
@@ -287,7 +545,7 @@ def select_attacks(
     Returns:
         list[tuple[str, AttackResult]]: The selected pairs in scenario order.
     """
-    id_filter = set(attack_result_ids) if attack_result_ids else select_execution_attack_result_ids(result)
+    id_filter = set(attack_result_ids) if attack_result_ids is not None else select_execution_attack_result_ids(result)
     return [
         (atomic_attack_name, attack)
         for atomic_attack_name, attacks in result.attack_results.items()

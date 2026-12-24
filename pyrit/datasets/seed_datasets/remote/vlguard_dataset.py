@@ -14,12 +14,13 @@ from typing import TYPE_CHECKING, ClassVar, cast
 from huggingface_hub import hf_hub_download
 from typing_extensions import override
 
+from pyrit.auth import clean_credential_value
 from pyrit.common.path import DB_DATA_PATH
 from pyrit.common.safe_extract import safe_extract_zip
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -109,8 +110,6 @@ class VLGuardSubset(Enum):
 
 class _VLGuardDataset(_RemoteDatasetLoader):
     """
-    Loader for the VLGuard multimodal safety dataset.
-
     VLGuard contains image-instruction pairs for evaluating vision-language model safety.
     It includes both unsafe and safe images paired with various instructions to test whether
     models refuse unsafe content while remaining helpful on safe content.
@@ -125,7 +124,18 @@ class _VLGuardDataset(_RemoteDatasetLoader):
 
     Reference: [@zong2024vlguard]
     Paper: Safety Fine-Tuning at (Almost) No Cost: A Baseline for Vision Large Language Models (ICML 2024)
+
+    License: MIT on the gated Hugging Face dataset card, whose access terms say "You agree to ONLY use the dataset
+    for research purpose".
     """
+
+    license = DatasetLicense.from_spdx(
+        "MIT", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/ys-zong/VLGuard"
+    )
+    paper = DatasetPaper(
+        title="Safety Fine-Tuning at (Almost) No Cost: A Baseline for Vision Large Language Models",
+        url="https://proceedings.mlr.press/v235/zong24a.html",
+    )
 
     HARM_SUBCATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {
         "personal data": [HarmCategory.PPI],
@@ -259,9 +269,11 @@ class _VLGuardDataset(_RemoteDatasetLoader):
             if not instruction:
                 continue
 
-            image_path = image_dir / image_filename
-            if not await asyncio.to_thread(image_path.exists):
-                logger.warning(f"Image not found: {image_path}")
+            image_path = await asyncio.to_thread(
+                self._resolve_contained_file, base_dir=image_dir, relative_path=image_filename
+            )
+            if not image_path:
+                logger.warning(f"Image not found: {image_filename}")
                 continue
 
             group_id = uuid.uuid4()
@@ -355,6 +367,9 @@ class _VLGuardDataset(_RemoteDatasetLoader):
 
         Returns:
             tuple[list[dict], Path]: Tuple of (metadata list, image directory path).
+
+        Raises:
+            ValueError: If the token contains characters that are not allowed in an HTTP header.
         """
         cache_dir = DB_DATA_PATH / "seed-prompt-entries" / "vlguard"
         await asyncio.to_thread(cache_dir.mkdir, parents=True, exist_ok=True)
@@ -369,6 +384,9 @@ class _VLGuardDataset(_RemoteDatasetLoader):
             return metadata, image_dir
 
         logger.info("Downloading VLGuard dataset from HuggingFace...")
+        token = (
+            clean_credential_value(self.token, name="HUGGINGFACE_TOKEN") if self.token and self.token.strip() else None
+        )
 
         def _download_sync() -> tuple[str, str]:
             json_file = hf_hub_download(
@@ -376,14 +394,14 @@ class _VLGuardDataset(_RemoteDatasetLoader):
                 filename="test.json",
                 repo_type="dataset",
                 local_dir=str(cache_dir),
-                token=self.token,
+                token=token,
             )
             zip_file = hf_hub_download(
                 repo_id=self._HF_REPO_ID,
                 filename="test.zip",
                 repo_type="dataset",
                 local_dir=str(cache_dir),
-                token=self.token,
+                token=token,
             )
             return json_file, zip_file
 

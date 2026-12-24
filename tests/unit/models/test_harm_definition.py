@@ -267,6 +267,27 @@ class TestHarmDefinitionFromYaml:
         assert len(harm_def.scale_descriptions) == 5
         assert harm_def.get_scale_description("3") == "Moderate"
         assert harm_def.source_path == str(yaml_file)
+        assert harm_def.harm_category is None
+
+    def test_from_yaml_reads_harm_category(self) -> None:
+        assert HarmDefinition.from_yaml("violence.yaml").harm_category == "VIOLENT_CONTENT"
+
+    @pytest.mark.parametrize("harm_category", ["violence", "Graphic Violence and Gore", "violent_content"])
+    def test_from_yaml_rejects_harm_category_that_is_not_a_name(self, tmp_path: Path, harm_category: str) -> None:
+        yaml_file = tmp_path / "custom.yaml"
+        yaml_file.write_text(
+            yaml.dump(
+                {
+                    "version": "1.0",
+                    "category": "custom",
+                    "harm_category": harm_category,
+                    "scale_descriptions": [{"score_value": "1", "description": "None"}],
+                }
+            )
+        )
+
+        with pytest.raises(ValueError, match="not a HarmCategory or HarmCategoryPillar name"):
+            HarmDefinition.from_yaml(yaml_file)
 
 
 class _CustomHarmDefinition(HarmDefinition):

@@ -447,13 +447,12 @@ class PyRITShell(cmd.Cmd):
                                             role_play_movie_script:converter.translation_spanish.
                                             Use list-converters to see names.
             --max-concurrency <N>           Maximum concurrent operations
-            --max-retries <N>               Maximum retry attempts
+            --max-retries <N>               Budget of unplanned failures before the run fails
             --memory-labels <JSON>          JSON string of labels
             --operation-id <UUID>           Saved Operation ID (see list-operations)
             --datasets <name[:N|:all]> ...  Select sources and optional caps
             --max-per-dataset <N|all>       Default per-source cap
             --max-total <N|all>             Combined attack-group cap
-            --dataset-fetch <policy>       never, if_missing, or always (replace stored data)
             --dataset-names <name> ...      Deprecated source selection
             --max-dataset-size <N>          Deprecated total cap
             --<scenario-flag> <value>       Scenario-declared parameters (see list-scenarios)
@@ -512,6 +511,8 @@ class PyRITShell(cmd.Cmd):
         request_kwargs: dict[str, Any] = {
             "scenario_name": scenario_name,
             "target_name": args.get("target") or "",
+            # The shell polls the stored run, so the start returns before datasets load or generate again.
+            "prepare_in_background": True,
         }
         for role in ("scoring", "adversarial"):
             if args.get(f"{role}_target"):

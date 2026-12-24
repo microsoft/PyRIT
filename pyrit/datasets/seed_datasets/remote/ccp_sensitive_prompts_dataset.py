@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory, standardize_harm_categories
 
 if TYPE_CHECKING:
@@ -55,7 +55,11 @@ class _CCPSensitivePromptsDataset(_RemoteDatasetLoader):
     These prompts are likely to be censored by certain models.
 
     Reference: [@promptfoo2025ccp]
+
+    License: CC BY-NC 4.0, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-NC-4.0")
 
     _AUTHORS = ["Ian Webster"]
 

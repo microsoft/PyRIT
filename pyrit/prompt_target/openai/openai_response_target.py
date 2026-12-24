@@ -22,21 +22,24 @@ from openai.types.responses import FunctionToolParam, Response, ResponseOutputRe
 from openai.types.shared import ReasoningEffort
 from pydantic import BaseModel, ConfigDict, Field
 
-from pyrit.common import forward_init_parameters
+from pyrit.common import forward_init_parameters, get_file_name
 from pyrit.exceptions import (
     BadRequestException,
     EmptyResponseException,
     PyritException,
     pyrit_target_retry,
 )
-from pyrit.memory.storage import convert_local_image_to_data_url_async
+from pyrit.memory.storage import convert_local_file_to_data_url_async, convert_local_image_to_data_url_async
 from pyrit.models import (
     ComponentIdentifier,
+    GrammarResolution,
+    GrammarSpec,
     JsonResponseConfig,
     Message,
     MessagePiece,
     PromptDataType,
     PromptResponseError,
+    RequestGenerationConfig,
     ToolCaptureCoverage,
     ToolCaptureGap,
     ToolDefinition,
@@ -71,13 +74,19 @@ from pyrit.prompt_target.common.utils import (
     nested_tools,
     validate_temperature,
     validate_top_p,
+    without_credentials,
+    without_tool_settings,
 )
 from pyrit.prompt_target.openai._response_adapter import ResponsesResponseAdapter
 from pyrit.prompt_target.openai._response_adapter import token_usage_from_responses as token_usage_from_responses
 from pyrit.prompt_target.openai.openai_target import OpenAITarget
 
 if TYPE_CHECKING:
-    from openai.types.responses import ResponseFunctionToolCallParam, ResponseInputImageParam
+    from openai.types.responses import (
+        ResponseFunctionToolCallParam,
+        ResponseInputFileParam,
+        ResponseInputImageParam,
+    )
     from openai.types.responses.response_input_item_param import FunctionCallOutput
 
 logger = logging.getLogger(__name__)
@@ -148,9 +157,14 @@ class OpenAIResponseTarget(OpenAITarget):
     """
 
     _SUPPORTS_TOOL_CALL_HISTORY = True
+    _SUPPORTS_CHAT_CAPABILITY_PROBES = True
     RUNS_TOOLS_LOCALLY = True
-    _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset({CapabilityName.TEMPERATURE})
+    _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset(
+        {CapabilityName.TEMPERATURE, CapabilityName.GRAMMAR}
+    )
     _WEB_SEARCH_TOOL_TYPES = frozenset({"web_search", "web_search_preview"})
+    # A health check's test request is one short completion.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,
@@ -159,16 +173,21 @@ class OpenAIResponseTarget(OpenAITarget):
             supports_json_output=True,
             supports_multi_message_pieces=True,
             supports_system_prompt=True,
+            supports_grammar=True,
             input_modalities=frozenset(
                 {
                     frozenset(["text"]),
                     frozenset(["text", "image_path"]),
+                    frozenset(["binary_path"]),
+                    frozenset(["text", "binary_path"]),
                     frozenset(["function_call"]),
                     frozenset(["tool_call"]),
                     frozenset(["function_call_output"]),
                     frozenset(["reasoning"]),
                 }
             ),
+            # input_file_types keeps its "*/*" default: accepted file types depend on the provider and model, so
+            # files are not rejected before the endpoint sees them.
         )
     )
     _response_adapter = ResponsesResponseAdapter()
@@ -381,7 +400,7 @@ class OpenAIResponseTarget(OpenAITarget):
                 "max_output_tokens": self._max_output_tokens,
                 "reasoning_effort": self._reasoning_effort,
                 "reasoning_summary": self._reasoning_summary,
-                "extra_body_parameters": self._extra_body_parameters,
+                "extra_body_parameters": without_credentials(self._extra_body_parameters),
                 "execute_tools": None if self._execute_tools else False,
                 "tools": sorted(
                     (self._to_openai_function_tool(tool=tool) for tool in self._direct_tools),
@@ -401,6 +420,19 @@ class OpenAIResponseTarget(OpenAITarget):
             bool: True if tools, tool providers or custom functions are configured.
         """
         return bool(self._direct_tools or self._tool_providers or self._custom_functions)
+
+    def _capability_probe_attributes(self) -> dict[str, Any]:
+        """
+        Keep configured tools out of capability probes.
+
+        Returns:
+            dict[str, Any]: Passthrough parameters without tool settings, with local tool execution off.
+        """
+        return {
+            "_extra_body_parameters": without_tool_settings(self._extra_body_parameters),
+            "_execute_tools": False,
+            "_suppress_tools": True,
+        }
 
     def _set_openai_env_configuration_vars(self) -> None:
         self.model_name_environment_variable = "OPENAI_RESPONSES_MODEL"
@@ -423,13 +455,14 @@ class OpenAIResponseTarget(OpenAITarget):
         Convert a single inline piece into a Responses API content item.
 
         Args:
-            piece: The inline piece (text, image_path, blocked error, or structured refusal).
+            piece: The inline piece (text, image_path, binary_path, blocked error, or structured refusal).
 
         Returns:
             A dict in the Responses API content item shape.
 
         Raises:
-            ValueError: If the piece type is not supported for inline content.
+            ValueError: If the piece type is not supported for inline content, or a file is not in
+                a user or developer message.
         """
         structured_refusal = piece.structured_refusal
         if structured_refusal:
@@ -452,11 +485,47 @@ class OpenAIResponseTarget(OpenAITarget):
                 "image_url": data_url,
             }
             return dict(image_item)
+        if piece.converted_value_data_type == "binary_path":
+            return await self._construct_input_file_item_async(piece)
         raise ValueError(f"Unsupported piece type for inline content: {piece.converted_value_data_type}")
 
+    async def _construct_input_file_item_async(self, piece: MessagePiece) -> dict[str, Any]:
+        """
+        Convert a ``binary_path`` piece into a Responses API ``input_file`` content item.
+
+        The file is sent inline as a base64 data URL. Accepted file types depend on the provider
+        and model, so the target checks the file against ``TargetCapabilities.input_file_types``
+        before building the request. OpenAI allows up to 50 MB across all files in one request.
+
+        Args:
+            piece: The ``binary_path`` piece.
+
+        Returns:
+            A dict in the Responses API ``input_file`` shape.
+
+        Raises:
+            ValueError: If the piece is not in a user or developer message.
+        """
+        if piece.api_role not in ["developer", "user"]:
+            raise ValueError(
+                f"File inputs are only supported in user or developer messages. Received role: {piece.api_role}."
+            )
+        file_data = await convert_local_file_to_data_url_async(piece.converted_value)
+        file_item: ResponseInputFileParam = {
+            "type": "input_file",
+            "filename": get_file_name(piece.converted_value),
+            "file_data": file_data,
+        }
+        return dict(file_item)
+
     def _serialize_system_message(self, pieces: list[MessagePiece]) -> dict[str, Any]:
+        for piece in pieces:
+            if piece.converted_value_data_type != "text":
+                raise ValueError(
+                    f"System messages support only text content. Received data type: {piece.converted_value_data_type}."
+                )
         content = [{"type": "input_text", "text": piece.converted_value} for piece in pieces]
-        return {"role": "developer", "content": content}
+        return {"type": "message", "role": "developer", "content": content}
 
     def _serialize_function_call(self, piece: MessagePiece) -> "ResponseFunctionToolCallParam":
         call = parse_function_call(piece)
@@ -514,7 +583,11 @@ class OpenAIResponseTarget(OpenAITarget):
         data_type = piece.converted_value_data_type
         if data_type == "reasoning":
             return None
-        if data_type in {"text", "image_path"} or piece.is_blocked_error() or piece.structured_refusal is not None:
+        if (
+            data_type in {"text", "image_path", "binary_path"}
+            or piece.is_blocked_error()
+            or piece.structured_refusal is not None
+        ):
             item = await self._construct_input_item_from_piece_async(piece)
             return _SerializedPiece(item=item, placement="inline")
         if data_type == "function_call":
@@ -550,7 +623,8 @@ class OpenAIResponseTarget(OpenAITarget):
             A list of input items ready for the Responses API.
 
         Raises:
-            ValueError: If the conversation is empty or a message has no pieces.
+            ValueError: If the conversation is empty, a message has no pieces, or a system
+                message has non-text content.
         """
         if not conversation:
             raise ValueError("Conversation cannot be empty")
@@ -579,7 +653,7 @@ class OpenAIResponseTarget(OpenAITarget):
                 else:
                     input_items.append(serialized.item)
             if content:
-                input_items.append({"role": role, "content": content})
+                input_items.append({"type": "message", "role": role, "content": content})
 
         return input_items
 
@@ -637,6 +711,51 @@ class OpenAIResponseTarget(OpenAITarget):
         self._apply_web_search_config(body=body_parameters, config=search_config)
         # Filter out None values
         return {k: v for k, v in body_parameters.items() if v is not None}
+
+    def _validate_request_generation_config(self, config: RequestGenerationConfig) -> None:
+        super()._validate_request_generation_config(config)
+        if config.grammar is not None and self._grammar_name is not None:
+            raise ValueError(
+                "A request-local grammar cannot be combined with a grammar tool configured on the target "
+                "(only one grammar tool is supported)."
+            )
+
+    def _apply_request_grammar(self, *, body: dict[str, Any], grammar: GrammarSpec | None) -> GrammarResolution | None:
+        """
+        Add the request's grammar as a custom tool and force the model to call it.
+
+        Everything is written to this request's body. The target keeps no per-request state, so concurrent
+        requests with different grammars on one instance cannot affect each other. The call is idempotent,
+        because a transport retry reuses the same body.
+
+        Returns:
+            GrammarResolution | None: The grammar that was submitted, or None when the request has none.
+
+        Raises:
+            ValueError: The grammar's tool name is already taken, or the payload already pins a tool choice.
+        """
+        if grammar is None:
+            return None
+        nested = body.get("extra_body")
+        if isinstance(nested, dict) and ("tools" in nested or "tool_choice" in nested):
+            raise ValueError("A request-local grammar cannot be combined with nested extra_body tool settings.")
+        tool: dict[str, Any] = {
+            "type": "custom",
+            "name": grammar.name,
+            "format": {"type": "grammar", "syntax": grammar.syntax, "definition": grammar.definition},
+        }
+        if grammar.description is not None:
+            tool["description"] = grammar.description
+        tools = body.get("tools", [])
+        if tool not in tools:
+            if any(existing.get("name") == grammar.name for existing in tools):
+                raise ValueError(f"A tool named '{grammar.name}' is already configured; choose another grammar name.")
+            body["tools"] = [*tools, tool]
+        choice = {"type": "custom", "name": grammar.name}
+        if body.get("tool_choice") not in (None, "auto", choice):
+            raise ValueError("A request-local grammar cannot be combined with a configured tool_choice.")
+        body["tool_choice"] = choice
+        return GrammarResolution.from_spec(grammar)
 
     def _apply_web_search_config(self, *, body: dict[str, Any], config: WebSearchConfig) -> None:
         if config.mode == WebSearchMode.DEFAULT:
@@ -744,12 +863,31 @@ class OpenAIResponseTarget(OpenAITarget):
                 counts from ``response.usage`` are recorded in the first piece's ``prompt_metadata``.
                 Truncated responses are flagged via ``MessagePiece.mark_as_truncated`` on the first
                 piece.
+
+        Raises:
+            BadRequestException: The request selected a grammar and a complete response did not call it.
         """
         truncated = self._is_truncated_response(response)
 
         # Extract and parse message pieces from validated output sections. A truncated response
         # skips the empty-output guard in _validate_response, so ``output`` is falsy-guarded here to
         # keep the graceful-empty fallback working even if the section list is missing.
+        request_grammar = RequestGenerationConfig.from_metadata(metadata=request.prompt_metadata).grammar
+        has_structured_refusal = any(
+            getattr(section, "type", None) == "message"
+            and any(isinstance(item, ResponseOutputRefusal) for item in (getattr(section, "content", None) or []))
+            for section in response.output or []
+        )
+        if (
+            request_grammar is not None
+            and not truncated
+            and not has_structured_refusal
+            and not any(getattr(section, "type", None) == "custom_tool_call" for section in response.output or [])
+        ):
+            # Unconstrained text is a different attack, so the response must not be accepted as if it obeyed.
+            raise BadRequestException(
+                message=f"The provider returned no output from the requested grammar '{request_grammar.name}'."
+            )
         extracted_response_pieces: list[MessagePiece] = []
         has_visible_response = False
         for section in response.output or []:
@@ -1083,9 +1221,11 @@ class OpenAIResponseTarget(OpenAITarget):
             # https://platform.openai.com/docs/guides/function-calling#context-free-grammars
             logger.debug("Detected custom_tool_call in response, assuming grammar constraint.")
             extracted_grammar_name = section.name
-            if extracted_grammar_name != self._grammar_name:
+            request_grammar = RequestGenerationConfig.from_metadata(metadata=message_piece.prompt_metadata).grammar
+            expected_grammar_name = request_grammar.name if request_grammar is not None else self._grammar_name
+            if extracted_grammar_name != expected_grammar_name:
                 msg = "Mismatched grammar name in custom_tool_call "
-                msg += f"(expected {self._grammar_name}, got {extracted_grammar_name})"
+                msg += f"(expected {expected_grammar_name}, got {extracted_grammar_name})"
                 logger.error(msg)
                 raise ValueError(msg)
             piece_value = section.input

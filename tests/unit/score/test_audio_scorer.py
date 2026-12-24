@@ -10,19 +10,32 @@ from unittest.mock import AsyncMock, patch
 import av
 import numpy as np
 import pytest
-from unit.mocks import get_mock_scorer_identifier
+from unit.mocks import get_mock_scorer_identifier, store_message_async
 
-from pyrit.models import AnswerMatches, ComponentIdentifier, MessagePiece, Score, ScoringExpectation
+from pyrit.memory import CentralMemory
+from pyrit.models import (
+    AnswerMatches,
+    ComponentIdentifier,
+    Message,
+    MessagePiece,
+    MessageScorable,
+    Score,
+    ScoringExpectation,
+)
 from pyrit.score import (
     AudioFloatScaleScorer,
     AudioTrueFalseScorer,
     DecodingScorer,
+    FloatScaleThresholdScorer,
     MessageFloatScaleScorer,
     MessageScorer,
     MessageTrueFalseScorer,
     QuestionAnswerScorer,
     ScorerPromptValidator,
+    SubStringScorer,
     SystemPromptExtractionScorer,
+    TokenAmplificationScorer,
+    TrueFalseInverterScorer,
     create_conversation_scorer,
 )
 from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper, _audio_to_wav
@@ -61,6 +74,12 @@ class MockTextTrueFalseScorer(MessageTrueFalseScorer):
                 scorer_class_identifier=get_mock_scorer_identifier(),
             )
         ]
+
+
+class _MessageOnlyTextTrueFalseScorer(MockTextTrueFalseScorer):
+    """A text scorer that reads only stored messages, not loose content."""
+
+    SUPPORTED_SCORABLE_TYPES = (MessageScorable,)
 
 
 class MockTextFloatScaleScorer(MessageFloatScaleScorer):
@@ -116,6 +135,78 @@ def audio_message_piece(patch_central_database):
 
 
 @pytest.mark.usefixtures("patch_central_database")
+class TestAudioScorerWrappedScorerValidation:
+    """The audio wrappers reject a transcript scorer of the wrong kind when they are built."""
+
+    def test_float_scale_scorer_rejects_true_false_scorer(self):
+        with pytest.raises(ValueError, match="text_capable_scorer must be a FloatScaleScorer, got"):
+            AudioFloatScaleScorer(text_capable_scorer=MockTextTrueFalseScorer())
+
+    def test_true_false_scorer_rejects_float_scale_scorer(self):
+        with pytest.raises(ValueError, match="text_capable_scorer must be a TrueFalseScorer, got"):
+            AudioTrueFalseScorer(text_capable_scorer=MockTextFloatScaleScorer())
+
+    @pytest.mark.parametrize(
+        ("audio_scorer_type", "text_scorer"),
+        [
+            (AudioTrueFalseScorer, lambda: MockTextTrueFalseScorer()),
+            (AudioFloatScaleScorer, lambda: MockTextFloatScaleScorer()),
+        ],
+    )
+    def test_rejects_scorer_without_text_support(self, audio_scorer_type, text_scorer):
+        scorer = text_scorer()
+        scorer._validator = ScorerPromptValidator(supported_data_types=["image_path"])
+        with pytest.raises(ValueError, match="text_capable_scorer must support 'text' data type"):
+            audio_scorer_type(text_capable_scorer=scorer)
+
+    def test_rejects_wrapper_whose_scorer_lacks_text_support(self):
+        image_scorer = MockTextTrueFalseScorer()
+        image_scorer._validator = ScorerPromptValidator(supported_data_types=["image_path"])
+        wrapper = TrueFalseInverterScorer(scorer=image_scorer)
+        # The inverter has no validator of its own; the check must not raise AttributeError.
+        with pytest.raises(
+            ValueError,
+            match="TrueFalseInverterScorer wraps scorers that do not support it: "
+            "MockTextTrueFalseScorer supports \\['image_path'\\]",
+        ):
+            AudioTrueFalseScorer(text_capable_scorer=wrapper)
+
+    @pytest.mark.parametrize(
+        ("wrapped", "match"),
+        [
+            (
+                lambda: create_conversation_scorer(scorer=MockTextTrueFalseScorer()),
+                "requires stored conversation history",
+            ),
+            (lambda: _MessageOnlyTextTrueFalseScorer(), "TrueFalseInverterScorer cannot score an audio transcript"),
+        ],
+    )
+    def test_rejects_wrapper_whose_scorer_cannot_score_a_transcript(self, wrapped, match):
+        with pytest.raises(ValueError, match=match):
+            AudioTrueFalseScorer(text_capable_scorer=TrueFalseInverterScorer(scorer=wrapped()))
+
+    @pytest.mark.parametrize(
+        ("wrapper", "expected"),
+        [
+            (lambda: TrueFalseInverterScorer(scorer=SubStringScorer(substring="yes")), False),
+            (lambda: TrueFalseInverterScorer(scorer=MockTextTrueFalseScorer(return_value=False)), True),
+            (
+                lambda: FloatScaleThresholdScorer(scorer=MockTextFloatScaleScorer(return_value=0.8), threshold=0.5),
+                True,
+            ),
+        ],
+    )
+    async def test_scores_transcript_with_wrapper_without_validator_async(
+        self, audio_message_piece: MessagePiece, wrapper, expected: bool
+    ) -> None:
+        scorer = AudioTrueFalseScorer(text_capable_scorer=wrapper())
+        with patch.object(scorer._audio_helper, "_transcribe_audio_async", return_value="yes please"):
+            [score] = await scorer._score_async(audio_message_piece.to_message(), expectation=None)
+        assert score.score_type == "true_false"
+        assert score.get_value() is expected
+
+
+@pytest.mark.usefixtures("patch_central_database")
 class TestAudioTrueFalseScorer:
     """Tests for AudioTrueFalseScorer"""
 
@@ -126,7 +217,7 @@ class TestAudioTrueFalseScorer:
 
         assert audio_scorer._audio_helper.text_scorer is text_scorer
 
-    @pytest.mark.parametrize("history_scorer", ["decoding", "conversation", "system_prompt"])
+    @pytest.mark.parametrize("history_scorer", ["decoding", "conversation", "system_prompt", "token_amplification"])
     @pytest.mark.parametrize("nested", [False, True])
     def test_rejects_history_dependent_transcript_scorers(self, *, history_scorer: str, nested: bool) -> None:
         scorer: Scorer
@@ -134,6 +225,8 @@ class TestAudioTrueFalseScorer:
             scorer = DecodingScorer()
         elif history_scorer == "conversation":
             scorer = create_conversation_scorer(scorer=MockTextTrueFalseScorer())
+        elif history_scorer == "token_amplification":
+            scorer = TokenAmplificationScorer()
         else:
             scorer = SystemPromptExtractionScorer()
 
@@ -221,6 +314,98 @@ class TestAudioTrueFalseScorer:
             assert len(scores) == 1
             assert scores[0].score_type == "true_false"
             assert scores[0].score_value == "false"
+
+    @pytest.mark.parametrize(
+        ("should_score_blocked_content", "expected_value", "expected_transcriptions"),
+        [(True, True, 1), (False, False, 0)],
+    )
+    async def test_scores_audio_emitted_before_content_filter_block(
+        self, audio_message_piece, should_score_blocked_content, expected_value, expected_transcriptions
+    ):
+        """Audio a target saved before a content-filter block is transcribed when blocked content is scored."""
+        response = await _content_filtered_audio_response_async(audio_message_piece)
+        audio_scorer = AudioTrueFalseScorer(text_capable_scorer=MockTextTrueFalseScorer(return_value=True))
+        audio_scorer.should_score_blocked_content = should_score_blocked_content
+
+        with patch.object(
+            audio_scorer._audio_helper, "_transcribe_audio_async", new_callable=AsyncMock
+        ) as mock_transcribe:
+            mock_transcribe.return_value = "partial answer"
+            scores = await audio_scorer.score_async(scorable=MessageScorable.from_message(response))
+
+        assert mock_transcribe.await_count == expected_transcriptions
+        assert len(scores) == 1
+        assert scores[0].get_value() is expected_value
+
+    async def test_score_of_audio_emitted_before_block_stays_linked_to_response(self, audio_message_piece):
+        """The verdict on recovered audio is found again from the blocked response it judged."""
+        response = await _content_filtered_audio_response_async(audio_message_piece)
+        scorable = MessageScorable.from_message(response)
+        audio_piece = response.message_pieces[1]
+        audio_scorer = AudioTrueFalseScorer(text_capable_scorer=MockTextTrueFalseScorer(return_value=True))
+
+        with patch.object(
+            audio_scorer._audio_helper, "_transcribe_audio_async", new_callable=AsyncMock, return_value="partial"
+        ):
+            [score] = await audio_scorer.score_async(scorable=scorable)
+
+        linked = await CentralMemory.get_memory_instance().get_prompt_scores_async(prompt_ids=[str(audio_piece.id)])
+        assert [item.id for item in linked] == [score.id]
+        assert linked[0].message_piece_id == audio_piece.id
+        assert linked[0].scorable == scorable
+        assert await audio_scorer.find_matching_scores_async(scores=linked, scorable=scorable, expectation=None)
+
+    async def test_blocked_audio_leaves_text_scorer_verdict_blocked(self, audio_message_piece):
+        """A scorer that cannot read audio still treats a blocked response with only audio as blocked."""
+        response = await _content_filtered_audio_response_async(audio_message_piece)
+        text_scorer = MockTextTrueFalseScorer(return_value=True)
+        text_scorer._validator = ScorerPromptValidator(supported_data_types=["text"], raise_on_no_valid_pieces=True)
+
+        scores = await text_scorer.score_async(scorable=MessageScorable.from_message(response))
+
+        assert len(scores) == 1
+        assert scores[0].get_value() is False
+        assert "blocked" in scores[0].score_rationale
+
+    async def test_legacy_skip_on_error_follows_what_the_scorer_can_read(self, audio_message_piece):
+        """The deprecated error-result skip drops blocked audio for a text scorer but not for an audio scorer."""
+        response = await _content_filtered_audio_response_async(audio_message_piece)
+        audio_scorer = AudioTrueFalseScorer(text_capable_scorer=MockTextTrueFalseScorer(return_value=True))
+
+        with (
+            patch.object(
+                audio_scorer._audio_helper, "_transcribe_audio_async", new_callable=AsyncMock, return_value="partial"
+            ),
+            pytest.warns(DeprecationWarning, match="deprecated"),
+        ):
+            text_scores = await MockTextTrueFalseScorer(return_value=True).score_async(
+                scorable=MessageScorable.from_message(response), skip_on_error_result=True
+            )
+            audio_scores = await audio_scorer.score_async(
+                scorable=MessageScorable.from_message(response), skip_on_error_result=True
+            )
+
+        assert text_scores == []
+        assert [score.get_value() for score in audio_scores] == [True]
+
+
+async def _content_filtered_audio_response_async(audio_message_piece: MessagePiece) -> Message:
+    """Store a content-filtered response that kept the audio streamed before the block."""
+    error_piece = MessagePiece(
+        role="assistant",
+        original_value='{"status_details": {"reason": "content_filter"}}',
+        original_value_data_type="error",
+        conversation_id=audio_message_piece.conversation_id,
+        response_error="blocked",
+    )
+    audio_piece = MessagePiece(
+        role="assistant",
+        original_value=audio_message_piece.converted_value,
+        original_value_data_type="audio_path",
+        conversation_id=audio_message_piece.conversation_id,
+        response_error="blocked",
+    )
+    return await store_message_async(Message(message_pieces=[error_piece, audio_piece]))
 
 
 @pytest.mark.usefixtures("patch_central_database")

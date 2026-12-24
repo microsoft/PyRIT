@@ -6,6 +6,21 @@
 from pydantic import BaseModel, Field
 
 from pyrit.backend.models.common import MAX_FILE_CONTENT_LENGTH, IdentifierStr
+from pyrit.models.catalog import IgnoredRecipeFile, RestoreFailure
+
+
+class RuntimeStatusResponse(BaseModel):
+    """Runtime readiness and the outcome of the latest configuration operation."""
+
+    state: str
+    generation: str
+    version: str | None
+    outcome: str
+    message: str
+    enabled: bool
+    applying: bool
+    restore_failures: list[RestoreFailure]
+    restore_ignored: list[IgnoredRecipeFile]
 
 
 class ConfigurationFileContent(BaseModel):

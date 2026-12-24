@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from sqlalchemy import Boolean, String, Unicode, UnicodeText, literal
+from sqlalchemy import Boolean, Unicode, UnicodeText, literal
 from sqlalchemy.exc import CompileError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.elements import BindParameter
@@ -240,44 +240,16 @@ class JsonClassNamePresent(FunctionElement[bool]):
     inherit_cache = True
 
 
-class ResolvedAttackIdentifierHash(FunctionElement[str]):
+class JsonKeyPresent(FunctionElement[bool]):
     """
-    The indexed identifier reference, falling back to the hash saved inside legacy JSON.
+    Whether a JSON object explicitly has a key, even when its value is null or a scalar.
 
-    This reads the canonical ``hash`` property; it does not hash a JSON serialization.
-    Keeping SQL Server's result at 64 characters makes the computed column indexable.
+    The arguments are the document, the path to the containing object, and the key.
+    Container extraction reads a null or scalar value the same as a missing key.
     """
 
-    type = String(64)
+    type = Boolean()
     inherit_cache = True
-
-
-@compiles(ResolvedAttackIdentifierHash, "sqlite")
-def _sqlite_resolved_hash(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
-    element: ResolvedAttackIdentifierHash, compiler: Any, **kwargs: Any
-) -> str:
-    """
-    Prefer the normalized foreign key without losing legacy JSON-only references.
-
-    Returns:
-        str: A COALESCE expression over the reference and the stored JSON hash.
-    """
-    reference, document = _arguments(element, compiler=compiler, **kwargs)
-    return f"coalesce({reference}, json_extract({document}, '$.hash'))"
-
-
-@compiles(ResolvedAttackIdentifierHash, "mssql")
-def _mssql_resolved_hash(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
-    element: ResolvedAttackIdentifierHash, compiler: Any, **kwargs: Any
-) -> str:
-    """
-    Bound the resolved hash's SQL type so it can be used as an index key.
-
-    Returns:
-        str: A varchar(64) expression, rather than JSON_VALUE's wider inferred type.
-    """
-    reference, document = _arguments(element, compiler=compiler, **kwargs)
-    return f"CONVERT(varchar(64), coalesce({reference}, JSON_VALUE({document}, '$.hash')))"
 
 
 class JsonContainer(FunctionElement[str]):
@@ -330,6 +302,18 @@ class JsonIsArray(FunctionElement[bool]):
     """A scalar 0/1 array-shape check, using the same predicate convention as ``JsonArrayEmpty``."""
 
     type = Boolean()
+    inherit_cache = True
+
+
+class JsonArrayLower(FunctionElement[str]):
+    """
+    A JSON array of each member's backend-lowered text, in array order; JSON null members stay null.
+
+    Lowering decoded members, not the serialized document, also folds ``\\u``-escaped
+    text. SQL Server only; the argument must be an array or NULL (yielding ``[]``).
+    """
+
+    type = UnicodeText()
     inherit_cache = True
 
 
@@ -404,6 +388,20 @@ def _sqlite_class_name_present(  # pyrit-keyword-only-exempt SQLAlchemy @compile
     return f"CASE WHEN json_type({document}, {object_path} || '.class_name') IS NOT NULL THEN 1 ELSE 0 END"
 
 
+@compiles(JsonKeyPresent, "sqlite")
+def _sqlite_key_present(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
+    element: JsonKeyPresent, compiler: Any, **kwargs: Any
+) -> str:
+    """
+    Distinguish an absent key from a JSON null or scalar value.
+
+    Returns:
+        str: A scalar 0/1 expression, including for a missing parent object.
+    """
+    document, object_path, key = _arguments(element, compiler=compiler, **kwargs)
+    return f"CASE WHEN json_type({document}, {object_path} || '.\"' || {key} || '\"') IS NOT NULL THEN 1 ELSE 0 END"
+
+
 @compiles(JsonScalar, "mssql")
 def _mssql_json_scalar(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
     element: JsonScalar, compiler: Any, **kwargs: Any
@@ -459,6 +457,31 @@ def _mssql_class_name_present(  # pyrit-keyword-only-exempt SQLAlchemy @compiles
     return (
         f"CASE WHEN EXISTS (SELECT 1 FROM OPENJSON({document_sql}, {path_sql}) "
         "WHERE [key] = N'class_name') THEN 1 ELSE 0 END"
+    )
+
+
+@compiles(JsonKeyPresent, "mssql")
+def _mssql_key_present(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
+    element: JsonKeyPresent, compiler: Any, **kwargs: Any
+) -> str:
+    """
+    Inspect OPENJSON's keys, which list a key whatever its value's type.
+
+    Returns:
+        str: A scalar 0/1 expression; path literalization is safe at execution time.
+
+    Raises:
+        CompileError: If the containing-object path is not a bound string.
+    """
+    document, object_path, key = element.clauses
+    if not isinstance(object_path, BindParameter) or not isinstance(object_path.value, str):
+        raise CompileError("SQL Server JSON object paths must be a bound string.")
+    document_sql = compiler.process(document, **kwargs)
+    path_sql = compiler.process(object_path, **{**kwargs, "literal_execute": True})
+    key_sql = compiler.process(key, **kwargs)
+    return (
+        f"CASE WHEN EXISTS (SELECT 1 FROM OPENJSON({document_sql}, {path_sql}) "
+        f"WHERE [key] = {key_sql}) THEN 1 ELSE 0 END"
     )
 
 
@@ -607,6 +630,27 @@ def _mssql_array_empty(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callba
     """
     value = _mssql_without_json_whitespace(_arguments(element, compiler=compiler, **kwargs)[0])
     return f"CASE WHEN {value} = N'[]' THEN 1 ELSE 0 END"
+
+
+@compiles(JsonArrayLower, "mssql")
+def _mssql_json_array_lower(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
+    element: JsonArrayLower, compiler: Any, **kwargs: Any
+) -> str:
+    """
+    Lower every member with the same LOWER the SQL membership path applies.
+
+    Returns:
+        str: A correlated scalar subquery yielding nvarchar(max) JSON array text.
+    """
+    document = _arguments(element, compiler=compiler, **kwargs)[0]
+    member = (
+        "CASE WHEN [type] = 0 THEN N'null' "
+        "ELSE CONCAT(N'\"', STRING_ESCAPE(LOWER(CAST([value] AS nvarchar(max))), 'json'), N'\"') END"
+    )
+    return (
+        f"(SELECT CONCAT(N'[', STRING_AGG({member}, N',') WITHIN GROUP (ORDER BY CAST([key] AS int)), N']') "
+        f"FROM OPENJSON({document}))"
+    )
 
 
 @compiles(JsonIsArray, "sqlite")

@@ -17,6 +17,7 @@ import type {
   ScenarioPreset,
   ScenarioPresetResponse,
   ScenarioRunSizeEstimateResponse,
+  ScorerInstance,
 } from '@/types'
 
 import ScenarioPresetEditor from './ScenarioPresetEditor'
@@ -25,8 +26,8 @@ jest.mock('@/services/api', () => ({
   datasetsApi: {
     listDatasets: jest.fn().mockResolvedValue({
       items: ['harmbench', 'xstest'].map((name) => ({
-        name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, seed_pieces: null, objectives: null, modalities: ['text'],
+        name, dataset_name: name, loaded: true, provider_available: true,
+        seed_group_count: 8, seed_pieces: null, objectives: null, modalities: ['text'],
         harm_categories: ['violence'], has_unlabeled_harm_categories: false,
       })),
     }),
@@ -39,14 +40,15 @@ jest.mock('@/services/api', () => ({
   scenariosApi: {
     listCompatibleDatasets: jest.fn().mockResolvedValue({
       items: ['harmbench', 'xstest'].map((name) => ({
-        name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, modalities: ['text'], harm_categories: ['violence'],
+        name, dataset_name: name, loaded: true, provider_available: true,
+        seed_group_count: 8, modalities: ['text'], harm_categories: ['violence'],
         has_unlabeled_harm_categories: false,
       })),
     }),
     loadDatasets: jest.fn(),
     getScenario: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn(),
   },
 }))
 
@@ -54,6 +56,7 @@ const mockGet = scenarioPresetsApi.get as jest.Mock
 const mockUpdate = scenarioPresetsApi.update as jest.Mock
 const mockGetScenario = scenariosApi.getScenario as jest.Mock
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
+const mockGetReadiness = scenariosApi.getReadiness as jest.Mock
 const mockListGenerators = promptGeneratorsApi.list as jest.Mock
 
 const mockNavigate = jest.fn()
@@ -78,12 +81,11 @@ const STORED_PRESET: ScenarioPreset = {
 /** What the API returns for a preset that pinned two datasets: every field is present, each unset one as its default. */
 const API_DATASETS: ScenarioDatasetRequest = {
   sources: [
-    { name: 'harmbench', max_size: 'default', fetch: null },
-    { name: 'xstest', max_size: 'default', fetch: null },
+    { name: 'harmbench', max_size: 'default' },
+    { name: 'xstest', max_size: 'default' },
   ],
   max_per_dataset: 'default',
   max_total: 'default',
-  fetch: null,
   filters: null,
 }
 
@@ -129,13 +131,18 @@ function AppShell(): ReactNode {
   )
 }
 
-function buildPresetRouter(initialPath: string, parentPath?: string) {
+interface EditorScorerProps {
+  scorers?: ScorerInstance[]
+  scorersLoading?: boolean
+}
+
+function buildPresetRouter(initialPath: string, parentPath?: string, scorerProps: EditorScorerProps = {}) {
   return createMemoryRouter([
     {
       path: '/registry/scenario-presets/:presetName/edit',
       element: (
         <>
-          <ScenarioPresetEditor />
+          <ScenarioPresetEditor {...scorerProps} />
           <RouterProbe />
         </>
       ),
@@ -151,8 +158,8 @@ function buildPresetRouter(initialPath: string, parentPath?: string) {
   ], { initialEntries: parentPath ? [parentPath, initialPath] : [initialPath] })
 }
 
-function renderEdit(name = 'nightly_probe') {
-  const router = buildPresetRouter(`/registry/scenario-presets/${name}/edit`)
+function renderEdit(name = 'nightly_probe', scorers?: ScorerInstance[], { scorersLoading = false } = {}) {
+  const router = buildPresetRouter(`/registry/scenario-presets/${name}/edit`, undefined, { scorers, scorersLoading })
   return {
     router,
     ...render(
@@ -191,7 +198,7 @@ let restoreRouterRequest: (() => void) | null = null
 beforeEach(() => {
   restoreRouterRequest = installRouterTestRequest()
   jest.clearAllMocks()
-  for (const mock of [mockGet, mockUpdate, mockGetScenario, mockEstimateRun, mockListGenerators]) {
+  for (const mock of [mockGet, mockUpdate, mockGetScenario, mockEstimateRun, mockGetReadiness, mockListGenerators]) {
     mock.mockReset()
   }
   mockListGenerators.mockResolvedValue({ items: [] })
@@ -199,6 +206,7 @@ beforeEach(() => {
 
   mockGetScenario.mockResolvedValue(SCENARIO)
   mockEstimateRun.mockResolvedValue(SCENARIO.default_run_size)
+  mockGetReadiness.mockResolvedValue({ bindings: [], issues: [] })
   mockGet.mockResolvedValue({ preset: STORED_PRESET, version: 'v1', issues: [] })
   mockUpdate.mockResolvedValue({ preset: STORED_PRESET, version: 'v2', issues: [] })
 })
@@ -212,7 +220,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     renderEdit()
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Edit foundry.red_team_agent' })).toBeInTheDocument()
-    expect(screen.getByText(/^Saved as nightly_probe\./)).toBeInTheDocument()
+    expect(screen.getByText(/^Scenario configuration: nightly_probe\./)).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Name' })).not.toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Scenario' })).not.toBeInTheDocument()
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
@@ -378,7 +386,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     renderEdit()
 
     expect(await screen.findByTestId('editor-error-state')).toHaveTextContent(
-      'No saved scenario named "nightly_probe"',
+      'No scenario configuration named "nightly_probe"',
     )
   })
 
@@ -438,6 +446,174 @@ describe('ScenarioPresetEditor edit mode', () => {
       expect.objectContaining({ show_in_scanner: false }),
       'v1',
     ))
+  })
+
+  describe('objective scorer', () => {
+    const REFUSAL: ScorerInstance = {
+      scorer_registry_name: 'inverted_refusal',
+      identifier: { class_name: 'TrueFalseInverterScorer', class_module: 'pyrit.score', hash: 'refusal-hash', scorer_type: 'true_false' },
+    }
+    const ALLOW: ScorerInstance = {
+      scorer_registry_name: 'refusal',
+      identifier: { class_name: 'SelfAskRefusalScorer', class_module: 'pyrit.score', hash: 'allow-hash', scorer_type: 'true_false' },
+    }
+
+    beforeEach(() => {
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+    })
+
+    it('loads the named scorer and saves a newly picked one by name in launch defaults', async () => {
+      const user = userEvent.setup()
+      mockGet.mockResolvedValue({
+        preset: {
+          ...STORED_PRESET,
+          launch_defaults: { objective_scorer: 'inverted_refusal' },
+        },
+        version: 'v1',
+        issues: [],
+      })
+      renderEdit('nightly_probe', [REFUSAL, ALLOW])
+
+      const picker = await screen.findByRole('combobox', { name: 'Objective scorer' })
+      expect(picker).toHaveValue('registered:inverted_refusal')
+      await user.selectOptions(picker, 'registered:refusal')
+      await user.click(screen.getByTestId('save-preset-btn'))
+
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
+        'nightly_probe',
+        expect.objectContaining({
+          launch_defaults: { objective_scorer: 'refusal' },
+        }),
+        'v1',
+      ))
+    })
+
+    it('checks readiness with the stored scorer and shows what readiness finds wrong with it', async () => {
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [],
+      })
+      mockGetReadiness.mockResolvedValue({
+        bindings: [],
+        issues: [{
+          role: 'objective_scorer', component: 'foundry.red_team_agent',
+          reason: 'TrueFalseInverterScorer does not support OutputMatches conditions.',
+          remediation: "Select an objective scorer that meets this scenario's requirements.",
+        }],
+      })
+      renderEdit('nightly_probe', [REFUSAL, ALLOW])
+
+      const problems = await screen.findByLabelText('Preset configuration issues')
+      expect(problems).toHaveTextContent('TrueFalseInverterScorer does not support OutputMatches conditions.')
+      expect(mockGetReadiness).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({ objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } }),
+        expect.any(AbortSignal),
+      )
+    })
+
+    it('leaves a stored scorer clean and guards an edit that only changes the scorer', async () => {
+      const user = userEvent.setup()
+      mockUseNavigate.mockImplementation(
+        jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
+      )
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [],
+      })
+      renderEdit('nightly_probe', [REFUSAL, ALLOW])
+
+      const picker = await screen.findByRole('combobox', { name: 'Objective scorer' })
+      await waitFor(() => expect(screen.queryByText('Loading scenario...')).not.toBeInTheDocument())
+      const untouched = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(untouched)
+      expect(untouched.defaultPrevented).toBe(false)
+
+      await user.selectOptions(picker, 'registered:refusal')
+      await user.click(screen.getByRole('button', { name: 'Leave editor' }))
+      expect(await screen.findByRole('dialog', { name: /discard/i })).toBeInTheDocument()
+    })
+
+    it('drops launch defaults when the operator returns to the scenario default scorer', async () => {
+      const user = userEvent.setup()
+      mockGet.mockResolvedValue({
+        preset: {
+          ...STORED_PRESET,
+          launch_defaults: { objective_scorer: 'inverted_refusal' },
+        },
+        version: 'v1',
+        issues: [],
+      })
+      renderEdit('nightly_probe', [REFUSAL])
+
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Objective scorer' }), '')
+      await user.click(screen.getByTestId('save-preset-btn'))
+
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+      expect(mockUpdate.mock.calls.at(-1)?.[1]).not.toHaveProperty('launch_defaults')
+    })
+
+    it('keeps the stored scorer when the scenario renders no scorer control', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: false }))
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [],
+      })
+      renderEdit('nightly_probe', [REFUSAL])
+
+      const description = await screen.findByTestId('preset-description-input')
+      await waitFor(() => expect(screen.queryByText('Loading scenario...')).not.toBeInTheDocument())
+      expect(screen.queryByRole('combobox', { name: 'Objective scorer' })).not.toBeInTheDocument()
+      await user.type(description, ' Edited.')
+      await user.click(screen.getByTestId('save-preset-btn'))
+
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+      expect(mockUpdate.mock.calls.at(-1)?.[1]).toHaveProperty('launch_defaults', { objective_scorer: 'inverted_refusal' })
+    })
+
+    it('shows a stored scorer the scenario cannot use and removes it only when asked', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: false }))
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [{
+          field: 'launch_defaults.objective_scorer',
+          message: 'This scenario does not support a custom objective scorer.',
+        }],
+      })
+      renderEdit('nightly_probe', [REFUSAL])
+
+      const warning = await screen.findByTestId('unsupported-scorer-warning')
+      expect(warning).toHaveTextContent(
+        /^This saved scenario stores objective scorer inverted_refusal, which .+ cannot use\. Presets that include it refuse to launch until you remove the scorer\.Remove scorer$/,
+      )
+      expect(warning).not.toHaveTextContent('does not support a custom objective scorer')
+      await user.click(screen.getByRole('button', { name: 'Remove scorer' }))
+      expect(screen.queryByTestId('unsupported-scorer-warning')).not.toBeInTheDocument()
+      await user.click(screen.getByTestId('save-preset-btn'))
+
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+      expect(mockUpdate.mock.calls.at(-1)?.[1]).not.toHaveProperty('launch_defaults')
+    })
+
+    it('does not report a stored scorer as unavailable while scorers load', async () => {
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [],
+      })
+      renderEdit('nightly_probe', [], { scorersLoading: true })
+
+      const picker = await screen.findByRole('combobox', { name: 'Objective scorer' })
+      expect(picker).toHaveDisplayValue('inverted_refusal')
+      expect(screen.queryByText(/Unavailable:/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/The saved scorer is unavailable/)).not.toBeInTheDocument()
+    })
   })
 
   it('associates the unavailable baseline with its scenario-owned explanation', async () => {
@@ -1003,6 +1179,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     await user.type(await screen.findByTestId('preset-description-input'), ' Updated.')
 
     // Back is a POP, which the router handles on another path than a link or a navigate call.
+    await user.tab()
     await act(async () => { void router.navigate(-1) })
     expect(await screen.findByRole('dialog', { name: /discard/i })).toBeInTheDocument()
 
@@ -1017,10 +1194,9 @@ describe('ScenarioPresetEditor leave guard', () => {
 
 describe('ScenarioPresetEditor dataset projection', () => {
   const defaults: ScenarioDatasetSettings = {
-    sources: [{ name: 'harmbench', max_size: 5, fetch: 'if_missing', configured_provider: false }],
+    sources: [{ name: 'harmbench', max_size: 5, configured_provider: false }],
     max_per_dataset: 5,
     max_total: 'all',
-    fetch: 'if_missing',
     filters: {},
   }
 
@@ -1047,7 +1223,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
 
   it.each([
     { limit: 2, text: 'Up to 2 of 8' },
-    { limit: 'all', text: '8 examples' },
+    { limit: 'all', text: '8 seed groups' },
   ] as const)('shows the effective size for max_per_dataset=$limit', async ({ limit, text }) => {
     const datasets = { max_per_dataset: limit }
     mockGet.mockResolvedValue({
@@ -1080,7 +1256,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
       effective_datasets: {
         ...defaults,
         max_per_dataset: 2,
-        sources: [{ name: 'xstest', max_size: 2, fetch: 'if_missing', configured_provider: false }],
+        sources: [{ name: 'xstest', max_size: 2, configured_provider: false }],
       },
     })
 
@@ -1133,6 +1309,54 @@ describe('ScenarioPresetEditor dataset projection', () => {
     )).toBeInTheDocument()
     await user.click(screen.getByTestId('save-preset-btn'))
     await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+  })
+
+  it('shows the configuration problem readiness and the estimate both reject once, as a launch problem', async () => {
+    mockEstimateRun.mockRejectedValue({
+      isAxiosError: true, response: { status: 400, data: { detail: 'This scenario requires techniques: crescendo.' } },
+    })
+    mockGetReadiness.mockResolvedValue({
+      bindings: [],
+      issues: [
+        { role: 'objective_target', component: 'x', reason: 'objective_target is required; no target selected.',
+          remediation: 'Pick one.' },
+        { role: 'configuration', component: 'x', reason: 'This scenario requires techniques: crescendo.',
+          remediation: 'Select every technique this scenario requires.' },
+      ],
+    })
+
+    renderEdit()
+
+    const problems = await screen.findByLabelText('Preset configuration issues')
+    expect(problems).toHaveTextContent("This configuration can't launch:")
+    expect(within(problems).getByRole('listitem')).toHaveTextContent(
+      'This scenario requires techniques: crescendo. Select every technique this scenario requires.',
+    )
+    expect(await screen.findByText('Dataset preview could not be updated.')).toBeInTheDocument()
+    expect(screen.getAllByText(/This scenario requires techniques: crescendo\./)).toHaveLength(1)
+    // A preset names no target; whoever launches it picks one.
+    expect(screen.queryByText(/objective_target is required/)).not.toBeInTheDocument()
+    expect(mockGetReadiness).toHaveBeenCalledWith(
+      mockEstimateRun.mock.calls[0][0], mockEstimateRun.mock.calls[0][1], expect.any(AbortSignal),
+    )
+  })
+
+  it('says when readiness could not check the configuration and checks again on Retry', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    mockGetReadiness.mockRejectedValueOnce({
+      isAxiosError: true, response: { status: 503, data: { detail: 'Try again later.' } },
+    })
+
+    renderEdit()
+
+    const failure = await screen.findByLabelText('Preset readiness error')
+    expect(failure).toHaveTextContent('Could not check whether this preset can launch: Try again later.')
+    expect(screen.queryByLabelText('Preset configuration issues')).not.toBeInTheDocument()
+    await user.click(within(failure).getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByLabelText('Preset readiness error')).not.toBeInTheDocument())
+    expect(screen.queryByLabelText('Preset configuration issues')).not.toBeInTheDocument()
   })
 
   it('ignores a pending projection after the operator resets the datasets', async () => {
@@ -1396,7 +1620,7 @@ describe('ScenarioPresetEditor dynamic parameters', () => {
 
 describe('ScenarioPresetEditor compatible-only datasets', () => {
   const POLICY = makeScenario({
-    dataset_defaults: { sources: [], max_per_dataset: 'all', max_total: 'all', fetch: 'if_missing', filters: {} },
+    dataset_defaults: { sources: [], max_per_dataset: 'all', max_total: 'all', filters: {} },
     dataset_options: {
       mode: 'any', allowed_names: [], per_dataset_limit: true, total_limit: true, supports_overrides: true,
       filters: true, compatible_only: true,
@@ -1410,11 +1634,11 @@ describe('ScenarioPresetEditor compatible-only datasets', () => {
     listing.mockRejectedValueOnce(apiError(503, 'Compatible listing unavailable.')).mockResolvedValueOnce({ items: [] })
     renderEdit()
 
-    expect(await screen.findByText('Compatible listing unavailable.')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Retry loading compatible datasets' }))
+    expect(await screen.findByText("Couldn't load this scenario's datasets: Compatible listing unavailable."))
+      .toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: "Retry loading this scenario's datasets" }))
     expect(await screen.findByText('No compatible datasets available.')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()
   })
 
   it('does not treat adding and removing the only dataset as an edit', async () => {

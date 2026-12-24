@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 import logging  # noqa: TC003
 import time
 import traceback
@@ -22,7 +23,7 @@ from pyrit.exceptions import (
     get_retry_collector,
 )
 from pyrit.executor.attack.core.attack_parameters import AttackParameters, AttackParamsT
-from pyrit.executor.attack.core.attack_scoring import prepare_attack_scoring
+from pyrit.executor.attack.core.attack_scoring import auxiliary_scorer_applies, prepare_attack_scoring
 from pyrit.executor.core import (
     Strategy,
     StrategyContext,
@@ -53,7 +54,12 @@ from pyrit.models import (
     TargetIdentifier,
     UndeterminedScoreError,
 )
-from pyrit.prompt_target import CapabilityName, TargetRequirements
+from pyrit.prompt_target import (
+    CapabilityName,
+    TargetRequirements,
+    ensure_targets_healthy_async,
+    target_health_checks_enabled,
+)
 from pyrit.score import AttemptObserver, ScorerRequirements
 
 if TYPE_CHECKING:
@@ -203,6 +209,9 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     technique generates next_message and prepended_conversation) can set the mutable
     override fields (_next_message_override, _prepended_conversation_override) during
     _setup_async.
+
+    A context holds the state of one execution. Executing it again raises ValueError;
+    create a new context, or call execute_async, for each run.
     """
 
     # Immutable parameters from the caller
@@ -1016,6 +1025,39 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         """
         return self._create_identifier()
 
+    def _non_default_params(self, **values: Any) -> dict[str, Any] | None:
+        """
+        Select the constructor arguments whose values differ from the constructor defaults.
+
+        Omitting default values keeps the identifiers of default configurations unchanged.
+
+        Args:
+            **values: Constructor parameter names mapped to the values this instance uses.
+
+        Returns:
+            dict[str, Any] | None: The arguments that differ from their defaults, or None if none do.
+        """
+        changed = {name: value for name, value in values.items() if self._constructor_default(name) != value}
+        return changed or None
+
+    @classmethod
+    def _constructor_default(cls, name: str) -> Any:
+        """
+        Find the default of a constructor parameter in the nearest class that declares it.
+
+        Args:
+            name (str): The constructor parameter name.
+
+        Returns:
+            Any: The default value, or ``inspect.Parameter.empty`` if no class declares a default.
+        """
+        for klass in cls.__mro__:
+            if "__init__" in vars(klass):
+                parameter = inspect.signature(klass.__init__).parameters.get(name)
+                if parameter is not None:
+                    return parameter.default
+        return inspect.Parameter.empty
+
     @property
     def params_type(self) -> type[AttackParameters]:
         """
@@ -1077,9 +1119,62 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         """
         return self._request_converters
 
+    def get_prepended_conversation_config(self) -> PrependedConversationConfig:
+        """
+        Get how this strategy converts and formats prepended conversations.
+
+        Returns:
+            PrependedConversationConfig: The configuration, supplied or default.
+        """
+        return self._prepended_conversation_config
+
+    def get_targets(self, *, expectation: ScoringExpectation | None = None) -> list[PromptTarget]:
+        """
+        Get every target an execution of this attack sends to.
+
+        These are the objective target, the adversarial chat, the targets of the request and response converters
+        (see ``Converter.get_converter_target``), and the chat targets of the objective and refusal scorers and of
+        the auxiliary scorers that run for ``expectation``: an auxiliary scorer runs only when the expectation has
+        the conditions it requires (see ``prepare_attack_scoring``). Compound attacks return the targets of their
+        child attacks instead.
+
+        Args:
+            expectation (ScoringExpectation | None): The execution's scoring question, as its parameters give it.
+                None is one without conditions.
+
+        Returns:
+            list[PromptTarget]: The distinct targets, the objective target first.
+        """
+        targets = [self.get_objective_target()]
+        adversarial_config = self.get_attack_adversarial_config()
+        if adversarial_config is not None and getattr(adversarial_config, "target", None) is not None:
+            targets.append(adversarial_config.target)
+        targets.extend(
+            converter_target
+            for configuration in (*self._request_converters, *self._response_converters)
+            for converter in configuration.converters
+            if (converter_target := converter.get_converter_target()) is not None
+        )
+        scoring_config = self.get_attack_scoring_config()
+        if scoring_config is not None:
+            # An execution scores an input without conditions as one about its objective, as its context builds it.
+            scoring_input = expectation if expectation is not None else ScoringExpectation()
+            auxiliary_scorers = [
+                scorer
+                for scorer in scoring_config.auxiliary_scorers
+                if auxiliary_scorer_applies(scorer=scorer, expectation=scoring_input)
+            ]
+            scorers = [scoring_config.objective_scorer, scoring_config.refusal_scorer, *auxiliary_scorers]
+            targets.extend(target for scorer in scorers if scorer is not None for target in scorer.get_chat_targets())
+        return list({id(target): target for target in targets}.values())
+
     async def execute_with_context_async(self, *, context: AttackStrategyContextT) -> AttackStrategyResultT:
         """
         Execute an attack and persist its completed result after teardown.
+
+        Before the attack sends anything, every target the execution uses is health checked (see
+        ``ensure_targets_healthy_async``). A target's recent health is reused, so executing many objectives, or attacks
+        inside a scenario that already checked its targets, doesn't probe again.
 
         Args:
             context (AttackStrategyContextT): The attack execution context.
@@ -1088,15 +1183,19 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
             AttackStrategyResultT: The completed and persisted attack result.
 
         Raises:
+            ValueError: If the context was already executed. Contexts are single-use.
             ExceptionGroup: If attack execution and recording its error result both fail.
+            TargetUnhealthyError: If a target the attack uses can't be used. No result is recorded, so the
+                objective stays pending.
         """
-        context._error_result_persistence_error = None
-        context._error_result_metadata.clear()
-        context._persisted_attack_result_id = None
-        context._objective_conversation_ids.clear()
-        context._current_objective_conversation_id = None
+        if context.attack_result_id is not None:
+            raise ValueError(f"{type(context).__name__} is single-use; create a new context for each execution.")
         await self._resolve_operation_async(context=context)
         self._validate_scoring_expectation(context=context)
+        if target_health_checks_enabled():
+            # The parameters' expectation, not the context's, is what a compound attack forwards to its children.
+            expectation = getattr(context.params, "expectation", None)
+            await ensure_targets_healthy_async(targets=self.get_targets(expectation=expectation))
         context._error_result_identifier_builder = lambda: AtomicAttackIdentifier.build(
             attack_identifier=self.get_identifier()
         )

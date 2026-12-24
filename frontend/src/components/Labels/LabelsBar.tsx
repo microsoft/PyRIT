@@ -255,7 +255,7 @@ export default function LabelsBar({
       // jsdom and pre-layout: keep all chips so unit tests remain stable.
       if (rootW === 0) { setVisibleCount(Infinity); return }
 
-      const chips = Array.from(measure.querySelectorAll('[data-label-idx]')) as HTMLElement[]
+      const chips = Array.from(measure.querySelectorAll<HTMLElement>('[data-label-idx]'))
       if (chips.length === 0) { setVisibleCount(Infinity); return }
 
       // Sum chip widths in order until we exceed available space. We

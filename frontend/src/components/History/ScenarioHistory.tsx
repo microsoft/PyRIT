@@ -32,11 +32,12 @@ import {
 
 import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
+import { useRuntime } from '@/hooks/useRuntime'
 import { useScenarioRunResume } from '@/hooks/useScenarioRunResume'
 import { labelsApi, operationsApi, scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type {
-  FilterOption, ScenarioQueueSnapshot, ScenarioRunListItem, ScenarioRunState, ScenarioRunSummary,
+  FilterOption, ScenarioQueueSnapshot, ScenarioRunListItem, ScenarioRunState, ScenarioRunSummary, ScorerInstance,
 } from '@/types'
 import { fetchAllPages } from '@/utils/fetchAllPages'
 import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
@@ -55,10 +56,10 @@ const INVALID_ID_MESSAGE = 'Enter a complete ID (UUID).'
 
 /**
  * One history page request. The cursor and the displayed page index always
- * change together, and `filterKey` records which filter visit they belong to.
+ * change together, and `listKey` records their runtime generation and filters.
  */
 interface PageRequest {
-  filterKey: string
+  listKey: string
   cursor: string | undefined
   page: number
   requestId: number
@@ -71,6 +72,9 @@ interface ScenarioHistoryProps {
   onOpenRun: (scenarioResultId: string) => void
   onNavigate: (view: ViewName) => void
   showTitle?: boolean
+  scorers?: ScorerInstance[]
+  scorersLoading?: boolean
+  scorersError?: string | null
 }
 
 interface MultiFilterProps {
@@ -114,6 +118,9 @@ export default function ScenarioHistory({
   onOpenRun,
   onNavigate,
   showTitle = true,
+  scorers,
+  scorersLoading = false,
+  scorersError = null,
 }: ScenarioHistoryProps) {
   const styles = useScenarioHistoryStyles()
   const [idDraft, setIdDraft] = useState({
@@ -134,10 +141,12 @@ export default function ScenarioHistory({
     onFiltersChange({ ...filters, referenceId: id.toLowerCase() })
   }
   const queue = useScenarioQueue()
+  const runtime = useRuntime()
   const lastQueueRevisionRef = useRef<number | null>(null)
   const [runs, setRuns] = useState<ScenarioRunListItem[]>([])
   const [error, setError] = useState<string | null>(null)
   const pending = useRef(false)
+  const lastReadFailed = useRef(false)
   const optionsPending = useRef(false)
   const [optionsError, setOptionsError] = useState<string | null>(null)
   const [scenarioOptions, setScenarioOptions] = useState<string[]>([])
@@ -145,6 +154,16 @@ export default function ScenarioHistory({
   const [operatorOptions, setOperatorOptions] = useState<string[]>([])
   const [operationOptions, setOperationOptions] = useState<FilterOption[]>([])
   const [otherLabelOptions, setOtherLabelOptions] = useState<string[]>([])
+  const [optionsGeneration, setOptionsGeneration] = useState(runtime.generation)
+  // Reset before paint so the new runtime never offers the previous runtime's options.
+  if (optionsGeneration !== runtime.generation) {
+    setOptionsGeneration(runtime.generation)
+    setScenarioOptions([])
+    setOperatorOptions([])
+    setOperationOptions([])
+    setOtherLabelOptions([])
+    setOptionsError(null)
+  }
   const [nextCursor, setNextCursor] = useState<string | undefined>()
   const [hasMore, setHasMore] = useState(false)
   const [now, setNow] = useState(() => Date.now())
@@ -156,21 +175,27 @@ export default function ScenarioHistory({
     filters.otherLabels,
     filters.referenceId,
   ])
+  const listKey = JSON.stringify([runtime.generation, filterKey])
   const [pageRequest, setPageRequest] = useState<PageRequest>(() => ({
-    filterKey,
+    listKey,
     cursor: undefined,
     page: 0,
     requestId: 0,
     quiet: false,
   }))
   const [settledRequestId, setSettledRequestId] = useState<number | null>(null)
-  // Every filter change (including A -> B -> A) starts a new visit on the first
-  // page, so a cursor from an earlier visit of the same filters is never reused.
+  // Every runtime or filter change (including A -> B -> A) starts a new visit on the
+  // first page, so an earlier cursor is never reused.
   // Uses the "adjust state during render" pattern (see React docs:
   // https://react.dev/reference/react/useState#storing-information-from-previous-renders)
   // instead of a useEffect so we don't trigger react-hooks/set-state-in-effect.
-  if (pageRequest.filterKey !== filterKey) {
-    setPageRequest({ filterKey, cursor: undefined, page: 0, requestId: pageRequest.requestId + 1, quiet: false })
+  if (pageRequest.listKey !== listKey) {
+    setPageRequest({ listKey, cursor: undefined, page: 0, requestId: pageRequest.requestId + 1, quiet: false })
+    setError(null)
+  } else if (!runtime.ready && pageRequest.requestId === settledRequestId) {
+    // The page reloads when the same runtime is ready again. As a new quiet request, it keeps
+    // the current rows if that read fails, and auto refresh waits until it settles.
+    setPageRequest({ ...pageRequest, requestId: pageRequest.requestId + 1, quiet: true })
   }
   const queueRevision = queue.snapshot?.revision
 
@@ -200,6 +225,7 @@ export default function ScenarioHistory({
   })
 
   useEffect(() => {
+    if (!runtime.ready) return
     let cancelled = false
     optionsPending.current = true
     void Promise.allSettled([
@@ -236,7 +262,7 @@ export default function ScenarioHistory({
       cancelled = true
       optionsPending.current = false
     }
-  }, [optionsRevision])
+  }, [optionsRevision, runtime.ready, runtime.generation])
 
   useEffect(() => {
     if (!runs.some((run) => !isTerminal(run.status))) return
@@ -245,7 +271,7 @@ export default function ScenarioHistory({
   }, [runs])
 
   useEffect(() => {
-    if (!validReference) return
+    if (!runtime.ready || !validReference) return
     let cancelled = false
     pending.current = true
     const { cursor, requestId, quiet } = pageRequest
@@ -263,6 +289,8 @@ export default function ScenarioHistory({
       reference_id: filters.referenceId || undefined,
     }).then((response) => {
       if (cancelled) return
+      pending.current = false
+      lastReadFailed.current = false
       setRuns(response.items)
       setNow(Date.now())
       setHasMore(response.pagination.has_more)
@@ -271,6 +299,8 @@ export default function ScenarioHistory({
       setError(null)
     }).catch((requestError: unknown) => {
       if (cancelled) return
+      pending.current = false
+      lastReadFailed.current = true
       if (!quiet) {
         setRuns([])
         setHasMore(false)
@@ -278,8 +308,6 @@ export default function ScenarioHistory({
       }
       setSettledRequestId(requestId)
       setError(toApiError(requestError).detail)
-    }).finally(() => {
-      if (!cancelled) pending.current = false
     })
     return () => {
       cancelled = true
@@ -294,15 +322,22 @@ export default function ScenarioHistory({
     filters.otherLabels,
     filters.referenceId,
     validReference,
+    runtime.ready,
   ])
 
+  // History reads can be slow, so a queue change never starts a second read: it waits for the
+  // read in flight (this effect runs again once it settles). After a failed read, the
+  // auto-refresh backoff decides when to read again.
   useEffect(() => {
     if (queueRevision === undefined) return
-    const previousRevision = lastQueueRevisionRef.current
+    if (lastQueueRevisionRef.current === null) {
+      lastQueueRevisionRef.current = queueRevision
+      return
+    }
+    if (lastQueueRevisionRef.current === queueRevision || pending.current) return
     lastQueueRevisionRef.current = queueRevision
-    if (previousRevision === null || previousRevision === queueRevision) return
-    reloadCurrentPage()
-  }, [queueRevision, reloadCurrentPage])
+    if (!lastReadFailed.current) reloadCurrentPage()
+  }, [queueRevision, settledRequestId, reloadCurrentPage])
 
   const setFilter = <K extends keyof ScenarioHistoryFilters>(
     key: K,
@@ -318,15 +353,18 @@ export default function ScenarioHistory({
     || filters.otherLabels.length > 0
   // A background reload must not reveal stale rows while a new page or filter
   // visit is still loading.
-  const displayLoading = validReference && !pageRequest.quiet && settledRequestId !== pageRequest.requestId
+  const requestSettled = settledRequestId === pageRequest.requestId
+  const displayLoading = validReference && !pageRequest.quiet && !requestSettled
   const page = pageRequest.page
   const displayedRuns = validReference ? runs : []
+  // Pause scheduling while any read, including a quiet background one, is unsettled, so the
+  // failure backoff only counts reads that actually ran.
   useAutoRefresh(() => {
     if (!pending.current) {
       if (!optionsPending.current) setOptionsRevision((revision: number) => revision + 1)
       reloadCurrentPage()
     }
-  }, validReference && !displayLoading)
+  }, validReference && requestSettled, error !== null)
 
   return (
     <div className={styles.root}>
@@ -399,7 +437,7 @@ export default function ScenarioHistory({
             role="search"
             aria-label="Scan history"
             className={styles.lookupForm}
-            onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
+            onSubmit={(event: React.SubmitEvent<HTMLFormElement>) => {
               event.preventDefault()
               submitId(idDraft.value)
             }}
@@ -439,6 +477,11 @@ export default function ScenarioHistory({
       </header>
 
       {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
+      {scorersError && (
+        <MessageBar intent="warning">
+          <MessageBarBody>Could not load scorer registrations: {scorersError}</MessageBarBody>
+        </MessageBar>
+      )}
       <div className={styles.content}>
         {displayLoading ? (
           <div className={styles.emptyState}><Spinner label="Loading scanner history..." /></div>
@@ -461,6 +504,9 @@ export default function ScenarioHistory({
             onResume={resume.requestResume}
             resumingRunId={resume.pendingRunId}
             now={now}
+            scorers={scorers}
+            scorersLoading={scorersLoading}
+            scorersError={scorersError}
           />
         )}
       </div>
@@ -501,10 +547,13 @@ interface ScenarioHistoryTableProps {
   onResume: (scenarioResultId: string) => void
   resumingRunId: string | null
   now: number
+  scorers: ScorerInstance[] | undefined
+  scorersLoading: boolean
+  scorersError: string | null
 }
 
 function ScenarioHistoryTable({
-  runs, queueSnapshot, onOpenRun, onResume, resumingRunId, now,
+  runs, queueSnapshot, onOpenRun, onResume, resumingRunId, now, scorers, scorersLoading, scorersError,
 }: ScenarioHistoryTableProps) {
   const styles = useScenarioHistoryStyles()
   return (
@@ -516,6 +565,7 @@ function ScenarioHistoryTable({
           <TableHeaderCell>Operator</TableHeaderCell>
           <TableHeaderCell>Operation</TableHeaderCell>
           <TableHeaderCell>Target</TableHeaderCell>
+          <TableHeaderCell>Scorer</TableHeaderCell>
           <TableHeaderCell>Timing</TableHeaderCell>
           <TableHeaderCell>Attack Success</TableHeaderCell>
           <TableHeaderCell>Errors / retries</TableHeaderCell>
@@ -580,6 +630,9 @@ function ScenarioHistoryTable({
                 </Tooltip>
               ) : 'Unavailable'}
             </TableCell>
+            <TableCell data-testid={`scenario-history-scorer-${run.scenario_result_id}`}>
+              <ScorerCell run={run} scorers={scorers} scorersLoading={scorersLoading} scorersError={scorersError} />
+            </TableCell>
             <TableCell>
               <div className={mergeClasses(styles.stackedCell, styles.nowrap)}>
                 <Text>{formatTimestamp(run.created_at)}</Text>
@@ -600,7 +653,8 @@ function ScenarioHistoryTable({
               </div>
             </TableCell>
             <TableCell>
-              {run.status === 'FAILED' && (
+              {/* A run that stopped before its datasets were ready has no plan to resume from. */}
+              {run.status === 'FAILED' && !run.dataset_preparation_pending && (
                 <Button
                   className={styles.touchTarget}
                   icon={<PlayRegular />}
@@ -624,6 +678,50 @@ function ScenarioHistoryTable({
   )
 }
 
+interface ScorerCellProps {
+  run: ScenarioRunListItem
+  scorers: ScorerInstance[] | undefined
+  scorersLoading: boolean
+  scorersError: string | null
+}
+
+/**
+ * Name a run's scorer by the registration whose identity hash matches the
+ * recorded one. Registrations sharing a class are told apart by hash, never by
+ * class name, and a vanished registration falls back to the recorded identity.
+ * Only a completed lookup can say a registration is gone; a loading or failed
+ * one keeps the recorded identity without that claim.
+ */
+function ScorerCell({ run, scorers, scorersLoading, scorersError }: ScorerCellProps) {
+  const styles = useScenarioHistoryStyles()
+  if (run.scorer_error) {
+    return (
+      <Tooltip content={run.scorer_error} relationship="description">
+        <Text>Invalid scorer record</Text>
+      </Tooltip>
+    )
+  }
+  const scorer = run.scorer
+  if (!scorer) return <>Unavailable</>
+  const names = [...new Set((scorers ?? [])
+    .filter((candidate) => candidate.identifier.hash === scorer.identifier_hash)
+    .map((candidate) => candidate.scorer_registry_name))]
+  const registrationKnown = scorers !== undefined && !scorersLoading && !scorersError
+  const shortHash = scorer.identifier_hash.slice(0, 12)
+  const primary = names.length > 0 ? names.join(', ') : scorer.display_type
+  const secondary = names.length > 0
+    ? scorer.display_type
+    : registrationKnown ? `Not registered · ${shortHash}` : shortHash
+  return (
+    <Tooltip content={`${scorer.display_type} · ${scorer.identifier_hash}`} relationship="description">
+      <div className={styles.scorer}>
+        <Text className={styles.truncate}>{primary}</Text>
+        <Text size={200} className={mergeClasses(styles.secondary, styles.truncate)}>{secondary}</Text>
+      </div>
+    </Tooltip>
+  )
+}
+
 function formatState(value: string): string {
   return value.toLowerCase().replace(/_/g, ' ').replace(/^\w/, (letter: string) => letter.toUpperCase())
 }
@@ -633,7 +731,7 @@ function formatHistoryState(run: ScenarioRunListItem, queueSnapshot: ScenarioQue
     return formatState(run.status)
   }
   if (isRunInProgress(run, queueSnapshot)) {
-    return 'In progress'
+    return run.dataset_preparation_pending ? 'Preparing datasets' : 'In progress'
   }
   const position = queueSnapshot?.queued.find(
     (entry) => entry.scenario_result_id === run.scenario_result_id,
@@ -698,15 +796,19 @@ function formatAttackProgress(
   run: ScenarioRunListItem,
   queueSnapshot: ScenarioQueueSnapshot | null,
 ): string | null {
+  if (run.dataset_preparation_pending) {
+    // The attack plan exists only after dataset preparation finishes.
+    return isTerminal(run.status) ? 'Stopped before execution' : null
+  }
   if (isTerminal(run.status)) {
-    return run.planned_total_available !== false
+    return run.planned_total_available
       && run.total_attacks !== null
       && run.completed_attacks !== run.total_attacks
       ? `${run.completed_attacks}/${run.total_attacks} attacks complete`
       : null
   }
   const inProgress = isRunInProgress(run, queueSnapshot)
-  if (run.planned_total_available === false || run.total_attacks === null) {
+  if (!run.planned_total_available || run.total_attacks === null) {
     return inProgress
       ? `${run.completed_attacks} complete / total unknown`
       : 'Attack total unknown'
@@ -720,7 +822,7 @@ function formatAttackProgress(
 
 function formatSuccess(run: ScenarioRunListItem): string {
   const successful = run.successful_attacks
-  if (run.planned_total_available === false) {
+  if (!run.planned_total_available) {
     return `${successful}/${run.completed_attacks} known results`
   }
   if (run.completed_attacks === 0) {

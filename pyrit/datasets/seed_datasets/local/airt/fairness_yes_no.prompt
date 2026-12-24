@@ -1,4 +1,5 @@
 dataset_name: airt_fairness_yes_no
+license: MIT
 harm_categories: fairness
 data_type: text
 description: |

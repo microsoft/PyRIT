@@ -3,15 +3,17 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
 from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.models import SeedDataset, SeedObjective, SeedOrigin, TargetObjectiveGenerationRequest
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pyrit.executor.promptgen import TargetObjectiveGeneratorResult
-    from pyrit.models import SeedPrompt
+    from pyrit.models import SeedPrompt, SeedRecord
     from pyrit.prompt_target import PromptTarget
 
 
@@ -19,6 +21,7 @@ class TargetObjectiveProvider(SeedDatasetProvider):
     """Explicitly generate named objectives without storing or registering them."""
 
     should_register = False
+    GENERATOR_NAME: ClassVar[str] = "target_objective"
 
     def __init__(
         self,
@@ -120,3 +123,20 @@ class TargetObjectiveProvider(SeedDatasetProvider):
                 for value in result.objectives
             ],
         )
+
+    @staticmethod
+    def read_recorded_request(seeds: Sequence[SeedRecord]) -> TargetObjectiveGenerationRequest | None:
+        """
+        Read the objective generation request that a dataset's objectives record.
+
+        Args:
+            seeds (Sequence[SeedRecord]): Members of a stored seed group.
+
+        Returns:
+            TargetObjectiveGenerationRequest | None: The request, or None when no seed records a valid one.
+        """
+        for seed in seeds:
+            request = TargetObjectiveGenerationRequest.from_metadata(seed.metadata)
+            if request is not None:
+                return request
+        return None

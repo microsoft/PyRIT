@@ -5,31 +5,36 @@
 
 import ast
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from unit.async_utils import wait_for_completion_async
 from unit.mocks import MockPromptTarget
 
-from pyrit.backend.services import ScenarioService
+from pyrit.backend.services import ScenarioRunService, ScenarioService
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.cli._cli_args import (
     build_dataset_request_fields,
     parse_run_arguments,
 )
 from pyrit.cli.pyrit_scan import _build_run_request, parse_args
+from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory
 from pyrit.models import (
-    DatasetFetchPolicy,
     DatasetSelectionMode,
     DatasetSourceInput,
+    Parameter,
     ScenarioDatasetOptions,
     ScenarioDatasetRequest,
+    ScenarioRunSizeEstimateRequest,
+    ScenarioRunState,
+    SeedDataset,
     SeedObjective,
     SeedPrompt,
 )
 from pyrit.models.catalog import RunScenarioRequest
-from pyrit.registry import ScenarioRegistry
+from pyrit.registry import ScenarioRegistry, TargetRegistry
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
@@ -41,6 +46,8 @@ from pyrit.scenario import (
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
+    Divergence,
+    DivergenceDatasetConfiguration,
     Encoding,
     FigStep,
     PackageHallucination,
@@ -73,7 +80,7 @@ class _Scenario(Scenario):
             version=1,
             technique_class=_Technique,
             default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name="a", max_size=2, fetch=DatasetFetchPolicy.NEVER), DatasetSource(name="b")],
+                sources=[DatasetSource(name="a", max_size=2), DatasetSource(name="b")],
                 max_per_dataset=5,
                 max_total=7,
             ),
@@ -108,9 +115,85 @@ class _InlineScenario(_Scenario):
         )
 
 
+class _DynamicSourceScenario(_Scenario):
+    def __init__(self, *, scenario_result_id: str | None = None) -> None:
+        super().__init__(scenario_result_id=scenario_result_id)
+        self._default_dataset_config = DatasetAttackConfiguration(
+            sources=[DatasetSource(name="static")],
+        )
+
+    @classmethod
+    def additional_parameters(cls) -> list[Parameter]:
+        return [
+            Parameter(name="source_group", description="Select the source defaults.", param_type=str, default="static")
+        ]
+
+    def _resolve_default_dataset_config(self) -> DatasetAttackConfiguration:
+        if self.params.get("source_group") != "resolved":
+            return self._default_dataset_config
+        return DatasetAttackConfiguration(sources=[DatasetSource(name="resolved")])
+
+
+@pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
+async def test_parameter_resolved_selection_is_shared_by_load_and_launch() -> None:
+    provider = MagicMock(spec=SeedDatasetProvider)
+    provider.dataset_name = "resolved"
+    provider.fetch_dataset_async = AsyncMock(
+        return_value=SeedDataset(
+            dataset_name="resolved", seeds=[SeedObjective(value="Resolved objective", dataset_name="resolved")]
+        )
+    )
+    with patch.object(ScenarioRegistry, "_discover"):
+        registry = ScenarioRegistry()
+        registry.register_class(_DynamicSourceScenario, name="test.dynamic")
+    runs = ScenarioRunService()
+    try:
+        with (
+            patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+            patch.object(TargetRegistry.get_registry_singleton().instances, "get", return_value=MockPromptTarget()),
+            patch.object(
+                SeedDatasetProvider, "get_providers_by_name_async", return_value={"resolved": provider}
+            ) as lookup,
+            patch.object(SeedDatasetProvider, "get_all_dataset_names_async", return_value=["static", "resolved"]),
+            patch.object(
+                SeedDatasetProvider,
+                "get_all_dataset_descriptors_async",
+                return_value={name: SeedDatasetDescriptor(name=name) for name in ("static", "resolved")},
+            ),
+        ):
+            service = ScenarioService()
+            request = ScenarioRunSizeEstimateRequest(scenario_params={"source_group": "resolved"})
+            estimate = await service.estimate_scenario_run_size_async(scenario_name="test.dynamic", request=request)
+            assert estimate is not None
+            assert [source.name for source in estimate.dataset_defaults.sources] == ["resolved"]
+            loaded = await service.load_datasets_async(scenario_name="test.dynamic", request=request)
+            assert loaded is not None
+            assert [source.name for source in loaded.settings.sources] == ["resolved"]
+            # The launch resolves the same dataset, so it uses the data Load stored.
+            started = await runs.start_run_async(
+                request=RunScenarioRequest(
+                    scenario_name="test.dynamic",
+                    target_name="offline",
+                    scenario_params=request.scenario_params,
+                    prepare_in_background=True,
+                )
+            )
+            active = runs._active_tasks.get(started.scenario_result_id)
+            if active is not None and active.task is not None:
+                await wait_for_completion_async(future=active.task)
+            completed = await runs.get_run_async(scenario_result_id=started.scenario_result_id)
+            assert completed is not None and completed.status is ScenarioRunState.COMPLETED, completed
+            assert completed.datasets_used == ["resolved"]
+            provider.fetch_dataset_async.assert_awaited_once()
+            assert all(call.kwargs["dataset_names"] == ["resolved"] for call in lookup.await_args_list)
+            assert await CentralMemory.get_memory_instance().get_seed_dataset_names_async() == ["resolved"]
+    finally:
+        await runs.shutdown_async()
+
+
 @pytest.mark.usefixtures("patch_central_database")
 async def test_python_rest_scanner_shell_resolve_identical_settings_without_fetching() -> None:
-    tokens = "--datasets a b:all --max-per-dataset 3 --max-total 4 --dataset-fetch never"
+    tokens = "--datasets a b:all --max-per-dataset 3 --max-total 4"
     scanner_request = _build_run_request(
         parsed_args=parse_args(["run", "test", "--target", "test", *tokens.split()]), scenario_name="test"
     )
@@ -120,7 +203,6 @@ async def test_python_rest_scanner_shell_resolve_identical_settings_without_fetc
         sources=[DatasetSourceInput(name="a"), DatasetSourceInput(name="b", max_size="all")],
         max_per_dataset=3,
         max_total=4,
-        fetch=DatasetFetchPolicy.NEVER,
     )
     assert scanner == shell == python
     request = RunScenarioRequest(scenario_name="test", target_name="test", datasets=python)
@@ -134,7 +216,7 @@ async def test_python_rest_scanner_shell_resolve_identical_settings_without_fetc
     estimates = []
     memory = CentralMemory.get_memory_instance()
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("No preparation")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("No preparation")),
         patch.object(memory, "get_seeds_async", side_effect=AssertionError("No seed reads")),
     ):
         for overrides in [python, scanner, shell, mapped["dataset_overrides"]]:
@@ -146,7 +228,6 @@ async def test_python_rest_scanner_shell_resolve_identical_settings_without_fetc
     assert estimate.dataset_defaults.max_total == 7
     assert estimate.effective_datasets.max_total == 4
     assert [source.max_size for source in estimate.effective_datasets.sources] == [2, "all"]
-    assert estimate.dataset_defaults.sources[0].fetch is DatasetFetchPolicy.NEVER
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -157,10 +238,10 @@ async def test_resume_replays_saved_selection_without_preparation() -> None:
         added_by="test",
     )
     target = MockPromptTarget()
-    overrides = ScenarioDatasetRequest(max_total=4, fetch=DatasetFetchPolicy.NEVER)
+    overrides = ScenarioDatasetRequest(max_total=4)
     scenario = _Scenario()
     scenario.set_params_from_args(args={"objective_target": target, "dataset_overrides": overrides})
-    with patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare:
+    with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare:
         await scenario.initialize_async()
     prepare.assert_awaited_once()
     selected = [group.logical_id for group in scenario._atomic_attacks[0].seed_groups]
@@ -170,7 +251,7 @@ async def test_resume_replays_saved_selection_without_preparation() -> None:
     resumed = _Scenario(scenario_result_id=scenario._scenario_result_id)
     resumed._default_dataset_config = resumed._default_dataset_config.with_overrides(max_total=1, max_per_dataset=1)
     resumed.set_params_from_args(args={"objective_target": target, "dataset_overrides": overrides})
-    with patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("No resume preparation")):
+    with patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("No resume preparation")):
         await resumed.initialize_async()
     assert [group.logical_id for group in resumed._atomic_attacks[0].seed_groups] == selected
 
@@ -207,16 +288,33 @@ async def test_constrained_scenarios_reject_unsupported_overrides_before_prepara
     scenario = scenario_class(objective_scorer=SubStringScorer(substring="yes"))
     scenario.set_params_from_args(args={"dataset_overrides": overrides})
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("No preparation")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("No preparation")),
         pytest.raises(ValueError, match=error),
     ):
         await scenario.get_run_size_estimate_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_subset_overrides_keep_a_custom_dataset_but_add_no_other() -> None:
+    config = DivergenceDatasetConfiguration(sources=[DatasetSource(name="my_repetitions")])
+    scenario = Divergence()
+    scenario.set_params_from_args(args={"dataset_config": config, "dataset_overrides": {"max_total": 3}})
+    estimate = await scenario.get_run_size_estimate_async()
+    assert [source.name for source in estimate.effective_datasets.sources] == ["my_repetitions"]
+    assert estimate.effective_datasets.max_total == 3
+
+    replaced = Divergence()
+    replaced.set_params_from_args(
+        args={"dataset_config": config, "dataset_overrides": {"sources": [{"name": "harmbench"}]}}
+    )
+    with pytest.raises(ValueError, match="Select datasets"):
+        await replaced.get_run_size_estimate_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_encoding_global_overrides_preserve_child_caps() -> None:
     scenario = Encoding()
-    scenario.set_params_from_args(args={"dataset_overrides": {"max_total": 3, "fetch": "never"}})
+    scenario.set_params_from_args(args={"dataset_overrides": {"max_total": 3}})
     estimate = await scenario.get_run_size_estimate_async()
     assert [child.max_total for child in scenario._dataset_config.configurations] == [10, 10]
     assert estimate.effective_datasets.max_total == 3
@@ -347,9 +445,7 @@ async def test_synthesized_scenarios_build_only_from_matching_seeds(kind: str) -
         "objective_target": target,
         "scenario_techniques": techniques,
         "include_baseline": False,
-        "dataset_overrides": ScenarioDatasetRequest(
-            filters={"harm_categories": ["selected"]}, fetch=DatasetFetchPolicy.NEVER
-        ),
+        "dataset_overrides": ScenarioDatasetRequest(filters={"harm_categories": ["selected"]}),
     }
     if kind == "prompt_inject":
         args["goal_texts"] = ["test goal"]
@@ -384,7 +480,7 @@ async def test_generated_objective_limits_preserve_ingredients_and_resume(kind: 
         "objective_target": MockPromptTarget(),
         "scenario_techniques": techniques,
         "include_baseline": False,
-        "dataset_overrides": ScenarioDatasetRequest(max_total=3, fetch=DatasetFetchPolicy.NEVER),
+        "dataset_overrides": ScenarioDatasetRequest(max_total=3),
     }
     scenario.set_params_from_args(args=args)
     memory = CentralMemory.get_memory_instance()
@@ -411,14 +507,12 @@ async def test_generated_objective_limits_preserve_ingredients_and_resume(kind: 
     plan = scenario._build_run_plan()
     resumed = type(scenario)(objective_scorer=scorer, scenario_result_id=scenario._scenario_result_id)
     resumed.set_params_from_args(args=args)
-    with patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("Resume prepared data")):
+    with patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Resume prepared data")):
         await resumed.initialize_async()
     assert resumed._build_run_plan() == plan
 
     uncapped = type(scenario)(objective_scorer=scorer)
-    uncapped.set_params_from_args(
-        args={**args, "dataset_overrides": ScenarioDatasetRequest(max_total="all", fetch=DatasetFetchPolicy.NEVER)}
-    )
+    uncapped.set_params_from_args(args={**args, "dataset_overrides": ScenarioDatasetRequest(max_total="all")})
     await uncapped.initialize_async()
     assert sum(len(attack.seed_groups) for attack in uncapped._atomic_attacks) > 3
 
@@ -438,7 +532,7 @@ async def test_generated_limits_reject_missing_technique_coverage_before_loading
         }
     )
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("Prepared datasets")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Prepared datasets")),
         pytest.raises(ValueError, match="Select at least .* objectives"),
     ):
         if operation == "estimate":

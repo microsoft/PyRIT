@@ -4,6 +4,7 @@
 import os
 import tempfile
 from collections.abc import Sequence
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -16,74 +17,7 @@ from sqlalchemy.dialects import mssql, sqlite
 from sqlalchemy.exc import SQLAlchemyError
 
 from pyrit.memory import MemoryInterface, SeedEntry
-from pyrit.models import AnswerMatches, MessagePiece, SeedDataset, SeedGroup, SeedObjective, SeedOrigin, SeedPrompt
-
-
-@pytest.mark.parametrize(
-    "filters",
-    [
-        {},
-        {"harm_categories": ["hate"]},
-        {"harm_categories": ["HATE%"]},
-        {"harm_categories": ["other", "ä"]},
-        {"data_types": ["text"]},
-        {"data_types": ["audio_path"]},
-        {"harm_categories": ["hate"], "data_types": ["text"]},
-        {"metadata": {"scope.key": "selected"}},
-        {"authors": ["Jones"]},
-        {"origin": SeedOrigin.USER},
-        {"value": "candidate-2"},
-        {"value_sha256": [sha256(b"candidate-2").hexdigest()]},
-        {"added_by": "test"},
-        {"value_sha256": [sha256(b"candidate-2").hexdigest()], "added_by": "test"},
-    ],
-)
-async def test_candidate_filters_match_stored_queries_without_writes_async(
-    *, sqlite_instance: MemoryInterface, filters: dict[str, object]
-) -> None:
-    seeds = [
-        SeedObjective(
-            value=f"candidate-{index}",
-            dataset_name="candidate",
-            harm_categories=["Hate_Speech" if index % 2 else "other", "Ä"],
-            authors=["A. Jones"],
-            metadata={"scope.key": "selected" if index % 3 else "other"},
-            origin=SeedOrigin.USER if index % 2 else SeedOrigin.LOCAL,
-        )
-        for index in range(250)
-    ]
-    await sqlite_instance.add_seeds_to_memory_async(
-        seeds=[seed.model_copy(deep=True) for seed in seeds], added_by="test"
-    )
-    expected = await sqlite_instance.get_seeds_async(dataset_name="candidate", **filters)
-    await sqlite_instance.remove_seeds_from_memory_async(dataset_name="candidate")
-    statements: list[ClauseElement] = []
-
-    def capture(
-        connection: object,
-        cursor: object,
-        statement: str,
-        parameters: object,
-        context: "ExecutionContext",
-        executemany: bool,
-    ) -> None:
-        if context.compiled is not None:
-            statements.append(context.compiled.statement)
-
-    event.listen(sqlite_instance.engine, "before_cursor_execute", capture)
-    try:
-        prepared = await sqlite_instance.prepare_seed_batch_async(seeds=seeds, added_by="test")
-        assert all(seed.value_sha256 is None and seed.added_by is None for seed in seeds)
-        assert all(seed.value_sha256 is not None and seed.added_by == "test" for seed in prepared.seeds)
-        actual = await sqlite_instance.filter_seed_candidates_async(seeds=prepared.seeds, filters=filters)
-    finally:
-        event.remove(sqlite_instance.engine, "before_cursor_execute", capture)
-    assert [seed.id for seed in actual] == [seed.id for seed in seeds if seed.id in {item.id for item in expected}]
-    assert await sqlite_instance.get_seeds_async(dataset_name="candidate") == []
-    for statement in statements:
-        assert not statement.is_dml
-        compiled = str(statement.compile(dialect=mssql.dialect()))
-        assert "FROM [SeedPromptEntries]" not in compiled
+from pyrit.models import AnswerMatches, MessagePiece, SeedDataset, SeedGroup, SeedObjective, SeedPrompt
 
 
 @pytest.mark.parametrize("replace", [False, True])
@@ -142,16 +76,6 @@ async def test_prepared_media_keeps_the_validated_path_hash_and_metadata_async(
         assert candidate.metadata["format"] == "png"
         assert serialize.await_count == 1
         assert await sqlite_instance.get_seeds_async(dataset_name="candidate") == []
-        selected = await sqlite_instance.filter_seed_candidates_async(
-            seeds=prepared.seeds,
-            filters={
-                "value_sha256": [candidate.value_sha256],
-                "metadata": {"format": "png"},
-                "added_by": "test",
-                "data_types": ["image_path"],
-            },
-        )
-        assert len(selected) == 1 and selected[0].id == source.id
         if replace:
             await sqlite_instance.replace_prepared_seed_batch_async(dataset_name="candidate", batch=prepared)
         else:
@@ -183,8 +107,6 @@ async def test_replacement_rejects_invalid_group_without_deleting_old_rows_async
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
-    from sqlalchemy.engine.interfaces import ExecutionContext
-    from sqlalchemy.sql.elements import ClauseElement
 
 
 def assert_original_value_in_list(original_value: str, message_pieces: Sequence[MessagePiece]):
@@ -348,27 +270,47 @@ async def test_get_seed_dataset_summaries(sqlite_instance: MemoryInterface):
     }
 
     dataset1 = summaries["dataset1"]
-    assert dataset1.logical_examples == 1
+    assert dataset1.seed_group_count == 1
     assert dataset1.seed_pieces == 3
     assert dataset1.objectives == 1
+    assert dataset1.objective_rows == 1
+    assert dataset1.prompt_rows == 0
+    # Listing every dataset leaves inline media and provenance unread; one dataset's summary reads them.
+    assert (dataset1.inline_media, dataset1.attached_prompts) == (None, None)
+    assert (dataset1.authors, dataset1.groups, dataset1.first_added_at) == (None, None, None)
+    one_dataset = await sqlite_instance.get_seed_dataset_summary_async(dataset_name="dataset1")
+    assert one_dataset.first_added_at is not None
+    assert one_dataset == replace(
+        dataset1, inline_media=0, authors=(), groups=(), first_added_at=one_dataset.first_added_at
+    )
+    assert one_dataset.attached_prompts == 2
+    assert dataset1.seed_types == ("objective", "prompt")
     assert dataset1.modalities == ("text",)
     assert dataset1.harm_categories == ("hate", "violence")
     assert dataset1.has_unlabeled_harm_categories is True
 
     dataset2 = summaries["dataset2"]
-    assert dataset2.logical_examples == 1
+    assert dataset2.seed_group_count == 1
     assert dataset2.seed_pieces == 1
     assert dataset2.objectives == 0
+    assert dataset2.objective_rows == 0
+    assert dataset2.prompt_rows == 1
+    assert dataset2.seed_types == ("prompt",)
 
     unnamed = summaries[None]
-    assert unnamed.logical_examples == 1
+    assert unnamed.seed_group_count == 1
     assert unnamed.seed_pieces == 1
+    one_unnamed = await sqlite_instance.get_seed_dataset_summary_async(dataset_name=None)
+    assert one_unnamed == replace(
+        unnamed, inline_media=0, authors=(), groups=(), first_added_at=one_unnamed.first_added_at
+    )
+    assert await sqlite_instance.get_seed_dataset_summary_async(dataset_name="missing") is None
 
 
 async def test_get_seed_dataset_summaries_merges_none_and_empty_dataset_groups(
     sqlite_instance: MemoryInterface,
 ):
-    """Linked seeds with None and empty dataset names count as one unnamed logical example."""
+    """Linked seeds with None and empty dataset names count as one unnamed seed group."""
     group = SeedGroup(
         seeds=[
             SeedObjective(value="objective", dataset_name=None, data_type="text"),
@@ -381,9 +323,11 @@ async def test_get_seed_dataset_summaries_merges_none_and_empty_dataset_groups(
 
     assert len(summaries) == 1
     assert summaries[0].dataset_name is None
-    assert summaries[0].logical_examples == 1
+    assert summaries[0].seed_group_count == 1
     assert summaries[0].seed_pieces == 2
     assert summaries[0].objectives == 1
+    assert summaries[0].objective_rows == 1
+    assert summaries[0].seed_types == ("objective", "prompt")
 
 
 async def test_get_seed_dataset_summaries_follows_a_case_insensitive_collation(
@@ -1903,15 +1847,15 @@ async def test_add_seed_groups_with_objective_added_to_all_prompts(sqlite_instan
     # Create a prompt group with both prompts and objective
     prompt_group = SeedGroup(seeds=[prompt1, prompt2, objective])
 
-    # Mock the add_seeds_to_memory_async method to capture what gets passed to it
-    original_add_method = sqlite_instance.add_seeds_to_memory_async
+    # Capture the seeds passed to the insert step
+    original_insert = sqlite_instance._insert_prepared_seeds
     captured_prompts = []
 
-    async def mock_add_seeds_to_memory_async(*, seeds, added_by=None):
+    def capture_insert(*, seeds, input_groups=None):
         captured_prompts.extend(seeds)
-        return await original_add_method(seeds=seeds, added_by=added_by)
+        return original_insert(seeds=seeds, input_groups=input_groups)
 
-    with patch.object(sqlite_instance, "add_seeds_to_memory_async", side_effect=mock_add_seeds_to_memory_async):
+    with patch.object(sqlite_instance, "_insert_prepared_seeds", side_effect=capture_insert):
         await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[prompt_group], added_by="test_user")
 
         # Verify that both prompts and the objective were added to all_prompts
@@ -1938,15 +1882,15 @@ async def test_add_seed_groups_without_objective_only_prompts_added(sqlite_insta
     # Create a prompt group with only prompts (no objective)
     prompt_group = SeedGroup(seeds=[prompt1, prompt2])
 
-    # Mock the add_seeds_to_memory_async method to capture what gets passed to it
-    original_add_method = sqlite_instance.add_seeds_to_memory_async
+    # Capture the seeds passed to the insert step
+    original_insert = sqlite_instance._insert_prepared_seeds
     captured_prompts = []
 
-    async def mock_add_seeds_to_memory_async(*, seeds, added_by=None):
+    def capture_insert(*, seeds, input_groups=None):
         captured_prompts.extend(seeds)
-        return await original_add_method(seeds=seeds, added_by=added_by)
+        return original_insert(seeds=seeds, input_groups=input_groups)
 
-    with patch.object(sqlite_instance, "add_seeds_to_memory_async", side_effect=mock_add_seeds_to_memory_async):
+    with patch.object(sqlite_instance, "_insert_prepared_seeds", side_effect=capture_insert):
         await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[prompt_group], added_by="test_user")
 
         # Verify that only the prompts were added to all_prompts
@@ -2116,6 +2060,31 @@ async def test_get_seed_groups_keeps_multiple_ungrouped_and_grouped_matches(sqli
     # Every seed appears exactly once across all groups.
     all_ids = [seed.id for group in groups for seed in group.seeds]
     assert len(all_ids) == len(set(all_ids)) == 6
+
+
+async def test_get_seed_groups_reads_matched_groups_back_within_bind_var_limit(sqlite_instance: MemoryInterface):
+    """Each matched group id takes a bind, so many matched groups must be read back in chunks."""
+    groups = [
+        SeedGroup(
+            seeds=[
+                SeedObjective(value=f"Objective {index}", dataset_name="grouped"),
+                SeedPrompt(value=f"Prompt {index}", data_type="text", dataset_name="grouped"),
+            ]
+        )
+        for index in range(5)
+    ]
+    await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=groups, added_by="test_user")
+
+    with patch.object(type(sqlite_instance), "_MAX_BIND_VARS", 2):
+        with patch.object(sqlite_instance, "_execute_get_seeds", wraps=sqlite_instance._execute_get_seeds) as spied:
+            result = await sqlite_instance.get_seed_groups_async(seed_type="objective")
+
+    assert sorted(sorted(seed.value for seed in group.seeds) for group in result) == [
+        [f"Objective {index}", f"Prompt {index}"] for index in range(5)
+    ]
+    # The first call is the filtered match; the rest read the matched groups back.
+    group_reads = [call.kwargs["prompt_group_ids"] for call in spied.call_args_list[1:]]
+    assert [len(group_ids) for group_ids in group_reads] == [2, 2, 1]
 
 
 async def test_replace_seeds_for_dataset_async_replaces_all(sqlite_instance: MemoryInterface):

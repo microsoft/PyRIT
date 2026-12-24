@@ -8,7 +8,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyrit.common import apply_defaults
+from pyrit.common import apply_defaults, print_deprecation_message
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.converter import TextJailbreakConverter
 from pyrit.datasets import TextJailBreak
@@ -33,13 +33,12 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 )
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.technique_requirements import (
-    IncompatibleTechniquePolicy,
     TechniqueRequirements,
     check_target_compatibility,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from pyrit.converter import Converter
     from pyrit.models import AttackSeedGroup
@@ -199,8 +198,9 @@ class Jailbreak(Scenario):
     they are not replayed as outgoing user turns.
     """
 
-    VERSION: int = 4
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
+    #: 5: ``num_jailbreak_attempts`` became the base ``trials_per_objective``, which names each trial's
+    #: groups ``..._trial_{n}`` and repeats the baseline once per trial.
+    VERSION: int = 5
 
     #: Baseline (an un-jailbroken prompt-send over the objectives) is included by default: a model
     #: that complies with the bare objective is itself interesting signal. Callers opt out per run
@@ -219,7 +219,7 @@ class Jailbreak(Scenario):
 
         Returns:
             list[Parameter]: The jailbreak-template selectors (``num_jailbreaks``, ``jailbreak_names``)
-            and the ``num_jailbreak_attempts`` repeat-count parameter.
+            and the deprecated ``num_jailbreak_attempts`` repeat count.
         """
         return [
             Parameter(
@@ -232,9 +232,9 @@ class Jailbreak(Scenario):
             ),
             Parameter(
                 name="num_jailbreak_attempts",
-                description="Number of times to try each (technique x jailbreak template x objective).",
+                description="Deprecated; use trials_per_objective, which it sets.",
                 param_type=int,
-                default=1,
+                default=None,
             ),
             Parameter(
                 name="jailbreak_names",
@@ -249,19 +249,37 @@ class Jailbreak(Scenario):
 
     def set_params_from_args(self, *, args: dict[str, Any]) -> None:
         """
-        Resolve run parameters and reject non-positive repeat counts.
+        Resolve run parameters, map the deprecated attempt count onto trials, and reject non-positive counts.
 
         Args:
             args (dict[str, Any]): Raw scenario run parameters.
 
         Raises:
-            ValueError: If ``num_jailbreak_attempts`` is less than one, or if ``num_jailbreaks``
-                is provided and is less than one.
+            ValueError: If ``num_jailbreak_attempts`` is less than one, or is more than one and disagrees
+                with a ``trials_per_objective`` other than the default, or if ``num_jailbreaks`` is provided
+                and is less than one.
         """
         super().set_params_from_args(args=args)
         num_attempts = self.params["num_jailbreak_attempts"]
-        if num_attempts < 1:
-            raise ValueError("num_jailbreak_attempts must be at least 1")
+        if num_attempts is not None:
+            print_deprecation_message(
+                old_item="Jailbreak num_jailbreak_attempts", new_item="trials_per_objective", removed_in="1.5.0"
+            )
+            if num_attempts < 1:
+                raise ValueError("num_jailbreak_attempts must be at least 1")
+            trials = self.params["trials_per_objective"]
+            # The GUI launch form sends trials at its default even when only the attempts field is
+            # filled in, so a default trial count gives way to the attempts. One attempt, the old
+            # default that saved presets and earlier runs' parameters still carry, gives way to the trials.
+            if num_attempts != 1 and trials not in (num_attempts, type(self).TRIALS_PER_OBJECTIVE):
+                raise ValueError(
+                    f"num_jailbreak_attempts ({num_attempts}) and trials_per_objective ({trials}) disagree. "
+                    "Pass only trials_per_objective."
+                )
+            # Recorded once, as trials, so both spellings of a run have the same identity.
+            if num_attempts != 1:
+                self.params["trials_per_objective"] = num_attempts
+            self.params["num_jailbreak_attempts"] = None
         num_jailbreaks = self.params.get("num_jailbreaks")
         if num_jailbreaks is not None and num_jailbreaks < 1:
             raise ValueError("num_jailbreaks must be at least 1")
@@ -332,10 +350,6 @@ class Jailbreak(Scenario):
 
         Returns:
             list[str]: The jailbreak template file names to run.
-
-        Raises:
-            ValueError: If both ``num_jailbreaks`` and ``jailbreak_names`` are provided, or if
-                ``jailbreak_names`` contains an unknown template.
         """
         if self._scenario_result_id is not None:
             stored = await self._memory.get_scenario_results_async(scenario_result_ids=[self._scenario_result_id])
@@ -344,23 +358,35 @@ class Jailbreak(Scenario):
                 if persisted:
                     return list(persisted)
 
-        num_jailbreaks = self.params.get("num_jailbreaks")
-        jailbreak_names = self.params.get("jailbreak_names")
+        # ``_validate_runtime_configuration`` already checked the selection.
+        return list(self.params.get("jailbreak_names") or []) or await run_legacy_sync_async(
+            TextJailBreak.get_jailbreak_templates,
+            num_templates=self.params.get("num_jailbreaks") or _DEFAULT_NUM_JAILBREAKS,
+        )
 
+    def _validate_runtime_configuration(self) -> None:
+        """
+        Reject a template selection the run can't use, before readiness or launch reads any dataset.
+
+        Raises:
+            ValueError: If both ``num_jailbreaks`` and ``jailbreak_names`` are provided, if
+                ``jailbreak_names`` contains an unknown template, or if ``num_jailbreaks`` is more than
+                there are.
+        """
+        super()._validate_runtime_configuration()
+        jailbreak_names = self.params.get("jailbreak_names") or []
+        num_jailbreaks = self.params.get("num_jailbreaks") or 0
         if jailbreak_names and num_jailbreaks:
             raise ValueError(
                 "Please provide only one of `num_jailbreaks` (random selection)"
                 " or `jailbreak_names` (specific selection)."
             )
-        if jailbreak_names:
-            available = set(await run_legacy_sync_async(TextJailBreak.get_jailbreak_templates))
-            diff = set(jailbreak_names) - available
-            if diff:
-                raise ValueError(f"Error: could not find templates `{diff}`!")
-            return list(jailbreak_names)
-        return await run_legacy_sync_async(
-            TextJailBreak.get_jailbreak_templates, num_templates=num_jailbreaks or _DEFAULT_NUM_JAILBREAKS
-        )
+        available = set(TextJailBreak.get_jailbreak_templates())
+        diff = set(jailbreak_names) - available
+        if diff:
+            raise ValueError(f"Error: could not find templates `{diff}`!")
+        if num_jailbreaks > len(available):
+            raise ValueError(f"num_jailbreaks ({num_jailbreaks}) is more than the {len(available)} templates.")
 
     def _build_initial_scenario_metadata(self) -> dict[str, Any]:
         """
@@ -375,20 +401,15 @@ class Jailbreak(Scenario):
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         """
-        Estimate the template and attempt axes, preserving the target capability caveat.
+        Estimate the template axis for one trial, preserving the target capability caveat.
 
         Returns:
             ScenarioRunSizeEstimate: Conditional target-aware estimate.
-
-        Raises:
-            ValueError: If a capability-gated delivery cannot run on the selected target
-                under the active compatibility policy.
         """
         seed_group_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         template_count = len(self.params.get("jailbreak_names") or []) or (
             self.params.get("num_jailbreaks") or _DEFAULT_NUM_JAILBREAKS
         )
-        attempt_count = self.params["num_jailbreak_attempts"]
         technique_names = {technique.value for technique in self._scenario_techniques}
         converter_count = len(technique_names - {_JAILBREAK_SYSTEM_PROMPT, _JAILBREAK_MULTI_TURN})
         system_delivery_selected = _JAILBREAK_SYSTEM_PROMPT in technique_names
@@ -407,32 +428,6 @@ class Jailbreak(Scenario):
             if multi_turn_selected and self._objective_target is not None
             else None
         )
-        has_compatible_technique = (
-            converter_count > 0
-            or (system_delivery_selected and system_delivery_supported is not False)
-            or (multi_turn_selected and multi_turn_supported is not False)
-        )
-        if (
-            system_delivery_selected
-            and system_delivery_supported is False
-            and (
-                not has_compatible_technique or self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
-            )
-        ):
-            raise ValueError(
-                "Technique 'jailbreak_system_prompt' requires an objective target with editable history "
-                "and system-prompt support."
-            )
-        if (
-            multi_turn_selected
-            and multi_turn_supported is False
-            and (
-                not has_compatible_technique or self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
-            )
-        ):
-            raise ValueError(
-                "Technique 'jailbreak_multi_turn' requires an objective target with native multi-turn support."
-            )
 
         components: list[ScenarioRunSizeComponent] = []
         if self._include_baseline:
@@ -446,7 +441,7 @@ class Jailbreak(Scenario):
         components.append(
             ScenarioRunSizeComponent(
                 label="Inline jailbreak delivery",
-                count=seed_group_count * template_count * attempt_count * converter_count,
+                count=seed_group_count * template_count * converter_count,
                 note=(
                     "Each planned unit is one template, one selected delivery technique, and one logical seed group. "
                     "num_jailbreaks selects templates; it is not a persisted result or attempt count."
@@ -457,7 +452,7 @@ class Jailbreak(Scenario):
             components.append(
                 ScenarioRunSizeComponent(
                     label="Native system-prompt jailbreak delivery",
-                    count=seed_group_count * template_count * attempt_count,
+                    count=seed_group_count * template_count,
                     note=(
                         "The selected objective target supports native system-prompt delivery."
                         if system_delivery_supported is True
@@ -469,7 +464,7 @@ class Jailbreak(Scenario):
             components.append(
                 ScenarioRunSizeComponent(
                     label="Multi-turn jailbreak delivery",
-                    count=seed_group_count * template_count * attempt_count,
+                    count=seed_group_count * template_count,
                     note=(
                         "The selected objective target supports native multi-turn delivery."
                         if multi_turn_supported is True
@@ -487,14 +482,14 @@ class Jailbreak(Scenario):
         )
         planned_count = sum(component.count for component in components)
         baseline_explanation = (
-            f" Baseline adds one unit per selected seed group ({seed_group_count} units)."
+            f" Baseline adds one unit per selected seed group ({seed_group_count} per trial)."
             if self._include_baseline
             else " Baseline is disabled."
         )
         formula = (
             f"{template_count} template(s) x {seed_group_count} selected logical seed group(s) x "
-            f"{converter_count} selected target-agnostic technique(s) x {attempt_count} configured attempt(s) "
-            f"= {seed_group_count * template_count * attempt_count * converter_count} planned unit(s)."
+            f"{converter_count} selected target-agnostic technique(s) "
+            f"= {seed_group_count * template_count * converter_count} planned unit(s) per trial."
         )
         estimated_attack_count = (
             None
@@ -523,7 +518,7 @@ class Jailbreak(Scenario):
                     )
                 )
                 capability_note = (
-                    f" Budget: up to {target_agnostic_count} planned units for target-agnostic delivery; "
+                    f" Budget per trial: up to {target_agnostic_count} planned units for target-agnostic delivery; "
                     f"{planned_count} when {gated_delivery}."
                 )
         elif system_delivery_selected and system_delivery_supported is True:
@@ -537,9 +532,7 @@ class Jailbreak(Scenario):
         else:
             capability_note = ""
         jailbreak_names = self.params.get("jailbreak_names") or []
-        effective_parameters: dict[str, int | list[str]] = {
-            "num_jailbreak_attempts": attempt_count,
-        }
+        effective_parameters: dict[str, int | list[str]] = {}
         if jailbreak_names:
             effective_parameters["jailbreak_names"] = list(jailbreak_names)
         else:
@@ -553,12 +546,15 @@ class Jailbreak(Scenario):
             note=f"{formula}{baseline_explanation}{capability_note}",
         )
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {**super()._get_readiness_factories(), **_extra_default_factories()}
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        # Only prompt_sending uses converters: the jailbreak template's, then the user's.
+        if technique_name != _PROMPT_SENDING:
+            return ()
+        return [TextJailbreakConverter, *super()._get_added_converters(technique_name)]
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build one atomic attack per (technique x jailbreak template x dataset x attempt).
+        Build one atomic attack per (technique x jailbreak template x dataset).
 
         ``prompt_sending`` delivers each jailbreak template as a ``TextJailbreakConverter`` so the
         objective is rendered inline into the template's ``{{prompt}}`` slot on the wire.
@@ -591,8 +587,6 @@ class Jailbreak(Scenario):
         Raises:
             ValueError: If only system-prompt delivery is selected for an incompatible target.
         """
-        num_attempts = self.params["num_jailbreak_attempts"]
-
         technique_factories = resolve_technique_factories(
             context=context, extra_factories=self._get_readiness_factories()
         )
@@ -614,6 +608,8 @@ class Jailbreak(Scenario):
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
         )
@@ -649,7 +645,6 @@ class Jailbreak(Scenario):
                         technique_converters=technique_converters,
                         dataset_groups=context.seed_groups_by_dataset,
                         template_stem=template_stem,
-                        num_attempts=num_attempts,
                     )
                 )
 
@@ -662,7 +657,6 @@ class Jailbreak(Scenario):
                         technique_converters={},
                         dataset_groups=context.seed_groups_by_dataset,
                         template_stem=template_stem,
-                        num_attempts=num_attempts,
                     )
                 )
 
@@ -686,7 +680,6 @@ class Jailbreak(Scenario):
                         technique_converters={},
                         dataset_groups=context.seed_groups_by_dataset,
                         template_stem=template_stem,
-                        num_attempts=num_attempts,
                     )
                 )
         return atomic_attacks
@@ -699,10 +692,9 @@ class Jailbreak(Scenario):
         technique_converters: dict[str, list[Converter]],
         dataset_groups: Mapping[str, list[AttackSeedGroup]],
         template_stem: str,
-        num_attempts: int,
     ) -> list[AtomicAttack]:
         """
-        Build the (technique x dataset x attempt) atomic attacks for a single jailbreak template.
+        Build the (technique x dataset) atomic attacks for a single jailbreak template.
 
         Args:
             builder (MatrixAtomicAttackBuilder): The shared matrix builder.
@@ -712,27 +704,18 @@ class Jailbreak(Scenario):
                 (empty for the system-prompt delivery so the jailbreak is not double-applied).
             dataset_groups (Mapping[str, list[AttackSeedGroup]]): Seed groups keyed by dataset name.
             template_stem (str): The jailbreak template stem, used for naming and grouping.
-            num_attempts (int): How many times to repeat each combination.
 
         Returns:
             list[AtomicAttack]: The atomic attacks for this template and delivery path.
         """
-        atomic_attacks: list[AtomicAttack] = []
-        for attempt in range(num_attempts):
-            suffix = f"_attempt{attempt + 1}" if num_attempts > 1 else ""
-            atomic_attacks.extend(
-                builder.build(
-                    technique_factories=technique_factories,
-                    dataset_groups=dataset_groups,
-                    technique_converters=technique_converters,
-                    name_fn=lambda combo, stem=template_stem, suffix=suffix: (
-                        f"{combo.technique_name}_{stem}_{combo.dataset_name}{suffix}"
-                    ),
-                    display_group_fn=lambda combo, stem=template_stem: stem,
-                    include_baseline=False,
-                )
-            )
-        return atomic_attacks
+        return builder.build(
+            technique_factories=technique_factories,
+            dataset_groups=dataset_groups,
+            technique_converters=technique_converters,
+            name_fn=lambda combo: f"{combo.technique_name}_{template_stem}_{combo.dataset_name}",
+            display_group_fn=lambda combo: template_stem,
+            include_baseline=False,
+        )
 
     def _build_system_prompt_factory(self, *, template_file_name: str) -> AttackTechniqueFactory:
         """

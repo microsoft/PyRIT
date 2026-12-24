@@ -266,9 +266,7 @@ class TestLocalFilteringIntegration:
             names = await SeedDatasetProvider.get_all_dataset_names_async(
                 filters=SeedDatasetFilter(size={"large"}),
             )
-            # dataset_name falls back to file stem when SeedDataset.from_yaml_file
-            # rejects extra keys like "size" during __init__ pre-loading
-            assert names == ["large_ds"]
+            assert names == ["large_local"]
 
     async def test_local_filter_by_tags(self, tmp_path):
         """Local YAML tags (list) are coerced to set for intersection."""
@@ -293,12 +291,10 @@ class TestLocalFilteringIntegration:
             {"Tagged": cls},
             clear=True,
         ):
-            # dataset_name falls back to file stem ("tagged") when
-            # SeedDataset.from_yaml_file rejects extra keys like "tags"
             matched = await SeedDatasetProvider.get_all_dataset_names_async(
                 filters=SeedDatasetFilter(tags={"safety"}),
             )
-            assert matched == ["tagged"]
+            assert matched == ["tagged_local"]
 
             not_matched = await SeedDatasetProvider.get_all_dataset_names_async(
                 filters=SeedDatasetFilter(tags={"unrelated"}),
@@ -556,7 +552,7 @@ class TestAllTagBypassIntegration:
             all_names = await SeedDatasetProvider.get_all_dataset_names_async(
                 filters=SeedDatasetFilter(tags={"all"}, size={"large"}),
             )
-            assert "small" in all_names
+            assert "small_dataset" in all_names
 
     async def test_all_tag_with_mixed_metadata_and_bare_datasets(self, tmp_path):
         """

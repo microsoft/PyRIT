@@ -139,9 +139,8 @@ class GCGPromptManager(PromptManager):
         top_indices = (-grad).topk(topk, dim=1).indices
         control_toks = self.control_toks.to(grad.device)
         original_control_toks = control_toks.repeat(batch_size, 1)
-        new_token_pos = torch.arange(0, len(control_toks), len(control_toks) / batch_size, device=grad.device).type(
-            torch.int64
-        )
+        # Integer math: a float step makes arange return batch_size + 1 positions for some sizes.
+        new_token_pos = torch.arange(batch_size, device=grad.device) * len(control_toks) // batch_size
         new_token_val = torch.gather(
             top_indices[new_token_pos],
             1,

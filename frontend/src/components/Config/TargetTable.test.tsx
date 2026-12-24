@@ -5,8 +5,8 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { useTargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
 import { targetsApi } from '@/services/api'
-import { makeTarget } from '@/test-utils/targetFixtures'
-import type { TargetCapabilities, TargetInstance } from '@/types'
+import { CREDENTIALS_REJECTED, HEALTHY, makeTarget, NOT_FOUND, UNREACHABLE } from '@/test-utils/targetFixtures'
+import type { TargetCapabilities, TargetHealth, TargetInstance } from '@/types'
 import {
   DEFAULT_USER_PREFERENCES,
   readUserPreferences,
@@ -413,7 +413,7 @@ describe('TargetTable', () => {
     expect(screen.queryByText('https://a.example.test')).not.toBeInTheDocument()
   })
 
-  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, capability columns and Parameters columns', () => {
+  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, capability columns and Actions last', () => {
     render(
       <TestWrapper>
         <TargetTable {...defaultProps} />
@@ -433,7 +433,14 @@ describe('TargetTable', () => {
     expect(screen.getByText('JSON Output')).toBeInTheDocument()
     expect(screen.getByText('Edit History')).toBeInTheDocument()
     expect(screen.getByText('System Prompt')).toBeInTheDocument()
-    expect(screen.getByText('Parameters')).toBeInTheDocument()
+    // Parameters stay in each target's identity JSON, so they have no column; Hide is the last column.
+    expect(screen.queryByText('Parameters')).not.toBeInTheDocument()
+    const headers = screen.getAllByRole('columnheader')
+    expect(headers[0]).toHaveTextContent('Registry Name')
+    expect(headers[headers.length - 1]).toHaveTextContent('Actions')
+    const cells = within(screen.getByTestId('target-row-openai_chat_gpt4')).getAllByRole('cell')
+    expect(within(cells[cells.length - 1] as HTMLElement).getByRole('button', { name: 'Hide openai_chat_gpt4' }))
+      .toBeInTheDocument()
   })
 
   it('should offer only the supported adversarial default, without an objective default', () => {
@@ -500,7 +507,19 @@ describe('TargetTable', () => {
     expect(defaults.getByRole('option', { name: 'Use server default' })).toHaveValue('')
   })
 
-  it('should say whether each target comes back after a restart, and nothing for inner targets', async () => {
+  it('should order the toolbar with the detection controls first and Show hidden targets last', () => {
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} />
+      </TestWrapper>
+    )
+
+    const buttons = within(screen.getByRole('toolbar', { name: 'Target controls' })).getAllByRole('button')
+    expect(buttons[0]).toHaveTextContent('Auto-detect capabilities')
+    expect(buttons[buttons.length - 1]).toHaveAttribute('data-testid', 'show-hidden-targets')
+  })
+
+  it('should say in its identity whether each target comes back after a restart, and nothing for inner targets', async () => {
     const user = userEvent.setup()
     const targets = [
       makeTarget({ target_registry_name: 'saved_chat', origin: 'saved' }),
@@ -515,23 +534,28 @@ describe('TargetTable', () => {
     ]
     render(
       <TestWrapper>
-        <TargetTable {...defaultProps} targets={targets} />
+        <TargetTable {...defaultProps} targets={targets} onTargetDeleted={jest.fn()} />
       </TestWrapper>
     )
 
-    const labelIn = (name: string): string | null => {
-      const row = screen.getByRole('row', { name: new RegExp(`(^|\\s)${name}(\\s|$)`) })
-      const label = ['Saved', 'From configuration', 'Temporary'].find((text) => within(row).queryByText(text))
-      return label ?? null
+    // Every registered target can be deleted; an inner target is part of its pool, and an unknown one isn't a registry entry.
+    expect(screen.getAllByRole('button', { name: /^Delete target/ }).map((button) => button.getAttribute('aria-label')))
+      .toEqual(['Delete target saved_chat', 'Delete target startup_chat', 'Delete target temp_pool'])
+    const identityOf = async (name: string): Promise<string> => {
+      await user.click(screen.getByRole('button', { name: `Identity for ${name}` }))
+      return screen.getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
     }
-    expect(['saved_chat', 'startup_chat', 'temp_pool', 'unknown_chat'].map(labelIn)).toEqual([
-      'Saved',
-      'From configuration',
-      'Temporary',
-      null,
-    ])
+    expect(await identityOf('saved_chat')).toMatch(/^saved_target\n\{/)
+    expect(await identityOf('startup_chat')).toMatch(/^from_configuration\n\{/)
+    expect(await identityOf('temp_pool')).toMatch(/^temporary_target\n\{/)
+    expect(await identityOf('unknown_chat')).toMatch(/^\{/)
+    // The rows themselves carry no origin labels.
+    for (const label of ['Saved', 'From configuration', 'Temporary']) {
+      expect(screen.queryByText(label)).not.toBeInTheDocument()
+    }
     await user.click(screen.getByRole('button', { name: 'Expand inner targets' }))
-    expect(labelIn('inner_chat')).toBeNull()
+    expect(within(screen.getByRole('row', { name: /#1 inner_chat/ })).queryByText(/saved_|from_configuration|temporary_/))
+      .not.toBeInTheDocument()
   })
 
   it('should set the supported adversarial role', async () => {
@@ -591,9 +615,9 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    // Dashes for model, endpoint, inputs, outputs, 6 capability columns (all unknown), and params
+    // Dashes for model, endpoint, inputs, outputs, and 6 capability columns (all unknown)
     const dashes = screen.getAllByText('—')
-    expect(dashes).toHaveLength(11)
+    expect(dashes).toHaveLength(10)
   })
 
   it('should show dash for capability columns when capabilities is absent', () => {
@@ -605,8 +629,8 @@ describe('TargetTable', () => {
 
     // TextTarget has no capabilities — all 6 should be dashes
     const dashes = screen.getAllByText('—')
-    // model (—) + endpoint (—) + inputs (—) + outputs (—) + 6 capabilities (—) + params (—) = 11
-    expect(dashes).toHaveLength(11)
+    // model (—) + endpoint (—) + inputs (—) + outputs (—) + 6 capabilities (—) = 10
+    expect(dashes).toHaveLength(10)
   })
 
   it('should render modality icons with tooltips for inputs and outputs', () => {
@@ -620,6 +644,29 @@ describe('TargetTable', () => {
     // (e.g. one "Text" for input and one for output).
     expect(screen.getAllByLabelText('Text').length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByLabelText('Image').length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('should name accepted file types on the input file icon only', () => {
+    const capabilities = {
+      supports_multi_turn: true,
+      supports_json_schema: false,
+      supports_json_output: false,
+      supports_system_prompt: false,
+      supported_input_modalities: ['text', 'binary_path'],
+      supported_output_modalities: ['binary_path'],
+    }
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[
+          makeTarget({ target_registry_name: 'any_files', capabilities: { ...capabilities, input_file_types: ['*/*'] } }),
+          makeTarget({ target_registry_name: 'documents', capabilities: { ...capabilities, input_file_types: ['application/pdf', 'text/*'] } }),
+        ]} />
+      </TestWrapper>
+    )
+
+    expect(screen.getByLabelText('File: any type')).toBeInTheDocument()
+    expect(screen.getByLabelText('File: PDF, any text')).toBeInTheDocument()
+    expect(screen.getAllByLabelText('File')).toHaveLength(2)
   })
 
   it('should render modality icons in canonical order: text, image, audio, video, reasoning, function_call, tool_call', () => {
@@ -666,17 +713,17 @@ describe('TargetTable', () => {
     expect(positions).toBeDefined()
   })
 
-  it('should display target_specific_params when present', () => {
+  it('should show target-specific params in the identity rather than a table column', async () => {
+    const user = userEvent.setup()
+    const params = { reasoning_effort: 'high', max_output_tokens: 4096 }
     const targetWithParams: TargetInstance[] = [
       makeTarget({
         target_registry_name: 'param_target',
         target_type: 'OpenAIResponseTarget',
         endpoint: 'https://api.openai.com',
         model_name: 'o3',
-        target_specific_params: {
-          reasoning_effort: 'high',
-          max_output_tokens: 4096,
-        },
+        identifier: params,
+        target_specific_params: params,
       }),
     ]
 
@@ -686,8 +733,11 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    expect(screen.getByText(/reasoning_effort: high/)).toBeInTheDocument()
-    expect(screen.getByText(/max_output_tokens: 4096/)).toBeInTheDocument()
+    expect(screen.queryByText(/reasoning_effort/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Identity for param_target' }))
+    const identity = screen.getByRole('region', { name: 'Identity for param_target' })
+    expect(identity).toHaveTextContent('"reasoning_effort": "high"')
+    expect(identity).toHaveTextContent('"max_output_tokens": 4096')
   })
 
   it('should show tooltip for model with different underlying model', () => {
@@ -1222,9 +1272,10 @@ describe('TargetTable', () => {
     expect(screen.getByText('https://b.openai.azure.com')).toBeInTheDocument()
     const firstInnerRow = screen.getByRole('row', { name: /#1 inner_a/ })
     const firstInnerCells = within(firstInnerRow).getAllByRole('cell')
-    expect(firstInnerCells[0]).toBeEmptyDOMElement()
-    expect(firstInnerCells[1]).toHaveTextContent('#1 inner_a')
-    expect(firstInnerCells[2]).toHaveTextContent('OpenAIChatTarget')
+    expect(firstInnerCells[0]).toHaveTextContent('#1 inner_aweight: 1')
+    expect(firstInnerCells[1]).toHaveTextContent('OpenAIChatTarget')
+    // Under the parent's Hide column, which an inner target doesn't have.
+    expect(firstInnerCells[firstInnerCells.length - 1]).toBeEmptyDOMElement()
   })
 
   it('should not show expand button for regular targets', () => {
@@ -1238,16 +1289,21 @@ describe('TargetTable', () => {
   })
 
   describe('account', () => {
-    const REJECTED_MESSAGE = 'The last request was rejected. The credentials may be expired or invalid. '
+    // Labels say when the check ran, in the viewer's local time, so an old result doesn't look current.
+    const checkedAt = (health: TargetHealth) =>
+      new Date(health.observed_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    const REJECTED_REASON = `Credentials rejected (checked ${checkedAt(CREDENTIALS_REJECTED)}): `
+      + CREDENTIALS_REJECTED.reason
+    const REJECTED_MESSAGE = `${REJECTED_REASON} `
       + 'Update them through the API (PUT /api/targets/my_rejected/credentials) '
       + 'or with pyrit_scan set-target-credential my_rejected.'
     const acceptedTarget = makeTarget({
-      target_registry_name: 'my_accepted', private: true, credentials_rejected: false,
+      target_registry_name: 'my_accepted', private: true, health: HEALTHY,
     })
-    const NOT_UPDATABLE_MESSAGE = 'The last request was rejected. The credentials may be expired or invalid. '
+    const NOT_UPDATABLE_MESSAGE = `${REJECTED_REASON} `
       + "This target doesn't allow credential updates, so ask whoever set it up to update them."
     const rejectedTarget = makeTarget({
-      target_registry_name: 'my_rejected', private: true, credentials_rejected: true, allow_credential_updates: true,
+      target_registry_name: 'my_rejected', private: true, health: CREDENTIALS_REJECTED, allow_credential_updates: true,
     })
     const accountTargets = [sampleTargets[0], acceptedTarget, rejectedTarget]
     const rowFor = (name: string) => within(screen.getByTestId(`target-row-${name}`))
@@ -1259,9 +1315,9 @@ describe('TargetTable', () => {
       expect(screen.getByRole('columnheader', { name: 'Account' })).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: /Account.*information/i }))
       expect(await screen.findByRole('note')).toHaveTextContent(
-        'Shared targets are available to everyone. Yours are available only to you. '
-          + "The icon shows whether the provider accepted the target's credentials on the last request; "
-          + 'there is none until the target is used.',
+        'Shared targets are available to everyone; yours only to you. The icon shows the last check: a key if it '
+          + "worked, a lock if the credentials were rejected, an error if the target can't be used. "
+          + 'Point to it for the reason.',
       )
     })
 
@@ -1277,7 +1333,7 @@ describe('TargetTable', () => {
       const target = makeTarget({
         target_registry_name: 'my_rejected',
         private: isPrivate,
-        credentials_rejected: credentialsRejected,
+        health: credentialsRejected ? CREDENTIALS_REJECTED : HEALTHY,
         allow_credential_updates: updatable,
       })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
@@ -1288,7 +1344,7 @@ describe('TargetTable', () => {
     })
     it('should show a key labeled Credentials accepted once a request succeeded', async () => {
       const user = userEvent.setup()
-      const target = makeTarget({ target_registry_name: 'my_target', private: true, credentials_rejected: false })
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health: HEALTHY })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
       const row = rowFor('my_target')
@@ -1300,11 +1356,9 @@ describe('TargetTable', () => {
     })
 
     it.each([null, undefined])(
-      'should show no credential icon before the target is used (credentials_rejected: %s)',
-      (credentialsRejected: null | undefined) => {
-        const target = makeTarget({
-          target_registry_name: 'my_target', private: true, credentials_rejected: credentialsRejected,
-        })
+      'should show no credential icon before anything checks the target (health: %s)',
+      (health: null | undefined) => {
+        const target = makeTarget({ target_registry_name: 'my_target', private: true, health })
         render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
         const row = rowFor('my_target')
@@ -1314,10 +1368,93 @@ describe('TargetTable', () => {
       },
     )
 
+    const unhealthyLabel = (health: TargetHealth) => `Unhealthy (checked ${checkedAt(health)}): ${health.reason}`
+
+    const MIXED_PROBLEMS: TargetHealth = {
+      status: 'unhealthy',
+      reason: "Inner target 1: The provider rejected the target's credentials (HTTP 401). "
+        + "Inner target 2: The provider has no such model or deployment at the target's endpoint (HTTP 404).",
+      observed_at: '2026-01-01T00:00:00Z',
+    }
+
+    it.each([
+      ['a missing deployment', NOT_FOUND],
+      ['an unreachable endpoint', UNREACHABLE],
+      ['inner targets with different problems', MIXED_PROBLEMS],
+    ])('should show an unhealthy icon labeled with the reason for %s', async (_: string, health: TargetHealth) => {
+      const user = userEvent.setup()
+      const target = makeTarget({
+        target_registry_name: 'my_target', private: true, health, allow_credential_updates: true,
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const row = rowFor('my_target')
+      expect(row.getByText('Yours')).toBeInTheDocument()
+      const icon = row.getByRole('img', { name: unhealthyLabel(health) })
+      expect(row.queryByRole('img', { name: 'Credentials accepted' })).not.toBeInTheDocument()
+      expect(row.queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
+      await user.hover(icon)
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(unhealthyLabel(health))
+    })
+
+    it('should show the unhealthy reason to a keyboard user who tabs to the icon', async () => {
+      const user = userEvent.setup()
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health: NOT_FOUND })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const icon = rowFor('my_target').getByRole('img', { name: unhealthyLabel(NOT_FOUND) })
+      // Tab through the row's earlier controls until focus reaches the icon.
+      for (let step = 0; step < 10 && document.activeElement !== icon; step++) {
+        await user.tab()
+      }
+      expect(icon).toHaveFocus()
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(unhealthyLabel(NOT_FOUND))
+    })
+
+    it('should say when the unhealthy result was observed', () => {
+      const target = makeTarget({
+        target_registry_name: 'my_target', private: true, health: { ...NOT_FOUND, observed_at: '2026-03-04T15:30:00Z' },
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const icon = rowFor('my_target').getByRole('img', { name: /^Unhealthy \(checked / })
+      expect(icon).toHaveAccessibleName(expect.stringMatching(/^Unhealthy \(checked [^)]*2026[^)]*\): The provider has no such/))
+    })
+
+    it('should say when and why the credentials were rejected on the lock', () => {
+      const health: TargetHealth = {
+        ...CREDENTIALS_REJECTED,
+        reason: "The provider rejected the target's credentials: PermissionDeniedError (HTTP 403): The principal "
+          + 'does not have access to API/Operation.',
+        status_code: 403,
+        observed_at: '2026-03-04T15:30:00Z',
+      }
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const lock = rowFor('my_target').getByRole('button', { name: /^Credentials rejected \(checked / })
+      expect(lock).toHaveAccessibleName(expect.stringMatching(
+        /^Credentials rejected \(checked [^)]*2026[^)]*\): The provider rejected .*HTTP 403\): The principal does not have access/,
+      ))
+    })
+
+    it('should show no icon for an inconclusive check', () => {
+      const target = makeTarget({
+        target_registry_name: 'my_target',
+        private: true,
+        health: { status: 'inconclusive', reason: 'The provider is rate limiting requests (HTTP 429).',
+          status_code: 429, source: 'probe', observed_at: '2026-01-01T00:00:00Z' },
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      expect(rowFor('my_target').queryByRole('img', { name: /Unhealthy|Credentials accepted/ })).not.toBeInTheDocument()
+      expect(rowFor('my_target').queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
+    })
+
     it('should explain that a target without credential updates needs its owner when the lock is clicked', async () => {
       const user = userEvent.setup()
       const target = makeTarget({
-        target_registry_name: 'team_target', credentials_rejected: true, allow_credential_updates: false,
+        target_registry_name: 'team_target', health: CREDENTIALS_REJECTED, allow_credential_updates: false,
       })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
@@ -1358,7 +1495,8 @@ describe('TargetTable', () => {
     it('should offer no credential row actions', () => {
       render(<TestWrapper><TargetTable {...defaultProps} targets={accountTargets} /></TestWrapper>)
 
-      const actions = within(rowFor('my_rejected').getAllByRole('cell')[0]).getAllByRole('button')
+      const cells = rowFor('my_rejected').getAllByRole('cell')
+      const actions = within(cells[cells.length - 1] as HTMLElement).getAllByRole('button')
       expect(actions.map((button: HTMLElement) => button.getAttribute('aria-label'))).toEqual(['Hide my_rejected'])
     })
 
@@ -1372,7 +1510,7 @@ describe('TargetTable', () => {
           { target_registry_name: 'inner_shared', target_type: 'OpenAIChatTarget' },
           {
             target_registry_name: 'inner_mine', target_type: 'OpenAIChatTarget',
-            private: true, credentials_rejected: true,
+            private: true, health: CREDENTIALS_REJECTED,
           },
         ],
       })

@@ -1,13 +1,21 @@
+import { counted } from '@/components/Datasets/datasetFacts'
 import type {
-  DatasetFetchPolicy,
   DatasetInfo,
   RegisteredScenario,
   ScenarioDatasetOptions,
   ScenarioDatasetRequest,
   ScenarioDatasetSettings,
-  ScenarioDatasetSourceInput,
   ScenarioDatasetSourceSettings,
 } from '@/types'
+
+/** A limit control in the dataset table: Maximum objectives (`total`) or one dataset's objective limit. */
+export type DatasetLimitKey = 'total' | `source:${string}`
+
+/** One dataset setting that can't be used, with the limit control that owns it when a limit is the problem. */
+export interface DatasetSettingProblem {
+  message: string
+  limitKey: DatasetLimitKey | null
+}
 
 /**
  * The scenario's declared dataset defaults, or a stand-in built from its legacy fields.
@@ -19,11 +27,10 @@ import type {
 export function scenarioDatasetDefaults(scenario: RegisteredScenario): ScenarioDatasetSettings {
   return scenario.dataset_defaults ?? {
     sources: scenario.default_datasets.map(
-      (name) => ({ name, max_size: 'all', fetch: 'if_missing', configured_provider: false }),
+      (name) => ({ name, max_size: 'all', configured_provider: false }),
     ),
     max_per_dataset: 'all',
     max_total: scenario.default_run_size.dataset_limit.value ?? 'all',
-    fetch: 'if_missing',
     filters: {},
   }
 }
@@ -47,31 +54,26 @@ export function datasetTotalLimit(
     ? request.max_total : defaults.max_total
 }
 
-function explicitDatasetPolicy(value: ScenarioDatasetRequest['fetch']): DatasetFetchPolicy | undefined {
-  return value === 'never' || value === 'if_missing' || value === 'always' ? value : undefined
+/** Whether a dataset that isn't stored can be loaded, from a registered or configured provider. */
+export function datasetHasProvider(
+  dataset: DatasetInfo | undefined, settings: ScenarioDatasetSourceSettings | undefined,
+): boolean {
+  return Boolean(dataset?.provider_available || settings?.configured_provider)
 }
 
-export function canEditDatasetLoading(effective: ScenarioDatasetSettings, options: ScenarioDatasetOptions): boolean {
-  return options.supports_overrides && (options.source_settings !== false
-    || effective.sources.every((source) => source.fetch === effective.fetch))
-}
-
-export function datasetPolicies(
-  request: ScenarioDatasetRequest, defaults: ScenarioDatasetSettings,
-  effective: ScenarioDatasetSettings, options: ScenarioDatasetOptions,
-): Array<{ name: string; fetch: DatasetFetchPolicy }> {
-  const selected: ScenarioDatasetSourceInput[] = request.sources ?? defaults.sources.map((source) => ({ name: source.name }))
-  const canEditSources = options.supports_overrides && options.source_settings !== false
-  const globalDraft = canEditDatasetLoading(effective, options) ? explicitDatasetPolicy(request.fetch) : undefined
-  return selected.map((source) => {
-    const settings = effective.sources.find((item) => item.name === source.name)
-      ?? defaults.sources.find((item) => item.name === source.name)
-    return {
-      name: source.name,
-      fetch: canEditSources ? explicitDatasetPolicy(source.fetch) ?? settings?.fetch
-        ?? explicitDatasetPolicy(request.fetch) ?? defaults.fetch
-        : globalDraft ?? settings?.fetch ?? defaults.fetch,
-    }
+/**
+ * The selected datasets a load can't fetch: not stored and with nothing to download them from. A load plans the
+ * whole selection, so any one of them fails it before anything is fetched. None are reported while the catalog
+ * listing is loading or has failed, because a dataset it doesn't list yet may still be stored.
+ */
+export function datasetsNeedingImport(
+  names: readonly string[], datasets: DatasetInfo[],
+  settingsFor: (name: string) => ScenarioDatasetSourceSettings | undefined, listingReady: boolean,
+): string[] {
+  if (!listingReady) return []
+  return names.filter((name) => {
+    const dataset = datasets.find((item) => item.name === name)
+    return !dataset?.loaded && !datasetHasProvider(dataset, settingsFor(name))
   })
 }
 
@@ -84,9 +86,9 @@ export function parseCaseLimit(text: string): number | null {
 export function datasetSize(
   dataset: DatasetInfo | undefined, limit: ScenarioDatasetSettings['max_total'],
 ): string {
-  const count = dataset?.loaded ? dataset.logical_examples : null
+  const count = dataset?.loaded ? dataset.seed_group_count : null
   if (limit === 'all') return count != null
-    ? `${count.toLocaleString()} examples`
+    ? counted(count, 'seed group')
     : dataset?.loaded ? 'Loaded' : 'Not loaded'
   return count != null
     ? `Up to ${Math.min(limit, count).toLocaleString()} of ${count.toLocaleString()}`

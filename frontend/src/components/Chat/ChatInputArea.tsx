@@ -1,9 +1,10 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useRef, forwardRef, useImperativeHandle, type KeyboardEvent } from 'react'
 
 import { Button, Caption1, MessageBar, MessageBarBody, MessageBarActions, Popover, PopoverSurface, PopoverTrigger, Tooltip, Text } from '@fluentui/react-components'
-import { SendRegular, DismissRegular, InfoRegular, CopyRegular, WarningRegular, SettingsRegular, ArrowSyncRegular } from '@fluentui/react-icons'
+import { SendRegular, DismissRegular, InfoRegular, CopyRegular, WarningRegular, SettingsRegular, ArrowSyncRegular, ErrorCircleRegular } from '@fluentui/react-icons'
 
 import type { AttackTargetResolutionStatus, ChatSendOutcome, ConvertedFileChip, MessageAttachment, MultiSendOptions, PieceConversion, RequestGenerationDraft, TargetInstance, UndoLastSendAction } from '@/types'
+import { acceptsFileType, describeFileTypes, fileMimeType } from '@/utils/fileTypes'
 import { isTargetResolutionBlocking } from '@/utils/targetIdentity'
 import { useAttachmentUploads } from '@/hooks/useAttachmentUploads'
 
@@ -93,6 +94,19 @@ function getUnsupportedAttachmentTypes(attachments: MessageAttachment[], activeT
   }).map((attachment: MessageAttachment) => attachment.type))]
 }
 
+/** Explain which attached files the target's file types exclude; like PyRIT, the file extension decides the type. */
+function getRefusedFileReason(attachments: MessageAttachment[], activeTarget: TargetInstance | null | undefined): string | null {
+  const capabilities = activeTarget?.capabilities
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- capability payloads from mocks and older saved targets may omit the field
+  if (!capabilities?.supported_input_modalities?.includes('binary_path')) return null
+  const refused = attachments.filter((attachment: MessageAttachment) => attachment.type === 'file'
+    && !acceptsFileType(capabilities.input_file_types, fileMimeType({ name: attachment.name, type: attachment.mimeType })))
+  if (refused.length === 0) return null
+  const accepts = capabilities.input_file_types?.length
+    ? `accepts only these file types: ${describeFileTypes(capabilities.input_file_types)}` : 'accepts no files'
+  return `This target ${accepts}. Remove ${refused.map((attachment: MessageAttachment) => attachment.name).join(', ')} to send.`
+}
+
 function getUnsupportedConverterOutputTypes(converterOutputDataTypes: string[], activeTarget: TargetInstance | null | undefined): string[] {
   if (!activeTarget?.capabilities?.supported_input_modalities) return []
   const supported = new Set(activeTarget.capabilities.supported_input_modalities)
@@ -126,6 +140,7 @@ interface ChatInputAreaProps {
   disabled?: boolean
   fileDropEnabled?: boolean
   disabledReasons?: string[]
+  targetErrorReason?: string | undefined
   sendDisabled?: boolean
   sendDisabledReasons?: string[]
   activeTarget?: TargetInstance | null
@@ -161,11 +176,11 @@ interface ChatInputAreaProps {
 }
 
 const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(function ChatInputArea({
-  onSend, conversionRevisionKey = '', disabled = false, fileDropEnabled = true, disabledReasons = [], sendDisabled = false, sendDisabledReasons = [], activeTarget,
+  onSend, conversionRevisionKey = '', disabled = false, fileDropEnabled = true, disabledReasons = [], targetErrorReason, sendDisabled = false, sendDisabledReasons = [], activeTarget,
   operatorLocked = false, crossTargetLocked = false,
   targetResolutionStatus = 'idle', onRetryTargetResolution, onUseAsTemplate, attackOperator, onConfigureTarget,
   onBrowseSeedPrompts,
-  onToggleConverterPanel, isConverterPanelOpen = false, onInputChange, onAttachmentsChange,
+  onToggleConverterPanel, isConverterPanelOpen, onInputChange, onAttachmentsChange,
   convertedValue, onClearConversion, onClearAllConversions, onConvertedValueChange,
   converterOutputDataTypes = [], mediaConversions = [], onClearMediaConversion, convertedFileChip,
   onClearConvertedFileChip, showSystemPrompt = false, supportsSystemPrompt = false, systemPrompt = '', onSystemPromptChange,
@@ -248,16 +263,16 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
   }))
 
   const convertedAttachmentIds = new Set(mediaConversions.map((conversion) => conversion.pieceId))
-  const unsupportedAttachmentTypes = getUnsupportedAttachmentTypes(
-    attachments.filter((attachment: MessageAttachment) => !attachment.draftId || !convertedAttachmentIds.has(attachment.draftId)),
-    activeTarget,
-  )
+  const sentAttachments = attachments.filter((attachment: MessageAttachment) => !attachment.draftId || !convertedAttachmentIds.has(attachment.draftId))
+  const unsupportedAttachmentTypes = getUnsupportedAttachmentTypes(sentAttachments, activeTarget)
+  const refusedFileReason = getRefusedFileReason(sentAttachments, activeTarget)
   const unsupportedConverterOutputTypes = getUnsupportedConverterOutputTypes(
     [...converterOutputDataTypes, ...mediaConversions.map((conversion) => conversion.convertedDataType)], activeTarget,
   )
   const unsupportedModalityReasons = [
     ...(unsupportedAttachmentTypes.length > 0
       ? [`This target does not support ${unsupportedAttachmentTypes.join(', ')} attachments. Remove them to send.`] : []),
+    ...(refusedFileReason ? [refusedFileReason] : []),
     ...(unsupportedConverterOutputTypes.length > 0
       ? [`The selected converter produces ${unsupportedConverterOutputTypes.map((type: string) => type.replace('_path', '')).join(', ')} output, which this target does not support.`] : []),
   ]
@@ -314,9 +329,17 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
           testId="cross-target-banner" buttonTestId="use-as-template-btn" buttonClassName={styles.touchTarget} />
       ) : (
         <>
+        {targetErrorReason && (
+          <div className={styles.targetErrorNotice} data-testid="target-error-lock-reason">
+            <ErrorCircleRegular fontSize={16} aria-hidden="true" />
+            <Text size={200} className={styles.targetErrorText}>
+              {targetErrorReason}
+            </Text>
+          </div>
+        )}
         <div className={styles.composerTrigger}>
           <PromptEditor text={input} attachments={attachments} onInputChange={changeText} onAttachmentsChange={changeAttachments}
-            disabled={disabled} disabledReason={inputDisabledReasons.join(' ')}
+            disabled={disabled} disabledReason={inputDisabledReasons.join(' ')} hasError={Boolean(targetErrorReason)}
             fileDropEnabled={fileDropEnabled} textareaRef={textareaRef} onKeyDown={handleKeyDown}
             onToggleConverterPanel={onToggleConverterPanel} isConverterPanelOpen={isConverterPanelOpen}
             undoLastSend={undoLastSend}

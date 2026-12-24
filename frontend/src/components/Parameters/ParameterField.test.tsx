@@ -41,4 +41,19 @@ describe('ParameterField help', () => {
 
     expect(screen.getByText(/Defaults to one, two\. Comma-separated list of values\./)).toBeVisible()
   })
+
+  it.each([
+    { type_name: 'bool', default: 'True', option: 'Use default (True)' },
+    { type_name: "Literal['lcs', 'jaccard']", choices: ['lcs', 'jaccard'], default: 'lcs', option: 'Use default (lcs)' },
+    { type_name: 'bool', option: 'Use default / not set' },
+    { type_name: "Literal['lcs', 'jaccard']", choices: ['lcs', 'jaccard'], option: 'Select a value' },
+  ])('should label the unset $type_name option $option without a hint', ({ option, ...parameter }) => {
+    render(<FluentProvider theme={webLightTheme}>
+      <ParameterField parameter={{ name: 'Setting', required: false, ...parameter }}
+        value="" disabled={false} onChange={jest.fn()} />
+    </FluentProvider>)
+
+    expect(screen.getByRole('option', { name: option })).toBeInTheDocument()
+    expect(screen.queryByText(/^Defaults to/)).not.toBeInTheDocument()
+  })
 })

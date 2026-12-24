@@ -26,7 +26,6 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.score import (
     HarmHumanLabeledEntry,
     HumanLabeledDataset,
-    MessageMultiLabelTrueFalseScorer,
     MessageTrueFalseScorer,
     MetricsType,
     ObjectiveHumanLabeledEntry,
@@ -684,10 +683,6 @@ class TestEvaluatorConstruction:
     def test_presentations_are_required(self) -> None:
         with pytest.raises(ValueError, match="At least one presentation is required"):
             ScorerStabilityEvaluator(scorer=SubStringScorer(substring="x"), presentations=[])
-
-    def test_multi_label_scorer_needs_a_label_selected_first(self) -> None:
-        with pytest.raises(ValueError, match="Select a label with TrueFalseScoreSelector"):
-            _evaluator(other=MagicMock(spec=MessageMultiLabelTrueFalseScorer))
 
     @pytest.mark.parametrize("names", [["a", "a"], ["reference"]])
     def test_names_must_be_unique_and_not_the_references(self, names: list[str]) -> None:

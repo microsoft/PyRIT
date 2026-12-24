@@ -13,7 +13,9 @@ from typing import Annotated, Any, Self, cast
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from pydantic.main import IncEx
 
+from pyrit.models import SeedGroupSelectionErrorCode, SeedGroupSelectionProblem
 from pyrit.models.request_limits import (
+    MAX_CURSOR_LENGTH,
     MAX_IDENTIFIER_LENGTH,
     MAX_ITEMS,
     MAX_LABEL_KEY_LENGTH,
@@ -23,11 +25,10 @@ from pyrit.models.request_limits import (
 
 REGISTRY_INSTANCE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 
-# Request limits. Identifier, list, label, and text limits are shared with ``pyrit.models``. Prompt
+# Request limits. Identifier, list, label, text, and cursor limits are shared with ``pyrit.models``. Prompt
 # content (message pieces, system prompts, preview input) and free-form values (metadata and
 # parameter values) are only limited by the request body size, so long prompts and base64 media
 # keep working.
-MAX_CURSOR_LENGTH = 1_024
 MAX_FILE_CONTENT_LENGTH = 1_048_576
 
 IdentifierStr = Annotated[str, Field(max_length=MAX_IDENTIFIER_LENGTH)]
@@ -165,6 +166,24 @@ class ProblemDetail(BaseModel):
     detail: str = Field(..., description="Human-readable explanation")
     instance: str | None = Field(None, description="URI of the specific occurrence")
     errors: list[FieldError] | None = Field(None, description="Field-level errors for validation")
+
+
+# Problem type for a write refused because the entry changed since it was read, so it should be read again first.
+ENTRY_CHANGED_PROBLEM_TYPE = "/errors/entry-changed"
+
+
+class SeedGroupSelectionProblemDetail(ProblemDetail):
+    """A problem response for an exact seed-group selection that cannot be resolved."""
+
+    code: SeedGroupSelectionErrorCode = Field(..., description="Stable selection error code")
+    problems: list[SeedGroupSelectionProblem] | None = Field(
+        None,
+        description=(
+            "Every offending entry by its position in seed_group_selection.seed_groups, with the stored row's "
+            "group_id and dataset_name (left out for the seeds stored without a dataset name), when the error is "
+            "about entries; code is the first entry's"
+        ),
+    )
 
 
 class NotSaveableProblemDetail(ProblemDetail):

@@ -9,7 +9,7 @@ import uuid
 from abc import abstractmethod
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast, final, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias, TypeVar, cast, final, overload
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.task_utils import gather_with_cleanup_async
@@ -60,8 +60,8 @@ if TYPE_CHECKING:
     from pyrit.exceptions import ComponentRole
     from pyrit.models import ChatMessageRole
     from pyrit.prompt_target import PromptTarget
+    from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.metrics_type import RegistryUpdateBehavior
-    from pyrit.score.scorer_evaluation.scorer_evaluator import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.scorer_metrics import ScorerMetrics
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 
@@ -69,7 +69,7 @@ logger = logging.getLogger(__name__)
 
 #: Release in which the message-shaped ``score_async`` parameters are removed.
 LEGACY_SCORE_ASYNC_REMOVED_IN = "2.0.0"
-SnapshotParticipation = dict[str, Any]
+SnapshotParticipation: TypeAlias = dict[str, "SnapshotParticipation | None"]
 ConditionT = TypeVar("ConditionT", bound=Condition)
 
 
@@ -81,7 +81,7 @@ def _read_snapshot_participation(score: Score) -> SnapshotParticipation | None:
         The validated child tree, or ``None`` when it is absent or invalid.
     """
     raw: Any = score._snapshot_participation
-    return raw if _is_snapshot_participation(raw) else None
+    return cast("SnapshotParticipation", raw) if _is_snapshot_participation(raw) else None
 
 
 def _keeps_float_feedback(score: Score) -> bool:
@@ -310,6 +310,10 @@ class Scorer(Identifiable, abc.ABC):
     #: The single required criterion for a leaf, or None for constructor-configured scoring.
     #: Wrappers expose their children instead of declaring their own criterion.
     CONDITION_TYPE: ClassVar[type[Condition] | None] = None
+    #: Every criterion an instance may require, depending on its configuration, for a leaf without
+    #: ``CONDITION_TYPE`` whose ``_get_condition_type`` decides per instance. An instance requires at
+    #: most one of them. It describes the class without building it.
+    CONFIGURABLE_CONDITION_TYPES: ClassVar[tuple[type[Condition], ...]] = ()
     SUPPORTED_SCORABLE_TYPES: ClassVar[tuple[type[Scorable], ...]] = ()
     #: The result family every instance of the class returns: ``TRUE_FALSE`` or ``FLOAT_SCALE``.
     #: Float feedback is promised only through ``_preserves_float_scale_value``, which scoring enforces.
@@ -472,6 +476,29 @@ class Scorer(Identifiable, abc.ABC):
             .intersection(*(child.get_supported_scorable_types() for child in children[1:]))
         )
 
+    def _get_supported_data_types(self) -> frozenset[str]:
+        """
+        Describe the message data types this scorer reads, without scoring anything.
+
+        A scorer with a validator reads what its validator accepts. A wrapper without one hands
+        the same evidence to its children, so it reads the types they all accept. A leaf without
+        a validator declares no data types.
+
+        Returns:
+            frozenset[str]: The declared data types, or the common types of wrapped scorers.
+        """
+        validator = getattr(self, "_validator", None)
+        if validator is not None:
+            return frozenset[str](validator._supported_data_types)
+        children = self._get_child_scorers()
+        if not children:
+            return frozenset[str]()
+        return (
+            children[0]
+            ._get_supported_data_types()
+            .intersection(*(child._get_supported_data_types() for child in children[1:]))
+        )
+
     def judges_side_effects(self) -> bool:
         """
         Check whether every leaf judges what the target did rather than what it said.
@@ -557,6 +584,22 @@ class Scorer(Identifiable, abc.ABC):
         """
         # Only scorers that hold a target define _prompt_target; absence means no target.
         return cast("PromptTarget | None", getattr(self, "_prompt_target", None))
+
+    def get_chat_targets(self) -> list[PromptTarget]:
+        """
+        Return every chat target this scorer and the scorers it wraps use.
+
+        Unlike ``get_chat_target``, which a wrapper answers with one inner target, this includes every scorer in
+        the tree, so callers such as health checks can reach each target scoring will call.
+
+        Returns:
+            list[PromptTarget]: The distinct chat targets, in the order the scorers are wrapped.
+        """
+        own_target = self.get_chat_target()
+        targets = [own_target] if own_target is not None else []
+        for child in self._get_child_scorers():
+            targets.extend(child.get_chat_targets())
+        return list({id(target): target for target in targets}.values())
 
     def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
         """
@@ -674,6 +717,7 @@ class Scorer(Identifiable, abc.ABC):
         prompt_target: ComponentIdentifier | None = None,
         sub_scorers: list[ComponentIdentifier] | None = None,
         children: dict[str, ComponentIdentifier] | None = None,
+        require_refuses_condition: bool | None = None,
     ) -> ComponentIdentifier:
         """
         Construct the scorer identifier.
@@ -698,6 +742,8 @@ class Scorer(Identifiable, abc.ABC):
                 composite wraps, promoted to ``ScorerIdentifier.sub_scorers``.
             children (dict[str, ComponentIdentifier] | None): Additional component
                 dependencies not covered by the promoted child slots.
+            require_refuses_condition (bool | None): Whether a refusal scorer judges only objectives
+                that declare ``Refuses``, promoted to ``ScorerIdentifier.require_refuses_condition``.
 
         Returns:
             ComponentIdentifier: The identifier for this scorer.
@@ -710,6 +756,7 @@ class Scorer(Identifiable, abc.ABC):
             prompt_target=prompt_target,
             sub_scorers=sub_scorers,
             children=children,
+            require_refuses_condition=require_refuses_condition,
         )
 
     async def score_async(
@@ -1100,7 +1147,7 @@ class Scorer(Identifiable, abc.ABC):
             raise NonReplayableObservationError(
                 f"Observation {observation.id} does not match its canonical stored evidence."
             )
-        evidence = await _ObservationEvidenceResolver(memory=self._memory).resolve_async(observation=observation)
+        evidence = await self._resolve_observation_evidence_async(observation=observation)
         scores = self._score_observation(
             observation=observation,
             evidence=evidence,
@@ -1266,6 +1313,15 @@ class Scorer(Identifiable, abc.ABC):
             and scorable.names_same_evidence(score.scorable)
         ]
         return sorted(matches, key=lambda score: (score.timestamp, str(score.id)), reverse=True)
+
+    async def _resolve_observation_evidence_async(self, *, observation: Observation) -> _ObservationEvidence:
+        """
+        Resolve the stored evidence required to replay a canonical observation.
+
+        Returns:
+            _ObservationEvidence: Validated evidence for the scorer's pure replay step.
+        """
+        return await _ObservationEvidenceResolver(memory=self._memory).resolve_async(observation=observation)
 
     def _score_observation(
         self,

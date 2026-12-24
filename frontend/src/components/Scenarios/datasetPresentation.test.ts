@@ -1,16 +1,15 @@
-import type { ScenarioDatasetOptions, ScenarioDatasetRequest, ScenarioDatasetSettings } from '@/types'
+import type { ScenarioDatasetRequest, ScenarioDatasetSettings } from '@/types'
 
-import { datasetNameWithOrigin, datasetPolicies, datasetTotalLimit } from './datasetPresentation'
+import {
+  datasetHasProvider, datasetNameWithOrigin, datasetSize, datasetTotalLimit,
+} from './datasetPresentation'
 
 const SETTINGS: ScenarioDatasetSettings = {
   sources: [
-    { name: 'stored', max_size: 5, fetch: 'never', configured_provider: false },
-    { name: 'fresh', max_size: 5, fetch: 'always', configured_provider: true },
+    { name: 'stored', max_size: 5, configured_provider: false },
+    { name: 'fresh', max_size: 5, configured_provider: true },
   ],
-  max_per_dataset: 5, max_total: 'all', fetch: 'if_missing', filters: {},
-}
-const OPTIONS: ScenarioDatasetOptions = {
-  mode: 'any', allowed_names: [], per_dataset_limit: true, total_limit: true, supports_overrides: true, filters: true,
+  max_per_dataset: 5, max_total: 'all', filters: {},
 }
 
 describe('datasetTotalLimit', () => {
@@ -30,8 +29,9 @@ describe('datasetNameWithOrigin', () => {
     ['local', 'Local files'], ['remote', 'Remote provider'], ['generated', 'Generated'], ['user', 'User'],
   ])('displays recorded %s origin with the catalog label', (origin, label) => {
     expect(datasetNameWithOrigin('sample', {
-      name: 'sample', selection_key: 'dataset:named:sample', loaded: true, provider_available: false,
-      origins: [origin], logical_examples: 1, seed_pieces: 1, objectives: 1, modalities: [], harm_categories: [],
+      name: 'sample', dataset_name: 'sample', loaded: true, provider_available: false,
+      origins: [origin], seed_group_count: 1, seed_pieces: 1, objectives: 1, objective_rows: 1, prompt_rows: 0,
+      attached_prompts: null, seed_types: ['objective'], modalities: [], harm_categories: [],
       has_unlabeled_harm_categories: false,
     })).toBe(`sample (${label})`)
   })
@@ -40,43 +40,28 @@ describe('datasetNameWithOrigin', () => {
   })
 })
 
-describe('datasetPolicies', () => {
-  it('uses effective source policies rather than the default global policy', () => {
-    expect(datasetPolicies({}, SETTINGS, SETTINGS, OPTIONS)).toEqual([
-      { name: 'stored', fetch: 'never' }, { name: 'fresh', fetch: 'always' },
-    ])
+describe('datasetSize', () => {
+  const dataset = {
+    name: 'sample', dataset_name: 'sample', loaded: true, provider_available: false,
+    seed_group_count: 1, seed_pieces: 1, objectives: 1, objective_rows: 1, prompt_rows: 0, attached_prompts: null,
+    seed_types: ['objective' as const], modalities: [], harm_categories: [], has_unlabeled_harm_categories: false,
+  }
+  it('counts a loaded dataset in seed groups without a limit', () => {
+    expect(datasetSize(dataset, 'all')).toBe('1 seed group')
+    expect(datasetSize({ ...dataset, seed_group_count: 1200 }, 'all')).toBe('1,200 seed groups')
   })
+})
 
-  it('keeps explicit source policies when applying a global request', () => {
-    expect(datasetPolicies({
-      fetch: 'always', sources: [{ name: 'stored', fetch: 'never' }, { name: 'new' }],
-    }, SETTINGS, SETTINGS, OPTIONS)).toEqual([
-      { name: 'stored', fetch: 'never' }, { name: 'new', fetch: 'always' },
-    ])
-  })
-
-  it('does not overwrite protected policies with global draft settings', () => {
-    expect(datasetPolicies({ fetch: 'always' }, SETTINGS, SETTINGS, {
-      ...OPTIONS, source_settings: false,
-    })).toEqual([{ name: 'stored', fetch: 'never' }, { name: 'fresh', fetch: 'always' }])
-  })
-
-  it('shows a permitted global draft instead of a stale protected-source projection', () => {
-    const defaults: ScenarioDatasetSettings = {
-      ...SETTINGS,
-      sources: [{ name: 'stored', max_size: 5, fetch: 'if_missing', configured_provider: false }],
-    }
-    expect(datasetPolicies({ fetch: 'always' }, defaults, defaults, {
-      ...OPTIONS, source_settings: false,
-    })).toEqual([{ name: 'stored', fetch: 'always' }])
-    expect(datasetPolicies({ fetch: 'if_missing' }, defaults, defaults, {
-      ...OPTIONS, source_settings: false,
-    })).toEqual([{ name: 'stored', fetch: 'if_missing' }])
-  })
-
-  it('uses retained effective policies and treats default as inheritance', () => {
-    expect(datasetPolicies({
-      fetch: 'always', sources: [{ name: 'stored', fetch: 'default' }],
-    }, SETTINGS, SETTINGS, OPTIONS)).toEqual([{ name: 'stored', fetch: 'never' }])
+describe('datasetHasProvider', () => {
+  const dataset = {
+    name: 'sample', dataset_name: 'sample', loaded: true, provider_available: false,
+    seed_group_count: 1, seed_pieces: 1, objectives: 1, objective_rows: 1, prompt_rows: 0, attached_prompts: null,
+    seed_types: ['objective' as const], modalities: [], harm_categories: [], has_unlabeled_harm_categories: false,
+  }
+  it('takes a registered or configured provider', () => {
+    expect(datasetHasProvider(dataset, SETTINGS.sources[0])).toBe(false)
+    expect(datasetHasProvider(undefined, undefined)).toBe(false)
+    expect(datasetHasProvider({ ...dataset, provider_available: true }, SETTINGS.sources[0])).toBe(true)
+    expect(datasetHasProvider(undefined, SETTINGS.sources[1])).toBe(true)
   })
 })

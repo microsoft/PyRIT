@@ -11,20 +11,33 @@ from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.catalog.scenario import DATASET_FILTERS
 
 
+def _body(model: type, **fields: object) -> dict[str, object]:
+    """A body with only the fields ``model`` declares: only a run request takes a scenario name."""
+    scenario = {"scenario_name": "s"} if model is RunScenarioRequest else {}
+    return {**scenario, "target_name": "t", **fields}
+
+
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
-@pytest.mark.parametrize("policy", ["never", "if_missing", "always"])
-def test_new_dataset_request_transport_round_trip(*, model: type, policy: str) -> None:
-    data = {
-        "scenario_name": "s",
-        "target_name": "t",
-        "datasets": {
-            "sources": [{"name": "harmbench"}, {"name": "custom", "max_size": "all", "fetch": policy}],
+@pytest.mark.parametrize("field", ["example_selection", "seed_groups_selection"])
+def test_requests_reject_unknown_fields(*, model: type, field: str) -> None:
+    # A renamed or misspelled field must fail, not run or estimate the default datasets.
+    with pytest.raises(ValidationError) as error:
+        model.model_validate(_body(model, **{field: {"seed_groups": []}}))
+
+    assert [(item["type"], item["loc"]) for item in error.value.errors()] == [("extra_forbidden", (field,))]
+
+
+@pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
+def test_new_dataset_request_transport_round_trip(model: type) -> None:
+    data = _body(
+        model,
+        datasets={
+            "sources": [{"name": "harmbench"}, {"name": "custom", "max_size": "all"}],
             "max_per_dataset": 4,
             "max_total": 12,
-            "fetch": policy,
             "filters": {"data_types": ["text"]},
         },
-    }
+    )
     request = model.model_validate(data)
     assert request.dataset_request == request.datasets
     assert model.model_validate(request.model_dump(mode="json", exclude_none=True)) == request
@@ -38,20 +51,19 @@ def test_new_dataset_request_transport_round_trip(*, model: type, policy: str) -
 )
 def test_new_dataset_request_rejects_deprecated_values(*, model: type, legacy: dict[str, object]) -> None:
     with pytest.raises(ValidationError, match="not both"):
-        model.model_validate({"scenario_name": "s", "target_name": "t", "datasets": {"max_total": 2}, **legacy})
+        model.model_validate(_body(model, datasets={"max_total": 2}, **legacy))
 
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
 def test_new_dataset_request_accepts_deprecated_defaults(model: type) -> None:
     request = model.model_validate(
-        {
-            "scenario_name": "s",
-            "target_name": "t",
-            "datasets": {"max_total": 2},
-            "dataset_names": None,
-            "max_dataset_size": "default",
-            "dataset_filters": None,
-        }
+        _body(
+            model,
+            datasets={"max_total": 2},
+            dataset_names=None,
+            max_dataset_size="default",
+            dataset_filters=None,
+        )
     )
     assert request.dataset_request == ScenarioDatasetRequest(max_total=2)
 
@@ -59,13 +71,7 @@ def test_new_dataset_request_accepts_deprecated_defaults(model: type) -> None:
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
 def test_deprecated_dataset_fields_convert_to_one_request(model: type) -> None:
     request = model.model_validate(
-        {
-            "scenario_name": "s",
-            "target_name": "t",
-            "dataset_names": ["a", "b"],
-            "max_dataset_size": 3,
-            "dataset_filters": {"data_types": ["text"]},
-        }
+        _body(model, dataset_names=["a", "b"], max_dataset_size=3, dataset_filters={"data_types": ["text"]})
     )
     assert request.datasets is None
     assert request.dataset_request == ScenarioDatasetRequest(
@@ -73,13 +79,13 @@ def test_deprecated_dataset_fields_convert_to_one_request(model: type) -> None:
         max_total=3,
         filters={"data_types": ["text"]},
     )
-    assert model.model_validate({"scenario_name": "s", "target_name": "t"}).dataset_request is None
+    assert model.model_validate(_body(model)).dataset_request is None
 
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
 def test_invalid_deprecated_dataset_names_fail_validation(model: type) -> None:
     with pytest.raises(ValidationError, match="Duplicate"):
-        model.model_validate({"scenario_name": "s", "target_name": "t", "dataset_names": ["a", "a"]})
+        model.model_validate(_body(model, dataset_names=["a", "a"]))
 
 
 @pytest.mark.parametrize(
@@ -92,7 +98,8 @@ def test_invalid_deprecated_dataset_names_fail_validation(model: type) -> None:
         {"max_total": True},
         {"max_per_dataset": 0},
         {"max_total": 1.5},
-        {"fetch": "sometimes"},
+        {"fetch": "always"},
+        {"sources": [{"name": "a", "fetch": None}]},
         {"filters": {"authors": ["me"]}},
         {"filters": {"data_types": "text"}},
         {"unexpected": True},
@@ -105,9 +112,8 @@ def test_shared_dataset_request_rejects_invalid_inputs(data: dict[str, object]) 
 
 @pytest.mark.parametrize("value", [None, "", "default"])
 def test_shared_dataset_request_default_semantics(value: object) -> None:
-    request = ScenarioDatasetRequest.model_validate({"max_total": value, "max_per_dataset": value, "fetch": value})
+    request = ScenarioDatasetRequest.model_validate({"max_total": value, "max_per_dataset": value})
     assert request.max_total == request.max_per_dataset == "default"
-    assert request.fetch is None
 
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
@@ -128,7 +134,7 @@ def test_shared_dataset_request_default_semantics(value: object) -> None:
 def test_dataset_limit_values(
     *, model: type[RunScenarioRequest] | type[ScenarioRunSizeEstimateRequest], limit: object, expected: object
 ) -> None:
-    request = model.model_validate({"scenario_name": "s", "target_name": "t", "max_dataset_size": limit})
+    request = model.model_validate(_body(model, max_dataset_size=limit))
     assert request.max_dataset_size == expected
     assert request.model_dump(mode="json")["max_dataset_size"] == expected
 
@@ -139,14 +145,14 @@ def test_dataset_limit_rejects_invalid_values(
     *, model: type[RunScenarioRequest] | type[ScenarioRunSizeEstimateRequest], limit: object
 ) -> None:
     with pytest.raises(ValidationError):
-        model.model_validate({"scenario_name": "s", "target_name": "t", "max_dataset_size": limit})
+        model.model_validate(_body(model, max_dataset_size=limit))
 
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
 def test_omitted_limit_uses_explicit_default(
     model: type[RunScenarioRequest] | type[ScenarioRunSizeEstimateRequest],
 ) -> None:
-    request = model.model_validate({"scenario_name": "s", "target_name": "t"})
+    request = model.model_validate(_body(model))
     assert request.max_dataset_size == "default"
     assert request.model_dump(mode="json")["max_dataset_size"] == "default"
 
@@ -244,7 +250,7 @@ def test_run_request_accepts_values_at_limits() -> None:
 def test_requests_accept_technique_with_converter_modifiers(model: type) -> None:
     technique = "prompt_sending" + "".join(f":converter.{'c' * 64}" for _ in range(4))
 
-    request = model.model_validate({"scenario_name": "s", "target_name": "t", "techniques": [technique]})
+    request = model.model_validate(_body(model, techniques=[technique]))
 
     assert request.techniques == [technique]
 
@@ -252,7 +258,7 @@ def test_requests_accept_technique_with_converter_modifiers(model: type) -> None
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
 def test_requests_reject_oversized_technique(model: type) -> None:
     with pytest.raises(ValidationError):
-        model.model_validate({"scenario_name": "s", "target_name": "t", "techniques": ["t" * 4_097]})
+        model.model_validate(_body(model, techniques=["t" * 4_097]))
 
 
 def test_estimate_request_rejects_too_many_dataset_names() -> None:

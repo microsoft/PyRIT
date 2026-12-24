@@ -96,7 +96,7 @@ function recordToDraftPiece(record: SeedRecord): ConversationDraftPiece {
 }
 
 /**
- * Inspects a list of SeedRecords belonging to one logical example and produces
+ * Inspects a list of SeedRecords belonging to one seed group and produces
  * either a single prompt (for the composer), a conversation draft (for the ConversationEditor),
  * or an unsupported error with an explicit explanation.
  *
@@ -109,10 +109,10 @@ function recordToDraftPiece(record: SeedRecord): ConversationDraftPiece {
  * 6. Final user turn split retains all content unsent in composer (Issue spec).
  */
 export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutcome {
-  if (!members || members.length === 0) {
+  if (members.length === 0) {
     return {
       type: 'unsupported',
-      reason: 'No stored members were returned for this example.',
+      reason: 'No stored members were returned for this seed group.',
     }
   }
 
@@ -121,34 +121,32 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
     return {
       type: 'unsupported',
       reason:
-        'This example contains a simulated conversation configuration that requires generation. It cannot be imported directly into chat.',
+        'This seed group contains a simulated conversation configuration that requires generation. It cannot be imported directly into chat.',
     }
   }
 
   // 2. Extract objective metadata
   const objectiveRecords = members.filter((m) => m.seed_type === 'objective')
   const objective = objectiveRecords
-    .map((m) => m.value?.trim())
+    .map((m) => m.value.trim())
     .filter(Boolean)
     .join('\n\n') || undefined
 
-  // 3. Extract prompt members
+  // 3. Extract prompt members. Without one, the objective is what an attack sends.
   const promptRecords = members.filter((m) => m.seed_type === 'prompt')
   if (promptRecords.length === 0) {
-    return {
-      type: 'unsupported',
-      reason: 'This example contains only objective records without any prompt content to import.',
-    }
+    if (!objective) return { type: 'unsupported', reason: 'This seed group has no prompt or objective text to send.' }
+    return { type: 'single_prompt', text: objective, attachments: [], objective }
   }
 
   // 4. Validate roles & check for ambiguity
   const hasRoles = promptRecords.map((m) => m.role)
-  const nonNullRoles = hasRoles.filter((r): r is ChatMessageRole => r !== null && r !== undefined)
+  const nonNullRoles = hasRoles.filter((r): r is ChatMessageRole => r !== null)
   if (nonNullRoles.length === 0 && new Set(promptRecords.map((record: SeedRecord) => record.sequence ?? 0)).size > 1) {
     return { type: 'unsupported', reason: 'Conversation turns are missing roles, making the dialogue ambiguous.' }
   }
   if (nonNullRoles.some((role: ChatMessageRole) => mapToDraftRole(role) === null)) {
-    return { type: 'unsupported', reason: 'This example contains unsupported role values.' }
+    return { type: 'unsupported', reason: 'This seed group contains unsupported role values.' }
   }
 
   if (promptRecords.length > 1) {
@@ -161,7 +159,7 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
   }
 
   // 5. Group pieces into turns by stored sequence.
-  // In SeedGroup, members of an example share the same prompt_group_id, while
+  // In SeedGroup, members of a seed group share the same prompt_group_id, while
   // different conversation turns have distinct sequence numbers.
   // Records with the same sequence form pieces within the same turn.
   interface GroupedTurn {
@@ -173,8 +171,8 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
   const turns: GroupedTurn[] = []
 
   // Check sequence definition across prompt records
-  const hasSequenceDefined = promptRecords.some((r) => r.sequence !== null && r.sequence !== undefined)
-  const missingSequenceCount = promptRecords.filter((r) => r.sequence === null || r.sequence === undefined).length
+  const hasSequenceDefined = promptRecords.some((r) => r.sequence !== null)
+  const missingSequenceCount = promptRecords.filter((r) => r.sequence === null).length
 
   if (promptRecords.length > 1 && hasSequenceDefined && missingSequenceCount > 0) {
     return {
@@ -199,7 +197,7 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
       const recordsInSequence = sequenceMap.get(seq) ?? []
       const sequenceRoles = recordsInSequence
         .map((r) => r.role)
-        .filter((r): r is ChatMessageRole => r !== null && r !== undefined)
+        .filter((r): r is ChatMessageRole => r !== null)
       const mappedRoles = sequenceRoles.map(mapToDraftRole)
 
       if (mappedRoles.some((r) => r === null)) {
@@ -273,7 +271,7 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
   if (turns.length === 0) {
     return {
       type: 'unsupported',
-      reason: 'No valid turns could be constructed from this example.',
+      reason: 'No valid turns could be constructed from this seed group.',
     }
   }
 

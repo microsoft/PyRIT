@@ -50,6 +50,14 @@ class TestClaudeChatTarget:
         with pytest.raises(ValueError):
             ClaudeChatTarget(model_name="claude-sonnet-4-6", extra_body_parameters=extra)
 
+    def test_n_deprecation_warning_names_the_caller(self) -> None:
+        # Default filters show a DeprecationWarning only when it points at the caller's own code.
+        with pytest.warns(DeprecationWarning, match="The n argument of ClaudeChatTarget") as captured:
+            expected_lineno = sys._getframe().f_lineno + 1
+            ClaudeChatTarget(model_name="claude-sonnet-4-6", n=1)
+        n_warnings = [warning for warning in captured if "The n argument" in str(warning.message)]
+        assert [(warning.filename, warning.lineno) for warning in n_warnings] == [(__file__, expected_lineno)]
+
     def test_capabilities_work_without_metadata(self, claude_sdk: Any) -> None:
         claude_sdk.supports_vision.return_value = False
         target = ClaudeChatTarget(model_name="claude-sonnet-4-6")
@@ -198,11 +206,11 @@ class TestClaudeChatTarget:
             )
             for i, blocks in enumerate(content)
         ]
-        from pyrit.common.path import HOME_PATH
+        from pyrit.common.path import DOCS_PATH
 
         image = MessagePiece(
             role="user",
-            original_value=str(HOME_PATH / "assets" / "pyrit_architecture.png"),
+            original_value=str(DOCS_PATH / "assets" / "pyrit_architecture.png"),
             original_value_data_type="image_path",
         )
         text = MessagePiece(

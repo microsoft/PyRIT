@@ -15,8 +15,12 @@ if TYPE_CHECKING:
         load_assert_behavior_preset,
         load_assert_suite_preset,
     )
+    from pyrit.datasets.dataset_loading import DatasetFetchError, find_missing_datasets_async, load_datasets_async
     from pyrit.datasets.jailbreak.text_jailbreak import TextJailBreak
     from pyrit.datasets.seed_datasets.generated.assert_provider import AssertProvider
+    from pyrit.datasets.seed_datasets.generated.objective_decomposition_provider import (
+        ObjectiveDecompositionProvider,
+    )
     from pyrit.datasets.seed_datasets.generated.promptfoo_plugin_provider import (
         PromptfooPlugin,
         PromptfooPluginProvider,
@@ -31,8 +35,12 @@ if TYPE_CHECKING:
     )
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
+    "DatasetFetchError": "pyrit.datasets.dataset_loading",
+    "find_missing_datasets_async": "pyrit.datasets.dataset_loading",
+    "load_datasets_async": "pyrit.datasets.dataset_loading",
     "SeedDatasetDescriptor": "pyrit.datasets.seed_datasets.seed_metadata",
     "AssertProvider": "pyrit.datasets.seed_datasets.generated.assert_provider",
+    "ObjectiveDecompositionProvider": "pyrit.datasets.seed_datasets.generated.objective_decomposition_provider",
     "PromptfooPlugin": "pyrit.datasets.seed_datasets.generated.promptfoo_plugin_provider",
     "PromptfooPluginProvider": "pyrit.datasets.seed_datasets.generated.promptfoo_plugin_provider",
     "list_assert_behavior_presets": "pyrit.datasets.assert_library",

@@ -119,6 +119,15 @@ describe('toApiError', () => {
     expect(toApiError(makeAxiosError({ status: 503, data: page })).detail).toBe('Server error (503)')
   })
 
+  it('does not treat a non-boolean isAxiosError property as an Axios error', () => {
+    const err = Object.assign(new Error('Original error message'), { isAxiosError: 'false' })
+
+    const result = toApiError(err)
+
+    expect(result.detail).toBe('Original error message')
+    expect(result.isNetworkError).toBe(false)
+  })
+
   it('keeps an untyped body of unterminated comment-like text without slow backtracking', () => {
     const body = `<!--${'--><!--'.repeat(50_000)}`
 

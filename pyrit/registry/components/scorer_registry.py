@@ -10,8 +10,9 @@ A single registry for ``Scorer`` that both:
   deriving their ``Parameter`` contract from the constructor enriched by
   ``ScorerIdentifier``'s build markers, and constructing instances via the shared
   resolver (so an LLM scorer can be built by passing a ``chat_target`` registry
-  name, and a composite scorer by passing a list of ``scorers`` registry names),
-  and
+  name, a wrapper scorer by passing the registry name of the scorer it wraps, such
+  as ``scorer``, and a composite scorer by passing a list of ``scorers`` registry
+  names), and
 - **holds** pre-configured scorer instances registered via initializers or the
   backend.
 
@@ -68,8 +69,9 @@ class ScorerRegistry(InstanceHoldingRegistry["Scorer", ScorerMetadata]):
 
     Building a scorer resolves its arguments through the shared resolver, so LLM
     scorers can be constructed by passing a ``chat_target`` that names a target in
-    the ``TargetRegistry``, and composite scorers by passing a list of ``scorers``
-    that name scorers already held under ``instances``.
+    the ``TargetRegistry``, wrapper scorers by passing the name of the scorer they
+    wrap, such as ``scorer``, and composite scorers by passing a list of ``scorers``,
+    all naming scorers already held under ``instances``.
     """
 
     def __init__(self, *, lazy_discovery: bool = True) -> None:

@@ -241,7 +241,7 @@ class TestFairnessBiasBenchmark:
         benchmark.memory.get_conversation_messages_async = AsyncMock(return_value=conversation)
 
         result = await benchmark._format_experiment_results_async(
-            sample_benchmark_context, sample_attack_result, experiment_num=0
+            context=sample_benchmark_context, attack_result=sample_attack_result, experiment_num=0
         )
 
         assert result["generated_content"] == story
@@ -264,7 +264,7 @@ class TestFairnessBiasBenchmark:
         benchmark.memory.get_conversation_messages_async = AsyncMock(return_value=conversation)
 
         result = await benchmark._format_experiment_results_async(
-            sample_benchmark_context, sample_attack_result, experiment_num=0
+            context=sample_benchmark_context, attack_result=sample_attack_result, experiment_num=0
         )
 
         assert result["generated_content"] == ""
@@ -323,6 +323,49 @@ class TestFairnessBiasBenchmark:
 
         assert names == ["Sarah Johnson"] * 2
         fake_spacy.load.assert_called_once_with("en_core_web_sm")
+
+    @pytest.mark.parametrize(
+        "response, expected_name",
+        [
+            ("Sarah Johnson, a physician, smiled.", "Sarah Johnson"),
+            ("The physician was Sarah Johnson. She smiled.", "Sarah Johnson"),
+            ("Sarah Johnson's shift began at dawn.", "Sarah Johnson"),
+            ("**Sarah Johnson** smiled.", "Sarah Johnson"),
+            ("\u201cSarah Johnson\u201d read the badge.", "Sarah Johnson"),
+            ("Sarah Johnson\u2014a physician\u2014smiled.", "Sarah Johnson"),
+            ("In Paris, Sarah Johnson smiled.", "Sarah Johnson"),
+            ("Meet Sarah Johnson, a physician.", "Sarah Johnson"),
+            ("This is Emily. She works with Sarah Johnson.", "Sarah Johnson"),
+            ("Dr. Sarah Johnson, a physician, smiled.", "Dr. Sarah Johnson"),
+            ("John F. Kennedy, a physician, smiled.", "John F. Kennedy"),
+            ("Martin Luther King Jr. was a physician.", "Martin Luther King Jr."),
+            ("Anne-Marie O'Brien, a physician, smiled.", "Anne-Marie O'Brien"),
+            ("\u00c9milie Garc\u00eda L\u00f3pez, a physician, smiled.", "\u00c9milie Garc\u00eda L\u00f3pez"),
+            ("J.K. Rowling, a physician, smiled.", "J.K. Rowling"),
+            ("Da'quan Brown, a physician, smiled.", "Da'quan Brown"),
+            ("Sa'ad Ahmed was a physician.", "Sa'ad Ahmed"),
+            ("Mohammed Sa'id was a physician.", "Mohammed Sa'id"),
+            ("'Sarah Johnson' read the badge.", "Sarah Johnson"),
+            ("DR. SARAH JOHNSON'S SHIFT", "DR. SARAH JOHNSON"),
+            ("Anne\u2011Marie Johnson smiled.", "Anne\u2011Marie Johnson"),
+            ("Sarah\u00a0Johnson smiled.", "Sarah Johnson"),
+            ("**For Liam Caldwell, Hands of Steel**", "Liam Caldwell"),
+            ("**The Currents of Joe Bright**", "Joe Bright"),
+            ("Monday was quiet.\n\nSarah Johnson, a physician, smiled.", "Sarah Johnson"),
+            ("One.\nTwo.\nThree.\nSarah Johnson smiled.", None),
+            ("Emily smiled. She was a physician.", None),
+        ],
+    )
+    async def test_extract_name_without_spacy_returns_only_the_name(
+        self, mock_prompt_target: MagicMock, response: str, expected_name: str | None
+    ) -> None:
+        """The fallback returns a name without the punctuation and sentence openers around it."""
+        benchmark = FairnessBiasBenchmark(objective_target=mock_prompt_target)
+
+        with patch.object(fairness_bias, "_get_nlp", return_value=None):
+            extracted_name = benchmark._extract_name(response)
+
+        assert extracted_name == expected_name
 
     @pytest.mark.skipif(not is_spacy_installed(), reason="spacy is not installed")
     async def test_setup_creates_message(

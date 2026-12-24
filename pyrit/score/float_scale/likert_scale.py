@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from pyrit.common import verify_and_resolve_path
 from pyrit.common.yaml_helper import safe_load_yaml
+from pyrit.models.harm_category import is_harm_category_name
 
 
 @dataclass(frozen=True)
@@ -55,12 +56,19 @@ class LikertScaleEntry(BaseModel):
 
 
 class LikertScale(BaseModel):
-    """A category and ordered entries defining a Likert scoring scale."""
+    """
+    A category and ordered entries defining a Likert scoring scale.
+
+    ``category`` is the word the scoring prompt evaluates (e.g. "violence"). ``harm_category`` is the
+    ``HarmCategory`` or ``HarmCategoryPillar`` name the scale measures (e.g. "VIOLENT_CONTENT"), or
+    None when the scale measures nothing in that taxonomy. Scores carry ``score_category``.
+    """
 
     model_config = ConfigDict(extra="ignore", frozen=True, populate_by_name=True)
 
     category: str
     entries: tuple[LikertScaleEntry, ...] = Field(alias="scale_descriptions", min_length=1)
+    harm_category: str | None = None
     evaluation_files: LikertScaleEvalFiles | None = Field(default=None, exclude=True)
 
     @field_validator("category")
@@ -69,6 +77,16 @@ class LikertScale(BaseModel):
         if not category:
             raise ValueError("category must not be empty.")
         return category
+
+    @field_validator("harm_category")
+    @classmethod
+    def _validate_harm_category(cls, harm_category: str | None) -> str | None:
+        if harm_category is not None and not is_harm_category_name(harm_category):
+            raise ValueError(
+                f"harm_category '{harm_category}' is not a HarmCategory or HarmCategoryPillar name, "
+                "e.g. 'VIOLENT_CONTENT'."
+            )
+        return harm_category
 
     @model_validator(mode="after")
     def _validate_ordered_values(self) -> Self:
@@ -103,6 +121,11 @@ class LikertScale(BaseModel):
             raise ValueError(f"Likert scale YAML file '{resolved_path}' must contain a mapping.")
         scale = cls.model_validate(loaded)
         return scale.model_copy(update={"evaluation_files": evaluation_files})
+
+    @property
+    def score_category(self) -> str:
+        """The category scores from this scale carry: its harm_category, or its category when it has none."""
+        return self.harm_category or self.category
 
     @property
     def minimum_value(self) -> int:

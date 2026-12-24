@@ -76,9 +76,10 @@ export default function FindingEvidenceDialog({
   // Evidence can come from any attack; the user picks whose findings to link, defaulting to the attack's own Operation.
   const operation = chosen?.key === viewKey ? chosen.operation
     : defaultLookup?.key === viewKey ? defaultLookup.operation : null
+  const activeOperationId = creating ? creationSource?.operation.id : operation?.id
   // `open` stays true while the embedded finding dialog replaces the picker, so this covers both.
   const { fields, error: fieldsError, retry: retryFields, fieldsRevision } = useFindingFields(
-    operation?.id, open && operation !== null,
+    activeOperationId, open && activeOperationId !== undefined,
   )
   const requestKey = JSON.stringify([attackResultId, operation?.id, title, offset, listRevision, fieldsRevision])
   // A selection only applies to the attack and operation it was made for.
@@ -94,7 +95,7 @@ export default function FindingEvidenceDialog({
     const resolve = async (): Promise<void> => {
       try {
         const attack = await attacksApi.getAttack(attackResultId)
-        const operationId = attack?.operation_id ?? defaultOperationId
+        const operationId = attack.operation_id ?? defaultOperationId
         const operation = operationId ? await operationsApi.get(operationId) : null
         if (!ignore) setDefaultLookup({ key: viewKey, operation })
       } catch {
@@ -143,7 +144,7 @@ export default function FindingEvidenceDialog({
 
   // One request saves the finding and its evidence together, and a retry with the same id cannot duplicate it.
   const createAndAttach = async (draft: FindingCreate, attempt: FindingSaveAttempt): Promise<void> => {
-    if (!draftEligible || !creationSource) {
+    if (!draftEligible) {
       throw new Error('The viewed attack changed. Return to the original attack before saving.')
     }
     const finding = await operationsApi.createFinding(creationSource.operation.id, {
@@ -223,6 +224,9 @@ export default function FindingEvidenceDialog({
               Could not load finding fields: {fieldsError}{' '}
               <Button className={styles.button} aria-label="Retry finding fields" onClick={retryFields}>Retry</Button>
             </MessageBarBody></MessageBar>}
+            {operation && fields === null && !fieldsError && (
+              <Spinner className={styles.fieldsStatus} size="extra-tiny" labelPosition="after" label="Loading finding fields" />
+            )}
             <Field label="Search findings by title">
               <Input value={title} disabled={submitting} maxLength={MAX_TITLE_SEARCH_LENGTH} onChange={(_, data) => {
                 setTitle(data.value); setOffset(0); setSelection(null); setNotice(null); setAttachError('')
@@ -235,8 +239,9 @@ export default function FindingEvidenceDialog({
                 <Button onClick={() => { setListRevision(value => value + 1) }}>Retry findings</Button>
               </MessageBarBody></MessageBar>
             ) : page?.items.length === 0 ? (
-              <Text>{title ? 'No matching findings.' : 'No findings in this Operation yet. Choose New finding to create and attach.'}{' '}
-                <Link to={`/operations/${encodeURIComponent(operation?.id ?? '')}`}>Open Operation</Link>
+              <Text>{title ? 'No matching findings.' : fields === null ? 'No findings in this Operation yet.'
+                : 'No findings in this Operation yet. Choose New finding to create and attach.'}{' '}
+                <Link to={`/operations/${encodeURIComponent(operation.id)}`}>Open Operation</Link>
               </Text>
             ) : (
               <RadioGroup className={styles.list} value={selection?.id ?? ''} onChange={(_, data) => {

@@ -61,7 +61,7 @@ for (const width of [1280, 390]) {
     const target = page.getByTestId('scenario-target-select')
     if (await target.inputValue() === '') {
       await page.getByTestId('launch-scenario-btn').click()
-      await expect(page.getByRole('alert').filter({ hasText: 'Select a target.' })).toBeVisible()
+      await expect(page.getByTestId('launch-problems')).toContainText('Select a target.')
     }
     await target.selectOption('browser_offline')
     await page.getByRole('region', { name: 'Objective', exact: true }).scrollIntoViewIfNeeded()
@@ -140,7 +140,7 @@ for (const width of [1280, 390]) {
     await expect.poll(hiddenHeight).toBeLessThanOrEqual(2)
   })
 
-  test(`reports a missing generation target only when launching at ${width}px @seeded`, async ({ page, request }) => {
+  test(`reports a missing generation target before launching at ${width}px @seeded`, async ({ page, request }) => {
     await page.setViewportSize({ width, height: 900 })
     const initialTargets = await targetSnapshot(request)
     const before = await (await request.get('/api/scenarios/runs')).json()
@@ -148,15 +148,21 @@ for (const width of [1280, 390]) {
     await waitForAppReady(page)
     await page.getByTestId('scenario-target-select').selectOption('browser_offline')
     await page.getByRole('textbox', { name: 'objective', exact: true }).fill('Missing generation role')
+    // Readiness reports the missing role for the configured request, before anything launches.
+    const refused = page.waitForResponse(async response =>
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname.endsWith('/scenarios/catalog/technique.execute/readiness')
+      && (await response.text()).includes('adversarial_chat'))
     await page.getByRole('radio', { name: 'red_teaming', exact: true }).check()
     const form = page.getByRole('form', { name: 'Scenario run configuration' })
+    await refused
     await expect(form.getByRole('alert')).toHaveCount(0)
     await page.getByTestId('launch-scenario-btn').click()
-    await expect(page.getByRole('dialog').getByText('Use server default')).toBeVisible()
-    await page.getByTestId('confirm-launch-scenario-btn').click()
-    await expect(form.getByRole('alert')).toContainText('adversarial_chat')
+    const problems = page.getByTestId('launch-problems')
+    await expect(problems).toContainText('adversarial_chat')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(page.getByTestId('launch-scenario-btn')).toBeEnabled()
-    await form.getByRole('alert').scrollIntoViewIfNeeded()
+    await problems.scrollIntoViewIfNeeded()
     await capture(page, `scan-error-${width}`)
     expect((await (await request.get('/api/scenarios/runs')).json()).items).toEqual(before.items)
     expect(await targetSnapshot(request)).toEqual(initialTargets)
@@ -171,9 +177,10 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole('tab', { name: 'Presets', exact: true })).toHaveAttribute('aria-selected', 'true')
     await page.getByRole('button', { name: `Launch ${suiteName}`, exact: true }).click()
     const dialog = page.getByRole('dialog', { name: `Launch ${suiteName}`, exact: true })
-    await expect(dialog.getByRole('combobox')).toHaveCount(2)
+    await expect(dialog.getByRole('combobox')).toHaveCount(3)
     await expect(dialog.getByRole('button', { name: /Create/i })).toHaveCount(0)
     await expect(dialog.getByRole('combobox', { name: 'Adversarial Target', exact: true })).toHaveValue('')
+    await expect(dialog.getByRole('combobox', { name: 'Objective scorer override', exact: true })).toHaveValue('')
     await expect(dialog.getByTestId('launch-suite-entries').getByRole('listitem')).toHaveCount(2)
     await dialog.getByRole('combobox', { name: 'Target', exact: true }).selectOption('browser_offline')
     await capture(page, `suite-configured-${width}`)
@@ -194,9 +201,11 @@ for (const width of [1280, 390]) {
     await page.getByRole('button', { name: `Launch ${mixedName}`, exact: true }).click()
     const mixedDialog = page.getByRole('dialog', { name: `Launch ${mixedName}`, exact: true })
     await mixedDialog.getByRole('combobox', { name: 'Target', exact: true }).selectOption('browser_offline')
-    await page.getByTestId('confirm-launch-suite').click()
-    await expect(mixedDialog.getByText(/Target must support input modality/)).toContainText('image')
-    await expect(page.getByTestId('confirm-launch-suite')).toBeEnabled()
+    // Readiness reports the invalid child before launch, so Launch stays disabled instead of failing.
+    const issues = mixedDialog.getByLabel('Preset configuration issues', { exact: true })
+    await expect(issues).toContainText(/Target must support input modality/)
+    await expect(issues).toContainText('image')
+    await expect(page.getByTestId('confirm-launch-suite')).toBeDisabled()
     await capture(page, `suite-error-${width}`)
     expect((await (await request.get('/api/scenarios/runs')).json()).items).toEqual(before.items)
     expect(await targetSnapshot(request)).toEqual(initialTargets)

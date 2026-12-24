@@ -5,17 +5,20 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
-from pyrit.executor.promptgen import AssertGeneratorResult
+from pyrit.executor.promptgen import AssertGenerator, AssertGeneratorResult
 from pyrit.models import (
     AssertGenerationConfig,
+    AssertGroupMetadata,
     SeedDataset,
 )
 
 if TYPE_CHECKING:
-    from pyrit.executor.promptgen import AssertGenerator
+    from collections.abc import Sequence
+
+    from pyrit.models import SeedRecord
 
 
 class AssertProvider(SeedDatasetProvider):
@@ -26,6 +29,7 @@ class AssertProvider(SeedDatasetProvider):
     """
 
     should_register = False
+    GENERATOR_NAME: ClassVar[str] = "assert"
 
     def __init__(
         self,
@@ -94,3 +98,24 @@ class AssertProvider(SeedDatasetProvider):
         if result.config != self._config:
             raise ValueError("The generated ASSERT result does not match the provider's request.")
         return result
+
+    @staticmethod
+    def read_recorded_request(seeds: Sequence[SeedRecord]) -> AssertGenerationConfig | None:
+        """
+        Read the ASSERT generation request that a dataset's objectives record.
+
+        A review saved during generation is part of the recorded request.
+
+        Args:
+            seeds (Sequence[SeedRecord]): Members of a stored seed group.
+
+        Returns:
+            AssertGenerationConfig | None: The request, or None when no objective records ASSERT settings.
+
+        Raises:
+            ValueError: If an objective's ASSERT settings are invalid.
+        """
+        for seed in seeds:
+            if seed.seed_type == "objective" and seed.metadata and AssertGroupMetadata.METADATA_KEY in seed.metadata:
+                return AssertGroupMetadata.from_metadata(seed.metadata).config
+        return None

@@ -6,6 +6,7 @@
 import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 import pytest
@@ -24,6 +25,7 @@ from pyrit.backend.middleware.auth import (
     caller_principal,
     require_admin,
 )
+from pyrit.backend.services.media_url_signing import build_signed_media_url
 
 
 def _make_middleware() -> EntraAuthMiddleware:
@@ -52,7 +54,7 @@ def _request_with_policy(policy: AuthenticationPolicy) -> Request:
             "path": "/api/targets",
             "root_path": "",
             "method": "GET",
-            "headers": [],
+            "headers": [(b"host", b"localhost")],
         }
     )
 
@@ -391,9 +393,77 @@ def test_middleware_scopes_routes_and_the_tasks_they_start(policy: Authenticatio
 
     user = AuthenticatedUser(oid="user-oid", name="User", email="user@example.com", groups=["allowed-group"])
     with patch.object(EntraAuthMiddleware, "_authenticate_request_async", new_callable=AsyncMock, return_value=user):
-        response = TestClient(app).get("/api/principal", headers={"Authorization": "Bearer token"})
+        response = TestClient(app, base_url="http://localhost").get(
+            "/api/principal", headers={"Authorization": "Bearer token"}
+        )
 
     assert response.json() == {"route": expected, "task": expected}
+
+
+def _local_app(*, cors_origins: frozenset[str] = frozenset()) -> FastAPI:
+    app = FastAPI()
+    app.state.authentication_policy = AuthenticationPolicy(mode="local")
+    app.state.cors_origins = cors_origins
+    app.add_middleware(EntraAuthMiddleware)
+
+    @app.get("/api/targets")
+    async def targets_async() -> dict[str, str]:
+        return {}
+
+    return app
+
+
+@pytest.mark.parametrize(
+    "host", ["localhost", "localhost:8000", "LOCALHOST:8000", "127.0.0.1:8000", "[::1]:8000", "pyrit.example:8443"]
+)
+def test_local_mode_allows_loopback_and_configured_hosts(host: str) -> None:
+    app = _local_app(cors_origins=frozenset({"https://pyrit.example:8443", "http://[bad", "*"}))
+
+    response = TestClient(app).get("/api/targets", headers={"Host": host})
+
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "rebind.attacker.test:8000",
+        "127.0.0.1.attacker.test",
+        "localhost.attacker.test",
+        "attacker.test@localhost",
+        "localhost:abc",
+        "localhost:65536",
+        "[::1]:",
+        "[bad",
+        "",
+    ],
+)
+def test_local_mode_rejects_other_hosts(host: str) -> None:
+    response = TestClient(_local_app(cors_origins=frozenset({"*"}))).get("/api/targets", headers={"Host": host})
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Invalid host header"}
+
+
+async def test_local_mode_rejects_duplicate_host_headers() -> None:
+    request = _request_with_policy(AuthenticationPolicy(mode="local"))
+    request.scope["headers"] = [(b"host", b"localhost"), (b"host", b"localhost")]
+    call_next_async = AsyncMock()
+
+    response = await _make_middleware().dispatch(request, call_next_async)
+
+    assert response.status_code == 400
+    call_next_async.assert_not_called()
+
+
+def test_entra_mode_does_not_check_host() -> None:
+    user = AuthenticatedUser(oid="user-oid", name="User", email="user@example.com", groups=["allowed-group"])
+    with patch.object(EntraAuthMiddleware, "_authenticate_request_async", new_callable=AsyncMock, return_value=user):
+        response = TestClient(_mcp_app(), base_url="http://pyrit.example").get(
+            "/api/targets", headers={"Authorization": "Bearer token"}
+        )
+
+    assert response.status_code == 200
 
 
 MCP_CHALLENGE = (
@@ -466,3 +536,62 @@ def test_other_api_401s_and_mcp_403s_carry_no_sign_in_challenge() -> None:
     assert forbidden.status_code == 403
     assert "www-authenticate" not in unauthenticated.headers
     assert "www-authenticate" not in forbidden.headers
+
+
+MEDIA_PATH = "C:\\results\\prompt-memory-entries\\images\\a b+c.png"
+
+
+def _media_app() -> FastAPI:
+    app = FastAPI()
+    app.state.authentication_policy = _entra_policy()
+    app.add_middleware(EntraAuthMiddleware)
+
+    @app.get("/api/media")
+    async def media_async(path: str) -> dict[str, str]:
+        return {"path": path}
+
+    return app
+
+
+def _signed_media_params() -> dict[str, str]:
+    return dict(parse_qsl(urlsplit(build_signed_media_url(MEDIA_PATH)).query))
+
+
+def test_media_requires_authentication_without_a_signature() -> None:
+    response = TestClient(_media_app()).get("/api/media", params={"path": MEDIA_PATH})
+
+    assert response.status_code == 401
+
+
+def test_media_accepts_a_signed_url_without_a_token() -> None:
+    with patch.object(EntraAuthMiddleware, "_authenticate_request_async", new_callable=AsyncMock) as authenticate:
+        response = TestClient(_media_app()).get(build_signed_media_url(MEDIA_PATH))
+
+    assert response.status_code == 200
+    assert response.json() == {"path": MEDIA_PATH}
+    authenticate.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"path": "C:\\results\\prompt-memory-entries\\images\\other.png"},
+        {"signature": "0" * 64},
+        {"signature": "\u00e9"},
+        {"expires": "9999999999"},
+        {"expires": "\u00b2"},
+    ],
+)
+def test_media_rejects_a_signature_for_another_request(change: dict[str, str]) -> None:
+    response = TestClient(_media_app()).get("/api/media", params={**_signed_media_params(), **change})
+
+    assert response.status_code == 401
+
+
+def test_media_rejects_an_expired_signature() -> None:
+    params = _signed_media_params()
+
+    with patch("time.time", return_value=int(params["expires"]) + 1):
+        response = TestClient(_media_app()).get("/api/media", params=params)
+
+    assert response.status_code == 401

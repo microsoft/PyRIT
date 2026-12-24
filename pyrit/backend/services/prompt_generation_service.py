@@ -30,7 +30,6 @@ from pyrit.backend.models.prompt_generations import (
     PromptGenerationSummary,
     PromptGeneratorDescriptor,
 )
-from pyrit.backend.services.dataset_service import parse_dataset_selection_key
 from pyrit.backend.services.prompt_generation_adapters import (
     PromptGenerationAdapter,
     create_prompt_generation_adapters,
@@ -438,22 +437,21 @@ class PromptGenerationService:
         record = await self.get_async(generation_id)
         return self._get_adapter(record.generator).estimate(request=record.request, checkpoint=record.checkpoint)
 
-    async def request_from_dataset_async(self, selection_key: str) -> PromptGenerationRequestFromDataset:
+    async def request_from_dataset_async(self, dataset_name: str) -> PromptGenerationRequestFromDataset:
         """
-        Reconstruct the request that generated a stored dataset from its newest objective example.
+        Reconstruct the request that generated a stored dataset from its newest seed group with an objective.
 
         Args:
-            selection_key (str): A dataset ``selection_key`` from ``GET /datasets``.
+            dataset_name (str): A dataset's ``dataset_name`` from ``GET /datasets``.
 
         Returns:
             PromptGenerationRequestFromDataset: The generator and its request.
 
         Raises:
-            ValueError: If the selection key doesn't name a dataset.
+            ValueError: If the name is empty.
             PromptGenerationNotFoundError: If no generator recognizes the dataset.
         """
-        dataset_name = parse_dataset_selection_key(selection_key)
-        if dataset_name is None:
+        if not dataset_name:
             raise ValueError("Choose a named dataset; unnamed seeds don't record a generation request.")
         seeds = await self._read_sample_seeds_async(dataset_name)
         for name, adapter in self._adapters.items():
@@ -729,10 +727,9 @@ class PromptGenerationService:
         return record
 
     async def _read_sample_seeds_async(self, dataset_name: str) -> list[SeedRecord]:
-        examples, _, _ = await self._memory.get_seed_examples_async(
-            dataset_name=dataset_name, limit=1, seed_types=["objective"]
-        )
-        return next(iter(examples.values()), [])
+        # The same read that finds the settings a scan generates the dataset again with.
+        newest_members = await self._memory.get_newest_objective_seed_group_members_async(dataset_names=[dataset_name])
+        return newest_members.get(dataset_name, [])
 
     def _validate_targets(
         self,

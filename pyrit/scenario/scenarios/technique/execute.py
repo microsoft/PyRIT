@@ -13,12 +13,9 @@ from pyrit.executor.attack import (
     AttackScoringConfig,
     SequenceCompletionPolicy,
     SequentialAttack,
-    SequentialChildAttack,
 )
 from pyrit.executor.attack.component import get_prepended_turn_count
 from pyrit.models import (
-    AtomicAttackEvaluationIdentifier,
-    AtomicAttackIdentifier,
     AttackSeedGroup,
     BoundedDatasetSize,
     Parameter,
@@ -84,10 +81,10 @@ class Execute(Scenario):
     """
 
     VERSION: int = 1
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Execute runs one free-text objective, not a list of seed groups."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
     USES_DATASET_SIZE_LIMIT: ClassVar[bool] = False
     MAX_CONCRETE_TECHNIQUES: ClassVar[int | None] = 1
-    PREPENDED_CONVERSATION_HASH_KEY: ClassVar[str] = "prepended_conversation_hash"
     LOCAL_TECHNIQUE_HASH_KEY: ClassVar[str] = "local_technique_configuration_hash"
 
     @apply_defaults
@@ -95,7 +92,6 @@ class Execute(Scenario):
         self, *, objective_scorer: TrueFalseScorer | None = None, scenario_result_id: str | None = None
     ) -> None:
         """Initialize the scenario with an optional scorer and resume ID."""
-        self._prepended_conversation_hash: str | None = None
         self._local_technique_hash: str | None = None
         super().__init__(
             version=self.VERSION,
@@ -211,15 +207,6 @@ class Execute(Scenario):
             note=f"One objective. Up to {attempts} technique attempt(s) run inside one unit; baseline is not retried.",
         )
 
-    async def _prepare_resume_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
-        """
-        Re-read the prepended conversation, so resume refuses a conversation that changed.
-
-        Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
-        """
-        await self._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
@@ -240,10 +227,42 @@ class Execute(Scenario):
         group = AttackSeedGroup(
             seeds=[SeedObjective(value=objective, harm_categories=self.params["harm_categories"]), *history]
         )
-        return {"objective": [group]}
+        population = {"objective": [group]}
+        await asyncio.to_thread(self._check_dataset_population, population)
+        return population
+
+    def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+        """
+        Refuse a technique that can't send the separate prompt or would drop the stored conversation.
+
+        Raises:
+            IncompatibleTechniqueError: If the selected technique can't send an input this run supplies.
+        """
+        factories = self._get_readiness_factories()
+        for name in (technique.value for technique in self._scenario_techniques if technique.value in factories):
+            if self.params.get("prompt") is not None and not factories[name].supports_prompt:
+                raise IncompatibleTechniqueError(f"Technique '{name}' cannot send a separate prompt")
+            if (
+                self.params.get("prepended_conversation_id") is not None
+                and factories[name].requirements.seed_group.objective_only
+            ):
+                raise IncompatibleTechniqueError(
+                    f"Technique '{name}' accepts only an objective, so it would drop the stored conversation"
+                )
+
+    def _validate_dataset_technique_group(
+        self, *, technique_name: str, factory: AttackTechniqueFactory, seed_group: AttackSeedGroup
+    ) -> None:
+        factory = self._with_history_converters(factory)
+        super()._validate_dataset_technique_group(technique_name=technique_name, factory=factory, seed_group=seed_group)
+
+    def _with_history_converters(self, factory: AttackTechniqueFactory) -> AttackTechniqueFactory:
+        # The run's setting covers the stored conversation. A technique's own history keeps the technique's setting.
+        if self.params.get("prepended_conversation_id") is None:
+            return factory
+        return factory.with_prepended_history_converters(enabled=self.params["apply_converters_to_prepended_history"])
 
     async def _read_history_seeds_async(self) -> list[SeedPrompt]:
-        self._prepended_conversation_hash = None
         conversation_id = self.params.get("prepended_conversation_id")
         if conversation_id is None:
             return []
@@ -252,26 +271,10 @@ class Execute(Scenario):
             raise ValueError(f"Prepended conversation '{conversation_id}' is empty or does not exist")
         if any(message.is_error() for message in messages):
             raise ValueError(f"Prepended conversation '{conversation_id}' contains blocked or error pieces")
-        self._prepended_conversation_hash = config_hash(
-            {
-                "messages": [
-                    [
-                        piece.model_dump(
-                            mode="json",
-                            include={"role", "converted_value", "converted_value_data_type", "prompt_metadata"},
-                        )
-                        for piece in message.message_pieces
-                    ]
-                    for message in messages
-                ]
-            }
-        )
         return SeedPrompt.from_messages(list(messages))
 
     def _build_initial_scenario_metadata(self) -> dict[str, Any]:
         metadata = super()._build_initial_scenario_metadata()
-        if self._prepended_conversation_hash is not None:
-            metadata[self.PREPENDED_CONVERSATION_HASH_KEY] = self._prepended_conversation_hash
         if self._local_technique_hash is not None:
             metadata[self.LOCAL_TECHNIQUE_HASH_KEY] = self._local_technique_hash
         return metadata
@@ -282,11 +285,6 @@ class Execute(Scenario):
         super()._validate_stored_scenario(stored_result=stored_result, current_identifier=current_identifier)
         if stored_result.metadata.get(self.LOCAL_TECHNIQUE_HASH_KEY) != self._local_technique_hash:
             raise ValueError("The run-local technique does not match the saved configuration")
-        if stored_result.metadata.get(self.PREPENDED_CONVERSATION_HASH_KEY) != self._prepended_conversation_hash:
-            raise ValueError(
-                f"Prepended conversation '{self.params.get('prepended_conversation_id')}' "
-                "does not match the saved history. Restore the source history or start a new scenario."
-            )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         local = self.params.get("local_technique_factory")
@@ -311,8 +309,6 @@ class Execute(Scenario):
                 f"Technique '{name}' is incompatible with the objective scorer:\n" + "\n".join(missing)
             )
         scoring_config = AttackScoringConfig(objective_scorer=self._objective_scorer)
-        if self.params.get("prompt") is not None and not factory.supports_prompt:
-            raise IncompatibleTechniqueError(f"Technique '{name}' cannot send a separate prompt")
         groups = await asyncio.to_thread(
             filter_seed_groups,
             seed_groups=context.seed_groups,
@@ -321,16 +317,15 @@ class Execute(Scenario):
             technique_name=name,
             dataset_name="objective",
             policy=context.incompatible_technique_policy,
-            validate_group=factory.validate_group_adversarial_prompts,
+            validate_group=lambda group: self._validate_dataset_technique_group(
+                technique_name=name, factory=factory, seed_group=group
+            ),
         )
         if not groups:
             raise IncompatibleTechniqueError(f"Technique '{name}' has no compatible seed group")
         prepared = prepare_seed_group(seed_group=groups[0], requirements=factory.requirements.seed_group)
         factory = factory.with_extra_turns(turns=get_prepended_turn_count(prepared.seed_group.prepended_conversation))
-        if prepared.seed_group.prepended_conversation:
-            factory = factory.with_prepended_history_converters(
-                enabled=self.params["apply_converters_to_prepended_history"]
-            )
+        factory = self._with_history_converters(factory)
         converters = context.technique_converters.get(name)
         technique = await asyncio.to_thread(
             factory.create,
@@ -392,28 +387,12 @@ class Execute(Scenario):
         retries = self.params["retries_on_objective_failure"]
         if not retries:
             return technique
-        prepared = prepare_seed_group(
-            seed_group=group, requirements=technique.requirements.seed_group, seed_technique=technique.seed_technique
-        )
-        metadata: dict[str, Any] = {}
-        if prepared.adaptation is not None:
-            metadata["seed_group_adaptation"] = {
-                "source_seed_group_id": group.logical_id,
-                "technique_eval_hash": AtomicAttackEvaluationIdentifier(
-                    AtomicAttackIdentifier.build(technique_identifier=technique.get_identifier())
-                ).eval_hash,
-                "adaptation": prepared.adaptation,
-            }
         children = [
-            SequentialChildAttack(
-                strategy=technique.attack,
-                seed_group=prepared.seed_group,
+            technique.to_sequential_child(
+                seed_group=group,
                 adversarial_chat=adversarial_chat,
                 objective_scorer=self._objective_scorer,
                 memory_labels={"_objective_attempt": str(attempt + 1)},
-                technique_identifier=technique.get_identifier(),
-                identity_seed_group=group,
-                result_metadata=metadata,
             )
             for attempt in range(retries + 1)
         ]

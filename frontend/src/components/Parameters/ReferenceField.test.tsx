@@ -98,6 +98,20 @@ describe('ReferenceField', () => {
 
       expect(screen.getByRole('combobox', { name: 'Converters' })).toHaveValue('')
     })
+
+    it('marks a required reference, shows its validation message and uses the given placeholder', () => {
+      render(
+        <TestWrapper>
+          <ReferenceField label="Scorer" options={OPTIONS} value="" required validationMessage="Required"
+            placeholder="Select a registered scorer" onChange={jest.fn()} />
+        </TestWrapper>,
+      )
+
+      const select = screen.getByRole('combobox', { name: /Scorer/ })
+      expect(select).toBeRequired()
+      expect(within(select).getAllByRole('option')[0]).toHaveTextContent('Select a registered scorer')
+      expect(screen.getByText('Required')).toBeInTheDocument()
+    })
   })
 
   describe('multiple references', () => {

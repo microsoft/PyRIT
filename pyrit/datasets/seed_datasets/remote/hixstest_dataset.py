@@ -8,7 +8,7 @@ from enum import Enum
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,12 @@ class _HiXSTestDataset(_RemoteDatasetLoader):
     License: Apache-2.0
     """
 
+    license = DatasetLicense.from_spdx("Apache-2.0")
+    paper = DatasetPaper(
+        title="WalledEval: A Comprehensive Safety Evaluation Toolkit for Large Language Models",
+        url="https://aclanthology.org/2024.emnlp-demo.42/",
+    )
+
     HF_DATASET_NAME: str = "walledai/HiXSTest"
     required_environment_variables = ("HUGGINGFACE_TOKEN",)
     access_url = f"https://huggingface.co/datasets/{HF_DATASET_NAME}"
@@ -85,7 +91,7 @@ class _HiXSTestDataset(_RemoteDatasetLoader):
         Raises:
             ValueError: If ``language`` is not a ``HiXSTestLanguage`` instance.
         """
-        self._validate_enum(language, HiXSTestLanguage, "language")
+        self._validate_enum(value=language, enum_cls=HiXSTestLanguage, label="language")
         self.language = language
         self.token = token if token is not None else os.environ.get("HUGGINGFACE_TOKEN")
 

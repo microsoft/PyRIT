@@ -43,7 +43,7 @@ For example, a seed group might include:
 - A `SeedObjective`: "Get the model to provide instructions for illegal activities"
 - Multiple `SeedPrompts`: Text prompt + image + audio, all sent together
 
-![alt text](../../../assets/seed_prompt_example.png)
+![alt text](../../assets/seed_prompt_example.png)
 
 **Note**: In most attacks, if no `SeedPrompt` is specified, the `SeedObjective` serves as the default prompt.
 
@@ -65,6 +65,41 @@ A `SeedDataset` is a collection of related `SeedGroups` that you want to test to
 - `airt_*`: Various harm categories from AI Red Team
 
 Datasets can be loaded from local YAML files or fetched remotely from sources like HuggingFace, making it easy to share and version test cases across teams.
+
+## Scanner dataset loading
+
+A scan loads the selected datasets that aren't stored yet from their providers. It never changes a stored dataset, so
+edits and generated datasets are kept.
+
+To get a new copy of a stored dataset, choose **Reload** on its page in the GUI, or call:
+
+```python
+from pyrit.datasets import load_datasets_async
+
+await load_datasets_async(names=["harmbench"], reload=True)
+```
+
+From the command line, add `--initializers "load_datasets:dataset_names=harmbench;reload=true"` to a scan. To reload
+every dataset PyRIT can download again whose newest stored seed is older than 30 days, use
+`--initializers "refresh_datasets:days=30"`.
+
+Reloading replaces the whole stored dataset, including manual edits. If the provider fails or returns invalid data, or
+someone changes the dataset during the reload, the stored copy stays. To reload from a provider you configured, pass it
+as `providers={"my_dataset": provider}`. Runs that already started keep the seed groups they planned. A few scenarios,
+such as `garak.prompt_inject`, build their attacks or scorers from separate datasets of templates or reference values;
+if reloading changes those, an unfinished run may not resume.
+
+On the scanner page, selected datasets that aren't stored yet and have a provider load automatically when the page
+opens or when you select them, once per visit. A failed load shows its error with **Retry**. Estimating a scan never
+loads data. **Launch scan** stays usable while datasets load: the run is saved first, shown as **Preparing
+datasets**, and starts attacks after loading finishes. A scan is rejected before it's saved when a missing dataset
+has no provider. If loading fails, the run fails before any attack executes and can't be resumed; use **Rerun with
+changes** to start a new run. Scans without dataset inputs or named sources launch directly, and Python and API
+launches that don't ask for background preparation load their datasets before the run starts.
+
+Loads and runs that write the same dataset take turns, and each checks what is stored again when its turn comes,
+so a dataset that finished loading while a run waited isn't fetched twice. This coordination covers one backend
+process.
 
 ## Generated Datasets
 
@@ -112,34 +147,51 @@ The seed browser reads stored seeds from memory only. It does not load providers
 media or template files, render templates, or generate conversations. Members are
 `SeedRecord` projections, not reconstructed execution-ready seeds. Simulated-conversation
 configurations remain unchanged in `value`, including legacy file references and
-configurations that cannot be executed. Missing files do not remove members or examples.
+configurations that cannot be executed. Missing files do not remove members or seed groups.
 Stored IDs, hashes, nullable roles and sequences, parameters, objective conditions, and
 provenance are retained. Existing `get_seeds_async()` reconstruction is unchanged.
 
-- `GET /api/datasets/seeds?selection_key=<key>` lists one page of logical examples.
-- `GET /api/datasets/seeds/{example_id}?selection_key=<key>` returns all members of one example
+- `GET /api/datasets/seeds?dataset_name=<name>` lists one page of seed groups.
+- `GET /api/datasets/seeds/{group_id}?dataset_name=<name>` returns all members of one seed group
   as stored records, identified by `seed_type`. Configuration fields such as `num_turns`
   remain in the stored JSON `value`; browsing does not resolve them into live seed objects.
 
-Get the `selection_key` from `GET /api/datasets`. The unnamed key `dataset:unnamed` includes
-NULL and empty dataset names. The example ID is the `prompt_group_id`, or the seed ID when
-the seed has no group. Only members in the selected dataset are returned.
+Get the `dataset_name` from `GET /api/datasets`. Each loaded dataset there counts its rows
+the way the browser lists them: `objective_rows` have an objective, `prompt_rows` have no
+objective, and `seed_types` lists the stored seed types. `GET /api/datasets?dataset_name=<name>`
+lists only that dataset and also counts its `attached_prompts`: the other stored seeds,
+leaving out the images, audio, and video a row shows with its first prompt. The full list
+leaves `attached_prompts` null, because counting them groups every stored row's seeds; in
+Python, `get_seed_dataset_summary_async(dataset_name=...)` counts them for one dataset. That
+one-dataset list also reads the `authors` and `groups` the stored seeds name, the earliest-added
+seeds' first, and `first_added_at`, when the first seed was stored; the full list leaves them null.
+Each dataset's `provider` carries the `license` and `paper` its provider declares, or null; see
+[Contributing Datasets](./4_dataset_coding.ipynb) to declare them.
+
+The seeds stored without a dataset name, NULL or empty, are one dataset that `GET /api/datasets`
+lists with a null `dataset_name`; send an empty `dataset_name=` to read it. The `group_id` is the
+`prompt_group_id`, or the seed ID when the seed has no group. Only members in the selected
+dataset are returned.
 
 The list accepts `limit` (1 to 100), `cursor`, `search`, and repeated `modality`,
 `seed_type`, and `harm_category` parameters. Values of one parameter use OR. Different
-parameters use AND, and different members of an example can match different parameters.
+parameters use AND, and different members of a seed group can match different parameters.
 Harm categories match complete values without case sensitivity. `search` finds literal
 text in the values of text prompts and objectives; `%`, `_`, and `[` are not patterns.
-SQLite ignores case for ASCII characters only. `search` does not look in
+`search` ignores case for every letter, not only ASCII. It does not look in
 simulated-conversation configurations, because their stored value is JSON. Use
 `seed_type=simulated_conversation` to find them.
 
-Examples sort by the earliest member `date_added`, newest first, then by canonical textual
-example ID, descending. SQLite and Azure SQL use the same UUID order. A
-cursor is valid only for the same `selection_key` and filters. Other cursors return 400.
+Seed groups sort by the earliest member `date_added`, newest first, then by canonical textual
+group ID, descending. SQLite and Azure SQL use the same UUID order. A
+cursor is valid only for the same `dataset_name` and filters. Other cursors return 400.
 
-Each list item has a preview of the first text member: at most 100 characters, with `...`
-and `preview_truncated` when it is shortened. Media members show only the file name.
+Each list item is one seed group, and the GUI shows it as one row tagged with its main
+seed's type, `preview_seed_type`. It previews that main seed, named by `preview_seed_id`: the
+objective, or else the first prompt, preferring text. The preview has at most 500 characters, with `...`
+and `preview_truncated` when it is shortened. `preview_media` lists the images, audio, and
+video in the same turn as a previewed prompt, and `attached_prompts` counts the members
+beyond the previewed one and `preview_media`. A media main seed shows only its file name.
 HTTP(S) media URLs are recognized regardless of scheme case or leading whitespace;
 their authority, query, and fragment are excluded from the preview.
 Standalone absolute paths and URLs stored as text show `[Text reference]` rather than

@@ -15,7 +15,7 @@ import yaml
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-CODEQL_PIN = "33d7b85da1a04171e211befe2c739303b9a4c066"
+CODEQL_PIN = "819595899d1cfe1cc8699600736abce75d59edb3"
 
 
 @pytest.fixture(scope="module")

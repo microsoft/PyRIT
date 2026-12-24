@@ -15,7 +15,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from pyrit.models import SeedGroupRequirements
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniquePolicy
+from pyrit.score import ScorerRequirements
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -62,6 +64,11 @@ class ScenarioContext:
             with per-input choices restore them from this plan instead of selecting again.
         scenario_result_id (str | None): The ``ScenarioResult`` id of this run: the stored id
             on resume, or the id the new result will be created with on a fresh run.
+        is_resume (bool): Whether initialization restores a prior run rather than a newly persisted pending run.
+        objective_scorer_requirements (ScorerRequirements): What the scenario requires of the objective
+            scorer for this run, from ``Scenario.get_requirements``. Dataset sources add their own.
+        baseline_seed_group_requirements (SeedGroupRequirements): What a seed group needs to join the
+            baseline, from ``Scenario.get_requirements``. Groups that fail it are left out of the baseline.
     """
 
     objective_target: PromptTarget
@@ -74,4 +81,7 @@ class ScenarioContext:
     seed_groups_by_dataset: Mapping[str, list[AttackSeedGroup]] = field(default_factory=dict)
     stored_run_plan: ScenarioRunPlan | None = None
     scenario_result_id: str | None = None
+    is_resume: bool = False
     technique_converters: dict[str, list[Converter]] = field(default_factory=dict)
+    objective_scorer_requirements: ScorerRequirements = field(default_factory=ScorerRequirements)
+    baseline_seed_group_requirements: SeedGroupRequirements = field(default_factory=SeedGroupRequirements)

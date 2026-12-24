@@ -295,7 +295,7 @@ async def test_openai_adapters_retry_once_resolved_async(
         with (
             patch.dict(os.environ, {"RETRY_MAX_NUM_ATTEMPTS": "2"}),
             patch.object(retried_request(target).retry, "sleep", new_callable=AsyncMock),
-            patch.object(target, "_resolve_request_temperature", wraps=target._resolve_request_temperature) as resolve,
+            patch.object(target, "_resolve_request_generation", wraps=target._resolve_request_generation) as resolve,
         ):
             await target.send_prompt_async(message=message)
         expected = 0.2 if temperature is None else temperature
@@ -409,7 +409,7 @@ async def test_responses_tool_continuations_and_retries_keep_initial_temperature
         message = request(temperature)
         with (
             patch.object(target._send_model_request_async.retry, "sleep", new_callable=AsyncMock),
-            patch.object(target, "_resolve_request_temperature", wraps=target._resolve_request_temperature) as resolve,
+            patch.object(target, "_resolve_request_generation", wraps=target._resolve_request_generation) as resolve,
         ):
             result = await PromptNormalizer().send_prompt_async(message=message, target=target)
         resolve.assert_called_once()
@@ -550,9 +550,12 @@ def test_openai_non_reasoning_sampling_families(model: str) -> None:
         ("gpt-5.6-sol", False),
         ("gpt-5.6-terra", False),
         ("gpt-5.6-luna", False),
+        ("gpt-6.1-terra", False),
+        ("gpt-6-luna", False),
         ("GpT-5.4", True),
         ("GPT-5.5", False),
         ("GpT-5.6-SoL-2026-01-01", False),
+        ("GpT-6-LuNa-2026-06-01", False),
     ],
 )
 @pytest.mark.parametrize("effort", [None, "none", "minimal", "low", "medium", "high", "xhigh", "max", ""])
@@ -573,6 +576,9 @@ def test_openai_conditional_sampling_uses_model_reasoning_default(
         "gpt-5.4-pro",
         "gpt-5.1-codex",
         "gpt-5.3-codex",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "GPT-6.2-SOL-2026-07-01",
         "o1",
         "o3",
         "o3-mini",
@@ -989,7 +995,14 @@ def test_sampling_resolution_does_not_modify_shared_model_profiles(patch_central
         api_key="test-only-key",
     )
     assert target.capabilities.supports_temperature
-    assert target.capabilities == profile.model_copy(update={"supports_temperature": True, "supports_prefill": True})
+    assert target.capabilities == profile.model_copy(
+        update={
+            "supports_temperature": True,
+            "supports_logprobs": profile.supports_logprobs,
+            "supports_prefill": True,
+            "input_file_types": OpenAIChatTarget._DEFAULT_CONFIGURATION.capabilities.input_file_types,
+        }
+    )
     assert get_known_capabilities(model) is profile
     assert not profile.supports_temperature
 
@@ -1033,6 +1046,11 @@ async def test_effective_non_reasoning_mode_allows_temperature_async(
         ("gpt-5.5", {"reasoning_effort": "none"}, True),
         ("gpt-5.6-sol", {"reasoning_effort": "high", "extra_body": {"reasoning_effort": "none"}}, True),
         ("gpt-5.6-luna", {"reasoning_effort": "none", "extra_body": {"reasoning_effort": None}}, False),
+        ("gpt-6.2-sol", {}, False),
+        ("gpt-6.2-astra", {"reasoning_effort": "none"}, False),
+        ("gpt-6.1-terra", {}, False),
+        ("gpt-6.1-terra", {"reasoning_effort": "none"}, True),
+        ("gpt-6-luna", {"reasoning_effort": "high"}, False),
         ("gpt-5.4", {"extra_body": {"model": "gpt-5.5"}}, False),
         ("gpt-5.5", {"extra_body": {"model": "gpt-5.4"}}, True),
         ("gpt-4o", {"model": "gpt-5.5", "extra_body": {"model": "gpt-4.1"}}, True),
@@ -1324,10 +1342,10 @@ async def test_round_robin_fallback_resolves_its_own_temperature_async(
             patch.dict(os.environ, {"RETRY_MAX_NUM_ATTEMPTS": "2"}),
             patch.object(retried_request(first).retry, "sleep", new_callable=AsyncMock),
             patch.object(
-                first, "_resolve_request_temperature", wraps=first._resolve_request_temperature
+                first, "_resolve_request_generation", wraps=first._resolve_request_generation
             ) as first_resolve,
             patch.object(
-                second, "_resolve_request_temperature", wraps=second._resolve_request_temperature
+                second, "_resolve_request_generation", wraps=second._resolve_request_generation
             ) as second_resolve,
         ):
             result = await PromptNormalizer().send_prompt_async(
@@ -1948,7 +1966,7 @@ def test_round_robin_distinguishes_unknown_and_disjoint_ranges(
 async def test_no_override_preserves_request_body_async(target: OpenAIChatTarget) -> None:
     body = await target._construct_request_body_async(conversation=[request()], json_config=JsonResponseConfig())
     original = deepcopy(body)
-    target._resolve_request_temperature(body=body, config=RequestGenerationConfig())
+    target._resolve_request_generation(body=body, config=RequestGenerationConfig())
     assert body == original
 
 
@@ -1981,7 +1999,7 @@ async def test_transport_retry_retains_resolved_value_and_paces_each_attempt_asy
 
     with (
         patch.object(target, "_get_normalized_conversation_async", new_callable=AsyncMock, return_value=[message]),
-        patch.object(target, "_resolve_request_temperature", wraps=target._resolve_request_temperature) as resolve,
+        patch.object(target, "_resolve_request_generation", wraps=target._resolve_request_generation) as resolve,
         patch.object(
             target._client.chat.completions, "create", new_callable=AsyncMock, side_effect=respond_async
         ) as send,

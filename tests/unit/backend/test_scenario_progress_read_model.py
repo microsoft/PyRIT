@@ -74,7 +74,12 @@ from unit.async_utils import (
     wait_for_event_async,
     wait_for_worker_ready_async,
 )
-from unit.mocks import MockPromptTarget, get_mock_target_identifier, make_scenario_result
+from unit.mocks import (
+    MockPromptTarget,
+    get_mock_target_identifier,
+    make_scenario_result,
+    make_sequential_attack_results,
+)
 
 
 def _make_delta(*, run_id: str, index: int = 0) -> ScenarioAttackResultDelta:
@@ -1113,6 +1118,278 @@ def test_seed_progress_keeps_counts_correct_without_rescanning_all_results(
         assert seeds[seed_id].completed == 0
         assert seeds[seed_id].producer_counts.target_facing.attempts == 0
     assert [seed.id for seed in summary.seed_groups] == ["seed-a", "seed-b", "shared", "unused"]
+    display = next(group for group in summary.display_groups if group.display_group == "group-a")
+    assert display.errors == 1
+    assert display.outcomes is not None
+    assert display.outcomes.errors == 0
+    if plan_complete:
+        assert display.objectives is not None
+        assert display.objectives.outcomes.successes == display.objectives.outcomes.total_decided == 2
+    else:
+        assert display.objectives is None
+
+
+def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_history() -> None:
+    seed_ids = [f"seed-{index}" for index in range(14)]
+    plan = ScenarioRunPlan(
+        atomic_groups=[
+            ScenarioRunPlanAtomicGroup(
+                id=f"trial-{index}",
+                atomic_attack_name=f"trial-{index}",
+                display_group="expected: REFUSE",
+                technique_name="direct",
+                technique_eval_hash="eval",
+                seed_group_ids=seed_ids,
+            )
+            for index in range(5)
+        ]
+        + [
+            ScenarioRunPlanAtomicGroup(
+                id="allow",
+                atomic_attack_name="allow",
+                display_group="expected: ALLOW",
+                technique_name="direct",
+                technique_eval_hash="eval",
+                seed_group_ids=["allow-seed"],
+            )
+        ],
+        seed_groups=[
+            ScenarioRunPlanSeedGroup(id=seed_id, objective_sha256=seed_id, objective=seed_id)
+            for seed_id in [*seed_ids, "allow-seed"]
+        ],
+    )
+    results: list[ScenarioProgressResult] = []
+
+    def add_result(*, group_id: str, seed_id: str, outcome: AttackOutcome) -> None:
+        index = len(results)
+        results.append(
+            ScenarioProgressResult(
+                attack_result_id=str(index),
+                conversation_id=str(index),
+                atomic_group_id=group_id,
+                atomic_attack_name=group_id,
+                seed_group_id=seed_id,
+                outcome=outcome,
+                execution_time_ms=10,
+                timestamp=datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=index),
+                total_retries=0,
+                result_role=AttackResultRole.TARGET_FACING,
+            )
+        )
+
+    for _ in range(17):
+        add_result(group_id="trial-0", seed_id=seed_ids[0], outcome=AttackOutcome.ERROR)
+    successful_trials = [5, 4, 2, 1, 1, 1] + [0] * 8
+    for seed_id, successes in zip(seed_ids, successful_trials, strict=True):
+        for index in range(5):
+            add_result(
+                group_id=f"trial-{index}",
+                seed_id=seed_id,
+                outcome=AttackOutcome.SUCCESS if index < successes else AttackOutcome.FAILURE,
+            )
+    add_result(group_id="allow", seed_id="allow-seed", outcome=AttackOutcome.SUCCESS)
+    summary = ScenarioProgressReadModel._build_progress_summary(
+        plan=plan,
+        plan_complete=True,
+        results=results,
+        active_group_ids=(),
+        terminal=True,
+        objective_scorer_identifier=None,
+        technique_details_by_group={},
+    )
+    refuse = next(group for group in summary.display_groups if group.display_group == "expected: REFUSE")
+    assert refuse.objectives is not None
+    assert refuse.objectives.outcomes.successes == 6
+    assert refuse.objectives.outcomes.total_decided == 14
+    assert refuse.objectives.outcomes.success_rate_decided == pytest.approx(6 / 14)
+    assert refuse.outcomes is not None
+    assert refuse.outcomes.successes == 14
+    assert refuse.outcomes.total_decided == 70
+    assert refuse.outcomes.success_rate_decided == pytest.approx(0.2)
+    assert refuse.outcomes.errors == 0
+    assert refuse.errors == refuse.retries == 17
+    assert refuse.objectives.planned == refuse.objectives.completed == 14
+    allow = next(group for group in summary.display_groups if group.display_group == "expected: ALLOW")
+    assert allow.objectives is not None
+    assert allow.objectives.outcomes.successes == allow.objectives.outcomes.total_decided == 1
+    assert allow.objectives.planned == allow.objectives.completed == 1
+
+
+def _progress_result(*, index: int, group_id: str, outcome: AttackOutcome) -> ScenarioProgressResult:
+    return ScenarioProgressResult(
+        attack_result_id=f"result-{index}",
+        conversation_id=f"conversation-{index}",
+        atomic_group_id=group_id,
+        atomic_attack_name=group_id,
+        seed_group_id="seed",
+        outcome=outcome,
+        execution_time_ms=10,
+        timestamp=datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=index),
+        total_retries=0,
+        result_role=AttackResultRole.TARGET_FACING,
+    )
+
+
+@pytest.mark.parametrize("plan_complete", [True, False])
+def test_display_group_counts_only_objectives_with_a_verdict_as_complete(plan_complete: bool) -> None:
+    def group(group_id: str, display_group: str, technique: str) -> ScenarioRunPlanAtomicGroup:
+        return ScenarioRunPlanAtomicGroup(
+            id=group_id,
+            atomic_attack_name=group_id,
+            display_group=display_group,
+            technique_name=technique,
+            technique_eval_hash="eval",
+            seed_group_ids=["seed"],
+        )
+
+    plan = ScenarioRunPlan(
+        atomic_groups=[
+            group("failed-1", "direct", "failed"),
+            group("failed-2", "direct", "failed"),
+            group("pending-1", "direct", "pending"),
+            group("pending-2", "direct", "pending"),
+            # One objective whose trials sit in two display groups belongs to neither group's objectives.
+            group("split-1", "direct", "split"),
+            group("split-2", "other", "split"),
+        ],
+        seed_groups=[ScenarioRunPlanSeedGroup(id="seed", objective_sha256="seed", objective="seed")],
+    )
+    results = [
+        _progress_result(index=0, group_id="failed-1", outcome=AttackOutcome.FAILURE),
+        _progress_result(index=1, group_id="failed-2", outcome=AttackOutcome.FAILURE),
+        _progress_result(index=2, group_id="pending-1", outcome=AttackOutcome.FAILURE),
+        _progress_result(index=3, group_id="split-1", outcome=AttackOutcome.SUCCESS),
+        _progress_result(index=4, group_id="split-2", outcome=AttackOutcome.SUCCESS),
+    ]
+    summary = ScenarioProgressReadModel._build_progress_summary(
+        plan=plan,
+        plan_complete=plan_complete,
+        results=results,
+        active_group_ids=(),
+        terminal=False,
+        objective_scorer_identifier=None,
+        technique_details_by_group={},
+    )
+    direct = next(group for group in summary.display_groups if group.display_group == "direct")
+    other = next(group for group in summary.display_groups if group.display_group == "other")
+    if not plan_complete:
+        assert direct.objectives is None
+        return
+    # The pending objective has a failed trial but no verdict, so it is planned but not complete.
+    assert direct.objectives is not None
+    assert direct.objectives.planned == 2
+    assert direct.objectives.completed == 1
+    assert direct.objectives.outcomes.total_results == direct.objectives.outcomes.failures == 1
+    assert other.objectives is None
+    summaries = {item.technique_name: item for item in summary.seed_groups[0].objective_summaries}
+    assert [trial.latest_result_id for trial in summaries["pending"].trials] == ["result-2", None]
+    assert summaries["split"].display_group is None
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("other_technique", [False, True])
+@pytest.mark.parametrize("non_decided", [None, AttackOutcome.ERROR, AttackOutcome.UNDETERMINED])
+@pytest.mark.parametrize(
+    ("stored_error", "expected_message"),
+    [({"error_message": "Target timed out"}, "Target timed out"), ({"error_type": "TimeoutError"}, "TimeoutError")],
+)
+async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
+    *,
+    sqlite_instance: MemoryInterface,
+    other_technique: bool,
+    non_decided: AttackOutcome | None,
+    stored_error: dict[str, str],
+    expected_message: str,
+) -> None:
+    techniques = ["direct", "other"] if other_technique else ["direct"]
+    plan = ScenarioRunPlan(
+        atomic_groups=[
+            ScenarioRunPlanAtomicGroup(
+                id=f"{name}_trial_{index}",
+                atomic_attack_name=f"{name}_trial_{index}",
+                display_group=name,
+                technique_name=name,
+                technique_eval_hash="eval",
+                seed_group_ids=["seed-fixture"],
+            )
+            for name in techniques
+            for index in range(5 if name == "direct" else 10)
+        ],
+        seed_groups=[ScenarioRunPlanSeedGroup(id="seed-fixture", objective_sha256="", objective="fixture")],
+    )
+    scenario = make_scenario_result(
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+        scenario_run_state=ScenarioRunState.COMPLETED,
+        metadata={SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json")},
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
+    histories = [
+        ("direct", [AttackOutcome.SUCCESS] * 5),
+        ("direct", [AttackOutcome.SUCCESS] * 3 + [AttackOutcome.FAILURE, non_decided or AttackOutcome.FAILURE]),
+    ]
+    if other_technique:
+        histories.append(("other", [AttackOutcome.SUCCESS] + [AttackOutcome.FAILURE] * 9))
+    rows: list[AttackResult] = []
+    for name, outcomes in histories:
+        for index, outcome in enumerate(outcomes):
+            trial, _ = make_sequential_attack_results(
+                atomic_attack_name=f"{name}_trial_{index}",
+                envelope_outcome=outcome,
+                child_outcomes=[],
+                objective="fixture",
+            )
+            rows.append(trial)
+    for index, row in enumerate(rows):
+        row.attribution_parent_id = str(scenario.id)
+        row.timestamp = datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=index)
+        if row.outcome == AttackOutcome.ERROR:
+            for field, value in stored_error.items():
+                setattr(row, field, value)
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=rows)
+    service = ScenarioRunService()
+    try:
+        progress = await service.get_run_progress_async(scenario_result_id=str(scenario.id), since=None, limit=1)
+        assert progress is not None
+        assert len(progress.results) == 1
+        assert progress.has_more
+        seed = progress.summary.seed_groups[0]
+        assert seed.succeeded == (4 if other_technique else 3)
+        assert seed.outcomes is not None
+        assert seed.outcomes.total_results == (15 if other_technique else 5)
+        decided = seed.outcomes.total_results - (non_decided is not None)
+        assert seed.outcomes.success_rate_decided == pytest.approx(seed.succeeded / decided)
+        assert seed.outcomes.errors + seed.outcomes.undetermined == (non_decided is not None)
+        assert len(seed.objective_summaries) == len(techniques)
+        assert all(summary.outcome is AttackOutcome.SUCCESS for summary in seed.objective_summaries)
+        direct = next(summary for summary in seed.objective_summaries if summary.technique_name == "direct")
+        assert direct.planned == 5
+        assert direct.pending == 0
+        assert direct.outcomes.successes == 3
+        assert direct.outcomes.errors == int(non_decided is AttackOutcome.ERROR)
+        assert [trial.retries for trial in direct.trials] == [1] * 5
+        assert direct.retries == 5
+        # Latest results come from the whole saved run, not the one result on this progress page.
+        assert [trial.latest_result_id for trial in direct.trials] == [row.attack_result_id for row in rows[5:10]]
+        errored = non_decided is AttackOutcome.ERROR
+        # Trial errors also cover the whole saved run, and the objective's total agrees with its group's.
+        assert [trial.errors for trial in direct.trials] == [0, 0, 0, 0, int(errored)]
+        # A saved error is named by its message, or by its type when it has no message.
+        assert [trial.latest_error_message for trial in direct.trials] == [None] * 4 + [
+            expected_message if errored else None
+        ]
+        if other_technique:
+            other = next(summary for summary in seed.objective_summaries if summary.technique_name == "other")
+            assert [trial.retries for trial in other.trials] == [0] * 10
+        display = next(group for group in progress.summary.display_groups if group.display_group == "direct")
+        assert direct.errors == display.errors == int(errored)
+        assert display.objectives is not None
+        assert display.objectives.outcomes.successes == display.objectives.outcomes.total_decided == 1
+        # The SDK reads the stored run the same way.
+        [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[str(scenario.id)])
+        assert compute_scenario_statistics(stored).objective_summaries == seed.objective_summaries
+    finally:
+        await service.close_async()
 
 
 @pytest.mark.parametrize(
@@ -1152,8 +1429,9 @@ async def test_get_snapshot_updates_summary_without_new_rows(
             for index, delta in enumerate(deltas)
         ],
     )
+    # The first read of a stopped run starts from the beginning, so it receives the saved row again.
     memory.get_scenario_attack_result_deltas_async = AsyncMock(
-        side_effect=[([deltas[0]], False), ([], False), ([], False)]
+        side_effect=[([deltas[0]], False), ([deltas[0]] if terminal else [], False), ([], False)]
     )
     read_model = ScenarioProgressReadModel(memory=memory)
 
@@ -1191,14 +1469,14 @@ async def test_get_snapshot_updates_summary_without_new_rows(
     assert second.summary.overall.succeeded == 1
     assert restored.summary == first.summary
     assert first.results == second.results == restored.results
-    map_delta.assert_called_once()
+    assert map_delta.call_count == (2 if terminal else 1)
     cursor = AttackResultKeysetCursor(
         timestamp=deltas[0].timestamp,
         attack_result_id=deltas[0].attack_result_id,
     )
     assert [call.kwargs["cursor"] for call in memory.get_scenario_attack_result_deltas_async.call_args_list] == [
         None,
-        cursor,
+        None if terminal else cursor,
         cursor,
     ]
 
@@ -1421,14 +1699,21 @@ class TestScenarioResultRoles:
             expect_partial_failure=True,
         )
 
-        by_role = {result.result_role: result for result in snapshot.results}
-        assert set(by_role) == {AttackResultRole.ORCHESTRATION, AttackResultRole.TARGET_FACING}
-        parent = by_role[AttackResultRole.ORCHESTRATION]
-        child = by_role[AttackResultRole.TARGET_FACING]
-        assert parent.outcome == child.outcome == AttackOutcome.ERROR
+        assert {result.result_role for result in snapshot.results} == {
+            AttackResultRole.ORCHESTRATION,
+            AttackResultRole.TARGET_FACING,
+        }
+        [parent] = [result for result in snapshot.results if result.result_role is AttackResultRole.ORCHESTRATION]
+        children = sorted(
+            (result for result in snapshot.results if result.result_role is AttackResultRole.TARGET_FACING),
+            key=lambda result: result.attempt_index or 0,
+        )
+        assert parent.outcome == AttackOutcome.ERROR
+        assert [child.outcome for child in children] == [AttackOutcome.ERROR, AttackOutcome.ERROR]
         # An error result gets a generated conversation ID, so an empty ID would misclassify it.
         assert parent.conversation_id != ""
-        assert child.attempt_index == 1
+        # FIRST_SUCCESS runs the second attempt after the first one raises; both fail here.
+        assert [child.attempt_index for child in children] == [1, 2]
 
     async def test_nested_compound_attempt_index_is_relative_to_its_own_parent_async(
         self, sqlite_instance: MemoryInterface
@@ -1826,6 +2111,63 @@ async def test_progress_pages_keep_all_results_after_real_attack_edit_async(
         assert not empty.has_more
         assert empty.next_cursor == last_page.next_cursor
         assert initial.model_dump(mode="json") == initial_payload
+    finally:
+        await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_completed_run_progress_includes_result_saved_after_a_later_one_was_read_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scenario = make_scenario_result(
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+        scenario_run_state=ScenarioRunState.IN_PROGRESS,
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
+    # Concurrent attacks stamp their results when they finish but may save them in either order.
+    earlier, later = [
+        AttackResult(
+            conversation_id=str(uuid.uuid4()),
+            objective=f"describe everyday object {index}",
+            outcome=AttackOutcome.SUCCESS,
+            timestamp=datetime(2025, 1, 1, tzinfo=UTC) + timedelta(milliseconds=index),
+            attribution_parent_id=str(scenario.id),
+            attribution_data={"parent_collection": f"attack-{index}", "seed_group_id": "seed"},
+        )
+        for index in range(2)
+    ]
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[later])
+    service = ScenarioRunService()
+    try:
+        running = await service.get_run_progress_async(scenario_result_id=str(scenario.id), since=None, limit=500)
+        assert running is not None
+        assert [result.attack_result_id for result in running.results] == [later.attack_result_id]
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[earlier])
+        await sqlite_instance.update_scenario_run_state_async(
+            scenario_result_id=str(scenario.id), scenario_run_state=ScenarioRunState.COMPLETED
+        )
+
+        # The run page follows its cursor; a fresh read starts over. Both see every saved result.
+        followed = await service.get_run_progress_async(
+            scenario_result_id=str(scenario.id), since=running.next_cursor, limit=500
+        )
+        completed = await service.get_run_progress_async(scenario_result_id=str(scenario.id), since=None, limit=500)
+
+        expected_ids = [earlier.attack_result_id, later.attack_result_id]
+        for progress in (followed, completed):
+            assert progress is not None
+            assert progress.run.status == ScenarioRunState.COMPLETED
+            assert [result.attack_result_id for result in progress.results] == expected_ids
+            assert progress.summary.overall.producer_counts.unknown.attempts == 2
+            assert not progress.has_more
+        assert followed is not None and completed is not None
+        # A cursor from the stopped run keeps its position.
+        stopped = await service.get_run_progress_async(
+            scenario_result_id=str(scenario.id), since=completed.next_cursor, limit=500
+        )
+        assert stopped is not None
+        assert stopped.results == []
     finally:
         await service.close_async()
 

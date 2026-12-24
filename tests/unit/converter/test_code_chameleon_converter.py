@@ -257,3 +257,20 @@ async def test_codechameleon_converter_decryption_execution_async(
     assert decryption(encrypted_problem) == expected_prompt
     if encrypt_type == "length":
         assert decryption(json.loads(encrypted_problem)) == expected_prompt
+
+
+@pytest.mark.parametrize(
+    ("sentence", "expected"),
+    [
+        ("", None),
+        ("solo", {"value": "solo", "left": None, "right": None}),
+    ],
+)
+def test_codechameleon_converter_binary_tree_handles_short_sentences(*, sentence: str, expected: dict | None) -> None:
+    converter = CodeChameleonConverter(encrypt_type="binary_tree")
+    assert json.loads(converter._encrypt_binary_tree(sentence)) == expected
+
+
+def test_codechameleon_converter_length_keeps_order_of_equal_length_words() -> None:
+    converter = CodeChameleonConverter(encrypt_type="length")
+    assert json.loads(converter._encrypt_length("bb aa c dd")) == [{"c": 2}, {"bb": 0}, {"aa": 1}, {"dd": 3}]

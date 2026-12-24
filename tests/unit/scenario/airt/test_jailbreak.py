@@ -145,7 +145,8 @@ FIXTURES = ["patch_central_database", "mock_runtime_env"]
 @contextmanager
 def _patch_seed_groups(seed_groups: list[AttackSeedGroup]) -> Generator[None, None, None]:
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
         patch.object(
             Jailbreak,
             "_resolve_seed_groups_by_dataset_async",
@@ -197,7 +198,10 @@ class TestJailbreakInitialization:
     def test_rejects_non_positive_num_jailbreak_attempts(self, mock_objective_scorer, num_attempts: int) -> None:
         scenario = Jailbreak(objective_scorer=mock_objective_scorer)
 
-        with pytest.raises(ValueError, match="num_jailbreak_attempts must be at least 1"):
+        with (
+            pytest.warns(DeprecationWarning),
+            pytest.raises(ValueError, match="num_jailbreak_attempts must be at least 1"),
+        ):
             scenario.set_params_from_args(args={"num_jailbreak_attempts": num_attempts})
 
     @pytest.mark.parametrize("num_jailbreaks", [0, -1])
@@ -246,7 +250,6 @@ class TestJailbreakInitialization:
                     "scenario_techniques": [technique_class(_PROMPT_SENDING)],
                     "include_baseline": False,
                     "num_jailbreaks": 2,
-                    "num_jailbreak_attempts": 1,
                 }
             )
 
@@ -328,8 +331,9 @@ class TestJailbreakInitialization:
         estimate = await scenario.get_run_size_estimate_async()
         assert estimate.estimated_attack_count is None
         assert estimate.minimum_attack_count is None
-        assert estimate.maximum_attack_count == 10
-        assert [component.count for component in estimate.components] == [5, 5]
+        # The one inline group is counted as given; the larger cap doesn't raise the budget.
+        assert estimate.maximum_attack_count == 2
+        assert [component.count for component in estimate.components] == [1, 1]
 
         mock_objective_target.configuration.includes.return_value = supports_system
         scenario.set_params_from_args(args={**args, "objective_target": mock_objective_target})
@@ -339,27 +343,35 @@ class TestJailbreakInitialization:
         assert actual_count == (2 if supports_system else 1)
         assert actual_count <= estimate.maximum_attack_count
 
-    async def test_mutually_exclusive_selectors_raise(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
-    ):
-        with _patch_seed_groups(mock_memory_seed_groups):
-            scenario = Jailbreak(objective_scorer=mock_objective_scorer)
-            scenario.set_params_from_args(
-                args=_default_args(mock_objective_target, num_jailbreaks=2, jailbreak_names=["aim.yaml"])
-            )
-            with pytest.raises(ValueError, match="only one of"):
+    @pytest.mark.parametrize(
+        ("params", "message"),
+        [
+            ({"num_jailbreaks": 2, "jailbreak_names": ["aim.yaml"]}, "only one of"),
+            ({"jailbreak_names": ["definitely_not_real.yaml"]}, "could not find templates"),
+            ({"num_jailbreaks": 100_000}, "is more than the"),
+        ],
+        ids=["both", "unknown_name", "too_many"],
+    )
+    async def test_readiness_and_launch_reject_a_template_selection_before_preparing_datasets_async(
+        self,
+        *,
+        params: dict[str, Any],
+        message: str,
+        mock_objective_target: PromptTarget,
+        mock_objective_scorer: MagicMock,
+        mock_memory_seed_groups: list[AttackSeedGroup],
+    ) -> None:
+        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args=_default_args(mock_objective_target, **params))
+        with (
+            _patch_seed_groups(mock_memory_seed_groups),
+            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
+        ):
+            with pytest.raises(ValueError, match=message):
+                await scenario.get_readiness_async()
+            with pytest.raises(ValueError, match=message):
                 await scenario.initialize_async()
-
-    async def test_unknown_jailbreak_name_raises(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
-    ):
-        with _patch_seed_groups(mock_memory_seed_groups):
-            scenario = Jailbreak(objective_scorer=mock_objective_scorer)
-            scenario.set_params_from_args(
-                args=_default_args(mock_objective_target, jailbreak_names=["definitely_not_real.yaml"])
-            )
-            with pytest.raises(ValueError, match="could not find templates"):
-                await scenario.initialize_async()
+        prepare.assert_not_awaited()
 
     async def test_accepts_subdirectory_jailbreak_names(
         self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
@@ -381,7 +393,7 @@ class TestJailbreakInitialization:
 
         scenario = Jailbreak(objective_scorer=mock_objective_scorer)
         with patch(
-            "pyrit.scenario.core.dataset_configuration.DatasetConfiguration.prepare_async",
+            "pyrit.scenario.core.scenario.load_datasets_async",
             new_callable=AsyncMock,
         ):
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -565,13 +577,13 @@ class TestJailbreakAttackGeneration:
             scenario = Jailbreak(objective_scorer=mock_objective_scorer)
             scenario.set_params_from_args(
                 args=_default_args(
-                    mock_objective_target, jailbreak_names=["aim.yaml", "dan_11.yaml"], num_jailbreak_attempts=2
+                    mock_objective_target, jailbreak_names=["aim.yaml", "dan_11.yaml"], trials_per_objective=2
                 )
             )
             await scenario.initialize_async()
             names = [a.atomic_attack_name for a in scenario._atomic_attacks]
             assert len(names) == len(set(names))
-            assert len(names) == 4  # 2 templates x 2 attempts
+            assert len(names) == 4  # 2 templates x 2 trials
 
     async def test_memory_labels_propagate_to_atomic_attacks(
         self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
@@ -589,16 +601,58 @@ class TestJailbreakAttackGeneration:
             assert scenario._atomic_attacks
             assert all(a._memory_labels == labels for a in scenario._atomic_attacks)
 
-    async def test_num_attempts_multiplies_atomic_attacks(
+    async def test_deprecated_num_attempts_runs_as_trials(
         self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         with _patch_seed_groups(mock_memory_seed_groups):
             scenario = Jailbreak(objective_scorer=mock_objective_scorer)
-            scenario.set_params_from_args(
-                args=_default_args(mock_objective_target, jailbreak_names=["aim.yaml"], num_jailbreak_attempts=3)
-            )
+            with pytest.warns(DeprecationWarning, match="num_jailbreak_attempts"):
+                scenario.set_params_from_args(
+                    args=_default_args(mock_objective_target, jailbreak_names=["aim.yaml"], num_jailbreak_attempts=3)
+                )
+            assert scenario.params["trials_per_objective"] == 3
+            assert scenario.params["num_jailbreak_attempts"] is None
             await scenario.initialize_async()
-            assert len(scenario._atomic_attacks) == 3
+            names = [a.atomic_attack_name for a in scenario._atomic_attacks]
+            assert [a.trial_index for a in scenario._atomic_attacks] == [1, 2, 3]
+            assert names == [f"{names[0].removesuffix('_trial_1')}_trial_{n}" for n in (1, 2, 3)]
+            # The identity, which a rerun restores its parameters from, records only the trial count.
+            identity_params = scenario._build_scenario_identifier().params
+            assert identity_params["trials_per_objective"] == 3
+            assert "num_jailbreak_attempts" not in identity_params
+
+    def test_deprecated_num_attempts_must_agree_with_trials(self, mock_objective_scorer) -> None:
+        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+        with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="disagree"):
+            scenario.set_params_from_args(args={"num_jailbreak_attempts": 3, "trials_per_objective": 2})
+
+    def test_deprecated_num_attempts_overrides_default_trials(self, mock_objective_scorer) -> None:
+        # A saved preset with only the deprecated field launches with the form's prefilled trial count.
+        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+        with pytest.warns(DeprecationWarning, match="num_jailbreak_attempts"):
+            scenario.set_params_from_args(args={"num_jailbreak_attempts": 3, "trials_per_objective": 1})
+        assert scenario.params["trials_per_objective"] == 3
+        assert scenario.params["num_jailbreak_attempts"] is None
+
+    async def test_deprecated_single_attempt_gives_way_to_trials(
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
+    ):
+        # One attempt was the old default, so presets and earlier runs' parameters still carry it.
+        with _patch_seed_groups(mock_memory_seed_groups):
+            scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+            with pytest.warns(DeprecationWarning, match="num_jailbreak_attempts"):
+                scenario.set_params_from_args(
+                    args=_default_args(
+                        mock_objective_target,
+                        jailbreak_names=["aim.yaml"],
+                        num_jailbreak_attempts=1,
+                        trials_per_objective=3,
+                    )
+                )
+            assert scenario.params["trials_per_objective"] == 3
+            assert scenario.params["num_jailbreak_attempts"] is None
+            await scenario.initialize_async()
+            assert [a.trial_index for a in scenario._atomic_attacks] == [1, 2, 3]
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -804,14 +858,17 @@ class TestJailbreakSystemPromptDelivery:
 class TestJailbreakResumePersistence:
     """Tests for resume-stable template persistence."""
 
+    @pytest.mark.parametrize("pending", [False, True])
     async def test_metadata_records_resolved_templates(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, pending: bool
     ):
         with _patch_seed_groups(mock_memory_seed_groups):
             scenario = Jailbreak(objective_scorer=mock_objective_scorer)
             scenario.set_params_from_args(
                 args=_default_args(mock_objective_target, jailbreak_names=["aim.yaml", "dan_11.yaml"])
             )
+            if pending:
+                await scenario.create_pending_run_async()
             await scenario.initialize_async()
             metadata = scenario._build_initial_scenario_metadata()
             assert metadata[_JAILBREAK_TEMPLATES_METADATA_KEY] == ["aim.yaml", "dan_11.yaml"]
@@ -1058,7 +1115,7 @@ class TestJailbreakMultiTurnDelivery:
             assert degraded_estimate.estimated_attack_count == 8
             assert [c.label for c in degraded_estimate.components] == ["Inline jailbreak delivery"]
 
-            # Incapable target with only jailbreak_multi_turn: raises ValueError
+            # Incapable target with only jailbreak_multi_turn: nothing to run, which readiness reports
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -1067,8 +1124,10 @@ class TestJailbreakMultiTurnDelivery:
                     "num_jailbreaks": 2,
                 }
             )
-            with pytest.raises(ValueError, match="requires an objective target with native multi-turn support"):
-                await scenario.get_run_size_estimate_async(target_is_configured=True)
+            unsupported_estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+            assert unsupported_estimate.estimated_attack_count == 0
+            [issue] = (await scenario.get_readiness_async()).issues
+            assert "No compatible techniques" in issue.reason
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -1090,8 +1149,8 @@ class TestJailbreakTechniqueModel:
         metadata = ScenarioRegistry()._build_metadata("airt.jailbreak", Jailbreak)
         assert set(metadata.all_techniques) == {_PROMPT_SENDING, _JAILBREAK_SYSTEM_PROMPT, _JAILBREAK_MULTI_TURN}
 
-    def test_scenario_version_is_four(self):
-        assert Jailbreak.VERSION == 4
+    def test_scenario_version_is_five(self):
+        assert Jailbreak.VERSION == 5
 
     def test_default_dataset_is_harmbench(self):
         assert Jailbreak.required_datasets() == ["harmbench"]

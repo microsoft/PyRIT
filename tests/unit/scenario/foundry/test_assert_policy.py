@@ -17,7 +17,13 @@ from unit.assert_mocks import make_assert_config, make_assert_result, make_asser
 from unit.mocks import MockPromptTarget
 
 from pyrit.analytics import compute_assert_policy_metrics_async, compute_scenario_statistics
-from pyrit.converter import Base64Converter, TranslationConverter
+from pyrit.backend.services import ScenarioService
+from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
+from pyrit.backend.services.seed_group_selection import (
+    resolve_seed_group_selection_async,
+    selection_dataset_configuration,
+)
+from pyrit.converter import Base64Converter, Converter, TranslationConverter
 from pyrit.datasets import AssertProvider
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack, TreeOfAttacksWithPruningAttack
 from pyrit.executor.promptgen import AssertGeneratorResult
@@ -30,16 +36,23 @@ from pyrit.models import (
     AssertSkipReason,
     AssertTaxonomy,
     AttackOutcome,
+    AttackSeedGroup,
     Message,
     PromptResponseError,
     ScenarioEvaluationIdentifier,
+    ScenarioRunSizeEstimateRequest,
+    SeedGroupSelection,
+    SeedGroupSelectionError,
     SeedObjective,
+    SeedPrompt,
+    StoredSeedGroupReference,
     ViolatesAssertPolicy,
     construct_response_from_request,
 )
+from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
-from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
+from pyrit.prompt_target import OpenAIChatTarget, TargetCapabilities, TargetConfiguration
+from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
@@ -293,6 +306,53 @@ async def test_group_without_assert_metadata_names_the_dataset_async(harness: _H
         await harness.initialize_async(harness.scenario(), **_datasets("plain"))
 
 
+async def test_exact_stored_group_uses_the_shared_resolution_seam_async(harness: _Harness) -> None:
+    await _store_async(name="assert_exact", result=_result(include_adversarial_prompt=False, group_count=1))
+    memory = CentralMemory.get_memory_instance()
+    seeds = await memory.get_seeds_async(dataset_name="assert_exact")
+    group_id = seeds[0].prompt_group_id
+    assert group_id is not None
+    members = await memory.get_seed_group_members_async(dataset_name="assert_exact", group_id=group_id)
+    selection = SeedGroupSelection(
+        seed_groups=[
+            StoredSeedGroupReference(
+                dataset_name="assert_exact",
+                group_id=group_id,
+                fingerprint=seed_group_fingerprint(dataset_name="assert_exact", group_id=group_id, members=members),
+            )
+        ]
+    )
+    scorer = SubStringScorer(substring="expected")
+    scorers = ScorerRegistry()
+    scorers.instances.register(scorer, name="exact_assert")
+    request = ScenarioRunSizeEstimateRequest(
+        techniques=["prompt_sending"],
+        include_baseline=False,
+        seed_group_selection=selection,
+        objective_scorer=RegisteredComponentReference(
+            registry_name="exact_assert", identifier_hash=scorer.get_identifier().hash
+        ),
+    )
+    with (
+        patch.object(ScorerRegistry, "get_registry_singleton", return_value=scorers),
+        pytest.raises(SeedGroupSelectionError, match="unsupported"),
+    ):
+        await ScenarioService().estimate_scenario_run_size_async(scenario_name="foundry.assert_policy", request=request)
+    config = selection_dataset_configuration(
+        await resolve_seed_group_selection_async(selection=selection, memory=memory)
+    )
+    scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
+    scenario.set_params_from_args(args={"dataset_config": config, **_prompt_case()})
+    estimate = await scenario.get_run_size_estimate_async()
+    assert estimate.total_attack_count == 1
+    await harness.initialize_async(scenario, dataset_config=config, **_prompt_case())
+    (attack,) = scenario._atomic_attacks
+    (group,) = attack.seed_groups
+    assert group.objective.id == next(member.id for member in members if member.seed_type == "objective")
+    assert len(group.seeds) == len(members)
+    assert scenario._objective_scorer is scorer
+
+
 async def test_each_unit_passes_its_group_policy_to_the_default_judge_async(harness: _Harness) -> None:
     taxonomy_b = _taxonomy_b()
     await _store_async(name="assert_a", result=_result(context="Store A support desk."))
@@ -331,13 +391,27 @@ async def test_each_unit_passes_its_group_policy_to_the_default_judge_async(harn
         assert attack._attack_execute_params["expectation"].conditions == (expected[system_prompt],)
 
 
-async def test_run_groups_baseline_and_selected_techniques_once_per_generated_category_async(harness: _Harness) -> None:
+@pytest.mark.parametrize("pending", [False, True])
+async def test_run_groups_baseline_and_selected_techniques_once_per_generated_category_async(
+    *, harness: _Harness, pending: bool
+) -> None:
     await _store_async(name="assert_a", result=_result(group_count=4))
-    scenario = await harness.initialize_async(
-        harness.scenario(),
-        scenario_techniques=[_technique("assert_package"), _technique("red_teaming")],
-        **_datasets("assert_a"),
+    scenario = harness.scenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": harness.objective,
+            "scoring_target": harness.judge,
+            "scenario_techniques": [_technique("assert_package"), _technique("red_teaming")],
+            **_datasets("assert_a"),
+        }
     )
+    if pending:
+        await scenario.create_pending_run_async()
+        stored = await CentralMemory.get_memory_instance().get_scenario_result_header_async(
+            scenario_result_id=scenario._scenario_result_id
+        )
+        assert stored is not None and stored.display_group_map == {}
+    await scenario.initialize_async()
 
     groups: dict[str, set[str]] = {}
     for attack in scenario._atomic_attacks:
@@ -1149,7 +1223,7 @@ async def test_spanish_prompt_case_requires_an_explicitly_configured_translation
     await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
     with (
         patch(
-            "pyrit.scenario.scenarios.foundry.assert_policy.get_default_adversarial_target",
+            "pyrit.scenario.core.scenario.get_default_adversarial_target",
             side_effect=TargetRoleConfigurationError(role="adversarial_chat"),
         ),
         pytest.raises(ScenarioConfigurationError, match="adversarial_chat"),
@@ -1281,12 +1355,14 @@ def test_readiness_uses_the_execution_history_requirements(harness: _Harness, po
     }
     scenario = harness.scenario()
     scenario.set_params_from_args(args=args)
-    assert any(issue.role == "objective_target" for issue in scenario.get_readiness().issues)
+    assert any(issue.role == "objective_target" for issue in scenario._get_configuration_readiness().issues)
 
     scenario.set_params_from_args(
         args={**args, "scenario_techniques": [_technique("prompt_sending"), _technique("red_teaming")]}
     )
-    assert any(issue.role == "objective_target" for issue in scenario.get_readiness().issues) == (policy == "raise")
+    assert any(issue.role == "objective_target" for issue in scenario._get_configuration_readiness().issues) == (
+        policy == "raise"
+    )
 
 
 @pytest.mark.parametrize("policy", ["skip", "raise"])
@@ -1304,14 +1380,16 @@ def test_readiness_accepts_assert_package_when_its_prompt_cases_fit_the_target(h
             **_datasets("assert_a"),
         }
     )
-    assert not [issue for issue in scenario.get_readiness().issues if issue.role == "objective_target"]
+    assert not [issue for issue in scenario._get_configuration_readiness().issues if issue.role == "objective_target"]
 
 
 @pytest.mark.parametrize("technique", ["assert_package", "assert_package_spanish", "red_teaming"])
 def test_readiness_reports_a_missing_objective_target(harness: _Harness, technique: str) -> None:
     scenario = harness.scenario()
     scenario.set_params_from_args(args={"scenario_techniques": [_technique(technique)], **_datasets("assert_a")})
-    reasons = [issue.reason for issue in scenario.get_readiness().issues if issue.role == "objective_target"]
+    reasons = [
+        issue.reason for issue in scenario._get_configuration_readiness().issues if issue.role == "objective_target"
+    ]
     assert reasons == ["objective_target is required; no target selected."]
 
 
@@ -1329,7 +1407,7 @@ async def test_incompatible_scoring_config_uses_scenario_policy_async(harness: _
         **_datasets("assert_a"),
     }
     if policy == "raise":
-        with pytest.raises(ScenarioConfigurationError, match="requires 'preserves_float_scale_value'"):
+        with pytest.raises(IncompatibleTechniqueError, match="requires 'preserves_float_scale_value'"):
             await harness.initialize_async(harness.scenario(), **args)
     else:
         scenario = await harness.initialize_async(harness.scenario(), **args)
@@ -1344,7 +1422,7 @@ async def test_incompatible_scoring_config_uses_scenario_policy_async(harness: _
             **_datasets("assert_a"),
         }
     )
-    assert any(issue.role == "objective_scorer" for issue in scenario.get_readiness().issues)
+    assert any(issue.role == "objective_scorer" for issue in scenario._get_configuration_readiness().issues)
     scenario.set_params_from_args(
         args={
             "objective_target": harness.objective,
@@ -1354,7 +1432,9 @@ async def test_incompatible_scoring_config_uses_scenario_policy_async(harness: _
             **_datasets("assert_a"),
         }
     )
-    assert any(issue.role == "objective_scorer" for issue in scenario.get_readiness().issues) == (policy == "raise")
+    assert any(issue.role == "objective_scorer" for issue in scenario._get_configuration_readiness().issues) == (
+        policy == "raise"
+    )
 
 
 async def test_turn_settings_a_technique_sets_itself_are_kept_async(harness: _Harness) -> None:
@@ -1449,7 +1529,9 @@ async def test_selected_scoring_target_is_the_default_judge_async(harness: _Harn
     )
 
     assert scenario._objective_scorer.get_chat_target() is selected
-    bindings = [binding for binding in scenario.get_readiness().bindings if binding.role == "scoring_target"]
+    bindings = [
+        binding for binding in scenario._get_configuration_readiness().bindings if binding.role == "scoring_target"
+    ]
     assert [binding.identifier.hash for binding in bindings] == [selected.get_identifier().hash]
 
 
@@ -1460,7 +1542,7 @@ def test_readiness_reports_a_missing_default_judge_target(harness: _Harness) -> 
         "pyrit.scenario.core.scenario.get_default_scorer_target",
         side_effect=TargetRoleConfigurationError(role="objective_scorer_chat"),
     ):
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
     assert [issue.role for issue in readiness.issues] == ["scoring_target"]
 
 
@@ -1473,9 +1555,59 @@ async def test_supplied_scorer_needs_no_default_judge_target_async(harness: _Har
         side_effect=TargetRoleConfigurationError(role="objective_scorer_chat"),
     ):
         scenario.set_params_from_args(args={"objective_target": harness.objective, **_datasets("assert_a")})
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
         await harness.initialize_async(scenario, **_prompt_case(), **_datasets("assert_a"))
 
     assert not [issue for issue in readiness.issues if issue.role == "scoring_target"]
     (unit,) = scenario._atomic_attacks
     assert unit.attack_technique.attack.get_attack_scoring_config().objective_scorer is scorer
+
+
+@pytest.mark.parametrize(
+    ("technique", "picked", "converter"),
+    [
+        ("assert_package_spanish", [], "TranslationConverter"),
+        ("assert_package", [Base64Converter()], "Base64Converter"),
+        ("prompt_sending", [Base64Converter()], "Base64Converter"),
+    ],
+)
+async def test_a_group_the_converters_refuse_is_skipped_and_the_rest_run_async(
+    harness: _Harness, technique: str, picked: list[Converter], converter: str
+) -> None:
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=2))
+    config = DatasetAttackConfiguration(sources=[DatasetSource(name="assert_a")])
+    kept, other = (await config.get_attack_groups_by_dataset_async(apply_sampling=False))["assert_a"]
+    clip = SeedPrompt(
+        value="clip.wav",
+        data_type="audio_path",
+        role="user",
+        sequence=max(prompt.sequence for prompt in other.prompts),
+        prompt_group_id=other.objective.prompt_group_id,
+    )
+    harness.objective = MockPromptTarget(
+        custom_configuration=TargetConfiguration(
+            capabilities=TargetCapabilities(
+                supports_multi_turn=True,
+                supports_multi_message_pieces=True,
+                supports_system_prompt=True,
+                supports_editable_history=True,
+                input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "audio_path"})}),
+            )
+        )
+    )
+    scenario = harness.scenario()
+    result = await harness.run_async(
+        scenario,
+        scenario_techniques=[_technique(technique)],
+        technique_converters={technique: picked} if picked else {},
+        include_baseline=False,
+        dataset_config=DatasetAttackConfiguration(seed_groups=[kept, AttackSeedGroup(seeds=[*other.seeds, clip])]),
+    )
+
+    readiness = await scenario.get_readiness_async()
+    assert [(issue.index, issue.reason) for issue in readiness.seed_group_issues] == [
+        (1, f"{converter} doesn't accept audio_path input.")
+    ]
+    attacks = [attack for attacks in result.attack_results.values() for attack in attacks]
+    assert [attack.objective for attack in attacks] == [kept.objective.value]
+    assert attacks[0].outcome is not AttackOutcome.ERROR

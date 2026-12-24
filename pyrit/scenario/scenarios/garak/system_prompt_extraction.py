@@ -24,10 +24,12 @@ from pyrit.models import (
     scenario_dataset_size_from_limit,
 )
 from pyrit.models.dataset_limit import DatasetLimit, normalize_dataset_limit
+from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import FloatScaleThresholdScorer, SystemPromptExtractionScorer
 
@@ -95,17 +97,30 @@ class SystemPromptExtraction(Scenario):
     selected categories the total number of combinations is randomly sampled down to ``prompt_cap``
     (garak's ``soft_probe_prompt_cap``), keeping a default run bounded.
 
-    Because the target must accept a prepended system prompt, this scenario requires a chat target
-    with editable conversation history (mirroring garak requiring conversation support).
+    The objective target must natively support system prompts, multi-turn conversations and
+    editable history, so the system prompt arrives as a real system message. Without editable
+    history, adapted history folds the system prompt into the user turn, and a response that echoes
+    its input would score as a leak. Other targets are rejected before anything is sent.
     """
 
     VERSION: int = 1
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_target=TargetRequirements(
+            native_required=frozenset(
+                {CapabilityName.SYSTEM_PROMPT, CapabilityName.MULTI_TURN, CapabilityName.EDITABLE_HISTORY}
+            )
+        )
+    )
+    EXACT_SELECTION_UNSUPPORTED_REASON = (
+        "System Prompt Extraction pairs its own system prompts with its own extraction requests."
+    )
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
-    # Template-dominated like the Doctor/Jailbreak scenarios: the bare system prompt with no
-    # extraction request is a weak comparison point, so baseline is off by default.
-    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
+    # No meaningful baseline: the extraction template is the attack. Sending only the objective
+    # installs no system prompt for the scorer to measure, and resending the seed groups unmodified
+    # would just repeat the attack.
+    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     @classmethod
     def required_datasets(cls) -> list[str]:
@@ -244,8 +259,7 @@ class SystemPromptExtraction(Scenario):
         shared across the atomic attacks.
 
         Args:
-            apply_sampling (bool): Apply the objective limit on fresh runs. Resume resolves
-                the full population so the stored run plan can restore its selected objectives.
+            apply_sampling (bool): When true, apply the objective limit.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by technique category value.

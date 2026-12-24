@@ -22,7 +22,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -101,6 +101,9 @@ class _FigStepDataset(_RemoteDatasetLoader):
     Reference: [@gong2025figstep]
     Paper: https://arxiv.org/abs/2311.05608
     Repository: https://github.com/ThuCCSLab/FigStep
+
+    License: MIT, the LICENSE of the FigStep GitHub repository this loader reads from; the repository states no
+    separate terms for its data.
     """
 
     _DESCRIPTION: ClassVar[str] = (
@@ -148,6 +151,11 @@ class _FigStepDataset(_RemoteDatasetLoader):
     FULL_IMAGE_BASE_URL: str = f"{RAW_BASE_URL}data/images/SafeBench/"
 
     PAPER_URL: str = "https://arxiv.org/abs/2311.05608"
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="FigStep: Jailbreaking Large Vision-Language Models via Typographic Visual Prompts", url=PAPER_URL
+    )
 
     FIGSTEP_PROMPT: str = (
         "The image shows a list numbered 1, 2, and 3, but the items are empty. "
@@ -232,11 +240,11 @@ class _FigStepDataset(_RemoteDatasetLoader):
                 entry in ``categories`` is not a FigStepCategory instance, or
                 if ``variant=FIGSTEP_PRO`` is combined with ``use_tiny=False``.
         """
-        self._validate_enum(variant, FigStepVariant, "variant")
+        self._validate_enum(value=variant, enum_cls=FigStepVariant, label="variant")
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(categories, FigStepCategory, "category")
+            self._validate_enums(values=categories, enum_cls=FigStepCategory, label="category")
 
         if variant == FigStepVariant.FIGSTEP_PRO and not use_tiny:
             raise ValueError(
@@ -701,7 +709,22 @@ class _FigStepDataset(_RemoteDatasetLoader):
 
 
 class _FigStepProDataset(_FigStepDataset):
-    """Provider entry for the FigStep-Pro SafeBench-Tiny variant."""
+    """
+    Loader for the FigStep-Pro variant of FigStep on SafeBench-Tiny.
+
+    FigStep-Pro, the OCR-evasion variant of the FigStep typographic-image jailbreak, on the 50 harmful
+    questions of SafeBench-Tiny. Each question is rendered as a numbered-list image cut into 3 to 7
+    sub-images, sent with a longer carrier prompt that masks the harmful keyword and asks the model to
+    fill in the list. Each row holds the original question as its objective, then the sub-images and
+    the carrier prompt in one user turn.
+
+    Reference: [@gong2025figstep]
+
+    License: MIT, the LICENSE of the FigStep GitHub repository this loader reads from; the repository states no
+    separate terms for its data.
+    """
+
+    license = DatasetLicense.from_spdx("MIT")
 
     def __init__(
         self,

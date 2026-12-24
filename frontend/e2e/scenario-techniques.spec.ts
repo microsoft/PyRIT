@@ -18,6 +18,7 @@ import type {
 } from '../src/types'
 import { presetEditorRoutePath, presetScannerRoutePath, PRESETS_ROUTE } from '../src/components/ScenarioPresets/presetRoutes'
 import { scenarioRunRoutePath } from '../src/utils/routeParams'
+import { openAccordion } from './_accordion'
 import { compatibilityHeaders, getCompatibilityId } from './_compatibility'
 
 const SCENARIO = 'technique_acceptance'
@@ -49,11 +50,21 @@ async function control(page: Page, action: EstimateAction): Promise<EstimateCont
   return response.json()
 }
 
-function nextEstimate(page: Page, scenario: string = SCENARIO): Promise<Response> {
-  return page.waitForResponse((response: Response): boolean =>
-    new URL(response.url()).pathname === `/api/scenarios/catalog/${scenario}/estimate`
-    && response.request().method() === 'POST',
-  )
+/**
+ * Waits for the estimate of a request with the given fields. An estimate the page sent before the
+ * awaited change can still answer after it; the page drops that answer, so the test must skip it too.
+ */
+function nextEstimate(
+  page: Page, expected: Partial<ScenarioRunSizeEstimateRequest> = {}, scenario: string = SCENARIO,
+): Promise<Response> {
+  return page.waitForResponse((response: Response): boolean => {
+    if (new URL(response.url()).pathname !== `/api/scenarios/catalog/${scenario}/estimate`
+      || response.request().method() !== 'POST') return false
+    const body: Record<string, unknown> = response.request().postDataJSON()
+    return Object.entries(expected).every(
+      ([field, value]: [string, unknown]): boolean => JSON.stringify(body[field]) === JSON.stringify(value),
+    )
+  })
 }
 
 async function readEstimate(response: Response, count: number, baseline: boolean): Promise<ScenarioRunSizeEstimateResponse> {
@@ -73,6 +84,16 @@ async function createPreset(page: Page, preset: ScenarioPreset): Promise<void> {
   const saved: ScenarioPresetResponse = await response.json()
   expect(saved.issues).toEqual([])
   expect(saved.origin).toBe('stored')
+}
+
+/** Presets outlive a test, so each repeat and retry saves its own. */
+function presetName(prefix: string, viewName: string, testInfo: TestInfo): string {
+  return `${prefix}_${viewName}_repeat${testInfo.repeatEachIndex}_retry${testInfo.retry}`
+}
+
+/** Opens a collapsible card and waits for its panel to stop moving, so a click inside it lands. */
+async function openCard(toggle: Locator, card: Locator): Promise<void> {
+  await openAccordion(toggle, card.locator('.fui-AccordionPanel'))
 }
 
 /** The GUI lists a stored scenario only inside a preset (a backend suite), so put it in one. */
@@ -168,7 +189,7 @@ for (const view of VIEWPORTS) {
     test('edits a saved preset and preserves its selection through real estimates and execution', async (
       { page }: { page: Page }, testInfo: TestInfo,
     ): Promise<void> => {
-      const name = `techniques_${view.name}_${testInfo.retry}`
+      const name = presetName('techniques', view.name, testInfo)
       const errors: string[] = []
       page.on('pageerror', (error: Error): void => { errors.push(error.message) })
       await createPreset(page, {
@@ -180,7 +201,10 @@ for (const view of VIEWPORTS) {
 
       await page.goto(PRESETS_ROUTE)
       await page.getByRole('region', { name: 'Default Labels' }).getByRole('button', { name: 'Clear', exact: true }).click()
-      await page.getByRole('button', { name: new RegExp(`^${name}_set 1 scenario`) }).click()
+      await openCard(
+        page.getByRole('button', { name: new RegExp(`^${name}_set 1 scenario`) }),
+        page.getByTestId(`registry-suite-${name}_set`),
+      )
       await page.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
       await expect(page).toHaveURL(presetEditorRoutePath(name))
       await expect(page.getByTestId('scenario-preset-editor')).toBeVisible({ timeout: 30_000 })
@@ -204,7 +228,7 @@ for (const view of VIEWPORTS) {
       const estimate = page.getByTestId('run-estimate')
       const total = estimate.getByRole('term').filter({ hasText: 'Total atomic attacks' })
         .locator('..').getByRole('definition')
-      const targeted = nextEstimate(page)
+      const targeted = nextEstimate(page, { target_name: TARGET })
       await page.getByRole('combobox', { name: 'Objective Target', exact: true }).selectOption(TARGET)
       const targetedResponse = await targeted
       expect(targetedResponse.request().postDataJSON()).toMatchObject({
@@ -214,7 +238,7 @@ for (const view of VIEWPORTS) {
       await expect(total).toHaveText('Up to 1')
       await expect(estimate.getByRole('status')).toHaveCount(0)
       await tabTo(page, page.getByRole('checkbox', { name: 'offline_rot13', exact: true }))
-      const selected = nextEstimate(page)
+      const selected = nextEstimate(page, { techniques: ['offline_base64', 'offline_rot13'] })
       await page.keyboard.press('Space')
       const selectedResponse = await selected
       expect(selectedResponse.request().postDataJSON()).toMatchObject({
@@ -229,7 +253,7 @@ for (const view of VIEWPORTS) {
       await expect(plain).toHaveAccessibleDescription(/at most 2.*[Cc]lear a selected technique/)
 
       await control(page, 'hold')
-      const held = nextEstimate(page)
+      const held = nextEstimate(page, { target_name: ALTERNATE_TARGET })
       await page.getByRole('combobox', { name: 'Objective Target', exact: true }).selectOption(ALTERNATE_TARGET)
       await expect.poll(async (): Promise<boolean> => (await control(page, 'status')).waiting).toBe(true)
       await expectSelection(page, ['offline_base64', 'offline_rot13'], false)
@@ -248,7 +272,7 @@ for (const view of VIEWPORTS) {
       await expectSelection(page, ['offline_base64', 'offline_rot13'], false)
 
       await control(page, 'fail')
-      const failed = nextEstimate(page)
+      const failed = nextEstimate(page, { include_baseline: true })
       await page.getByRole('checkbox', { name: 'baseline', exact: true }).check()
       const failedResponse = await failed
       expect(failedResponse.status()).toBe(503)
@@ -261,7 +285,7 @@ for (const view of VIEWPORTS) {
       await estimate.scrollIntoViewIfNeeded()
       await capture(page, testInfo, view.name, 'estimate-error')
 
-      const refreshed = nextEstimate(page)
+      const refreshed = nextEstimate(page, { include_baseline: true, target_name: TARGET })
       await page.getByRole('combobox', { name: 'Objective Target', exact: true }).selectOption(TARGET)
       const refreshedResponse = await refreshed
       await readEstimate(refreshedResponse, 3, true)
@@ -327,7 +351,10 @@ for (const view of VIEWPORTS) {
       })
       expect(configuration.status()).toBe(200)
       const savedConfiguration: RunScenarioRequest = await configuration.json()
-      expect(savedConfiguration).toMatchObject({ ...request })
+      const { prepare_in_background: prepareInBackground, ...durableRequest } = request
+      expect(prepareInBackground).toBe(true)
+      expect(savedConfiguration.prepare_in_background).toBe(false)
+      expect(savedConfiguration).toMatchObject(durableRequest)
       const progressResponse = await page.request.get(`/api/scenarios/runs/${runId}/progress`, {
         headers: compatibilityHeaders(),
       })
@@ -369,7 +396,10 @@ for (const view of VIEWPORTS) {
     ): Promise<void> => {
       await page.goto('/scanner/launch')
       // Scenarios registered outside PyRIT's packages are listed under Other scenarios.
-      await page.getByRole('button', { name: /^Other scenarios/ }).click()
+      await openCard(
+        page.getByRole('button', { name: /^Other scenarios/ }),
+        page.getByTestId('scenario-module-other-scenarios'),
+      )
       for (const [scenarioName, technique, policy, baseline] of [
         [SCENARIO, 'offline_plain', 'enabled', true],
         ['technique_no_baseline', 'offline_rot13', 'forbidden', false],
@@ -412,7 +442,7 @@ for (const view of VIEWPORTS) {
     test('keeps an unpinned preset tracking scenario defaults after a real description edit', async (
       { page }: { page: Page }, testInfo: TestInfo,
     ): Promise<void> => {
-      const name = `techniques_defaults_${view.name}_${testInfo.retry}`
+      const name = presetName('techniques_defaults', view.name, testInfo)
       await createPreset(page, { name, scenario_name: 'technique_optional_baseline' })
       await page.goto(presetEditorRoutePath(name))
       await expectSelection(page, ['offline_base64'], false)
@@ -424,7 +454,7 @@ for (const view of VIEWPORTS) {
       expect(saved.preset.include_baseline ?? null).toBeNull()
       await page.goto(presetScannerRoutePath('technique_optional_baseline', name))
       await expectSelection(page, ['offline_base64'], false)
-      const estimated = nextEstimate(page, 'technique_optional_baseline')
+      const estimated = nextEstimate(page, { target_name: TARGET }, 'technique_optional_baseline')
       await page.getByRole('combobox', { name: 'Objective Target', exact: true }).selectOption(TARGET)
       await readEstimate(await estimated, 1, false)
     })
@@ -432,7 +462,7 @@ for (const view of VIEWPORTS) {
     test('expands a saved aggregate using the real scenario catalog without selecting unrelated techniques', async (
       { page }: { page: Page }, testInfo: TestInfo,
     ): Promise<void> => {
-      const name = `techniques_aggregate_${view.name}_${testInfo.retry}`
+      const name = presetName('techniques_aggregate', view.name, testInfo)
       await createPreset(page, {
         name, scenario_name: SCENARIO, techniques: ['encoded'], include_baseline: false,
       })
@@ -444,10 +474,10 @@ for (const view of VIEWPORTS) {
     })
 
     test('creates a preset, adds and shares a scenario, removes it, and deletes the preset', async (
-      { page }: { page: Page },
+      { page }: { page: Page }, testInfo: TestInfo,
     ): Promise<void> => {
       const headers = compatibilityHeaders()
-      const name = `presets_${view.name}_${test.info().retry}`
+      const name = presetName('presets', view.name, testInfo)
       const firstScenario = `${name}_${SCENARIO}`
       const secondScenario = `${firstScenario}_2`
       const readSuite = async (suiteName: string) => page.request.get(`/api/scenario-suites/${suiteName}`, { headers })
@@ -471,7 +501,7 @@ for (const view of VIEWPORTS) {
       await create.getByRole('button', { name: 'Create', exact: true }).click()
       await expect(create).toHaveCount(0)
       await expect(card.getByRole('heading', { level: 2 })).toHaveText(`${name} 1 scenario`)
-      await expect(card.getByText(`Saved as ${firstScenario}`)).toBeVisible()
+      await expect(card.getByText(`Configuration: ${firstScenario}`)).toBeVisible()
 
       // Closing a dialog returns focus to the button that opened it.
       const editPreset = page.getByRole('button', { name: `Edit ${name}`, exact: true })
@@ -488,19 +518,19 @@ for (const view of VIEWPORTS) {
       await chooseScenario(add)
       await add.getByRole('button', { name: 'Add', exact: true }).click()
       await expect(add).toHaveCount(0)
-      await expect(card.getByText(`Saved as ${secondScenario}`)).toBeVisible()
+      await expect(card.getByText(`Configuration: ${secondScenario}`)).toBeVisible()
       const added = await (await readSuite(name)).json()
       expect(added.suite.entries.map((entry: { preset_name: string }) => entry.preset_name))
         .toEqual([firstScenario, secondScenario])
 
       await createSuiteHolding(page, `${name}_shared`, firstScenario)
       await page.reload()
-      await toggle.click()
+      await openCard(toggle, card)
       await expect(card.getByTestId(`suite-member-${added.suite.entries[0].entry_id}`))
         .toContainText('Also in 1 other preset')
       await card.getByRole('button', { name: `Edit ${firstScenario}`, exact: true }).click()
-      const warning = page.getByRole('dialog', { name: `${SCENARIO} is shared` })
-      await expect(warning).toContainText(`This scenario is also used in ${name}_shared.`)
+      const warning = page.getByRole('dialog', { name: `${firstScenario} is shared` })
+      await expect(warning).toContainText(`This scenario configuration is also used in ${name}_shared.`)
       await warning.getByRole('button', { name: 'Cancel', exact: true }).click()
       await expect(card.getByRole('button', { name: `Edit ${firstScenario}`, exact: true })).toBeFocused()
       await card.getByRole('button', { name: `Edit ${firstScenario}`, exact: true }).click()
@@ -509,12 +539,23 @@ for (const view of VIEWPORTS) {
       await expect(page.getByRole('heading', { level: 1, name: `Edit ${SCENARIO}` })).toBeVisible()
       await page.getByRole('button', { name: 'Cancel', exact: true }).click()
 
-      await toggle.click()
+      await openCard(toggle, card)
       await card.getByRole('button', { name: `Remove ${secondScenario} from ${name}`, exact: true }).click()
       await expect(card.getByRole('heading', { level: 2 })).toHaveText(`${name} 1 scenario`)
       const removed = await (await readSuite(name)).json()
       expect(removed.suite.entries.map((entry: { preset_name: string }) => entry.preset_name)).toEqual([firstScenario])
       expect((await readPreset(page, secondScenario)).preset.scenario_name).toBe(SCENARIO)
+
+      // Removing a scenario only removes it from the preset, so its saved configuration can be added back.
+      await addScenario.click()
+      await add.getByRole('radio', { name: 'A saved scenario configuration' }).click()
+      await add.getByRole('combobox', { name: /^Scenario configuration/ }).click()
+      await page.getByRole('option', { name: `${secondScenario} (${SCENARIO})`, exact: true }).click()
+      await add.getByRole('button', { name: 'Add', exact: true }).click()
+      await expect(add).toHaveCount(0)
+      const readded = await (await readSuite(name)).json()
+      expect(readded.suite.entries.map((entry: { preset_name: string }) => entry.preset_name))
+        .toEqual([firstScenario, secondScenario])
 
       const deletePreset = page.getByRole('button', { name: `Delete ${name}`, exact: true })
       await deletePreset.click()

@@ -7,25 +7,26 @@ import {
   DialogContent,
   DialogSurface,
   DialogTitle,
-  MessageBar,
-  MessageBarBody,
   Text,
 } from '@fluentui/react-components'
 
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
+import type { ReadinessFailure } from '@/hooks/useReadinessCheck'
 import type { Parameter, ScenarioRunEstimateState, TechniqueOverride } from '@/types'
 
+import ReadinessMessages from './ReadinessMessages'
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import { ScenarioRunEstimateDetails } from './ScenarioRunEstimate'
 import { estimateFromState, formatEffectiveParameterPreview } from './scenarioLaunchPresentation'
 
-/** Which datasets a confirmed run would replace, and how sure the backend answer is. */
-export interface DatasetRefreshPreview {
+/** The library's answer to whether the previewed scan can launch. */
+export interface ReadinessPreview {
   checking: boolean
-  unconfirmed: boolean
-  refreshed: string[]
-  edited: string[]
-  unchecked: string[]
+  /** The failed check of the current request, or null. */
+  failure: ReadinessFailure | null
+  /** Why the scan can't launch yet, as Launch scan lists them, from the current answer only. */
+  issues: string[]
+  onRetry: () => void
 }
 
 /** The datasets section of the run preview, or null when the scenario takes no dataset input. */
@@ -44,7 +45,6 @@ interface ScenarioRunPreviewDialogProps {
   onOpenChange: (open: boolean) => void
   onCancel: () => void
   onConfirm: () => void
-  refresh: DatasetRefreshPreview
   /** The objective target name, or null when the scenario takes no target. */
   objectiveTarget: string | null
   /** The objective scorer label, or null when the scenario takes no objective scorer. */
@@ -60,6 +60,8 @@ interface ScenarioRunPreviewDialogProps {
   /** Preset parameters sent verbatim that have no rendered field, already formatted. */
   carriedParameters?: { name: string, value: string }[]
   estimateState: ScenarioRunEstimateState
+  /** What readiness says about the previewed scan. The caller also disables Confirm through `confirmDisabled`. */
+  readiness: ReadinessPreview
 }
 
 export default function ScenarioRunPreviewDialog({
@@ -69,7 +71,6 @@ export default function ScenarioRunPreviewDialog({
   onOpenChange,
   onCancel,
   onConfirm,
-  refresh,
   objectiveTarget,
   objectiveScorer = null,
   adversarialTarget,
@@ -80,6 +81,7 @@ export default function ScenarioRunPreviewDialog({
   scenarioParamValues,
   carriedParameters = [],
   estimateState,
+  readiness,
 }: ScenarioRunPreviewDialogProps) {
   const styles = useScenarioDetailStyles()
   const estimate = estimateFromState(estimateState)
@@ -89,27 +91,15 @@ export default function ScenarioRunPreviewDialog({
         <DialogBody>
           <DialogTitle>Run preview</DialogTitle>
           <DialogContent className={styles.dialogContent}>
-            {refresh.checking && <Text role="status">Checking dataset refresh policies...</Text>}
-            {refresh.unconfirmed && <MessageBar intent="warning">
-              <MessageBarBody role="alert">
-                Cannot confirm which datasets will refresh. The backend settings could not be checked for this
-                request. A refresh replaces the full stored dataset, can remove manual edits, and can prevent
-                older runs from resuming. Filters and objective limits do not limit replacement.
-              </MessageBarBody>
-            </MessageBar>}
-            {refresh.refreshed.length > 0 && <MessageBar intent="warning">
-              <MessageBarBody role="alert">
-                Refresh will replace the full stored datasets: {refresh.refreshed.join(', ')}.
-                Filters and objective limits do not limit replacement. This can remove manual edits
-                and prevent older runs from resuming. Use a new dataset name to keep both batches.
-                {refresh.edited.length > 0 && <Text block>
-                  User or unknown-origin data will be replaced: {refresh.edited.join(', ')}.
-                </Text>}
-                {refresh.unchecked.length > 0 && <Text block>
-                  Existing data could not be checked for: {refresh.unchecked.join(', ')}.
-                </Text>}
-              </MessageBarBody>
-            </MessageBar>}
+            <ReadinessMessages
+              subject="this scan"
+              checking={readiness.checking}
+              issues={readiness.issues}
+              failure={readiness.failure}
+              issuesLabel="Scan configuration issues"
+              errorLabel="Scan readiness error"
+              onRetry={readiness.onRetry}
+            />
             <dl className={styles.previewList}>
               <div className={styles.previewGroup}>
                 {objectiveTarget !== null && <>

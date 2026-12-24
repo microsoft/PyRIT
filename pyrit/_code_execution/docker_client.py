@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
+from pyrit._code_execution.capabilities import ExecutionCapabilities, RuntimeProfile
 from pyrit._code_execution.client import ExecutionInfrastructureError
 from pyrit.common.task_utils import gather_with_cleanup_async
 from pyrit.models import ComponentIdentifier
@@ -92,12 +93,14 @@ class DockerRuntimeProfile:
     """
     Configure a trusted, digest-pinned image and its program interpreter.
 
-    The command is followed by the program's path and the invocation's arguments.
+    The command is followed by the program's path and the invocation's arguments. ``description`` tells a
+    model what the runtime is, as ``RuntimeProfile`` does.
     """
 
     image: str
     command: tuple[str, ...]
     program_filename: str = "main.py"
+    description: str = ""
 
     def __post_init__(self) -> None:
         """
@@ -163,6 +166,13 @@ class DockerExecutionClient:
 
     _READ_CHUNK_BYTES = 1 << 16
     _CONTROL_TIMEOUT_SECONDS = 30.0
+    # The program and its input travel through files and pipes; its arguments go on a command line.
+    # Windows quoting can double the arguments and adds a separator and two quotes to each, and its
+    # command line holds at most 32,767 characters. These limits keep the arguments to at most
+    # 2 * 8,192 + 3 * 1,024 = 19,456 characters, which leaves room for Docker's own options and paths.
+    _MAX_INPUT_BYTES = 64 << 20
+    _MAX_ARGUMENTS_BYTES = 8_192
+    _MAX_ARGUMENTS = 1_024
 
     def __init__(
         self,
@@ -182,7 +192,7 @@ class DockerExecutionClient:
             profiles (Mapping[_RuntimeProfileName, DockerRuntimeProfile]): Names and their trusted
                 runtime configurations.
             docker_executable (str): The Docker command line client to call.
-            timeout_seconds (float): Wall-clock limit for each invocation.
+            timeout_seconds (float): Wall-clock limit for each invocation, including starting its container.
             memory (str): Memory limit for each container, in Docker's notation, such as ``256m``.
             cpus (float): CPU limit for each container.
             pids_limit (int): Most processes a container may hold.
@@ -208,6 +218,22 @@ class DockerExecutionClient:
         self._pids_limit = pids_limit
         self._max_output_bytes = max_output_bytes
         self._temp_root = Path(tempfile.gettempdir())
+        self._capabilities = ExecutionCapabilities(
+            runtime_profiles=tuple(
+                RuntimeProfile(name=name, description=profile.description)
+                for name, profile in sorted(self._profiles.items())
+            ),
+            fresh_per_invocation=True,  # every invocation gets a new container
+            description="a disposable Docker container with no network",
+            max_input_bytes=self._MAX_INPUT_BYTES,
+            max_arguments_bytes=self._MAX_ARGUMENTS_BYTES,
+            max_arguments=self._MAX_ARGUMENTS,
+            max_timeout_seconds=self._timeout_seconds,
+            default_timeout_seconds=self._timeout_seconds,
+            # One deadline covers starting the container as well as the program, so a shorter one
+            # could expire before the program starts.
+            min_timeout_seconds=self._timeout_seconds,
+        )
 
     def get_identifier(self) -> ComponentIdentifier:
         """
@@ -236,51 +262,68 @@ class DockerExecutionClient:
             },
         )
 
-    def get_runtime_profile_names(self) -> frozenset[_RuntimeProfileName]:
+    def get_capabilities(self) -> ExecutionCapabilities:
         """
-        Return the configured runtime profile names.
+        Return the configured runtimes and limits.
 
         Returns:
-            frozenset[_RuntimeProfileName]: Names that select the configured runtimes.
+            ExecutionCapabilities: One runtime per profile, and ``fresh_per_invocation``, because every
+            invocation gets a new container. Every invocation gets the configured timeout,
+            since its deadline also covers starting the container. Arguments are limited to 8 KiB and
+            1,024 arguments because they go on a command line, which quoting can double.
         """
-        return frozenset(self._profiles)
+        return self._capabilities
 
     async def execute_async(
-        self, *, program: str, runtime_profile_name: _RuntimeProfileName, invocations: tuple[_ProgramInvocation, ...]
+        self,
+        *,
+        program: str,
+        runtime_profile_name: _RuntimeProfileName,
+        invocations: tuple[_ProgramInvocation, ...],
+        timeout_seconds: float | None = None,
     ) -> _ExecutionRun:
         """
         Run each invocation in a fresh container, in order.
 
         Args:
             program (str): The program text, written to a read-only file in the container.
-            runtime_profile_name (_RuntimeProfileName): A key from ``profiles``, also returned by
-                ``get_runtime_profile_names``. The key selects a trusted image and command.
+            runtime_profile_name (_RuntimeProfileName): A key from ``profiles``, also named in
+                ``get_capabilities``. The key selects a trusted image and command.
             invocations (tuple[_ProgramInvocation, ...]): The arguments and input of each run.
+            timeout_seconds (float | None): The time limit of each run. Docker accepts only its configured
+                ``timeout_seconds``, which is also the default, because the deadline also covers starting
+                the container.
 
         Returns:
             _ExecutionRun: One event per invocation that ran. If Docker fails after some
             invocations ran, the run holds those events and the reason it stopped.
 
         Raises:
-            ValueError: If the runtime profile is not configured or there are no invocations.
+            ExecutionInputError: If the runtime profile is not configured, there are no invocations,
+                or the request exceeds a limit. Nothing runs.
             ExecutionInfrastructureError: If the backend cannot enforce the limits, the image declares
                 volumes, or no invocation could be run.
         """
-        profile = self._profiles.get(runtime_profile_name)
-        if profile is None:
-            raise ValueError(f"Runtime profile name {runtime_profile_name!r} is not configured.")
-        if not invocations:
-            raise ValueError("At least one program invocation is required.")
+        timeout = self._capabilities.validate_request(
+            program=program,
+            runtime_profile_name=runtime_profile_name,
+            invocations=invocations,
+            timeout_seconds=timeout_seconds,
+        )
+        profile = self._profiles[runtime_profile_name]
         await self._validate_backend_async(profile=profile)
         workspace_dir = self._temp_root / f"pyrit-program-{uuid.uuid4().hex}"
         program_dir = workspace_dir / "program"
         program_path = program_dir / profile.program_filename
         try:
-            await _finish_work_async(
-                asyncio.to_thread(
-                    self._write_program, workspace_dir=workspace_dir, program_path=program_path, program=program
+            try:
+                await _finish_work_async(
+                    asyncio.to_thread(
+                        self._write_program, workspace_dir=workspace_dir, program_path=program_path, program=program
+                    )
                 )
-            )
+            except OSError as error:
+                raise ExecutionInfrastructureError(f"could not write the program: {error}", invoked=False) from error
             events: list[_ProgramExecutionEvent] = []
             for index, invocation in enumerate(invocations):
                 try:
@@ -290,6 +333,7 @@ class DockerExecutionClient:
                         profile=profile,
                         program_dir=program_dir,
                         invocation=invocation,
+                        timeout_seconds=timeout,
                     )
                 except ExecutionInfrastructureError as error:
                     if not events:
@@ -322,21 +366,27 @@ class DockerExecutionClient:
             "{{.CgroupDriver}} {{.MemoryLimit}} {{.SwapLimit}} {{.CPUCfsPeriod}} {{.CPUCfsQuota}} {{.PidsLimit}}",
         )
         if status != 0:
-            raise ExecutionInfrastructureError(f"could not inspect Docker resource support: {output.strip()[:300]}")
+            raise ExecutionInfrastructureError(
+                f"could not inspect Docker resource support: {output.strip()[:300]}", invoked=False
+            )
         fields = output.split()
         if len(fields) != 6 or fields[0] not in ("cgroupfs", "systemd") or fields[1:] != ["true"] * 5:
             raise ExecutionInfrastructureError(
                 "Docker must support cgroup memory, swap, CPU, and process limits; "
-                f"check controller delegation on rootless hosts (reported: {output.strip()[:300]})."
+                f"check controller delegation on rootless hosts (reported: {output.strip()[:300]}).",
+                invoked=False,
             )
         status, output = await self._control_async(
             "image", "inspect", "--format", "{{json .Config.Volumes}}", profile.image
         )
         if status != 0:
-            raise ExecutionInfrastructureError(f"could not inspect the runtime image: {output.strip()[:300]}")
+            raise ExecutionInfrastructureError(
+                f"could not inspect the runtime image: {output.strip()[:300]}", invoked=False
+            )
         if output.strip() not in ("null", "{}"):
             raise ExecutionInfrastructureError(
-                "Runtime images must not declare volumes, which can bypass the bounded tmpfs storage policy."
+                "Runtime images must not declare volumes, which can bypass the bounded tmpfs storage policy.",
+                invoked=False,
             )
 
     @staticmethod
@@ -365,6 +415,7 @@ class DockerExecutionClient:
         profile: DockerRuntimeProfile,
         program_dir: Path,
         invocation: _ProgramInvocation,
+        timeout_seconds: float,
     ) -> tuple[_ProgramExecutionEvent, str | None]:
         """
         Run one invocation in a new container and remove the container afterwards.
@@ -383,7 +434,7 @@ class DockerExecutionClient:
             name=name, profile=profile, program_dir=program_dir, resolved_command=resolved_command
         )
         started = time.monotonic()
-        deadline = started + self._timeout_seconds
+        deadline = started + timeout_seconds
         startup = asyncio.create_task(self._start_client_async(argv=argv))
         cleanup_warning: str | None = None
         try:
@@ -435,7 +486,7 @@ class DockerExecutionClient:
                 stderr=asyncio.subprocess.PIPE,
             )
         except OSError as error:
-            raise ExecutionInfrastructureError(f"could not start {self._docker!r}: {error}") from error
+            raise ExecutionInfrastructureError(f"could not start {self._docker!r}: {error}", invoked=False) from error
 
     async def _cleanup_invocation_async(
         self, *, startup: asyncio.Task[asyncio.subprocess.Process], name: str
@@ -655,6 +706,7 @@ class DockerExecutionClient:
 
         Raises:
             ExecutionInfrastructureError: If the container does not exist, never started, or has invalid state.
+                Only a container Docker reports as never started is known not to have run the program.
         """
         returncode, output = await self._control_async(
             "inspect",
@@ -663,10 +715,15 @@ class DockerExecutionClient:
             name,
         )
         fields = output.split()
-        if returncode != 0 or len(fields) != 4 or fields[3] == _NEVER_STARTED:
+        never_started = returncode == 0 and len(fields) == 4 and fields[3] == _NEVER_STARTED
+        if returncode != 0 or len(fields) != 4 or never_started:
             lines = [line.strip() for line in cli_stderr.decode("utf-8", errors="replace").splitlines() if line.strip()]
             detail = lines[0][:500] if lines else output.strip()[:500]
-            raise ExecutionInfrastructureError(f"the container did not start: {detail or 'unknown Docker failure'}")
+            if never_started:
+                raise ExecutionInfrastructureError(
+                    f"the container did not start: {detail or 'unknown Docker failure'}", invoked=False
+                )
+            raise ExecutionInfrastructureError(f"could not inspect the container: {detail or 'unknown Docker failure'}")
         try:
             exit_code = int(fields[1])
         except ValueError as error:

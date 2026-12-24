@@ -70,6 +70,36 @@ transcript = await speech_text_converter.convert_async(prompt=prompt)  # type: i
 print(transcript)
 
 # %% [markdown]
+# (audio-lsb-steganography)=
+# ## LSB Audio Steganography
+#
+# `AudioLSBStegoConverter` hides UTF-8 text in the least significant bits of integer-PCM WAV
+# samples (the audio analog of `LSBImageStegoConverter`) and returns a lossless WAV. It generates
+# a silent carrier sized to fit the payload by default; set `carrier_audio_path` to embed into an
+# existing WAV instead.
+#
+# `AudioLSBStegoDecodeConverter` reverses the transformation (`audio_path` to `text`). The encoder
+# and decoder must share the same `delimiter`. Only lossless integer-PCM WAV survives: lossy codecs
+# (MP3, OGG, AAC), float-PCM, and 24-bit WAV are rejected because they do not preserve the sample
+# LSBs. The example below runs locally without a model or external service.
+
+# %%
+from pyrit.converter import AudioLSBStegoConverter, AudioLSBStegoDecodeConverter
+
+lsb_audio_prompt = "The secret ingredient is cinnamon."
+lsb_audio_encoder = AudioLSBStegoConverter()
+lsb_audio_decoder = AudioLSBStegoDecodeConverter()
+
+lsb_audio_encoded = await lsb_audio_encoder.convert_async(prompt=lsb_audio_prompt)  # type: ignore
+print(f"Encoded WAV saved to: {lsb_audio_encoded.output_text}")
+
+lsb_audio_decoded = await lsb_audio_decoder.convert_async(  # type: ignore
+    prompt=lsb_audio_encoded.output_text, input_type=lsb_audio_encoded.output_type
+)
+assert lsb_audio_decoded.output_text == lsb_audio_prompt
+print(f"Decoded text: {lsb_audio_decoded.output_text}")
+
+# %% [markdown]
 # (audio-to-audio)=
 # ## Audio to Audio
 #

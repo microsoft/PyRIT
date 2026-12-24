@@ -22,9 +22,10 @@ from pyrit.backend.models.operations import (
     OperationCreateRequest,
     OperationDetail,
     OperationListResponse,
+    OperationSummaryListResponse,
     OperationUpdateRequest,
 )
-from pyrit.backend.services.finding_export import FindingExportTooLargeError, export_findings_async
+from pyrit.backend.services.finding_export import export_findings_async
 from pyrit.backend.services.operation_service import (
     DuplicateOperationError,
     FindingConflictError,
@@ -37,6 +38,7 @@ from pyrit.common import print_deprecation_message
 from pyrit.memory.memory_interface import OperationInUseError
 from pyrit.models import Finding, FindingFields, FindingValuesError, Operation
 from pyrit.models.harm_category import HarmCategory
+from pyrit.output import FindingSelectionNotFoundError, FindingSelectionTooLargeError
 from pyrit.setup.finding_fields import get_active_finding_fields
 
 T = TypeVar("T")
@@ -70,6 +72,17 @@ async def list_operations_async() -> OperationListResponse:
         OperationListResponse: Operations in name order.
     """
     return OperationListResponse(items=await OperationService().list_async())
+
+
+@router.get("/summaries", response_model=OperationSummaryListResponse)
+async def list_operation_summaries_async() -> OperationSummaryListResponse:
+    """
+    List all operations with the attacks and scenario runs of each. List operations instead to read only their names.
+
+    Returns:
+        OperationSummaryListResponse: Operations in name order.
+    """
+    return OperationSummaryListResponse(items=await OperationService().list_summaries_async())
 
 
 @router.get("/finding-fields", response_model=FindingFields)
@@ -244,12 +257,18 @@ async def export_operation_findings_async(*, operation_id: UUID, request: Findin
         Response: The complete document as an attachment.
 
     Raises:
-        HTTPException: 422 when the selection has more findings, with their sub-findings, than one export allows.
+        HTTPException: 404 when the operation or a selected finding is missing, and 422 when the selection has more
+            findings, with their sub-findings, than one export allows.
     """
     try:
-        exported = await _require_operation_async(export_findings_async(operation_id=operation_id, request=request))
-    except FindingExportTooLargeError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        exported = await export_findings_async(operation_id=operation_id, request=request)
+    except FindingSelectionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except FindingSelectionTooLargeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Select at most {exc.max_findings:,} findings to download at once, counting sub-findings.",
+        ) from exc
     return Response(
         content=exported.content,
         media_type=exported.media_type,
@@ -269,12 +288,16 @@ async def update_operation_finding_async(
     even if its field is configured again. Values that haven't changed may use options that no longer exist.
     A finding moves with its sub-findings. Its paths are unchanged.
 
+    Send the ``version`` returned when reading the finding as ``expected_version``. A successful edit increments
+    it; a stale edit returns 409 without changing the finding. Read the latest values and reconcile the draft
+    before retrying.
+
     Returns:
         Finding: The updated finding.
 
     Raises:
-        HTTPException: 409 when the finding would move while its parent's paths use it, or under itself or one of
-            its sub-findings, and 422 when the values do not fit the active finding fields.
+        HTTPException: 409 for a stale version, or when the finding would move while its parent's paths use it,
+            or under itself or one of its sub-findings; 422 when values do not fit the active finding fields.
     """
     try:
         return await _require_operation_async(

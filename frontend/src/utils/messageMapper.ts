@@ -7,6 +7,7 @@ import type {
   Message,
   MessageAttachment,
   MessageDisplayPiece,
+  MessagePieceConverters,
   MessageError,
   MessagePieceRequest,
 } from '@/types'
@@ -176,19 +177,25 @@ function isReasoningDataType(dataType: string): boolean {
  */
 function extractReasoningSummaries(value: string): string[] {
   try {
-    const parsed = JSON.parse(value)
-    if (parsed?.summary && Array.isArray(parsed.summary)) {
-      const texts = parsed.summary
-        .filter((s: { type?: string; text?: string }) => s.text)
-        .map((s: { text: string }) => s.text)
+    const parsed = JSON.parse(value) as unknown
+    if (typeof parsed !== 'object' || parsed === null) {
+      return []
+    }
+    if ('summary' in parsed && Array.isArray(parsed.summary)) {
+      const texts = (parsed.summary as unknown[])
+        .filter((s): s is { text: string } => (
+          typeof s === 'object' && s !== null && 'text' in s && typeof (s as { text?: unknown }).text === 'string'
+            && (s as { text: string }).text.length > 0
+        ))
+        .map((s) => s.text)
       if (texts.length > 0) return texts
     }
     // If summaries are empty but there's readable content, show that
-    if (typeof parsed?.content === 'string' && parsed.content.trim()) {
+    if ('content' in parsed && typeof parsed.content === 'string' && parsed.content.trim()) {
       return [parsed.content]
     }
     // Reasoning occurred but content is encrypted or empty
-    if (parsed?.type === 'reasoning') {
+    if ('type' in parsed && parsed.type === 'reasoning') {
       return ['(Reasoning was performed but details are not available)']
     }
   } catch {
@@ -333,7 +340,7 @@ function mediaPieceScoreFilename(piece: BackendMessagePiece): string {
  * Extract an error from a backend message piece, if any.
  */
 function pieceToError(piece: BackendMessagePiece): MessageError | undefined {
-  if (piece.response_error && piece.response_error !== 'none') {
+  if (piece.response_error !== 'none') {
     const fallbackDescriptions: Record<string, string> = {
       blocked: 'The target blocked this message.',
       processing: 'The target could not process this message.',
@@ -359,10 +366,21 @@ export function backendMessageToFrontend(msg: BackendMessage): Message {
   const attachments: MessageAttachment[] = []
   const originalAttachments: MessageAttachment[] = []
   const displayPieces: MessageDisplayPiece[] = []
+  const pieceConverters: MessagePieceConverters[] = []
   const reasoningSummaries: string[] = []
   let error: MessageError | undefined
 
   for (const [pieceIndex, piece] of msg.message_pieces.entries()) {
+    // Converter identity is provenance for the piece whatever else happens to
+    // it below (error, reasoning, media), so it is read before any branch can
+    // skip the piece. Class names only: an identifier's params and child
+    // targets can hold endpoints and configuration a transcript must not carry.
+    const converters = (piece.converter_identifiers ?? [])
+      .map((identifier) => identifier.class_name)
+      .filter((name): name is string => typeof name === 'string' && name !== '')
+    if (converters.length > 0) {
+      pieceConverters.push({ pieceIndex, converters })
+    }
     // Check for errors
     const pieceError = pieceToError(piece)
     if (pieceError && !error) {
@@ -468,6 +486,7 @@ export function backendMessageToFrontend(msg: BackendMessage): Message {
     reasoningSummaries: reasoningSummaries.length > 0 ? reasoningSummaries : undefined,
     originalContent: hasTextDiff ? originalContent : undefined,
     originalAttachments: hasMediaDiff ? originalAttachments : undefined,
+    pieceConverters: pieceConverters.length > 0 ? pieceConverters : undefined,
   }
 }
 

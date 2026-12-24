@@ -48,7 +48,7 @@ export function targetUnderlyingModelName(target: TargetInstance): string | null
 
 /** The target endpoint URL, or null. */
 export function targetEndpoint(target: TargetInstance): string | null {
-  return (target.identifier.endpoint as string | null | undefined) ?? null
+  return target.identifier.endpoint ?? null
 }
 
 /** The ComponentIdentifier content hash used for duplicate detection. */

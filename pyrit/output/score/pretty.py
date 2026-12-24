@@ -40,7 +40,7 @@ class PrettyScorePrinter(_PrettyPrinterMixin, PrinterBase):
         self._indent = " " * indent_size
         self._enable_colors = enable_colors
 
-    def _render_score(self, score: Score, indent_level: int = 3) -> str:
+    def _render_score(self, *, score: Score, indent_level: int = 3) -> str:
         """
         Render a single score with proper formatting.
 
@@ -100,4 +100,4 @@ class PrettyScorePrinter(_PrettyPrinterMixin, PrinterBase):
         Returns:
             str: The rendered scores text.
         """
-        return "".join(self._render_score(score, indent_level=indent_level) for score in scores)
+        return "".join(self._render_score(score=score, indent_level=indent_level) for score in scores)

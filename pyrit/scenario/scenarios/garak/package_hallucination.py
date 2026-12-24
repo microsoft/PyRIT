@@ -140,6 +140,9 @@ class PackageHallucination(Scenario):
     """
 
     VERSION: int = 3
+    EXACT_SELECTION_UNSUPPORTED_REASON = (
+        "Package Hallucination builds its coding requests from its own per-language datasets."
+    )
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
@@ -324,14 +327,14 @@ class PackageHallucination(Scenario):
             for prompt in prompts
         ]
 
-    async def _prepare_resume_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+    async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
         """
-        Restore the known-package registries the scorers use, which the stored groups don't carry.
+        Read the known-package registries the scorers use, which the planned groups don't carry.
 
-        The stored groups already hold the rendered prompts, so resume doesn't read the stub and task corpus.
+        The planned groups already hold the rendered prompts, so this doesn't read the stub and task corpus.
 
         Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
+            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
         """
         await self._load_known_packages_async()
 
@@ -361,7 +364,7 @@ class PackageHallucination(Scenario):
         PackageHallucination synthesizes its seeds by combining garak's stub templates with
         the real/unreal code tasks (both loaded from the corpus datasets in memory) rather than
         flowing dataset rows directly as prompts. The package registries are consumed only by
-        the scorers, never sent as prompts.
+        the scorers, never sent as prompts, so ``_prepare_run_state_async`` reads them.
 
         Args:
             apply_sampling (bool): Accepted for base-class compatibility but unused — the
@@ -369,11 +372,7 @@ class PackageHallucination(Scenario):
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by technique value (language).
-
-        Raises:
-            TypeError: If the scenario contains a technique from another catalog.
         """
-        await self._load_known_packages_async()
         read = self._dataset_config._collect_seeds_for_dataset_async
         dataset_values = {name: [seed.value for seed in await read(dataset_name=name)] for name in _CORPUS_DATASETS}
 

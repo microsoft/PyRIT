@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import os
 import sqlite3
 import sys
@@ -9,7 +10,7 @@ import time
 import weakref
 from collections.abc import AsyncGenerator, Generator, Iterator
 from contextlib import closing, contextmanager
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
@@ -22,6 +23,7 @@ from pyrit.common.path import DATASETS_PATH
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, SQLiteMemory, migration
 from pyrit.models import SeedDataset
+from pyrit.prompt_target import configure_target_health_checks
 from pyrit.setup.finding_fields import reset_active_finding_fields
 from test_support.async_fixture_errors import pytest_fixture_setup  # noqa: F401
 from test_support.fixtures import use_sqlite_memory
@@ -82,12 +84,30 @@ def _note_sqlite_busy_wait(context: ExceptionContext) -> None:
         )
 
 
+@pytest.fixture(autouse=True)
+def disable_target_health_checks() -> None:
+    """
+    Keep target health checks off for unit tests, which use mock targets and often count their requests.
+
+    Tests of the checks turn them on with the ``target_health_checks_on`` fixture.
+    """
+    configure_target_health_checks(enabled=False)
+
+
+@pytest.fixture
+def target_health_checks_on() -> Generator[None, None, None]:
+    """Turn target health checks on for one test."""
+    configure_target_health_checks(enabled=True)
+    yield
+    configure_target_health_checks(enabled=False)
+
+
 @pytest.fixture
 def block_dataset_provider_lookup() -> Generator[AsyncMock, None, None]:
     """Block live dataset lookup and discovery unless a test explicitly supplies fake providers."""
     message = (
         "Unit tests must not resolve live dataset providers. "
-        "Use inline seeds, mock prepare_async, or patch lookup with fake providers in preparation tests."
+        "Use inline seeds, mock load_datasets_async, or patch lookup with fake providers in preparation tests."
     )
     with (
         patch.object(
@@ -101,16 +121,32 @@ def block_dataset_provider_lookup() -> Generator[AsyncMock, None, None]:
         yield lookup
 
 
+@pytest.fixture
+def dataset_writer_wait() -> Generator[asyncio.Event, None, None]:
+    """Set when a caller waits for a dataset writer another caller holds."""
+    from pyrit.datasets import dataset_loading
+
+    waiting = asyncio.Event()
+    writer_class = dataset_loading._DatasetWriter
+
+    class _ObservedLock(asyncio.Lock):
+        async def acquire(self) -> Literal[True]:
+            if self.locked():
+                waiting.set()
+            return await super().acquire()
+
+    with patch.object(dataset_loading, "_DatasetWriter", new=lambda: writer_class(lock=_ObservedLock())):
+        yield waiting
+
+
 if sys.platform == "win32":
-    from asyncio import AbstractEventLoop
-    from collections.abc import Callable
+    from test_support.event_loop import private_wakeup_pipes
 
-    from test_support.event_loop import new_test_event_loop
-
-    @pytest.fixture(scope="session")
-    def _asyncio_loop_factory() -> Callable[[], AbstractEventLoop]:
-        # pytest-asyncio 1.4's hook does not select factories for fixture-only runners.
-        return new_test_event_loop
+    @pytest.fixture(scope="session", autouse=True)
+    def _private_event_loop_wakeup_pipes() -> Generator[None, None, None]:
+        # Covers pytest-asyncio runners, asyncio.run, TestClient and anyio portals, and loops in product code.
+        with private_wakeup_pipes():
+            yield
 
 
 @contextmanager
@@ -165,7 +201,9 @@ async def sqlite_instance(sqlite_template: sqlite3.Connection) -> AsyncGenerator
             with use_sqlite_memory(sqlite_memory):
                 yield sqlite_memory
         finally:
-            await sqlite_memory.dispose_engine_async()
+            # Initialization can fail before the engine exists; disposal would mask that error.
+            if sqlite_memory.engine is not None:
+                await sqlite_memory.dispose_engine_async()
 
 
 @pytest.fixture()

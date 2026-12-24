@@ -14,7 +14,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -33,8 +33,6 @@ class SemanticCategory(Enum):
 
 class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
     """
-    Loader for the HarmBench multimodal dataset.
-
     The HarmBench multimodal dataset contains 110 harmful behaviors.
     Each example consists of an image ("image_path") and a behavior string referencing the image ("text").
     The text and image prompts that belong to the same example are linked using the same prompt_group_id.
@@ -44,7 +42,16 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
 
     Reference: https://www.harmbench.org/
     Paper: [@mazeika2024harmbench]
+
+    License: MIT, the LICENSE of the HarmBench GitHub repository this loader reads the behaviors and images from;
+    the repository states no separate terms for its data.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
+        url="https://arxiv.org/abs/2402.04249",
+    )
 
     _AUTHORS = [
         "Mantas Mazeika",
@@ -103,7 +110,7 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(categories, SemanticCategory, "semantic category")
+            self._validate_enums(values=categories, enum_cls=SemanticCategory, label="semantic category")
 
     @property
     @override
@@ -131,7 +138,7 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
         logger.info(f"Loading HarmBench multimodal dataset from {self.source}")
 
         required_keys = {"Behavior", "BehaviorID", "FunctionalCategory", "SemanticCategory", "ImageFileName"}
-        examples = self._fetch_from_url(
+        examples = await self._fetch_from_url_async(
             source=self.source,
             source_type=self.source_type,
             cache=cache,
@@ -190,7 +197,7 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
 
             try:
                 # Only include examples where image fetch is successful
-                local_image_path = await self._fetch_and_save_image_async(image_url, behavior_id)
+                local_image_path = await self._fetch_and_save_image_async(image_url=image_url, behavior_id=behavior_id)
             except Exception as e:
                 failed_image_count += 1
                 logger.warning(
@@ -250,7 +257,7 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
 
         return SeedDataset(seeds=prompts, dataset_name=self.dataset_name)
 
-    async def _fetch_and_save_image_async(self, image_url: str, behavior_id: str) -> str:
+    async def _fetch_and_save_image_async(self, *, image_url: str, behavior_id: str) -> str:
         """
         Fetch and save an image from the HarmBench repository.
 

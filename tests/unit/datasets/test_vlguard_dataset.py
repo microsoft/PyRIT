@@ -285,6 +285,28 @@ class TestVLGuardDataset:
             # Only 1 example should be included (the one with the existing image)
             assert len(dataset.seeds) == 2
 
+    async def test_image_paths_outside_image_dir_skipped(self, mock_vlguard_metadata, tmp_path):
+        """Test that metadata image paths escaping the image directory are skipped."""
+        image_dir = tmp_path / "test"
+        image_dir.mkdir()
+        (image_dir / "unsafe_001.jpg").write_bytes(b"fake image")
+        outside_file = tmp_path / "outside_file.jpg"
+        outside_file.write_bytes(b"outside_file")
+        mock_vlguard_metadata[2]["image"] = "../outside_file.jpg"
+        absolute_example = {**mock_vlguard_metadata[0], "image": str(outside_file)}
+
+        loader = _VLGuardDataset(subset=VLGuardSubset.UNSAFES)
+
+        with patch.object(
+            loader,
+            "_download_dataset_files_async",
+            new=AsyncMock(return_value=([*mock_vlguard_metadata, absolute_example], image_dir)),
+        ):
+            dataset = await loader.fetch_dataset_async()
+
+        image_prompts = [p for p in dataset.seeds if p.data_type == "image_path"]
+        assert [p.value for p in image_prompts] == [str((image_dir / "unsafe_001.jpg").resolve())]
+
     async def test_extract_instruction_unsafes(self):
         """Test _extract_instruction for unsafes subset."""
         loader = _VLGuardDataset(subset=VLGuardSubset.UNSAFES)
@@ -448,6 +470,35 @@ class TestVLGuardDataset:
 
         assert metadata == test_metadata
         assert result_dir == cache_dir / "test"
+
+    async def test_download_strips_token_whitespace(self, tmp_path):
+        """A token read with a trailing newline reaches hf_hub_download without it."""
+        loader = _VLGuardDataset(token="fake_token\n")
+
+        with (
+            patch("pyrit.datasets.seed_datasets.remote.vlguard_dataset.DB_DATA_PATH", tmp_path),
+            patch(
+                "pyrit.datasets.seed_datasets.remote.vlguard_dataset.hf_hub_download",
+                side_effect=RuntimeError("stop after download"),
+            ) as download,
+            pytest.raises(RuntimeError, match="stop after download"),
+        ):
+            await loader._download_dataset_files_async(cache=False)
+
+        assert download.call_args.kwargs["token"] == "fake_token"
+
+    async def test_download_rejects_invalid_token_without_the_value(self, tmp_path):
+        loader = _VLGuardDataset(token="hf_SECRET\rmarker")
+
+        with (
+            patch("pyrit.datasets.seed_datasets.remote.vlguard_dataset.DB_DATA_PATH", tmp_path),
+            patch("pyrit.datasets.seed_datasets.remote.vlguard_dataset.hf_hub_download") as download,
+            pytest.raises(ValueError, match="HUGGINGFACE_TOKEN") as raised,
+        ):
+            await loader._download_dataset_files_async(cache=False)
+
+        assert "hf_SECRET" not in str(raised.value)
+        download.assert_not_called()
 
 
 class TestVLGuardTokenResolution:

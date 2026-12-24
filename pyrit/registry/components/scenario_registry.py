@@ -24,6 +24,7 @@ from pyrit.models import (
     ScenarioDatasetSettings,
     ScenarioIdentifier,
     ScenarioModuleSummary,
+    ScenarioRequirementsSummary,
     ScenarioRunSizeEstimate,
     ScenarioTechniqueSummary,
     class_name_to_snake_case,
@@ -98,6 +99,12 @@ class ScenarioMetadata(RegistryMetadata):
     include_baseline_by_default: bool = field(kw_only=True, default=True)
     uses_default_adversarial_target: bool = field(kw_only=True, default=False)
     max_concrete_techniques: int | None = field(kw_only=True, default=None)
+
+    # Why the scenario can't run an exact list of seed groups, or None when it can.
+    exact_selection_unsupported_reason: str | None = field(kw_only=True, default=None)
+
+    # What the scenario requires from each role of a run, read from an unconfigured instance.
+    requirements: ScenarioRequirementsSummary = field(kw_only=True, default_factory=ScenarioRequirementsSummary)
 
 
 class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
@@ -322,6 +329,8 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             include_baseline_by_default=instance.BASELINE_ATTACK_POLICY.value == "enabled",
             uses_default_adversarial_target=instance.uses_default_adversarial_target,
             max_concrete_techniques=instance.MAX_CONCRETE_TECHNIQUES,
+            exact_selection_unsupported_reason=cls.get_exact_selection_unsupported_reason(),
+            requirements=instance.get_requirements().describe(),
         )
 
     async def create_and_estimate_async(
@@ -365,6 +374,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         initial_metadata: Mapping[str, Any] | None = None,
         constructor_kwargs: dict[str, Any] | None = None,
         configuration_metadata: Callable[[Scenario], Mapping[str, Any]] | None = None,
+        defer_dataset_preparation: bool = False,
         **initialize_kwargs: Any,
     ) -> Scenario:
         """
@@ -400,11 +410,13 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
                 persist atomically when a fresh scenario result is created.
             constructor_kwargs (dict[str, Any] | None): Explicit constructor inputs for this run.
             configuration_metadata: Validate resolved configuration and capture identities before initialization.
+            defer_dataset_preparation: Persist a validated pending run without fetching its datasets.
+                Its owner must call ``initialize_async()`` before execution.
             **initialize_kwargs (Any): Common run-resolved parameters merged into the
                 param bag (notably ``objective_target``).
 
         Returns:
-            Scenario: The fully initialized scenario, ready for ``run_async``.
+            Scenario: The initialized scenario, or a pending one when preparation was deferred.
         """
         constructor_kwargs = dict(constructor_kwargs or {})
         if scenario_result_id:
@@ -420,7 +432,10 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         if configuration_metadata is not None:
             metadata = await run_legacy_sync_async(configuration_metadata, scenario)
             scenario.set_initial_metadata(metadata={**(initial_metadata or {}), **metadata})
-        await scenario.initialize_async()
+        if defer_dataset_preparation:
+            await scenario.create_pending_run_async()
+        else:
+            await scenario.initialize_async()
         return scenario
 
     @staticmethod

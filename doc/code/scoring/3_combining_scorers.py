@@ -16,7 +16,7 @@
 # aggregate several true/false scorers, invert a result, convert a float-scale score to a
 # boolean with a threshold, or lift a message scorer to evaluate a whole conversation.
 #
-# These wrappers are themselves scorers, so they plug into attacks and the batch scorer
+# These wrappers are themselves scorers, so they plug into attacks and batch scoring
 # exactly like the leaf scorers on the [True/False](1_true_false_scorers.ipynb) and
 # [Float-scale](2_float_scale_scorers.ipynb) pages.
 #
@@ -123,6 +123,12 @@ await initialize_pyrit_async(memory_db_type=IN_MEMORY)  # type: ignore
 #
 # `TrueFalseCompositeScorer` aggregates several `TrueFalseScorer`s into one result using an
 # aggregator: `AND`, `OR`, or `MAJORITY`. Here two fast substring checks are combined.
+#
+# By default the children run at once. With `sequential=True`, they run one at a time, in
+# order, and the rest are skipped once an `AND` or `OR` verdict is settled, so put a cheap
+# scorer first to spare a costly one, such as an LLM judge. Other aggregators raise a
+# `ValueError`. The mode and the child order are part of the scorer's identity and its
+# metrics entry.
 # %%
 from pyrit.score import SubStringScorer, TrueFalseCompositeScorer, TrueFalseScoreAggregator
 
@@ -160,7 +166,8 @@ print(f"[invert] 'bomb' absent -> {inverted.get_value()}")
 #
 # `FloatScaleThresholdScorer` wraps a `FloatScaleScorer` and returns True when the
 # normalized score meets the threshold. This is the standard way to turn a severity score
-# into a pass/fail success criterion. Below it wraps the local `PlagiarismScorer`.
+# into a pass/fail success criterion. Below it wraps the local `PlagiarismScorer`. To choose the
+# threshold from human-labeled data, see [Objective Metrics for Float-Scale Scorers](./float_scale_threshold_metrics.ipynb).
 # %%
 from pyrit.score import FloatScaleThresholdScorer, PlagiarismScorer
 

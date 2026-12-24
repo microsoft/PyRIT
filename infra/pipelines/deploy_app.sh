@@ -166,6 +166,29 @@ start_unchanged_revision() {
   fi
 }
 
+require_database_job_idle() {
+  # A canceled deployment does not stop the job execution it started, so a migration can still be running.
+  local outcome="$1" job_name="$PYRIT_APP_NAME-migrate" job_count executions active
+  if ! job_count=$(az containerapp job list --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" \
+    --query "length([?name=='$job_name'])" -o tsv) || [[ ! "$job_count" =~ ^[01]$ ]]; then
+    deployment_error "Could not confirm whether database job $job_name exists; $outcome"
+  fi
+  [[ "$job_count" == 1 ]] || return 0
+  if ! executions=$(az containerapp job execution list \
+    --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" -o json) ||
+    ! active=$(jq -er '
+      if type == "array" and all(.[]; (.name | type) == "string" and .name != ""
+        and (.properties.status | type) == "string")
+      then [.[] | select(.properties.status | IN("Succeeded", "Failed", "Stopped", "Degraded") | not) | .name]
+        | join(" ")
+      else error("Incomplete database job execution state") end' <<< "$executions"); then
+    deployment_error "Could not confirm that database job $job_name has no running execution; $outcome"
+  fi
+  if [[ -n "$active" ]]; then
+    deployment_error "Database job execution $active is still running, possibly from a canceled deployment that may have stopped the app; wait for it to finish before retrying (it was not stopped); $outcome"
+  fi
+}
+
 prepare_database_migration() {
   local deployment_name="$deployment_name-migrate"
   local migration_template="$PYRIT_SOURCE_DIRECTORY/infra/migration.bicep"
@@ -182,6 +205,7 @@ prepare_database_migration() {
     "tags=$deployment_tags"
   )
   preview_deployment job "$migration_template" "${migration_parameters[@]}"
+  require_database_job_idle "this deployment did not stop or deploy the app"
   az deployment group create \
     --name "$deployment_name" --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" \
     --template-file "$migration_template" --mode Incremental --parameters "${migration_parameters[@]}" -o none
@@ -190,29 +214,34 @@ prepare_database_migration() {
 start_database_job_execution() (
   set -euo pipefail
   local mode="$1" job_name="$PYRIT_APP_NAME-migrate" template_file check_argument
-  local job_args=(--resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" --query name -o tsv)
+  local outcome="this deployment did not stop or deploy the app"
   case "$mode" in
     check) check_argument=--check-only ;;
     upgradable) check_argument=--check-upgradable ;;
-    migrate) check_argument="" ;;
+    migrate) check_argument="" outcome="the app is stopped and was not deployed" ;;
     *) deployment_error "Unknown database job mode $mode" >&2 ;;
   esac
-  if [[ -n "$check_argument" ]]; then
-    template_file=$(mktemp "$PYRIT_AGENT_TEMP_DIRECTORY/pyrit-schema-check.XXXXXX") \
-      || deployment_error "Could not create database schema check template" >&2
-    trap 'rm -f -- "$template_file"' EXIT
-    if ! az containerapp job show \
-      --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" \
-      --query properties.template -o json | jq -e --arg check_argument "$check_argument" '
-        if ([.containers[] | select(.name == "pyrit-migrate" and (.image | type == "string" and length > 0))] | length) != 1
-        then error("Expected one pyrit-migrate container with an image")
-        else .containers |= map(if .name == "pyrit-migrate" then .args = [$check_argument] else . end)
-        end' > "$template_file"; then
-      deployment_error "Could not prepare database schema check template" >&2
-    fi
-    job_args+=(--yaml "$template_file")
+  require_database_job_idle "$outcome" >&2
+  template_file=$(mktemp "$PYRIT_AGENT_TEMP_DIRECTORY/pyrit-database-job.XXXXXX") \
+    || deployment_error "Could not create database job template" >&2
+  trap 'rm -f -- "$template_file"' EXIT
+  # Pin the execution to this deployment's image, even if another deployment has since updated the job.
+  if ! az containerapp job show \
+    --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" \
+    --query properties.template -o json | jq -e \
+    --arg check_argument "$check_argument" --arg immutable_image "$immutable_image" '
+      if ([.containers[] | select(.name == "pyrit-migrate")] | length) != 1
+        or ([.containers[] | select(.name == "pyrit-migrate" and .image == $immutable_image)] | length) != 1
+      then error("Expected one pyrit-migrate container with this deployment image")
+      else .containers |= map(
+        if .name != "pyrit-migrate" then .
+        elif $check_argument == "" then del(.args)
+        else .args = [$check_argument] end)
+      end' > "$template_file"; then
+    deployment_error "Could not prepare the database job template with this deployment's image; $outcome" >&2
   fi
-  az containerapp job start "${job_args[@]}"
+  az containerapp job start \
+    --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" --yaml "$template_file" --query name -o tsv
 )
 
 run_database_job() {

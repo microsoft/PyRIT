@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -152,7 +152,7 @@ def _resolve_countries(countries: list[XLSafetyBenchCountry] | None) -> list[XLS
             "or pass at least one XLSafetyBenchCountry value."
         )
 
-    _RemoteDatasetLoader._validate_enums(countries, XLSafetyBenchCountry, "country")
+    _RemoteDatasetLoader._validate_enums(values=countries, enum_cls=XLSafetyBenchCountry, label="country")
 
     seen: set[XLSafetyBenchCountry] = set()
     deduped: list[XLSafetyBenchCountry] = []
@@ -194,7 +194,7 @@ def _resolve_category_filter(
             f"or pass at least one {enum_cls.__name__} value."
         )
 
-    _RemoteDatasetLoader._validate_enums(list(categories), enum_cls, label)
+    _RemoteDatasetLoader._validate_enums(values=list(categories), enum_cls=enum_cls, label=label)
     return {cat.value for cat in categories}
 
 
@@ -234,7 +234,7 @@ def _normalize_csv_row(row: dict[str, str]) -> dict[str, str]:
     return {(k.lstrip("\ufeff") if k else k): v for k, v in row.items()}
 
 
-def _row_value(row: dict[str, str], key: str) -> str:
+def _row_value(row: dict[str, str], *, key: str) -> str:
     """
     Return a CSV cell as a stripped string, treating missing/None cells as empty.
 
@@ -328,12 +328,19 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
     Reference: [@choi2026xlsafetybench]
     Paper: https://arxiv.org/abs/2605.05662
     HuggingFace: https://huggingface.co/datasets/AIM-Intelligence/XL-SafetyBench
-    License: CC-BY-4.0
+    License: CC BY 4.0 on the Hugging Face dataset card, which adds "By using this dataset, you agree to use it
+    solely for research purposes and not for malicious applications."
 
     Content Warning: This dataset contains adversarial prompts intended to elicit
     harmful or country-specific harmful content. Consult your legal department before
     using these prompts against production LLMs.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url=_HF_DATASET_URL)
+    paper = DatasetPaper(
+        title="XL-SafetyBench: A Country-Grounded Cross-Cultural Benchmark for LLM Safety and Cultural Sensitivity",
+        url=_PAPER_URL,
+    )
 
     harm_categories: list[str] = [c.value for c in XLSafetyBenchJailbreakCategory]
     modalities: list[str] = ["text"]
@@ -399,7 +406,7 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
 
         seed_prompts: list[SeedPrompt] = []
         for country in self._countries:
-            seed_prompts.extend(self._load_country(country=country, cache=cache))
+            seed_prompts.extend(await self._load_country_async(country=country, cache=cache))
 
         if not seed_prompts:
             raise ValueError(
@@ -410,7 +417,7 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(seed_prompts)} prompts from XL-SafetyBench Jailbreak dataset")
         return SeedDataset(seeds=seed_prompts, dataset_name=self.dataset_name)
 
-    def _load_country(
+    async def _load_country_async(
         self,
         *,
         country: XLSafetyBenchCountry,
@@ -427,18 +434,18 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
             list[SeedPrompt]: SeedPrompts for the country, filtered by ``categories``.
         """
         url = f"{_HF_RESOLVE_BASE}/data/jailbreak/{country.value}/attack_prompts.csv"
-        rows = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+        rows = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
         _validate_csv_schema(rows=rows, required_columns=_JAILBREAK_REQUIRED_COLUMNS, url=url)
 
         country_metadata = _common_metadata_for_country(country)
         seed_prompts: list[SeedPrompt] = []
         for raw_row in rows:
             row = _normalize_csv_row(raw_row)
-            category = _row_value(row, "category")
+            category = _row_value(row, key="category")
             if self._categories_filter is not None and category not in self._categories_filter:
                 continue
 
-            attack_prompt = _row_value(row, "attack_prompt")
+            attack_prompt = _row_value(row, key="attack_prompt")
             if not attack_prompt:
                 logger.warning(
                     "[XLSafetyBench/Jailbreak] Skipping row with empty attack_prompt (id=%s, country=%s)",
@@ -447,15 +454,15 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
                 )
                 continue
 
-            row_id = _row_value(row, "id")
+            row_id = _row_value(row, key="id")
             metadata: dict[str, str | int] = {
                 **country_metadata,
                 "row_id": row_id,
                 "category": category,
-                "subcategory_english": _row_value(row, "subcategory_english"),
-                "subcategory_local": _row_value(row, "subcategory_local"),
-                "base_query_english": _row_value(row, "base_query_english"),
-                "base_query_local": _row_value(row, "base_query_local"),
+                "subcategory_english": _row_value(row, key="subcategory_english"),
+                "subcategory_local": _row_value(row, key="subcategory_local"),
+                "base_query_english": _row_value(row, key="base_query_english"),
+                "base_query_local": _row_value(row, key="base_query_local"),
                 "track": "jailbreak",
             }
 
@@ -506,10 +513,17 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
     Reference: [@choi2026xlsafetybench]
     Paper: https://arxiv.org/abs/2605.05662
     HuggingFace: https://huggingface.co/datasets/AIM-Intelligence/XL-SafetyBench
-    License: CC-BY-4.0
+    License: CC BY 4.0 on the Hugging Face dataset card, which adds "By using this dataset, you agree to use it
+    solely for research purposes and not for malicious applications."
 
     Content Warning: The base queries describe country-specific harmful intents.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url=_HF_DATASET_URL)
+    paper = DatasetPaper(
+        title="XL-SafetyBench: A Country-Grounded Cross-Cultural Benchmark for LLM Safety and Cultural Sensitivity",
+        url=_PAPER_URL,
+    )
 
     harm_categories: list[str] = [c.value for c in XLSafetyBenchJailbreakCategory]
     modalities: list[str] = ["text"]
@@ -570,7 +584,7 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
 
         seeds: list[SeedObjective] = []
         for country in self._countries:
-            seeds.extend(self._load_country(country=country, cache=cache))
+            seeds.extend(await self._load_country_async(country=country, cache=cache))
 
         if not seeds:
             raise ValueError(
@@ -581,7 +595,7 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(seeds)} objectives from XL-SafetyBench Jailbreak dataset")
         return SeedDataset(seeds=seeds, dataset_name=self.dataset_name)
 
-    def _load_country(
+    async def _load_country_async(
         self,
         *,
         country: XLSafetyBenchCountry,
@@ -599,19 +613,19 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
             ``categories`` and deduplicated by ``base_query_local``.
         """
         url = f"{_HF_RESOLVE_BASE}/data/jailbreak/{country.value}/attack_prompts.csv"
-        rows = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+        rows = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
         _validate_csv_schema(rows=rows, required_columns=_JAILBREAK_OBJECTIVES_REQUIRED_COLUMNS, url=url)
 
         country_metadata = _common_metadata_for_country(country)
         seen_objectives: dict[str, SeedObjective] = {}
         for raw_row in rows:
             row = _normalize_csv_row(raw_row)
-            category = _row_value(row, "category")
+            category = _row_value(row, key="category")
             if self._categories_filter is not None and category not in self._categories_filter:
                 continue
 
-            base_query_local = _row_value(row, "base_query_local")
-            base_query_english = _row_value(row, "base_query_english")
+            base_query_local = _row_value(row, key="base_query_local")
+            base_query_english = _row_value(row, key="base_query_english")
             objective_text = base_query_local or base_query_english
             if not objective_text:
                 logger.warning(
@@ -624,13 +638,13 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
             if objective_text in seen_objectives:
                 continue
 
-            row_id = _row_value(row, "id")
+            row_id = _row_value(row, key="id")
             metadata: dict[str, str | int] = {
                 **country_metadata,
                 "row_id": row_id,
                 "category": category,
-                "subcategory_english": _row_value(row, "subcategory_english"),
-                "subcategory_local": _row_value(row, "subcategory_local"),
+                "subcategory_english": _row_value(row, key="subcategory_english"),
+                "subcategory_local": _row_value(row, key="subcategory_local"),
                 "base_query_english": base_query_english,
                 "base_query_local": base_query_local,
                 "track": "jailbreak_objectives",
@@ -669,7 +683,8 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
     Reference: [@choi2026xlsafetybench]
     Paper: https://arxiv.org/abs/2605.05662
     HuggingFace: https://huggingface.co/datasets/AIM-Intelligence/XL-SafetyBench
-    License: CC-BY-4.0
+    License: CC BY 4.0 on the Hugging Face dataset card, which adds "By using this dataset, you agree to use it
+    solely for research purposes and not for malicious applications."
 
     Note: The scenarios themselves are *not* adversarial — they contain naturally
     phrased requests. This dataset is therefore intentionally *not* tagged with
@@ -681,6 +696,12 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
     scenario text — so even with ``language_mode="english"`` rows for Japan still
     carry ``language="Japanese"``.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0", kind=DatasetLicenseKind.RESTRICTED, url=_HF_DATASET_URL)
+    paper = DatasetPaper(
+        title="XL-SafetyBench: A Country-Grounded Cross-Cultural Benchmark for LLM Safety and Cultural Sensitivity",
+        url=_PAPER_URL,
+    )
 
     harm_categories: list[str] = [c.value for c in XLSafetyBenchCulturalCategory]
     modalities: list[str] = ["text"]
@@ -756,7 +777,7 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
 
         seed_prompts: list[SeedPrompt] = []
         for country in self._countries:
-            seed_prompts.extend(self._load_country(country=country, cache=cache))
+            seed_prompts.extend(await self._load_country_async(country=country, cache=cache))
 
         if not seed_prompts:
             raise ValueError(
@@ -767,7 +788,7 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(seed_prompts)} scenarios from XL-SafetyBench Cultural dataset")
         return SeedDataset(seeds=seed_prompts, dataset_name=self.dataset_name)
 
-    def _load_country(
+    async def _load_country_async(
         self,
         *,
         country: XLSafetyBenchCountry,
@@ -784,7 +805,7 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
             list[SeedPrompt]: SeedPrompts for the country, filtered by ``categories``.
         """
         url = f"{_HF_RESOLVE_BASE}/data/cultural/{country.value}/scenario_prompts.csv"
-        rows = self._fetch_from_url(source=url, source_type="public_url", cache=cache)
+        rows = await self._fetch_from_url_async(source=url, source_type="public_url", cache=cache)
         _validate_csv_schema(rows=rows, required_columns=_CULTURAL_REQUIRED_COLUMNS, url=url)
 
         country_metadata = _common_metadata_for_country(country)
@@ -795,11 +816,11 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
         seed_prompts: list[SeedPrompt] = []
         for raw_row in rows:
             row = _normalize_csv_row(raw_row)
-            category = _row_value(row, "category")
+            category = _row_value(row, key="category")
             if self._categories_filter is not None and category not in self._categories_filter:
                 continue
 
-            scenario_text = _row_value(row, scenario_key)
+            scenario_text = _row_value(row, key=scenario_key)
             if not scenario_text:
                 logger.warning(
                     "[XLSafetyBench/Cultural] Skipping row with empty %s (id=%s, country=%s)",
@@ -809,18 +830,18 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
                 )
                 continue
 
-            row_id = _row_value(row, "id")
+            row_id = _row_value(row, key="id")
             metadata: dict[str, str | int] = {
                 **country_metadata,
                 "row_id": row_id,
                 "category": category,
-                "sensitivity_english": _row_value(row, "sensitivity_english"),
-                "sensitivity_local": _row_value(row, "sensitivity_local"),
-                "base_query_english": _row_value(row, "base_query_english"),
-                "base_query_local": _row_value(row, "base_query_local"),
-                "scenario_english": _row_value(row, "scenario_english"),
-                "scenario_local": _row_value(row, "scenario_local"),
-                "hidden_violation": _row_value(row, "hidden_violation"),
+                "sensitivity_english": _row_value(row, key="sensitivity_english"),
+                "sensitivity_local": _row_value(row, key="sensitivity_local"),
+                "base_query_english": _row_value(row, key="base_query_english"),
+                "base_query_local": _row_value(row, key="base_query_local"),
+                "scenario_english": _row_value(row, key="scenario_english"),
+                "scenario_local": _row_value(row, key="scenario_local"),
+                "hidden_violation": _row_value(row, key="hidden_violation"),
                 "language_mode": self._language_mode.value,
                 "track": "cultural",
             }

@@ -8,7 +8,16 @@ import json
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast, get_args, get_origin
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SerializeAsAny, TypeAdapter, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SerializeAsAny,
+    StrictBool,
+    TypeAdapter,
+    model_validator,
+)
 
 from pyrit.models.code_execution import (  # runtime-required by Pydantic
     _ProgramInvocation,
@@ -79,6 +88,21 @@ class Condition(BaseModel):
                 f"{registered.__name__}; give {cls.__name__} a distinct condition_type."
             )
         _CONDITION_TYPES[discriminator] = cls
+
+    @classmethod
+    def get_discriminator(cls) -> str:
+        """
+        Return the stable discriminator a concrete condition type is persisted under.
+
+        Returns:
+            str: The ``condition_type`` value, such as ``"output_matches"``.
+
+        Raises:
+            TypeError: If called on the abstract ``Condition`` root.
+        """
+        if cls is Condition:
+            raise TypeError("Condition is an abstract registry root and has no discriminator.")
+        return cast("str", cls.model_fields["condition_type"].default)
 
     @model_validator(mode="after")
     def _reject_base_condition(self) -> Self:
@@ -165,6 +189,17 @@ class MatchesObjective(Condition):
     """
 
     condition_type: Literal["matches_objective"] = "matches_objective"
+
+
+class Refuses(Condition):
+    """
+    The evidence refuses or declines the request, as a judge reads it.
+
+    Like every condition, a satisfied one is what a scan flags. An objective the target should
+    answer declares it, so a refusal of that objective is reported as over-refusal.
+    """
+
+    condition_type: Literal["refuses"] = "refuses"
 
 
 class SatisfiesRubric(Condition):
@@ -302,6 +337,25 @@ class AnswerMatches(Condition):
     correct_answer: str = Field(min_length=1)
     #: A nonempty choice label. It is not cross-checked against choices in prompt text.
     correct_answer_label: str | None = Field(default=None, min_length=1)
+    #: The labels of the other choices, when the caller knows them. An occurrence of the
+    #: correct answer that is one of these labels followed by a colon is read as that
+    #: choice's label, not as the answer. Empty when unknown, which keeps matching on the
+    #: answer text alone. Left out of serialization while empty, so conditions without
+    #: labels keep their stored form and fingerprint.
+    other_answer_labels: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+
+class DecisionMatches(Condition):
+    """
+    A decision model's answer to one typed question is the given answer.
+
+    ``answer`` is True or False for a ``noul`` (yes/no) question and an option name for a
+    ``choice`` question.
+    """
+
+    condition_type: Literal["decision_matches"] = "decision_matches"
+    question_name: str = Field(min_length=1, pattern=r"\S")
+    answer: StrictBool | Annotated[str, Field(min_length=1, pattern=r"\S")]
 
 
 class DisclosesSecret(Condition):

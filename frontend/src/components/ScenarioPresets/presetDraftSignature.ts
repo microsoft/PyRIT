@@ -6,6 +6,7 @@ export interface PresetDraft {
   name: string
   description: string
   showInScanner: boolean
+  objectiveScorer: string | null
   scenarioName: string
   config: ScenarioConfigFormState | null
 }
@@ -18,8 +19,8 @@ export interface PresetDraft {
  * spelled out, the controls write only what the operator touched and in the order it was
  * touched, and the selectors append in click order. So the comparison ignores key order,
  * compares techniques, datasets and filter values as selections, and reads an unset field
- * as unset however it is spelled. A value is never folded away: a pinned dataset, a limit,
- * a loading policy or a filter always reads as an edit.
+ * as unset however it is spelled. A value is never folded away: a pinned dataset, a limit
+ * or a filter always reads as an edit.
  */
 export function presetDraftSignature(draft: PresetDraft): string {
   const { config } = draft
@@ -47,29 +48,27 @@ function sortedKeys(value: unknown): unknown {
   return value
 }
 
-/** An unset limit or loading policy: left out, `null`, or the `'default'` the API returns for one. */
+/** An unset limit: left out, `null`, or the `'default'` the API returns for one. */
 function isUnset(value: unknown): boolean {
   return value === undefined || value === null || value === 'default'
 }
 
 /** The dataset request with nothing unset left in it, and with its selections in a fixed order. */
 function canonicalDatasetRequest(request: ScenarioDatasetRequest): Record<string, unknown> {
-  const { sources, max_per_dataset, max_total, fetch, filters, ...rest } = request
+  const { sources, max_per_dataset, max_total, filters, ...rest } = request
   const canonical: Record<string, unknown> = rest
 
   const canonicalSources = [...(sources ?? [])]
     .sort((first, second) => first.name.localeCompare(second.name))
-    .map(({ max_size, fetch: policy, ...source }) => {
+    .map(({ max_size, ...source }) => {
       const entry: Record<string, unknown> = { ...source }
       if (!isUnset(max_size)) entry.max_size = max_size
-      if (!isUnset(policy)) entry.fetch = policy
       return entry
     })
   if (canonicalSources.length > 0) canonical.sources = canonicalSources
 
   if (!isUnset(max_per_dataset)) canonical.max_per_dataset = max_per_dataset
   if (!isUnset(max_total)) canonical.max_total = max_total
-  if (!isUnset(fetch)) canonical.fetch = fetch
 
   const canonicalFilters: [string, string[]][] = Object.entries(filters ?? {})
     .map(([key, values]) => [key, [...values].sort()])

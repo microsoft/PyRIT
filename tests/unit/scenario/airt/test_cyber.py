@@ -6,6 +6,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from unit.mocks import patch_resolved_attack_groups
 
 from pyrit.executor.attack import RedTeamingAttack
 from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedObjective, SeedPrompt, TargetIdentifier
@@ -202,19 +203,14 @@ class TestCyberBasic:
 
         assert isinstance(scorer, TrueFalseCompositeScorer)
         malware_scorer, inverted_refusal_scorer = scorer._scorers
-        assert malware_scorer._score_category == ["malware"]
+        assert malware_scorer._score_category == ["MALWARE"]
         assert isinstance(inverted_refusal_scorer, TrueFalseInverterScorer)
 
     def test_scenario_name_is_cyber(self, mock_objective_scorer):
         scenario = Cyber(objective_scorer=mock_objective_scorer)
         assert scenario.name == "Cyber"
 
-    @patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value={"malware": _make_seed_groups("malware")},
-    )
+    @patch_resolved_attack_groups({"malware": _make_seed_groups("malware")})
     async def test_initialization_defaults_to_default_technique(
         self,
         _mock_groups,
@@ -235,19 +231,14 @@ class TestCyberBasic:
         # Neutralize the provider fetch so the empty-memory path raises loudly instead of fetching
         # the real default dataset from the provider.
         with patch(
-            "pyrit.scenario.core.dataset_configuration.DatasetConfiguration.prepare_async",
+            "pyrit.scenario.core.scenario.load_datasets_async",
             new_callable=AsyncMock,
         ):
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
             with pytest.raises(ValueError, match="could not be loaded"):
                 await scenario.initialize_async()
 
-    @patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value={"malware": _make_seed_groups("malware")},
-    )
+    @patch_resolved_attack_groups({"malware": _make_seed_groups("malware")})
     async def test_memory_labels_stored(
         self,
         _mock_groups,
@@ -265,12 +256,7 @@ class TestCyberBasic:
         await scenario.initialize_async()
         assert scenario._memory_labels == labels
 
-    @patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value={"malware": _make_seed_groups("malware")},
-    )
+    @patch_resolved_attack_groups({"malware": _make_seed_groups("malware")})
     async def test_initialize_async_with_max_concurrency(
         self,
         _mock_groups,
@@ -307,12 +293,7 @@ class TestCyberAttackGeneration:
     ):
         """Helper: initialize scenario and return atomic attacks."""
         groups = seed_groups or {"malware": _make_seed_groups("malware")}
-        with patch.object(
-            DatasetAttackConfiguration,
-            "get_attack_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value=groups,
-        ):
+        with patch_resolved_attack_groups(groups):
             scenario = Cyber(objective_scorer=mock_objective_scorer)
             init_kwargs = {"objective_target": mock_objective_target, "include_baseline": False}
             if techniques:

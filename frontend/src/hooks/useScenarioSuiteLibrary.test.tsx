@@ -14,7 +14,9 @@ installAutoRefreshTimers()
 jest.mock('@/services/api', () => ({
   scenarioSuitesApi: { list: jest.fn() },
   scenarioPresetsApi: { list: jest.fn() },
-  scenariosApi: { listCatalog: jest.fn(), estimateRun: jest.fn() },
+  scenariosApi: {
+    listCatalog: jest.fn(), estimateRun: jest.fn(), getReadiness: jest.fn().mockResolvedValue({ bindings: [], issues: [] }),
+  },
 }))
 
 const mockListSuites = scenarioSuitesApi.list as jest.Mock
@@ -51,7 +53,7 @@ describe('useScenarioSuiteLibrary', () => {
   it('estimates only the scenarios a preset uses, each with its own settings', async () => {
     const { result } = renderHook(() => useScenarioSuiteLibrary())
 
-    await waitFor(() => expect(result.current.estimatesLoading).toBe(false))
+    await waitFor(() => expect(result.current.presetChecksLoading).toBe(false))
 
     expect(mockEstimateRun).toHaveBeenCalledTimes(1)
     expect(mockEstimateRun).toHaveBeenCalledWith(
@@ -69,7 +71,7 @@ describe('useScenarioSuiteLibrary', () => {
 
     await waitFor(() => expect(result.current.error).toBe('Suite storage is unavailable.'))
     expect(result.current.loading).toBe(false)
-    expect(result.current.estimatesLoading).toBe(false)
+    expect(result.current.presetChecksLoading).toBe(false)
 
     act(() => result.current.reload())
 
@@ -81,8 +83,19 @@ describe('useScenarioSuiteLibrary', () => {
     mockEstimateRun.mockRejectedValue(new Error('Estimator offline.'))
     const { result } = renderHook(() => useScenarioSuiteLibrary())
 
-    await waitFor(() => expect(result.current.estimateError).toBe('smoke: Estimator offline.'))
+    await waitFor(() => expect(result.current.presetProblems).toBe('smoke: Estimator offline.'))
     expect(result.current.presets.get('smoke')?.run_size).toBeNull()
+  })
+
+  it('clears an estimate failure once no preset uses a scenario to estimate', async () => {
+    mockEstimateRun.mockRejectedValue(new Error('Estimator offline.'))
+    const { result } = renderHook(() => useScenarioSuiteLibrary())
+    await waitFor(() => expect(result.current.presetProblems).toBe('smoke: Estimator offline.'))
+
+    mockListSuites.mockResolvedValue({ source: 'suites', items: [makeSuite('release_gate', [])] })
+    act(() => result.current.reload())
+
+    await waitFor(() => expect(result.current.presetProblems).toBeNull())
   })
 
   it('keeps shown estimates while an automatic refresh re-estimates', async () => {
@@ -100,12 +113,17 @@ describe('useScenarioSuiteLibrary', () => {
   })
 
   it('aborts its reads on unmount', async () => {
+    const suites = deferred<Awaited<ReturnType<typeof scenarioSuitesApi.list>>>()
+    mockListSuites.mockReturnValueOnce(suites.promise)
     const { unmount } = renderHook(() => useScenarioSuiteLibrary())
     await waitFor(() => expect(mockListSuites).toHaveBeenCalled())
     const signal = mockListSuites.mock.calls[0][0] as AbortSignal
+    expect(signal.aborted).toBe(false)
 
     unmount()
 
     expect(signal.aborted).toBe(true)
+    await act(async () => { suites.resolve({ source: 'suites', items: [] }) })
+    expect(mockEstimateRun).not.toHaveBeenCalled()
   })
 })

@@ -3,6 +3,7 @@
 
 import logging
 
+from pyrit.converter._arabic_text import compose_arabic_clusters
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import PromptDataType
 
@@ -101,5 +102,5 @@ class ArabiziConverter(Converter):
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
 
-        converted_text = "".join(_ARABIC_TO_ARABIZI.get(char, char) for char in prompt)
+        converted_text = "".join(_ARABIC_TO_ARABIZI.get(char, char) for char in compose_arabic_clusters(prompt))
         return ConverterResult(output_text=converted_text, output_type="text")

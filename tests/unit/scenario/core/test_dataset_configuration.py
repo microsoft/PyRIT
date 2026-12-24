@@ -3,7 +3,7 @@
 
 """Tests for the DatasetConfiguration base class and DatasetAttackConfiguration."""
 
-from typing import Any
+from typing import Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -22,7 +22,6 @@ from pyrit.scenario import (
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     DatasetConfiguration,
-    DatasetFetchPolicy,
     DatasetSource,
     DatasetSourceKind,
     ResolvedDataset,
@@ -42,7 +41,7 @@ from pyrit.scenario.core.dataset_configuration import (
 )
 
 MEMORY_PATCH_TARGET = "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance"
-PROVIDER_PATCH_TARGET = "pyrit.datasets.SeedDatasetProvider"
+PROVIDER_PATCH_TARGET = "pyrit.datasets.dataset_loading.SeedDatasetProvider"
 
 
 def resolved(
@@ -95,7 +94,7 @@ def make_objectives(*values: str) -> list[SeedObjective]:
 
 @pytest.mark.parametrize(
     ("kwargs", "expected"),
-    [({}, 5), ({"max_total": None}, 5), ({"max_total": "all"}, 8), ({"max_total": 2}, 2)],
+    [({}, 8), ({"max_total": None}, 8), ({"max_total": "all"}, 8), ({"max_total": 2}, 2)],
 )
 async def test_default_limit_and_explicit_overrides(*, kwargs: dict[str, int | str | None], expected: int) -> None:
     config = DatasetAttackConfiguration(seeds=make_objectives(*(str(index) for index in range(8))), **kwargs)
@@ -148,11 +147,11 @@ def test_general_dataset_default_remains_uncapped() -> None:
 
 
 def test_canonical_dataset_selection_does_not_warn(recwarn: pytest.WarningsRecorder) -> None:
-    config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")], max_total=3, fetch=DatasetFetchPolicy.NEVER)
+    config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")], max_total=3)
     config.max_total = 2
+    config = config.with_overrides(filters={"harm_categories": ["violence"]})
     assert config.dataset_names == ["d1"]
     assert config.max_total == 2
-    assert config.fetch is DatasetFetchPolicy.NEVER
     assert not recwarn
 
 
@@ -161,20 +160,18 @@ def test_canonical_dataset_selection_does_not_warn(recwarn: pytest.WarningsRecor
     [
         ({"dataset_names": ["d1"]}, {"sources": [DatasetSource(name="d1")]}, "dataset_names"),
         ({"max_dataset_size": 3}, {"max_total": 3}, "max_dataset_size"),
-        ({"auto_fetch": False}, {"fetch": DatasetFetchPolicy.NEVER}, "auto_fetch"),
-        ({"auto_fetch": True}, {"fetch": DatasetFetchPolicy.IF_MISSING}, "auto_fetch"),
     ],
 )
 def test_legacy_dataset_arguments_warn_and_preserve_selection(
     *, legacy_kwargs: dict[str, Any], canonical_kwargs: dict[str, Any], argument: str
 ) -> None:
-    with pytest.warns(DeprecationWarning, match=rf"DatasetConfiguration\({argument}=.*removed in 1\.4\.0"):
+    with pytest.warns(DeprecationWarning, match=rf"DatasetConfiguration\({argument}=.*removed in 1\.4\.0") as record:
         legacy = DatasetAttackConfiguration(**legacy_kwargs)
+    assert len(record) == 1
     canonical = DatasetAttackConfiguration(**canonical_kwargs)
     assert legacy.sources == canonical.sources
     assert legacy.max_total == canonical.max_total
     assert legacy.max_per_dataset == canonical.max_per_dataset
-    assert legacy.fetch is canonical.fetch
 
 
 def test_legacy_dataset_total_property_warns_and_preserves_selection() -> None:
@@ -216,14 +213,6 @@ class TestDatasetConfigurationInit:
         assert config.dataset_names == ["dataset1", "dataset2"]
         assert config._seeds is None
         assert config._seed_groups is None
-
-    def test_init_defaults_to_fetch_if_missing(self) -> None:
-        config = DatasetConfiguration(sources=[DatasetSource(name="d1")])
-        assert config.fetch is DatasetFetchPolicy.IF_MISSING
-
-    def test_init_fetch_can_be_disabled(self) -> None:
-        config = DatasetConfiguration(sources=[DatasetSource(name="d1")], fetch=DatasetFetchPolicy.NEVER)
-        assert config.fetch is DatasetFetchPolicy.NEVER
 
     def test_init_with_two_sources_raises(self, sample_seed_groups: list[SeedGroup]) -> None:
         with pytest.raises(ValueError, match="Only one of"):
@@ -297,18 +286,13 @@ class TestResolutionErrors:
         with pytest.raises(DatasetConstraintError, match="empty"):
             await config.get_attack_seed_groups_async()
 
-    async def test_raises_loudly_when_still_empty_after_fetch(self) -> None:
+    async def test_raises_when_nothing_is_stored(self) -> None:
         config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")])
-        with pytest.raises(DatasetConstraintError, match="could not be loaded"):
-            await config.get_attack_seed_groups_async()
-
-    async def test_raises_when_empty_and_auto_fetch_disabled(self) -> None:
-        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")], fetch=DatasetFetchPolicy.NEVER)
         with pytest.raises(DatasetConstraintError, match="prepare_async"):
             await config.get_attack_seed_groups_async()
 
     async def test_dataset_constraint_error_is_value_error(self) -> None:
-        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")], fetch=DatasetFetchPolicy.NEVER)
+        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")])
         with pytest.raises(ValueError):
             await config.get_attack_seed_groups_async()
 
@@ -341,7 +325,7 @@ class TestGetAttackSeedGroupsAsync:
         assert len(groups) == 2
 
     async def test_empty_raises(self) -> None:
-        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")], fetch=DatasetFetchPolicy.NEVER)
+        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")])
         with pytest.raises(DatasetConstraintError):
             await config.get_attack_seed_groups_async()
 
@@ -387,9 +371,7 @@ class TestGetAttackGroupsByDatasetAsync:
 
     async def test_loud_raise_when_a_dataset_is_empty(self, mock_memory: MagicMock) -> None:
         mock_memory.get_seeds_async = AsyncMock(side_effect=[make_objectives("a"), []])
-        config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="d1"), DatasetSource(name="d2")], fetch=DatasetFetchPolicy.NEVER
-        )
+        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1"), DatasetSource(name="d2")])
         with pytest.raises(DatasetConstraintError, match="could not be loaded"):
             await config.get_attack_groups_by_dataset_async()
 
@@ -422,7 +404,7 @@ class TestPrepareAsync:
         config = DatasetConfiguration(sources=[DatasetSource(name="d1")])
         with patch(PROVIDER_PATCH_TARGET) as provider:
             provider.get_providers_by_name_async = AsyncMock(return_value={})
-            with pytest.raises(DatasetConstraintError, match="Import them first"):
+            with pytest.raises(ValueError, match="Import them first"):
                 await config.prepare_async()
         mock_memory.add_seed_datasets_to_memory_async.assert_not_called()
 
@@ -748,7 +730,7 @@ class TestDatasetConfigurationFilters:
 
         mock_memory.get_seeds_async = AsyncMock(side_effect=_get_seeds)
         config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="d1")], filters={"harm_categories": ["missing"]}, fetch=DatasetFetchPolicy.NEVER
+            sources=[DatasetSource(name="d1")], filters={"harm_categories": ["missing"]}
         )
         with pytest.raises(DatasetConstraintError, match="none match the configured filters"):
             await config.get_attack_seed_groups_async()
@@ -782,3 +764,22 @@ class TestDatasetConfigurationFilters:
         config.update_filters(filters={"harm_categories": ["cyber"]})
         await config.get_attack_seed_groups_async()
         mock_memory.get_seeds_async.assert_called_with(dataset_name="d1", harm_categories=["cyber"])
+
+
+class _DerivedCompoundDatasetAttackConfiguration(CompoundDatasetAttackConfiguration):
+    pass
+
+
+@pytest.mark.parametrize("config_cls", [CompoundDatasetAttackConfiguration, _DerivedCompoundDatasetAttackConfiguration])
+def test_per_dataset_returns_calling_class(config_cls: type[CompoundDatasetAttackConfiguration]) -> None:
+    with pytest.warns(DeprecationWarning, match="per_dataset"):
+        config = config_cls.per_dataset(dataset_names=["a", "b"])
+
+    assert type(config) is config_cls
+
+
+def test_per_dataset_preserves_subclass_type() -> None:
+    with pytest.warns(DeprecationWarning, match="per_dataset"):
+        config = _DerivedCompoundDatasetAttackConfiguration.per_dataset(dataset_names=["a"])
+
+    assert_type(config, _DerivedCompoundDatasetAttackConfiguration)

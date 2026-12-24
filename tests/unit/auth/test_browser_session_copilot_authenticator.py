@@ -1015,17 +1015,20 @@ async def test_capture_access_token_async_closes_context_on_navigation_error(
     playwright_manager.__aenter__.return_value = playwright
     playwright_manager.__aexit__.return_value = None
 
-    with (
-        patch.object(
-            authenticator,
-            "_create_playwright_context_manager",
-            return_value=playwright_manager,
-        ),
-        pytest.raises(RuntimeError, match="navigation failed"),
-    ):
-        await authenticator._capture_access_token_async()
+    try:
+        with (
+            patch.object(
+                authenticator,
+                "_create_playwright_context_manager",
+                return_value=playwright_manager,
+            ),
+            pytest.raises(RuntimeError, match="navigation failed"),
+        ):
+            await authenticator._capture_access_token_async()
 
-    browser_context.close.assert_awaited_once()
+        browser_context.close.assert_awaited_once()
+    finally:
+        await authenticator.close_async()
 
 
 def test_auth_package_exports_browser_session_authenticator() -> None:
@@ -1043,19 +1046,22 @@ async def test_capture_access_token_async_reuses_existing_page() -> None:
 
     authenticator._page = page
 
-    with (
-        patch.object(
-            authenticator,
-            "_wait_for_token_async",
-            new=AsyncMock(return_value="refreshed_token"),
-        ),
-        patch.object(
-            authenticator,
-            "_minimize_browser_window_async",
-            new=AsyncMock(),
-        ) as minimize,
-    ):
-        result = await authenticator._capture_access_token_async()
+    try:
+        with (
+            patch.object(
+                authenticator,
+                "_wait_for_token_async",
+                new=AsyncMock(return_value="refreshed_token"),
+            ),
+            patch.object(
+                authenticator,
+                "_minimize_browser_window_async",
+                new=AsyncMock(),
+            ) as minimize,
+        ):
+            result = await authenticator._capture_access_token_async()
+    finally:
+        await authenticator.close_async()
 
     assert result == "refreshed_token"
     page.goto.assert_awaited_once_with("https://m365.cloud.microsoft/chat")

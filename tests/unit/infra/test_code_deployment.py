@@ -67,6 +67,13 @@ JOB_TEMPLATE = {
     "volumes": [{"name": "data", "storageType": "EmptyDir"}],
 }
 BLOB = "https://profilestore.blob.core.windows.net"
+# Prints each wait and advances a frozen clock by it. Bash's SECONDS also counts real time, and on a slow runner
+# that time ate the budget, so unsetting it first keeps the readiness loops' arithmetic exact.
+FROZEN_CLOCK_SLEEP = r"""
+unset SECONDS
+SECONDS=0
+sleep() { printf 'sleep:%s\n' "$1" >&2; SECONDS=$((SECONDS + $1)); }
+"""
 SEED_INPUTS = APP_INPUTS | {
     "PYRIT_CONFIG_FILE_URI": f"{BLOB}/profiles/test/.pyrit_conf",
     "PYRIT_CONFIG_SEED_URI": f"{BLOB}/profiles/seed",
@@ -179,7 +186,7 @@ class TestLocalDockerBuild(unittest.TestCase):
                         text=True,
                         capture_output=True,
                         check=False,
-                        timeout=30,
+                        timeout=TEST_WATCHDOG_SECONDS,
                         env={
                             **environment,
                             "TEST_COMMIT": commit,
@@ -516,6 +523,8 @@ printf '%s\\n' "$template_file" "$deployment_name" "${{parameters[@]}}"
         command: str = "",
         azure_failure: str = "",
         job_template: dict[str, object] | None = None,
+        job_count: str = "1",
+        executions: str = '[{"name":"execution-0","properties":{"status":"Succeeded"}}]',
     ) -> subprocess.CompletedProcess[str]:
         command = command or (
             "if schema_is_current; then echo current; else echo migration-needed; fi"
@@ -532,14 +541,16 @@ immutable_image={shlex.quote(IMAGE)}
 deployment_name=pyrit-test-42-app
 deployment_tags='{{"owner":"copyrit"}}'
 statuses=({" ".join(statuses)})
+executions_json={shlex.quote(executions)}
 poll_file=$(mktemp)
 trap 'rm -f "$poll_file"' EXIT
 preview_deployment() {{ echo "preview $1 $deployment_name ${{2##*/}}"; }}
 sleep() {{ :; }}
 az() {{
-  if [[ "$3" == {shlex.quote(azure_failure)} ]]; then return 1; fi
+  if [[ "$3" == {shlex.quote(azure_failure)} || "$3 $4" == {shlex.quote(azure_failure)} ]]; then return 1; fi
   case "$1 $2 $3" in
     "deployment group create") echo "create $3 $5" ;;
+    "containerapp job list") echo "list-jobs" >&2; echo {shlex.quote(job_count)} ;;
     "containerapp job show") printf '%s\\n' {template_json} ;;
     "containerapp job start")
       echo "start $*" >&2
@@ -557,7 +568,13 @@ az() {{
       done
       echo execution-1
       ;;
-    "containerapp job execution") echo poll >> "$poll_file"; echo "${{statuses[$(($(wc -l < "$poll_file") - 1))]}}" ;;
+    "containerapp job execution")
+      case "$4" in
+        list) echo "list-executions" >&2; printf '%s\\n' "$executions_json" ;;
+        show) echo poll >> "$poll_file"; echo "${{statuses[$(($(wc -l < "$poll_file") - 1))]}}" ;;
+        *) echo "Unexpected az $*" >&2; exit 97 ;;
+      esac
+      ;;
     "containerapp job stop") echo "stop $*" >&2 ;;
     *) echo "Unexpected az $*" >&2; exit 97 ;;
   esac
@@ -649,7 +666,12 @@ echo done
                 assert ("current" in result.stdout) == (status == "Succeeded")
         result = self._run_migration(statuses=["Succeeded"])
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "--yaml" not in result.stderr
+        template = next(
+            line.removeprefix("template ") for line in result.stderr.splitlines() if line.startswith("template ")
+        )
+        expected = json.loads(json.dumps(JOB_TEMPLATE))
+        del expected["containers"][0]["args"]
+        assert json.loads(template) == expected
         assert "--container-name" not in result.stderr
         assert "--args" not in result.stderr
 
@@ -663,7 +685,7 @@ echo done
                 assert "done" not in result.stdout
 
     def test_schema_check_azure_errors_do_not_fall_through_to_migration(self) -> None:
-        for command in ("show", "start", "execution"):
+        for command in ("show", "start", "execution show", "execution list", "list"):
             with self.subTest(command=command):
                 result = self._run_migration(statuses=["Succeeded"], check_only=True, azure_failure=command)
                 assert result.returncode == 1
@@ -680,13 +702,98 @@ echo done
             {"containers": [{"name": "other", "image": IMAGE}]},
             {"containers": [{"name": "pyrit-migrate"}]},
             {"containers": [{"name": "pyrit-migrate", "image": ""}]},
+            {"containers": [{"name": "pyrit-migrate", "image": IMAGE.replace("a", "b")}]},
+            {"containers": [{"name": "pyrit-migrate", "image": IMAGE}, {"name": "pyrit-migrate", "image": "other"}]},
         ):
             with self.subTest(template=template):
                 result = self._run_migration(statuses=["Succeeded"], check_only=True, job_template=template)
                 assert result.returncode == 1
-                assert "Could not prepare database schema check template" in result.stderr
+                assert "Could not prepare the database job template with this deployment's image" in result.stderr
                 assert "start containerapp job start" not in result.stderr
                 assert "migration-needed" not in result.stdout
+
+    def test_running_execution_blocks_job_deployment(self) -> None:
+        for status in ("Running", "Processing", "Unknown", ""):
+            with self.subTest(status=status):
+                executions = json.dumps(
+                    [
+                        {"name": "execution-0", "properties": {"status": "Succeeded"}},
+                        {"name": "execution-7", "properties": {"status": status}},
+                    ]
+                )
+                result = self._run_migration(statuses=["Succeeded"], check_only=True, executions=executions)
+                assert result.returncode == 1
+                assert "execution-7 is still running" in result.stdout
+                assert "it was not stopped); this deployment did not stop or deploy the app" in result.stdout
+                assert "create create" not in result.stdout
+                assert "containerapp job start" not in result.stderr
+                assert "containerapp job stop" not in result.stderr
+
+    def test_finished_executions_allow_database_job(self) -> None:
+        executions = json.dumps(
+            [
+                {"name": f"execution-{status}", "properties": {"status": status}}
+                for status in ("Succeeded", "Failed", "Stopped", "Degraded")
+            ]
+        )
+        result = self._run_migration(statuses=["Succeeded"], executions=executions)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stderr.count("list-executions") == 2
+        assert result.stdout.splitlines()[-1] == "done"
+
+    def test_unreadable_execution_state_blocks_database_job(self) -> None:
+        for executions in (
+            "",
+            "not-json",
+            "null",
+            "{}",
+            '[{"name":"e"}]',
+            '[{"properties":{"status":"Succeeded"}}]',
+            '[{"name":"","properties":{"status":"Running"}}]',
+        ):
+            with self.subTest(executions=executions):
+                result = self._run_migration(statuses=["Succeeded"], check_only=True, executions=executions)
+                assert result.returncode == 1
+                assert "Could not confirm that database job copyrit-test-migrate has no running execution" in (
+                    result.stdout
+                )
+                assert "create create" not in result.stdout
+                assert "containerapp job start" not in result.stderr
+
+    def test_missing_job_is_idle_only_when_listing_succeeds(self) -> None:
+        result = self._run_migration(statuses=["Succeeded"], job_count="0")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "list-executions" not in result.stderr
+        for job_count in ("", "2", "unknown"):
+            with self.subTest(job_count=job_count):
+                result = self._run_migration(statuses=["Succeeded"], check_only=True, job_count=job_count)
+                assert result.returncode == 1
+                assert "Could not confirm whether database job copyrit-test-migrate exists" in result.stdout
+                assert "create create" not in result.stdout
+
+    def test_execution_started_after_preparation_blocks_migration_start(self) -> None:
+        running = shlex.quote(json.dumps([{"name": "execution-9", "properties": {"status": "Running"}}]))
+        result = self._run_migration(
+            statuses=["Succeeded"], command=f"executions_json={running}\nrun_database_migration"
+        )
+        assert result.returncode == 1
+        assert "create create" in result.stdout
+        assert "execution-9 is still running" in result.stderr
+        assert "the app is stopped and was not deployed" in result.stderr
+        assert "Database migration job did not start" in result.stdout
+        assert "containerapp job start" not in result.stderr
+        assert "containerapp job stop" not in result.stderr
+
+    def test_migration_rejects_job_updated_to_another_image(self) -> None:
+        template = json.loads(json.dumps(JOB_TEMPLATE))
+        template["containers"][0]["image"] = IMAGE.replace("a", "b")
+        result = self._run_migration(statuses=["Succeeded"], job_template=template)
+        assert result.returncode == 1
+        assert (
+            "Could not prepare the database job template with this deployment's image; "
+            "the app is stopped and was not deployed"
+        ) in result.stderr
+        assert "containerapp job start" not in result.stderr
 
     def test_app_deployment_migrates_only_when_schema_check_fails(self) -> None:
         for check_exit, upgradable_exit in ((0, 0), (1, 0), (1, 1)):
@@ -884,7 +991,12 @@ preview_deployment() {
     deployment_error "Job preparation failed"
   fi
 }
-az() { deployment_error "Job preparation failed"; }
+az() {
+  case "$1 $2" in
+    "containerapp job") echo 0 ;;
+    *) deployment_error "Job preparation failed" ;;
+  esac
+}
 stop_app() { echo app-stopped; }
 main
 """,
@@ -1142,7 +1254,7 @@ main
                     script="deployment_common.sh",
                     command=f"""
 curl() {{ printf '%s' {response}; return {code}; }}
-sleep() {{ SECONDS=$((SECONDS + $1)); }}
+{FROZEN_CLOCK_SLEEP}
 wait_for_http_health https://copyrit.example.azurefd.net/api/health 60
 """,
                 )
@@ -1154,9 +1266,9 @@ wait_for_http_health https://copyrit.example.azurefd.net/api/health 60
     def test_http_readiness_caps_requests_and_sleep_to_remaining_budget(self) -> None:
         result = self._run(
             script="deployment_common.sh",
-            command="""
+            command=FROZEN_CLOCK_SLEEP
+            + """
 curl() { printf 'request:%s\\n' "$*" >&2; printf '504'; }
-sleep() { printf 'sleep:%s\\n' "$1" >&2; SECONDS=$((SECONDS + $1)); }
 wait_for_http_health https://copyrit.example.azurefd.net/api/health 31
 """,
         )
@@ -1167,13 +1279,10 @@ wait_for_http_health https://copyrit.example.azurefd.net/api/health 31
             if line.startswith("request:")
         ]
         sleeps = [int(line.removeprefix("sleep:")) for line in result.stderr.splitlines() if line.startswith("sleep:")]
-        assert 1 <= len(requests) <= 2
-        assert 30 <= sum(sleeps) <= 31
+        assert [int(request[request.index("--max-time") + 1]) for request in requests] == [30, 1]
+        assert sleeps == [30, 1]
         for request in requests:
             assert "--location" not in request and "--insecure" not in request
-            assert 0 < int(request[request.index("--max-time") + 1]) <= 30
-        if len(requests) == 2:
-            assert requests[1][requests[1].index("--max-time") + 1] == "1"
 
     def test_runtime_readiness_requires_expected_revision_and_consistent_status(self) -> None:
         revision = "copyrit-test--new"
@@ -1225,7 +1334,7 @@ curl() {{
   printf '%s\\n%s' {shlex.quote(body)} {status}
   return {curl_exit}
 }}
-sleep() {{ SECONDS=$((SECONDS + $1)); }}
+{FROZEN_CLOCK_SLEEP}
 wait_for_runtime_readiness https://copyrit.example.azurefd.net/api/health {revision} 6
 """,
                 )
@@ -1263,7 +1372,7 @@ curl() {{
     *) printf '%s\\n200' {shlex.quote(json.dumps(responses[2]))};;
   esac
 }}
-sleep() {{ SECONDS=$((SECONDS + $1)); }}
+{FROZEN_CLOCK_SLEEP}
 wait_for_runtime_readiness https://copyrit.example.azurefd.net/api/health copyrit-test--new 20
 """,
         )
@@ -1276,9 +1385,9 @@ wait_for_runtime_readiness https://copyrit.example.azurefd.net/api/health copyri
     def test_runtime_readiness_caps_requests_and_sleep_to_remaining_budget(self) -> None:
         result = self._run(
             script="deployment_common.sh",
-            command="""
+            command=FROZEN_CLOCK_SLEEP
+            + """
 curl() { printf 'request:' >&2; printf '%q ' "$@" >&2; printf '\\n' >&2; printf '\\n504'; }
-sleep() { printf 'sleep:%s\\n' "$1" >&2; SECONDS=$((SECONDS + $1)); }
 wait_for_runtime_readiness https://copyrit.example.azurefd.net/api/health copyrit-test--new 31
 """,
         )
@@ -1289,12 +1398,10 @@ wait_for_runtime_readiness https://copyrit.example.azurefd.net/api/health copyri
             if line.startswith("request:")
         ]
         sleeps = [int(line.removeprefix("sleep:")) for line in result.stderr.splitlines() if line.startswith("sleep:")]
-        assert 1 <= len(requests) <= 7
-        assert 30 <= sum(sleeps) <= 31
-        assert all(0 < duration <= 5 for duration in sleeps)
+        assert [int(request[request.index("--max-time") + 1]) for request in requests] == [30, 26, 21, 16, 11, 6, 1]
+        assert sleeps == [5, 5, 5, 5, 5, 5, 1]
         for request in requests:
             assert "--location" not in request and "--insecure" not in request
-            assert 0 < int(request[request.index("--max-time") + 1]) <= 30
             assert request[request.index("--header") + 1] == "Cache-Control: no-cache"
         assert "Timed out after 31s" in result.stdout
 

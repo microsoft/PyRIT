@@ -25,10 +25,12 @@
 # ## From a Config File
 # If you don't want to explicitly set up PyRIT, but do have a configuration you would like to persist, use `~/.pyrit/.pyrit_conf`. See the [PyRIT Configuration Guide](../../getting_started/pyrit_conf.md) for more details. Note that changes to the config file do not auto-update at runtime, so you will need to run `initialize_from_config_async` after each change to the file.
 # %%
-# You can specify your own path for the config file using config_path
+# Omit config_path to use ~/.pyrit/.pyrit_conf. This example uses the repository's sample config.
+from pathlib import Path
+
 from pyrit.setup import initialize_from_config_async
 
-await initialize_from_config_async()  # type: ignore
+await initialize_from_config_async(config_path=Path("../../scanner/pyrit_conf.yaml"))  # type: ignore
 
 # %% [markdown]
 # ## Simple Example
@@ -80,11 +82,11 @@ target2 = OpenAIChatTarget(
 )
 
 # This is (probably) different from target1 because the environment variables are different from the default
-azure_endpoint = os.getenv("AZURE_OPENAI_GPT4O_UNSAFE_CHAT_ENDPOINT2")
+azure_endpoint = os.getenv("ADVERSARIAL_CHAT_ENDPOINT")
 target3 = OpenAIChatTarget(
     endpoint=azure_endpoint,
     api_key=get_azure_openai_auth(azure_endpoint),
-    model_name=os.getenv("AZURE_OPENAI_GPT4O_UNSAFE_CHAT_MODEL2"),
+    model_name=os.getenv("ADVERSARIAL_CHAT_MODEL"),
 )
 
 # %% [markdown]

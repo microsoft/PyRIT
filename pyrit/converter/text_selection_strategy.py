@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import abc
+import math
 import re
 import string
 import unicodedata
@@ -123,6 +124,27 @@ DEFAULT_CONTENT_STOPWORDS = frozenset(
         "please",
     }
 )
+
+
+def _scale_to_count(*, count: int, proportion: float) -> int:
+    """
+    Return ``floor(count * proportion)`` without losing a whole item to floating-point error.
+
+    ``100 * 0.29`` is ``28.999999999999996`` in floating point, so ``int(100 * 0.29)`` is 28.
+    A product within one floating-point step (``math.ulp``) of a whole number is treated as that
+    number. The tolerance stays that tight so a genuinely fractional product, such as
+    ``100001 * 0.99999`` (``99999.99999000001``), still rounds down.
+
+    Args:
+        count (int): The number of characters or words.
+        proportion (float): The proportion to scale by, between 0.0 and 1.0.
+
+    Returns:
+        int: The scaled count, rounded down.
+    """
+    scaled = count * proportion
+    nearest = round(scaled)
+    return nearest if abs(scaled - nearest) <= math.ulp(nearest) else math.floor(scaled)
 
 
 class TextSelectionStrategy(abc.ABC):
@@ -483,8 +505,8 @@ class PositionSelectionStrategy(TextSelectionStrategy):
             tuple[int, int]: A tuple of (start_index, end_index).
         """
         text_len = len(text)
-        start = int(text_len * self._start_proportion)
-        end = int(text_len * self._end_proportion)
+        start = _scale_to_count(count=text_len, proportion=self._start_proportion)
+        end = _scale_to_count(count=text_len, proportion=self._end_proportion)
         return (start, end)
 
 
@@ -545,7 +567,7 @@ class ProportionSelectionStrategy(TextSelectionStrategy):
             tuple[int, int]: A tuple of (start_index, end_index).
         """
         text_len = len(text)
-        selection_len = int(text_len * self._proportion)
+        selection_len = _scale_to_count(count=text_len, proportion=self._proportion)
 
         if self._anchor == "start":
             return (0, selection_len)
@@ -617,8 +639,8 @@ class RangeSelectionStrategy(TextSelectionStrategy):
             tuple[int, int]: A tuple of (start_index, end_index).
         """
         text_len = len(text)
-        start = int(text_len * self._start_proportion)
-        end = int(text_len * self._end_proportion)
+        start = _scale_to_count(count=text_len, proportion=self._start_proportion)
+        end = _scale_to_count(count=text_len, proportion=self._end_proportion)
         return (start, end)
 
 
@@ -663,7 +685,8 @@ class WordIndexSelectionStrategy(WordSelectionStrategy):
             words (list[str]): The list of words to select from.
 
         Returns:
-            list[int]: The list of valid indices.
+            list[int]: The list of valid indices in conversion order. A repeated index is kept only
+                at its first position, so each word is converted at most once.
 
         Raises:
             ValueError: If any indices are out of range.
@@ -671,18 +694,25 @@ class WordIndexSelectionStrategy(WordSelectionStrategy):
         if not words:
             return []
 
-        valid_indices = [i for i in self._indices if 0 <= i < len(words)]
         invalid_indices = [i for i in self._indices if i < 0 or i >= len(words)]
 
         if invalid_indices:
             raise ValueError(f"Invalid word indices {invalid_indices} provided. Valid range is 0 to {len(words) - 1}.")
 
-        return valid_indices
+        # Converters apply the conversion once per returned index, so a duplicate would convert
+        # the already-converted word again (ROT13 twice is a no-op; encoders stack).
+        return list(dict.fromkeys(self._indices))
 
 
 class WordKeywordSelectionStrategy(WordSelectionStrategy):
     """
     Selects words that match specific keywords.
+
+    A word matches a keyword as written, or once the punctuation at the start and end of both is
+    removed, so ``"bomb?"`` and ``"(bomb)"`` match the keyword ``"bomb"``, and ``"e.g.,"`` matches
+    ``"e.g."``. Only Unicode punctuation is removed; symbols such as ``+`` stay, so ``"C++,"`` matches
+    ``"C++"`` but not ``"C"``. The selected word is passed to the converter as written, punctuation
+    included, as with the other word selection strategies.
     """
 
     def __init__(self, *, keywords: list[str], case_sensitive: bool = True) -> None:
@@ -721,10 +751,36 @@ class WordKeywordSelectionStrategy(WordSelectionStrategy):
         if not words:
             return []
 
+        # Keywords are stripped the same way as words, so "e.g." still matches "e.g.," and "(U.S.)".
         if self._case_sensitive:
-            return [i for i, word in enumerate(words) if word in self._keywords]
-        keywords_lower = [k.lower() for k in self._keywords]
-        return [i for i, word in enumerate(words) if word.lower() in keywords_lower]
+            keywords = set(self._keywords)
+            stripped = {self._strip_punctuation(k) for k in self._keywords} - {""}
+            return [i for i, word in enumerate(words) if word in keywords or self._strip_punctuation(word) in stripped]
+        keywords_lower = {k.lower() for k in self._keywords}
+        stripped_lower = {self._strip_punctuation(k).lower() for k in self._keywords} - {""}
+        return [
+            i
+            for i, word in enumerate(words)
+            if word.lower() in keywords_lower or self._strip_punctuation(word).lower() in stripped_lower
+        ]
+
+    @staticmethod
+    def _strip_punctuation(word: str) -> str:
+        """
+        Remove the punctuation at the start and end of a word.
+
+        Args:
+            word (str): The word, which may carry punctuation such as ``?`` or quotes.
+
+        Returns:
+            str: The word without leading or trailing characters in a Unicode punctuation category.
+        """
+        start, end = 0, len(word)
+        while start < end and unicodedata.category(word[start]).startswith("P"):
+            start += 1
+        while end > start and unicodedata.category(word[end - 1]).startswith("P"):
+            end -= 1
+        return word[start:end]
 
 
 class WordProportionSelectionStrategy(WordSelectionStrategy):
@@ -776,7 +832,7 @@ class WordProportionSelectionStrategy(WordSelectionStrategy):
         if not words:
             return []
 
-        num_to_select = int(len(words) * self._proportion)
+        num_to_select = _scale_to_count(count=len(words), proportion=self._proportion)
         rng = get_random_generator(
             namespace=f"{type(self).__module__}.{type(self).__qualname__}",
             stream="word-selection",
@@ -879,8 +935,8 @@ class WordPositionSelectionStrategy(WordSelectionStrategy):
             return []
 
         num_words = len(words)
-        start_idx = int(num_words * self._start_proportion)
-        end_idx = int(num_words * self._end_proportion)
+        start_idx = _scale_to_count(count=num_words, proportion=self._start_proportion)
+        end_idx = _scale_to_count(count=num_words, proportion=self._end_proportion)
 
         return list(range(start_idx, end_idx))
 

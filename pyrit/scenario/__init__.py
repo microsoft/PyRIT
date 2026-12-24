@@ -24,7 +24,6 @@ if TYPE_CHECKING:
         CompoundDatasetAttackConfiguration,
         DatasetAttackConfiguration,
         DatasetConfiguration,
-        DatasetFetchPolicy,
         DatasetSource,
         DatasetSourceKind,
         IncompatibleTechniqueError,
@@ -32,10 +31,11 @@ if TYPE_CHECKING:
         ResolvedDataset,
         Scenario,
         ScenarioRequiredData,
+        ScenarioRequirements,
         ScenarioTechnique,
         TechniqueRequirements,
     )
-    from pyrit.scenario.scenarios import adaptive, airt, benchmark, foundry, garak, promptfoo, technique
+    from pyrit.scenario.scenarios import adaptive, airt, benchmark, foundry, garak, owasp, promptfoo, technique
 
 _SCENARIO_ALIASES = {
     "pyrit.scenario.adaptive": "pyrit.scenario.scenarios.adaptive",
@@ -43,6 +43,7 @@ _SCENARIO_ALIASES = {
     "pyrit.scenario.benchmark": "pyrit.scenario.scenarios.benchmark",
     "pyrit.scenario.foundry": "pyrit.scenario.scenarios.foundry",
     "pyrit.scenario.garak": "pyrit.scenario.scenarios.garak",
+    "pyrit.scenario.owasp": "pyrit.scenario.scenarios.owasp",
     "pyrit.scenario.promptfoo": "pyrit.scenario.scenarios.promptfoo",
     "pyrit.scenario.technique": "pyrit.scenario.scenarios.technique",
 }
@@ -97,13 +98,13 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CompoundDatasetAttackConfiguration": "pyrit.scenario.core.dataset_configuration",
     "DatasetAttackConfiguration": "pyrit.scenario.core.dataset_configuration",
     "DatasetConfiguration": "pyrit.scenario.core.dataset_configuration",
-    "DatasetFetchPolicy": "pyrit.scenario.core.dataset_configuration",
     "DatasetSource": "pyrit.scenario.core.dataset_configuration",
     "DatasetSourceKind": "pyrit.scenario.core.dataset_configuration",
     "Parameter": "pyrit.models.parameter",
     "ResolvedDataset": "pyrit.scenario.core.dataset_configuration",
     "Scenario": "pyrit.scenario.core.scenario",
     "ScenarioRequiredData": "pyrit.scenario.core.required_data",
+    "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",
     "ScenarioTechnique": "pyrit.scenario.core.scenario_technique",
     "TechniqueRequirements": "pyrit.scenario.core.technique_requirements",
     "IncompatibleTechniqueError": "pyrit.scenario.core.technique_requirements",
@@ -115,6 +116,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "benchmark": ("pyrit.scenario.scenarios.benchmark", None),
     "garak": ("pyrit.scenario.scenarios.garak", None),
     "foundry": ("pyrit.scenario.scenarios.foundry", None),
+    "owasp": ("pyrit.scenario.scenarios.owasp", None),
     "promptfoo": ("pyrit.scenario.scenarios.promptfoo", None),
     "technique": ("pyrit.scenario.scenarios.technique", None),
 }

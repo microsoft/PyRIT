@@ -24,12 +24,13 @@ jest.mock('@/hooks/useScenarioRunProgress', () => ({
 jest.mock('@/services/api', () => ({
   scenariosApi: {
     listCompatibleDatasets: jest.fn().mockResolvedValue({ items: [{
-      name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: true, provider_available: true,
-      logical_examples: 2, modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
+      name: 'harmbench', dataset_name: 'harmbench', loaded: true, provider_available: true,
+      seed_group_count: 2, modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
     }] }),
     loadDatasets: jest.fn(),
     cancelRun: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn().mockResolvedValue({ bindings: [], issues: [] }),
     getRunHierarchy: jest.fn(() => new Promise(() => {})),
     getScenario: jest.fn(),
     listCatalog: jest.fn(),
@@ -255,6 +256,7 @@ describe('Scenario catalog-to-run integration', () => {
       max_retries: 0,
       include_baseline: expectedEstimateRequest.include_baseline,
       labels: { operator: 'integration-test' },
+      prepare_in_background: true,
     }))
     expect(await screen.findByTestId('scenario-run-page')).toBeInTheDocument()
     expect(screen.getByLabelText('Current route')).toHaveTextContent(

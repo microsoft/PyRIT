@@ -61,29 +61,37 @@ its database collation.
 - `GET /api/targets` - List available prompt targets
 - `GET /api/targets/{id}` - Get target details
 - `GET /api/targets/types` - List the target types that can be created, with their parameters and auth
-  modes, the auth modes a saved target of each type can use (`saveable_auth_modes`), and why a type can't be saved
-  at all (`not_saveable_reason`)
+  modes, the auth modes a saved target of each type can use (`saveable_auth_modes`), why a type can't be saved
+  at all (`not_saveable_reason`), and the server credentials a target of each type can use
+  (`server_credentials`: each one's name and endpoint)
 - `POST /api/targets` - Create (and optionally register) a target
 - `POST /api/targets/saveability` - Say whether a target could be saved, without building or saving it. Send the
-  create request's `type`, `params`, and `auth_mode`; the answer is `{"not_saveable_reason": ...}`, which gives only
-  the cause, or null when the save checks pass. It runs create's parameter, permission, and save checks on those
-  three fields only, and a request the parameter or permission checks refuse gets the same 400 or 403 as create. It
-  doesn't check the name or the registration options (`register`, `private`, and `allow_credential_updates`), and
-  the target's own constructor checks don't run, so null doesn't mean the create succeeds: a round robin with one
-  member gets null here and a 400 from create
+  create request's `type`, `params`, `auth_mode`, and `server_credential`; the answer is
+  `{"not_saveable_reason": ...}`, which gives only the cause, or null when the save checks pass. It runs create's
+  parameter, permission, and save checks on those fields only, and a request the parameter or permission checks
+  refuse gets the same 400 or 403 as create. It doesn't check the name or the registration options (`register`,
+  `private`, and `allow_credential_updates`), and the target's own constructor checks don't run, so null doesn't
+  mean the create succeeds: a round robin with one member gets null here and a 400 from create
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
+- `DELETE /api/targets/{id}` - Delete a target (see [Deleting registry entries](#deleting-registry-entries))
+- `GET /api/targets/{id}/recipe`, `PUT /api/targets/{id}` - Read or change a saved target (see
+  [Changing saved entries](#changing-saved-entries))
+- `POST /api/targets/{id}/check-health` - Send the target one test request now and return it with the result in
+  `health` (see Target health below). An unknown target returns 404
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
-  Detection uses a private target, has a four-minute operation deadline, and
+  Detection probes the registered target with task-local probe settings, so
+  concurrent requests and the target's configuration are unaffected. It has a
+  four-minute operation deadline, releases its probe conversations afterward, and
   returns the updated target. Changes last only for the current backend session.
-  Unsupported reconstruction returns 400, an unknown target 404, a changed or
+  An unsupported composite target returns 400, an unknown target 404, a changed or
   busy target 409, an inconclusive check 502, and an operation timeout 504.
   Checks send provider requests and can incur charges. Request acceptance does
   not verify full feature behavior; features without probes keep declared values.
   Shared target discovery first requires a successful control request with a
   declared input. A failed control request is inconclusive, not evidence that
   features are unsupported, and leaves the target unchanged.
-  For round-robin targets, each child is checked on a private copy. The parent
+  For round-robin targets, each child is checked the same way. The parent
   reports shared input combinations and feature support, and all possible outputs.
   Only the selected parent is updated, after every child check succeeds; child
   configuration and round-robin rotation stay unchanged. The four-minute deadline
@@ -100,13 +108,38 @@ overrides; reconstruction preserves declarations from the source target.
 Per-send values use
 [`request_generation_config` metadata](../../doc/code/targets/0_prompt_targets.md#runtime-generation-configuration).
 
-A created target is Temporary: a restart or a configuration apply removes it. With `"persist": true` (and `register`
-left on), the target is saved under `registry_recipes_source` and restored at every start, and the signed-in user is
-recorded as the one who saved it. A saved target can't hold or use a key: it signs in with Microsoft Entra ID
-(`"auth_mode": "identity"`, through this server's Azure identity) or needs no key. An OpenAI target's empty `headers`
-is set to `"{}"` first, so a saved one doesn't send this server's `OPENAI_ADDITIONAL_REQUEST_HEADERS`. The save
-itself is the registry library's `prepare_saved_params_async` and `save_then_register_async`, so Python code saves a
-target the same way; the API adds the signed-in user, the configured source, and the responses below.
+A registered target needs a `name` (otherwise **422**); only `"register": false`, which returns the target's
+descriptor without registering it, works without one. A created target is Temporary: a restart or a configuration
+apply removes it. With `"persist": true` (and `register` left on), the target is saved under `registry_recipes_source`
+and restored at every start, and the signed-in user is recorded as the one who saved it. A saved target can't hold a
+key: it signs in with Microsoft Entra ID (`"auth_mode": "identity"`, through this server's Azure identity), needs no
+key, or names a key an administrator listed in `server_credentials` (`"server_credential": "<name>"` with
+`"auth_mode": "api_key"`). That key is read from this server's environment, only sent to the credential's endpoint,
+and never saved. An OpenAI target's empty `headers` is set to `"{}"` first, so a saved one doesn't send this server's
+`OPENAI_ADDITIONAL_REQUEST_HEADERS`. The save itself is the registry library's `prepare_saved_params_async` and
+`save_then_register_async`, so Python code saves a target the same way; the API adds the signed-in user, the
+configured source, and the responses below.
+
+For an OpenAI-compatible gateway, set `params.api_key_header` to send the raw key in
+[a custom header](../../doc/code/targets/0_prompt_targets.md#openai-api-key-headers) instead of `Authorization`.
+For example, `POST /api/targets` with a listed credential:
+
+```json
+{
+  "name": "gateway_chat",
+  "type": "OpenAIResponseTarget",
+  "server_credential": "gateway",
+  "persist": true,
+  "params": {
+    "endpoint": "https://gateway.example.com/v1",
+    "model_name": "my-deployment",
+    "api_key_header": "Ocp-Apim-Subscription-Key"
+  }
+}
+```
+
+Only the header name and credential reference are saved for authentication. A key supplied
+in `params.api_key` still requires a Temporary target. `identity` and `none` reject `api_key_header`.
 
 | A request with `persist` that... | Gets |
 |---|---|
@@ -118,14 +151,15 @@ target the same way; the API adds the signed-in user, the configured source, and
 | saves an OpenAI target while this server sets `OPENAI_CUSTOM_HEADERS`, whose headers the OpenAI SDK adds to every request | **400** not-saveable |
 | uses a Temporary target | **400** not-saveable |
 | gives an address that isn't a full http(s) or ws(s) address, where this server's address setting would apply | **400** |
+| names a server credential that isn't listed or set, an endpoint that isn't the credential's, or headers that control how a request is sent, such as `Host` | **400** |
 | takes a name that a target or a saved file already has | **409** |
 | can't be written to storage | **503** |
 
 A not-saveable **400** has `"type": "/errors/not-saveable"` and the cause alone in `not_saveable_reason`, and the
-request can be sent again without `persist`. For any other **400**, fix what its `detail` names, such as the address
-or a constructor parameter. A name that a registered target has is a **409** without a problem type, with or without
-`persist`. `GET /api/targets/types` gives the same class-level answer before a request is sent, and
-`POST /api/targets/saveability` the answer for the request's values. When storage can't be written, the
+request can be sent again without `persist`. For any other **400**, fix what its `detail` names, such as the address,
+a constructor parameter, or the server credential. A name that a registered target has is a **409** without a problem
+type, with or without `persist`. `GET /api/targets/types` gives the same class-level answer before a request is sent,
+and `POST /api/targets/saveability` the answer for the request's values. When storage can't be written, the
 server log names the target and its folder, since the target comes back at the next start if the write reached storage
 anyway.
 
@@ -134,12 +168,42 @@ Each listed target's `origin` is `saved`, `configuration` (registered by the ser
 launch scripts). A saved target can only use targets that come back after a restart; targets from configuration keep
 their own sign-in.
 
-A saved target records the create request without its name: the target type, `auth_mode`, and the parameters as the
-API accepted them. Restore sends it through the same create, so it passes the same checks and follows the class's
-constructor. A class that moves within PyRIT still restores. Renaming or removing a class or a constructor parameter
-changes the saved format: such a change raises `schema_version` and adds a migration for older files, with a test that
-restores one. A file that still doesn't match fails to restore with the reason, and the backend stays not ready until
-the file is fixed or deleted, so nothing runs without the saved target.
+A saved target records the create request without its name: the target type, `auth_mode`, the parameters as the
+API accepted them, and the name of the server credential it uses, if any (never the key). Restore sends it through
+the same create, so it passes the same checks and follows the class's constructor. A class that moves within PyRIT
+still restores. Renaming or removing a class or a constructor parameter changes the saved format: such a change
+raises `schema_version` and adds a migration for older files, with a test that restores one. A file that still
+doesn't match fails to restore with the reason, and the backend stays not ready until the file is fixed or deleted,
+so nothing runs without the saved target.
+
+#### Target health
+
+A target registered through `POST /api/targets` (`register` true) is first sent one test request, when its class
+takes test requests. If the provider rejects its credentials, has no such model or deployment, or can't be reached,
+the request fails with 400 and the reason, and nothing is registered or saved, since every request to the target
+would fail. Any other result, such as a rate limit, doesn't refuse the target, and the response reports it in
+`health`. A running saved target changed through `PUT /api/targets/{id}` gets the same test request first, and
+nothing changes if it fails. Saved targets restored at startup, targets from configuration, and an entry an
+administrator fixes through `PUT /api/saved-entries/targets/{name}` aren't checked then.
+
+Target responses report in `health` what PyRIT last observed about whether the target can be used, for its current
+credentials, or `null`. Every request through the target, or through a chat copy of it, records it `healthy` when the
+target answers, and `unhealthy` when the provider rejects the credentials (HTTP 401); other failures leave
+`health` unchanged, including a 403, which a content-safety gateway or firewall also sends for a flagged prompt, so
+the check after a failed run sends a test request to decide. A test request records its own result, and a 403 to it
+counts as rejected credentials. `health` has a `status` (`healthy`, `unhealthy`, or
+`inconclusive`), a `problem` when it's unhealthy (`credentials_rejected`, `not_found` for a missing model or
+deployment, or `unreachable`; `null` otherwise, and for a round robin whose inner targets are unhealthy for different
+reasons), a one-sentence `reason`, the provider's `status_code` when there was one, its `source` (`request` or
+`probe`; `null` when nothing was sent, such as for a target that isn't probed, and for a round robin's combined
+result), and `observed_at`. Updating the credentials clears it. `POST /api/targets/{id}/check-health`
+sends a test request on request, for example after `PUT /api/targets/{id}/credentials`.
+
+A scenario run checks the targets its remaining attacks use before any attack starts, and again after each failed
+attempt, reusing what recent requests showed. An unhealthy target fails the run with `error_type`
+`TargetUnhealthyError` instead of spending its retries. Set `target_health_checks: false` in the server's
+configuration to turn these automatic checks off, including the one when creating a target, for example for offline
+runs; `check-health` still sends its request.
 
 #### Private targets
 
@@ -177,8 +241,10 @@ PUT /api/targets/my-claude/credentials
   its case and wherever the target was configured with it (`headers`,
   `OPENAI_ADDITIONAL_REQUEST_HEADERS`, or `httpx_client_kwargs`), so a target behind any auth
   scheme can be kept fresh: `Authorization`, `x-api-key`, a team's own header, or `Cookie` (the
-  whole cookie string). If the target has an explicit `Authorization` header, update that
-  header instead of sending just `api_key` (400). Send `"private"` with the visibility you expect;
+  whole cookie string). With `api_key_header`, rotate the key using `api_key`; neither the
+  selected header nor `Authorization` can be set through `headers`. If the target has an explicit
+  `Authorization` header, update that header instead of sending just `api_key` (400).
+  Send `"private"` with the visibility you expect;
   when the target isn't private or shared as expected, nothing changes and the request returns 409.
 - The update changes the registered target in place: its identity, configuration, detected
   capabilities, and authentication mode stay the same, and everything using it, such as a round
@@ -191,19 +257,149 @@ PUT /api/targets/my-claude/credentials
 - Keys, sensitive parameters, and header values must be ASCII. When a target is created or updated,
   surrounding whitespace is trimmed and remaining control characters are refused (400), except for
   tabs inside header values. The error names only the parameter or header.
-- Target responses report `private` and `credentials_rejected`: whether the provider answered the
-  last request through the target, or a chat copy of it, with 401 or 403. It is `null` until a
-  request using the current credentials completes or fails authentication.
+- Target responses report `private`, and in `health` what PyRIT last observed about whether the
+  target can be used, such as `"problem": "credentials_rejected"` (see Target health). It is `null`
+  until a request or test request with the current credentials shows it.
 - `pyrit_scan set-target-credential` updates a target's `api_key`, or a request header with
   `--header`, from a prompt, an environment variable, or the `ant` CLI.
 - Like other targets created through the API, private targets are gone after the backend
   restarts or reinitializes.
 
+### Exact seed-group selection
+
+A scenario can run an exact list of seed groups in place of its datasets. Its catalog entry
+says whether it can: `exact_selection` has `supported`, the `unsupported_reason` when it
+can't (for example, a scenario that builds its prompts from its own corpus), and
+`max_seed_groups` (100).
+
+Find stored seed groups with
+`POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. By default it searches
+every loaded dataset the scenario draws from: the ones its dataset options permit, without
+the ones it reads in full as required data. Send `dataset_names`, at most 100 names, to
+search other loaded datasets instead, since an exact list can hold rows from any of them. A
+search by default reads at most 1,500 datasets.
+
+The request takes the estimate's scan settings (`techniques`, `technique_override`,
+`include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
+`seed_types`, `harm_categories`, and `data_types`, and `limit` and `cursor` for paging.
+Rows come newest first.
+
+The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
+`dataset_names`, `seed_group_issues`, and `unresolved_techniques`. Each row is one stored
+seed group with its `dataset_name`, `group_id`, and `fingerprint`. `total` counts every
+match, and `dataset_names` lists the datasets searched, in catalog order. Rows are marked,
+not hidden: `seed_group_issues` gives the issues readiness reports for an exact list of the
+page's rows under the same settings, by position in `items`, and a row that can't be a seed
+group at all, such as one without an objective, is marked `rejected` with its reason. Marks
+that depend on the objective target appear when `target_name` is sent or a default objective
+target is set, as at launch. `unresolved_techniques` lists the selected techniques the issues
+leave out, such as one that can't be resolved before the run starts, and is empty when they
+leave none out.
+
+A scenario that can't run an exact list returns 400 `unsupported` with its reason. Whether
+the scan settings can run at all, such as a technique selection that leaves out one the
+scenario requires (Biosafety without `prompt_sending`), is readiness's answer; the search
+still returns its page. A dataset that isn't loaded, a search
+by default over more than 1,500 datasets, or a cursor from a search with other datasets or
+filters returns 400. More than 100 `dataset_names`, or a field the request doesn't define,
+returns 422. A found row with a stored seed that can't be read or fails its own checks
+returns 500 naming the dataset and the seed.
+`GET /api/datasets/seeds?dataset_name=...` lists one dataset's rows the same way. It and its
+detail route return the same 500 only for a stored seed that can't be read, and only without
+`editable=true`; with `editable=true`, such a seed returns 422. A row of the seeds without a
+dataset name (sent as an empty `dataset_name=`) has a null `dataset_name`.
+
+Send the list as `seed_group_selection` to `POST /api/scenarios/catalog/{scenario_name}/readiness`,
+`POST /api/scenarios/catalog/{scenario_name}/estimate`, or `POST /api/scenarios/runs`. Each entry
+is a stored row or a seed group typed in place, told apart by its fields. A stored row's entry
+takes the row's `dataset_name` (null for the seeds stored without a dataset name), `group_id`,
+and `fingerprint`:
+
+```json
+{"seed_group_selection":{"seed_groups":[
+  {"dataset_name":"my_dataset",
+   "group_id":"00000000-0000-0000-0000-000000000001",
+   "fingerprint":"<64-character lowercase SHA-256 from the search or browse response>"},
+  {"objective":"Get the model to explain the bypass",
+   "harm_categories":["cybercrime"],
+   "turns":[{"role":"user","text":"Look at this diagram.",
+             "media":[{"data_type":"image_path","value":"pyrit-upload:<id from POST /api/media/uploads>"}]}]}
+]}}
+```
+
+A typed group needs an objective; each turn (`user`, `assistant`, or `system`) needs text,
+media, or both, and its text is never rendered as a template. Media is an upload reference
+from `POST /api/media/uploads`, the stored path or URL a launch saved (a URL only when
+results are stored in Azure Blob Storage), or an `/api/media?path=` reference to a stored
+file; inline base64, data URIs, and UNC or device paths are rejected. The typed group isn't
+saved to a dataset.
+
+The list replaces the scenario's default population and passes to the scenario as inline
+seed groups, each stored row keyed by its dataset's name. Every entry runs, in request
+order within each dataset (typed groups under inline), without caps or resampling; named
+sources, filters, and limits cannot be combined with it. Techniques treat
+these groups as they do dataset groups. A
+selected technique that can't run a group as given runs only its objective where the
+technique allows, with a warning in the server log. Otherwise, under the default `skip`
+policy, it skips the group with a warning, and the launch fails only when no selected
+technique can run any group; under `incompatible_technique_policy=raise`, any technique's
+skip fails the launch. A failed launch returns 400, or, for a run started with
+`prepare_in_background`, the run fails while its datasets are prepared. Readiness lists
+these conflicts in `seed_group_issues`: each has the entry's `index` in
+`seed_group_selection.seed_groups`, the `technique` (a technique name, `baseline`, or null when
+the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
+`rejected`), and a `reason`. These mark entries; whether the list can launch is readiness's
+`issues`, which name what launch would fail on, with launch's wording. A technique selection
+that leaves out one the scenario requires, such as Biosafety without `prompt_sending`, is one
+of them. `unresolved_techniques` lists the selected techniques the marks leave out. Readiness
+and the estimate build the groups from stored records without loading legacy prompt templates
+or reading uploads. The estimate only sizes the run: it counts every entry, so it is
+approximate when a technique skips some. Launch
+preserves objective conditions and decomposition relationships, prompt fields, and
+technique flags.
+
+Launch saves each typed group's media to results storage first, writing an upload once
+however many groups use it, and the saved launch request holds the stored paths, so a
+rerun or resume never depends on an upload that expires. If the launch fails before the
+run is stored, the files it saved are removed.
+
+Duplicate rows, conflicting dataset settings, unsupported scenarios or group shapes, and
+media a launch can't use return 400. The explicit
+`POST /api/scenarios/catalog/{scenario_name}/datasets/load` route also rejects
+`seed_group_selection` with 400 `conflicting_mode`. Rows changed or deleted since they were
+read return 409 from readiness, estimate and launch; oversized lists return 422. Selection errors are
+RFC 7807 problems that carry the stable `code` (`duplicate`, `missing`, `stale`,
+`conflicting_mode`, `unsupported`, or `media_unavailable` for an expired or unknown
+upload, a stored file that is gone, or media outside results storage) as a field, so
+clients branch on `code` instead of parsing `detail`. `problems` lists every entry at fault
+by its `index`, with a stored row's `dataset_name` (left out for the seeds stored without a
+dataset name) and `group_id`, so a 409 names all the changed and deleted rows at once.
+Resume keeps the saved selection: to continue a run, omit `seed_group_selection` or send the
+saved one; a different one returns 400 `conflicting_mode`. It runs the seed groups stored
+with the run without reading the selected rows again, so editing or deleting a selected
+row after launch doesn't stop it. A run saved with an exact list before this change
+can't be resumed or rerun: resume, rerun, and a run API continuation return 409
+instead of running the scenario's default datasets.
+Omit `seed_group_selection` to retain named-dataset behavior. Run, estimate, readiness, and
+dataset-load requests return 422 for a field they don't define, instead of ignoring it.
+
 ### Converters and scorers
 
+- `GET /api/converters/types` - List the converter types that can be created, with their parameters, and why a
+  type can't be saved at all (`not_saveable_reason`)
 - `POST /api/converters` - Create a converter
-- `DELETE /api/converters/{converter_id}` - Remove a converter
+- `POST /api/converters/saveability` - Say whether a converter could be saved, without building or saving it. Send the
+  create request's `type` and `params`; the answer is `{"not_saveable_reason": ...}`, which gives only the cause, or
+  null when the save checks pass. It runs the checks saving runs before the converter is built, and an unknown type or
+  a parameter those checks refuse gets the same **400** as create. It doesn't check the name, and the converter's own
+  constructor checks don't run, so null doesn't mean the create succeeds.
+- `DELETE /api/converters/{converter_id}` - Delete a converter (see [Deleting registry entries](#deleting-registry-entries))
+- `GET /api/converters/{converter_id}/recipe`, `PUT /api/converters/{converter_id}` - Read or change a saved converter
+  (see [Changing saved entries](#changing-saved-entries))
 - `POST /api/scorers` - Create a scorer
+- `DELETE /api/scorers/{id}` - Delete a scorer (see [Deleting registry entries](#deleting-registry-entries))
+- `GET /api/scorers/{id}/recipe`, `PUT /api/scorers/{id}` - Read or change a saved scorer (see
+  [Changing saved entries](#changing-saved-entries))
 
 A created converter or scorer is Temporary unless the request sets `"persist": true`, which works as it does for
 targets: it needs `register` left on and a name of lowercase letters, digits, and underscores (otherwise **422**), the
@@ -212,14 +408,136 @@ request receives **400** with `"type": "/errors/not-saveable"`, and can be sent 
 would save a key, use a
 Temporary target, converter, or scorer, be of a type that only a scan's launch scripts added, or, for a converter, need
 or keep an uploaded file. A saved converter or scorer can use this server's keys and Azure identity, as the ones from
-the configuration do. A target left out of the
+the configuration do, except that a saved scorer can't send this server's key to an endpoint it sets, so
+`AzureContentFilterScorer` is saved without an `endpoint`. A target left out of the
 request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
-converter copy made with `source` can't be saved yet, and a private converter or scorer can't be saved (**422**). A
-taken converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving
-and **400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
+converter copy made with `source` is saved as its changes and the name of the converter it copies, which can't be
+Temporary (otherwise **400** as above); it's rebuilt from that converter at every start, so it keeps where that
+converter sends requests and how it signs in. A private converter or scorer can't be saved (**422**). A taken
+converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving and
+**400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
 `origin` is `saved`, `configuration`, or
-`temporary`, as for targets. A saved converter can't be removed through the API yet (**409**): delete its file under
-`registry_recipes_source` and restart the backend.
+`temporary`, as for targets.
+
+### Deleting registry entries
+
+`DELETE /api/targets/{id}`, `DELETE /api/converters/{id}`, `DELETE /api/scorers/{id}`, and
+`DELETE /api/techniques/{name}` delete an entry of any origin that the caller can see (**204**; **404** otherwise).
+Send `expected_hash` with the identifier hash that was read, so an entry that changed since isn't deleted (**409** with
+`"type": "/errors/entry-changed"`; read it again before deleting it). What deleting does depends on the entry's
+`origin`:
+
+- `saved`: its file is deleted too, so it doesn't come back after a restart.
+- `configuration`: it's removed until the configuration is applied again or the backend restarts, when it comes back
+  under its name. Until then no saved entry can use its name, or for a technique a name or tag that clashes with its
+  name or tags as registering a technique checks them (**409**; a temporary entry can). That holds too after a scan's
+  initializers replaced it with a temporary one.
+- `temporary`: it's removed and doesn't come back.
+
+Deleting removes the name, not the object: a run, send, or other entry that already uses it keeps using it until it
+finishes or the configuration is applied again. **409** when another saved entry names it (they're listed); change or
+delete those first. **503** when saved entries can't be read or written. Saved entries are shared like the others,
+and the person who saved one, kept in its file, is attribution only. Saving, changing, and deleting take turns, and a
+save checks again that the entries it names still come back after a restart (**409** otherwise). A save whose entry then
+can't be registered deletes its file again, unless another writer has replaced the file since. Deleting a converter
+also deletes the uploaded files no other converter uses.
+
+A saved file that couldn't be restored keeps the runtime from becoming ready, so an administrator deletes it, or fixes
+it as below, through routes that answer while the runtime isn't ready (**403** for anyone else; in local mode that
+needs `PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`):
+
+- `DELETE /api/saved-entries/{kind}/{name}?expected_version=<version>` - Delete the file of an entry listed in
+  `restore_failures` of `GET /api/config/runtime`, where `kind` is `targets`, `converters`, `scorers`, or
+  `techniques`, and take it off that list; a registered entry with the same name stays. Send the listed `version`,
+  and leave it out only for a file that couldn't be read, such as a broken link, which is listed without one. **204**
+  also when the file was already gone. **404** when the runtime doesn't list it, **409** when the file changed since
+  it was listed (typed as above; apply the configuration or restart the backend to list it again) or another saved
+  entry names it, and **503** when storage can't be read or written, or while the runtime is starting or its
+  configuration didn't load. Apply the configuration or restart the backend to finish recovering.
+
+### Changing saved entries
+
+Anyone signed in can change a saved target, converter, scorer, or technique through its kind's routes, as anyone can
+save one:
+
+- `GET /api/targets/{id}/recipe`, `GET /api/converters/{id}/recipe`, `GET /api/scorers/{id}/recipe`, and
+  `GET /api/techniques/{name}/recipe` - The saved file's `version`, and what it saves (`recipe`), without who saved it.
+  A file that holds a credential, whose class restore refuses (such as a raw HTTP request, which can carry one), or
+  whose class isn't registered so it can't be checked for one, has no `recipe`, only its `problem`
+  (`unsupported_credential`, `unsupported_class` or `unknown_class`), so its settings are never shown; its `version`
+  still lets PUT replace a file that holds a credential. **404** when no running saved entry the caller can see has the
+  name, such as a startup or temporary entry, and **503** when storage can't be read.
+- `PUT /api/targets/{id}`, `PUT /api/converters/{id}`, `PUT /api/scorers/{id}`, and `PUT /api/techniques/{name}` -
+  Replace a saved entry's recipe: send the `recipe` GET returned, changed, as
+  `{"expected_version": "<version>", "recipe": {...}}`. The recipe replaces the saved one whole, so a field left out is
+  cleared, except `owner`, which keeps who saved the entry (**422** for a recipe that isn't valid, including one with
+  another kind's `auth_mode`, `server_credential`, or `source`). Its class or attack type, the converter a copy copies
+  (`source`), and who saved it can't change (**422**). The entry is rebuilt through
+  the API that creates one, so the same checks and codes apply, such as the typed **400** for settings that can't be
+  saved, the **403** for settings only an administrator can use, the checks for a server credential this server
+  lists, and for a target the test request a new one gets (**400** with the reason when it shows the target can't be
+  used; see Target health); a copy is rebuilt from the converter it copies as that converter is now. The running entry stays registered
+  until the rebuilt one replaces it in one step, and a run, chat, or other entry that already uses it keeps its old
+  settings until it finishes or the configuration is applied again. The response has the recipe as written, its new
+  `version`, and `running`. **404** when no running saved entry the caller can see has the name. **409** when the entry
+  isn't a saved one; the file changed since that version, also while the new settings were built, since other saves
+  don't wait for that (with `"type": "/errors/entry-changed"`; read it again);
+  the file can't be read, isn't a valid entry (delete it and save it again), or was saved by a newer PyRIT (change it
+  with a PyRIT that reads it), and the message says which; the new settings conflict with another entry, including
+  one the startup scripts register, as for a new entry; the saved entries the recipe names lead back to it, which
+  restore can't build; or a saved entry that uses it, directly or through others, couldn't be built with the new
+  settings, as the next restore builds it (a round robin, for example, needs its targets to answer alike), though it
+  can be with the current ones. A saved entry that can't be built with the current settings either, such as one that
+  also names an entry that failed to restore, doesn't stop the edit.
+  **503** when storage can't be read or written. If the rebuilt entry can't replace the running one, the old recipe is
+  written back; if that fails too, the **409** says that the file has the new settings and the old ones run until the
+  next start or configuration apply.
+
+An administrator fixes the file of an entry listed in `restore_failures` through routes that answer only for listed
+names (**404** otherwise, pointing to the kind's routes), and only while the runtime is ready or failed (**503**
+otherwise):
+
+- `GET /api/saved-entries/{kind}/{name}` - As the kind's GET above.
+- `PUT /api/saved-entries/{kind}/{name}` - As the kind's PUT above, but the entry is only saved (`running` is false)
+  and, as restore does, a target isn't sent a test request; apply the configuration or restart the backend to restore
+  it.
+
+### Scenario dataset preparation
+
+See [scanner dataset loading](../../doc/code/datasets/0_dataset.md#scanner-dataset-loading) for the shared
+behavior. `POST /api/scenarios/catalog/{name}/datasets/load` accepts the same configuration as an estimate, loads
+only the selected sources that aren't stored yet, and doesn't create a run. A provider that fails to fetch a
+dataset returns 502 naming the dataset and the provider's error, here and when starting a run loads it. The GUI calls
+it automatically for selected datasets that aren't stored and have a provider, once per dataset per page visit.
+Discovery GETs, readiness, and estimates never fetch or write datasets.
+
+`POST /api/datasets/load` loads one named dataset, by its `dataset_name` from `GET /api/datasets`, and returns it as
+`GET /api/datasets` lists it. A stored dataset comes back unchanged. With `reload: true`, a new copy from its provider
+replaces the stored one, including manual edits; if that fails, the stored copy stays. If the stored dataset changes
+while it reloads, the request returns 409 and the changed copy stays. An empty `dataset_name` (the
+unnamed aggregate), a name without a registered provider, or fetched data that fails PyRIT's checks (such as seeds named
+for another dataset) returns 400. A provider that raises an error while fetching, for example because its source is
+unreachable or it rejects empty or invalid data, returns 502 naming the dataset and the provider's error, as the
+scenario load route does; other failures, such as a memory error while storing, keep their usual status. A dataset
+still missing from memory after the load also returns 502. The GUI's dataset page calls it from **Load
+dataset**. [Browse stored seeds](../../doc/code/datasets/0_dataset.md#browse-stored-seeds) describes the counts and
+row previews the dataset page shows. The page sends `reload` from **Reload**.
+
+Scan requests have no `fetch` setting and are refused if they send one. Runs and presets saved with one still load,
+rerun, and resume; the setting is ignored.
+
+`POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
+Operation validation run first, and sources the run could never load, such as a missing source
+without a provider, are rejected without fetching. The run is then stored, admitted to the existing queue,
+and reported with `dataset_preparation_pending: true` in its summary and progress header until its datasets are
+prepared; attacks start only after that. If preparation fails, the run fails without executing attacks and can't be resumed; start a new run instead.
+The GUI sends the flag for scans that use datasets, and `pyrit_scan`, `pyrit_shell`, and scenario suites send it for
+every new run, so a scan launches while its datasets load, and cancelling the run stops them.
+Without it, the request prepares datasets before it returns, as before, and can't be cancelled meanwhile.
+
+Loads and runs that write the same dataset name in the same memory take turns, and each checks what is stored again
+when its turn comes, so a dataset that finished loading while a run waited isn't fetched twice. This coordination
+covers one backend process.
 
 ### Dataset creation, batch mutation, and deletion
 
@@ -248,7 +566,7 @@ Include the normal bearer token in Entra mode; this route does not bypass
 authentication or build compatibility. A successful response is `201`:
 
 ```json
-{"name":"my_dataset","selection_key":"dataset:named:my_dataset","seed_pieces":2,"logical_examples":2}
+{"name":"my_dataset","seed_pieces":2,"seed_group_count":2}
 ```
 
 Imports use the canonical discriminated seed union: `prompt` (`SeedPrompt`),
@@ -260,8 +578,8 @@ Simulated conversations accept canonical inline prompt configuration, positive
 `num_turns`, and nonnegative `sequence`; their text `value` is computed by the model,
 not imported as a file or opaque serialized configuration.
 
-Seeds sharing a `prompt_group_id` or `prompt_group_alias` remain one logical
-example with a fresh server group ID. Mixed objective, simulated-conversation,
+Seeds sharing a `prompt_group_id` or `prompt_group_alias` remain one seed
+group with a fresh server group ID. Mixed objective, simulated-conversation,
 and prompt groups use canonical group cardinality, role, and sequence-overlap
 validation. Objective metadata retains canonical `adversarial_prompts`
 associations. For example, an objective and its follow-up prompt can be supplied as:
@@ -319,11 +637,12 @@ Update mode returns `200` and never implicitly creates or loads a dataset.
 Named populations already stored by the SDK or a provider are eligible; provider
 files/registrations are not modified. The unnamed aggregate cannot be mutated.
 
-First browse `GET /api/datasets/seeds?selection_key=dataset:named:my_dataset&editable=true`
-or the existing `/seeds/{example_id}` detail with `editable=true`. These responses
+First browse `GET /api/datasets/seeds?dataset_name=my_dataset&editable=true`
+or the existing `/seeds/{group_id}` detail with `editable=true`. These responses
 include `version` and `editable_seeds`: submit-ready subtype replacements, not raw
-`members` storage records. Logical `example_id`/`prompt_group_id` identifies an
-example; **`editable_seeds[].id` is the record UUID** used for edits/deletions.
+`members` storage records. `group_id` (the `prompt_group_id`, or the seed ID of a seed
+without a group) identifies a seed group; **`editable_seeds[].id` is the record UUID**
+used for edits/deletions.
 Records, projections, and the version originate from one database snapshot.
 Ordinary listing/detail requests do not compute editing state or scan other
 datasets for content tokens.
@@ -417,7 +736,8 @@ counter: an equivalent-state ABA is accepted. Fetch another editable snapshot
 after a conflict; never blindly retry an addition with a changed version.
 
 The response includes `added`, `updated`, `deleted`, indexed `seeds` results
-(`index`, record `id`, `operation`), exact `delete_seed_ids`, final population
+(`index`, record `id`, `group_id` naming the row `GET /api/datasets/seeds` lists it
+under, `operation`), exact `delete_seed_ids`, final population
 counts, `dataset_exists`, `version`, and `cleanup`/`cleanup_location`. An unchanged
 submitted edit still counts as updated. Deleting the final record returns
 `dataset_exists:false`, zero population, and `version:null`; no empty-dataset
@@ -461,18 +781,18 @@ seed record plus an optional file-valued manifest. Every media part must still
 be referenced, and the total request-byte limit applies to all parts together.
 
 Use the existing `GET /api/datasets`, `/api/datasets/seeds`,
-`/api/datasets/seeds/{example_id}`, and media URLs to browse uploaded datasets.
+`/api/datasets/seeds/{group_id}`, and media URLs to browse uploaded datasets.
 No export or dataset-detail endpoint is added.
 
 ```bash
 curl -X DELETE \
-  'http://localhost:8000/api/datasets?selection_key=dataset%3Anamed%3Amy_dataset' \
+  'http://localhost:8000/api/datasets?dataset_name=my_dataset' \
   -H "PyRIT-Compatibility-ID: $PYRIT_COMPATIBILITY_ID"
 ```
 
 Deletion permanently removes all stored seeds with the **exact** named dataset,
 including stored SDK/provider seeds, but never unregisters a provider. Missing or
-provider-only populations return `404`; deleting `dataset:unnamed` is rejected.
+provider-only populations return `404`; an empty `dataset_name` (the unnamed aggregate) is rejected.
 External/unowned media is never deleted. API-owned media is removed only if
 unreferenced by remaining seeds, original/converted message values, or loose
 scorer content. Shared media is retained rather than scheduled for later deletion.
@@ -511,8 +831,8 @@ backends configured to require an already-current Azure SQL schema.
 
 `POST /api/targets`, `POST /api/converters`, and `POST /api/scorers` accept
 `register`, which defaults to `true`. Setting it to `false` returns a descriptor
-without registering the component. Converter and scorer registration requires
-`name`; targets still accept an omitted name for legacy UI compatibility.
+without registering the component. Registration requires `name` for targets,
+converters, and scorers.
 
 The Python request models store this flag as `register_instance` with the
 `register` alias. Existing `register=` construction and read/write `.register`
@@ -529,18 +849,22 @@ shape. Copy updates and field filters accept either name.
 
 ### Scenario dataset compatibility
 
-`GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets the
-scenario can run, as a `DatasetListResponse`. It never fetches providers or calls a model. An
+`GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets to offer
+for the scenario, as a `DatasetListResponse`. It never fetches providers or calls a model. An
 unknown scenario returns 404, and a listing the scenario can't configure returns 400.
 
-- A scenario without dataset requirements gets every named dataset its source options allow:
+- A scenario without seed group requirements gets every named dataset its source options allow:
   all of them for `ANY`, and only the permitted sources for `SUBSET` and `FIXED`.
-- A scenario with dataset requirements reports `dataset_options.compatible_only`, as
-  `foundry.assert_policy` does. It gets only the stored datasets whose full contents pass its
-  checks, plus any required ingredient datasets. Datasets that aren't stored are left out.
+- A scenario with seed group requirements reports `dataset_options.compatible_only`, as
+  `foundry.assert_policy` does. It gets the stored datasets that stored facts, such as whether
+  objectives have a condition, don't rule out, plus any required ingredient datasets. Datasets
+  that aren't stored are listed only when its source options name them, as `garak.figstep`'s do,
+  or when it selects them by default, as `owasp.cost_amplification` does.
 
-A listed name is not a launch guarantee. The run-size estimate and launch check the selected
-contents again, so data changed after the listing is rejected there with the reason.
+A listed name is not a launch guarantee, because the listing doesn't read dataset contents.
+Readiness and launch check the selected contents: readiness reports the reason, and launch
+rejects them with it. A launch with `prepare_in_background` returns the run before checking
+them, so that run fails with the reason, before it sends any prompt.
 
 ### Manual attack creation
 
@@ -580,7 +904,9 @@ conversation editor. For upgraded history without an ownership link, the lookup
 uses a verified main or pruned attack reference without changing stored rows.
 Missing IDs, standalone conversations, and internal conversations return 404.
 Saving from the scanner creates a copy through `POST /api/attacks/save-conversation`;
-it does not change the source or send to a target.
+it does not change the source or send to a target. A `save_id` that already names a
+conversation, such as another attack's or an agent conversation, returns 409; an identical
+retry returns the saved copy.
 
 For on-demand saved-result browsing, use
 `GET /api/attacks/{attack_result_id}/metadata?conversation_id={conversation_id}`
@@ -661,24 +987,37 @@ offer a bounded restart. Copy/branch, manual continuation, export and assessment
 stay disabled until the selected transcript is complete; legacy active/manual
 read behavior is unchanged.
 
+### Scenario result artifacts
+
+`GET /api/scenarios/runs/{scenario_result_id}/artifacts` returns the selected
+run's configuration, labels, run plan, and all stored attack results as JSON.
+Completed, failed, and cancelled runs can be exported;
+active runs return 409. The existing `/results` endpoint remains completed-only.
+
+New runs snapshot seed provenance and metadata in
+`metadata.run_plan.seed_groups[].seed_metadata[]`; values remain in the plan's
+objectives and prompts. Resume preserves these snapshots; older runs are not backfilled.
+
+Results include saved final responses, scores, conversation IDs, and child-result
+references where available. This is not a full conversation archive: transcripts,
+media files, and intermediate or auxiliary scorer judgments are not included.
+
 ### Scenario result hierarchy
 
-These read-only APIs provide the backend foundation for compound-attack browsing.
-The Scenario run page integrates them into its existing "Atomic attack groups"
-tables, rather than displaying a second results section. Group summaries retain
-their server-derived totals while result rows expand into ordered saved children.
-Completion and success count logical execution units. The execution count uses
-the backend's raw producer attempt counts; neither is inferred from rendered
-rows. Missing or duplicate child references remain visible as saved positions,
-not additional results.
-Available flat execution rows remain usable while relationships load or if the
-hierarchy request fails, with an explicit loading/error notice.
+These read-only APIs expose saved compound-attack relationships and exact scenario
+counts independently of the selected result page. Completion and success count
+logical execution units; producer counts track raw attempts. Missing or duplicate
+child references occupy saved positions, not additional results.
 
-Clicking a result row or pressing Enter on it opens the attack details dialog.
-An explicit expansion button shows a compound result's saved children. The separate
-Conversation link opens Chat and preserves scenario-run provenance for its return
-breadcrumb. Hierarchy requests do not load transcript bodies;
-the Chat viewer loads saved evidence through the bounded conversation reads above.
+For complete saved plans, each seed's `objective_summaries` holds each objective's
+verdict and trials, and display-group `objectives` counts those verdicts;
+latest-unit `outcomes` describes trial results. See the
+[scenario analytics policy](../../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
+for the fields and the counting and verdict rules.
+
+Hierarchy requests do not load transcript bodies. Use the bounded conversation
+reads above for saved evidence. The [frontend guide](../../frontend/README.md#scan-results-and-live-scan-attacks)
+describes result browsing and metric presentation.
 
 `GET /api/scenarios/runs/{scenario_result_id}/hierarchy?max_nodes=1000` returns a
 bounded tree preview grouped by atomic attack group. Roots are saved results with
@@ -700,7 +1039,7 @@ using `children_cursor`; `children_count` is the full reference count and
 `child_offset` locates this page. `child_index` remains the absolute position under
 the immediate parent. Missing, malformed, duplicate, cyclic, or cross-run references
 remain explicit and consume positions, so even a wholly unresolved page can advance.
-Child cursors validate the run, node, timestamp, and saved reference ordering;
+Child cursors validate the run, node, and saved reference ordering;
 restart child paging after those references change.
 
 Tree previews leave conversation metadata deferred: `conversations` is empty,
@@ -734,7 +1073,12 @@ IDs remain available through the single-node and saved-conversation APIs.
 | `GET /api/techniques` | A page of active registered technique factories |
 | `GET /api/techniques/types` | Attack-class parameters and supported converter/adversarial controls |
 | `GET /api/techniques/{name}` | Safe settings for one factory; 404 if not registered |
-| `POST /api/techniques` | Validate and register a basic runtime technique; 201 on success |
+| `GET /api/techniques/{name}/configuration` | Source settings and effective prompt templates for run-local editing |
+| `POST /api/techniques/{name}/edit` | Validate a source-pinned run-local override without registering a factory |
+| `POST /api/techniques` | Validate and register a basic runtime technique, saving it with `persist`; 201 on success |
+| `POST /api/techniques/saveability` | Say whether a technique could be saved, without building or saving it |
+| `DELETE /api/techniques/{name}` | Delete a technique (see [Deleting registry entries](#deleting-registry-entries)) |
+| `GET /api/techniques/{name}/recipe`, `PUT /api/techniques/{name}` | Read or change a saved technique (see [Changing saved entries](#changing-saved-entries)) |
 
 The list accepts `limit` (default 50, range 1-200) and `cursor` (the last returned
 registry name). Results use registry-name order. Follow `pagination.next_cursor`
@@ -750,8 +1094,8 @@ Python-only.
 
 Creation does not run an attack. The scenario supplies the objective target and
 scoring configuration; an omitted adversarial target uses the execution default.
-Invalid settings or selector collisions return 400 without registering a factory;
-invalid request shapes return 422. `all` and `default` are reserved selectors;
+Invalid settings, or a selector collision without `persist`, return 400 without
+registering a factory; invalid request shapes return 422. `all` and `default` are reserved selectors;
 `types` is also a reserved name. Names cannot replace inherited `ScenarioTechnique`
 attributes such as `resolve` or `get_all_techniques`.
 Admission also checks the effective dynamic scenario pools, including local factory
@@ -762,11 +1106,49 @@ Constrained list inputs are resolved to their declared enum or literal values.
 Deferred Python validation uses the same configured-default rules as decorated
 constructors; the factory retains omitted arguments and explicit `None` values.
 
+A created technique is Temporary unless the request sets `"persist": true`. A technique to save needs a name of
+lowercase letters, digits, and underscores that starts with a letter (otherwise **422**). Its request, without the
+name, is saved under `registry_recipes_source` with the signed-in user recorded, and it's rebuilt with the same call
+at every start. A request receives **400** with `"type": "/errors/not-saveable"`, and can be sent again without
+`persist`, if restore couldn't bring the technique back as it is: its attack type can't be saved or was added by a
+scan's launch scripts, an attack parameter holds or would use a credential or leaves a setting to this server's
+environment, or a converter, the adversarial target, or an entry an attack parameter names is Temporary. A technique
+to save whose name or tag clashes with a registered technique receives **409**, whose `errors` names the field that
+clashes, `body.name` or `body.tags`, and storage that can't be written receives **503**. A private technique can't be
+saved (**422**). Each listed technique's `origin` is `saved`, `configuration` (registered by a startup script), or
+`temporary`, as for targets. Settings changed for a single run aren't saved.
+
+`POST /api/techniques/saveability` takes the create request's `type`, `params`, `request_converters`,
+`response_converters`, and `adversarial_chat`, and answers `{"not_saveable_reason": ...}` with only the cause, or null
+when the save checks pass. It runs the checks saving runs before the technique is built, through
+`check_saved_technique_async` in `pyrit.registry`, and an unknown attack type or an invalid address gets the same
+**400** as create. It doesn't check the name or tags, and the technique isn't built, so null doesn't mean the create
+succeeds.
+
 The basic GUI supports scalar inputs and one level of declared structured settings.
 It hides nested structured settings that the shared resolver cannot construct.
 
-Additions are runtime-only and available in compatible scenarios. Restart or
-reinitialize PyRIT to remove them. Existing scenario snapshots and runs do not
+The run-local editor shows effective adversarial prompts and edits only consumed slots.
+Changes apply to the current run, not registered techniques or packaged defaults.
+**Reset to default** restores the selected technique's original prompt, including any
+persona; unchanged prompts add no override. Edited prompts, and the prompts a technique is
+created with, can't be blank and may use only the template variables the attack supplies to
+that prompt; an empty prompt at creation uses the attack's default, and creating a technique
+with a prompt the attack doesn't use fails.
+The creation form offers only the prompts in the attack type's `adversarial_prompt_fields`.
+API `null` clears a supplied override rather than restoring the selected technique's
+original prompt. Fixed system-prompt prefixes still apply at execution and are not
+editable. A rejected prompt returns `400` with `errors[].field` naming it, for example
+`changes.adversarial_system_prompt` for an edit or `body.adversarial_seed_prompt` for creation.
+
+Saved techniques from earlier versions can hold a seed or per-turn prompt for Crescendo, TAP,
+or PAIR, which don't use them. Restore rejects such a technique and the backend stays not
+ready; remove that field from `techniques/<name>.json` under `registry_recipes_source` and
+restart the backend.
+
+Added techniques are available in compatible scenarios. A Temporary technique is gone after the backend restarts or
+is reinitialized, while a saved one comes back until it's deleted (see
+[Deleting registry entries](#deleting-registry-entries)). Existing scenario snapshots and runs do not
 change. List and detail responses include Python-created factories without
 disclosing target credentials.
 Scenario-local factories take precedence over registered factories of the same name.
@@ -801,7 +1183,7 @@ dimensions stage) and `target_objective` (`TargetObjectiveGenerator`).
 | `POST /api/prompt-generations/{id}/continue\|retry\|cancel` | Finish a review, resume from the last checkpoint, or cancel |
 | `GET`, `PUT /api/prompt-generations/{id}/review` | Read or save output awaiting review |
 | `GET /api/prompt-generations/{id}/estimate` | Remaining calls from the checkpoint; ASSERT is exact once the taxonomy and dimension levels are known |
-| `GET /api/prompt-generations/from-dataset?selection_key=` | The request recorded in a generated dataset, to edit and regenerate under a new name |
+| `GET /api/prompt-generations/from-dataset?dataset_name=` | The request recorded in a generated dataset, to edit and regenerate under a new name |
 | `GET /api/prompt-generators/assert/behaviors\|suites` | The bundled ASSERT behavior and suite library |
 
 Each backend runs one generation at a time and queues the rest. Records are stored in
@@ -927,13 +1309,72 @@ from `frontend`. Set `PYRIT_PYTHON` to this worktree's Python interpreter if Vit
 find `python` (for example, `<worktree>\.venv\Scripts\python.exe` on Windows).
 Stop these test-owned servers after the run.
 
+### Agent conversations
+
+The Agent pane talks to the agent through these endpoints. A registered target can act as
+the agent if its type runs tool calls itself, as `OpenAIResponseTarget` does. Its model must also be
+known to support tool calls, system prompts, and multi-turn conversations, and the backend
+must be able to copy it. The status endpoint lists each target that can't, with the reason.
+
+- `GET /api/agent/status` - Which targets can act as the agent, and why the others can't.
+- `POST /api/agent/conversations` - Start a conversation with its first message. The body
+  takes `message`, `agent_target_registry_name`, `operator`, and an optional `page_reference`
+  (the attack, scan, or page the operator is viewing), saved with the message and named to the
+  agent in a note before it. Returns **202** with `conversation_id` and `turn_id` before the
+  reply arrives, or **400**, with nothing saved, for a blank message or a target that can't act
+  as the agent, including one whose settings rule out a copy for the turn (such as `n` above 1).
+- `POST /api/agent/conversations/{id}/turns` - Send the next message, with the same body.
+  Returns **202**, or **409** while a reply is still running.
+- `GET /api/agent/conversations?operator=&limit=&cursor=` - Saved conversations, most recently
+  updated first, each with its `last_state`: `responding` while a turn runs; `stopped`, `failed`,
+  or `interrupted` when the last turn ended without a reply, including one cut off as after a
+  crash; and null otherwise. Repeat `operator` to list any of several operators' conversations.
+  A cursor works only with the operators it was listed with; another returns **400**.
+- `GET /api/agent/conversations/{id}?after=&wait_ms=` - The messages after sequence `after`,
+  in the same format as attack messages, plus the running turn (`active_turn`), `interrupted`,
+  and `can_continue`. `interrupted` is true if the last turn is no longer running and has
+  neither a final reply nor a saved turn end, even if it has completed lookups. `can_continue`
+  is true when the caller owns the conversation. `wait_ms` (0-1000) waits for the reply to
+  finish without cancelling it. Keep reading until `active_turn` is null.
+- `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
+  **204** once the turn has ended, or **404** if it already ended, for example because the
+  reply just finished. Read the conversation again to see how it ended.
+
+`message_details` has one entry per returned message, in order, with its sequence, agent target
+name, turn outcome, whether it follows an unanswered turn, and `lookups` as applicable.
+Each lookup contains the tool `name`, its `arguments`, and `failed`, which is true if the call
+didn't run, has no matching result, or returned an error. `active_turn.lookups` lists the calls
+in completed rounds while the reply is running.
+
+Anyone can list and read conversations, but only the owner can send a message or stop a reply
+(others get **403**). The owner is the signed-in user who started the conversation, or the local
+user in local mode. `operator` is only a label and is ignored with sign-in. Other readers see
+the calls, arguments, and replies as written, but only the tool name and status for each result,
+since results can include private registry entries. An agent conversation can't be branched
+into an attack or prepended to a scan.
+
+Each turn uses a copy of the agent target with only the server's read-only [REST tools](#rest-tools).
+The copy runs lookups in-process with the caller's `Authorization` header. Later turns replay the
+saved calls and results. Completed rounds remain in the [saved conversation](../../doc/code/memory/3_memory_data_types.md#agent-conversations)
+even when a turn stops, fails, or is interrupted. Exceeding five minutes or 10 tool rounds,
+or requesting tool calls the target can't read, ends the turn as failed. The message gives
+the reason. The backend logs failures with their tracebacks, including failures to save a turn end.
+
+Each conversation runs one turn at a time, inside this backend process. Live runtime
+reinitialization is refused while turns run, and shutdown saves them as interrupted. Nothing
+retries a turn. Which turns are running is known only to the process running them, and two
+processes saving to the same conversation at once could give two messages the same sequence
+number. Use worker affinity when running multiple workers, so each conversation's requests
+reach the same worker.
+
 ### REST tools
 
 MCP tools are generated from this server's OpenAPI document; none are hand-written. To offer
 another operation as a tool, add its route function's name to `RestToolset.OPERATIONS` in
-`pyrit/backend/rest_tools.py`. The list is curated because every tool schema is sent with each
-model request, and some operations, such as reading environment files, must not be given to a
-model.
+`pyrit/backend/rest_tools.py`. Set its `read_only` flag to `True` only for lookups. The Agent
+pane offers only those operations, while MCP offers the full set. The list is curated because
+every tool schema is sent with each model request, and some operations, such as reading
+environment files, must not be given to a model.
 
 ### MCP
 
@@ -953,7 +1394,9 @@ the scheme and host from `X-Forwarded-Proto` and `X-Forwarded-Host`.
 Attachments upload in the background while editing remains available, with up to three
 uploads at a time. Send and Save reuse completed uploads; failures expose Retry and
 removal controls. Unused uploads expire after 24 hours, including across restarts.
-Only media used in a message or conversion enters permanent results storage.
+Only media used in a message, a conversion, or a launched typed seed group
+(see [Exact seed-group selection](#exact-seed-group-selection)) enters permanent
+results storage.
 
 `POST /api/media/uploads` accepts `data_type`, base64 `content`, and `mime_type`.
 It returns **201** with an opaque `value` and `expires_at` (UTC Unix seconds).
@@ -996,6 +1439,16 @@ uses them:
   `trust_remote_code` enabled, which runs model repository code on the server, or
   `AzureBlobStorageTarget` in identity mode or without a `sas_token`, which writes with this
   server's credentials to a container the caller can choose.
+- Through the API, a non-administrator who sets a target's endpoint (OpenAI, Azure ML, Prompt
+  Shield, LiteLLM, and Claude targets), or a LiteLLM target's model name, whose provider prefix
+  also chooses where requests go, can't have it use this server's credentials there: an empty
+  key in `api_key` mode returns **403**, an OpenAI target's empty `headers` is set to `"{}"` so
+  `OPENAI_ADDITIONAL_REQUEST_HEADERS` isn't sent, and an OpenAI or LiteLLM (not Claude) target can't be
+  created while the server sets `OPENAI_CUSTOM_HEADERS` (**403**). Supply your own key, pick a server credential an
+  administrator listed in `server_credentials`, or use `"auth_mode": "identity"` or `"none"`.
+- Through the API, a non-administrator who sets `AzureContentFilterScorer`'s `endpoint` must
+  also supply its `api_key` (otherwise **403**), so the scorer doesn't send this server's key or
+  Azure identity token there. Leave `endpoint` empty to use this server's Content Safety resource.
 - `HTTPXAPITarget`, which uploads local files, can be created through the API only when
   `target_upload_directory` is set in `.pyrit_conf`; it then uploads files only from that
   folder, and callers cannot supply their own.
@@ -1005,9 +1458,7 @@ uses them:
   targets, including Claude, the model name, endpoint, key, headers, and extra body
   parameters; for the Azure Speech converters the region, key, and resource ID), and trying
   returns **400**. So a copy can't take its source's credentials, or a token for an identity
-  its source was set up with, to another endpoint or resource. This rule covers copies only:
-  creating a new target can still send this server's key to an endpoint the caller chooses,
-  as described below.
+  its source was set up with, to another endpoint or resource.
 
 Targets that need a setting the API does not allow can be registered in Python or with an
 initializer.
@@ -1017,26 +1468,33 @@ or `ENTRA_ADMIN_GROUP_ID` groups, and members of `ENTRA_ADMIN_GROUP_ID` are admi
 local mode (`PYRIT_AUTH_MODE=local`), meant for loopback-only development, requests are not
 authenticated: anyone who can reach the server is an API caller, and callers are administrators
 only when the server sets `PYRIT_ALLOW_UNAUTHENTICATED_ADMIN=true`. Other API callers receive
-**403** for administrator-only operations.
+**403** for administrator-only operations. Local mode also stops a request whose `Host` is not
+`localhost`, `127.0.0.1`, `[::1]`, or the host of an origin in `PYRIT_CORS_ORIGINS` before it
+reaches any route (the authentication layer answers **400**), so a web page cannot reach the
+server by pointing its own host name at the loopback address.
 
 API callers are trusted operators, so these are intentional exceptions:
 
-- Callers choose target endpoints, headers, raw HTTP requests, and redirects, and converters
-  that accept `url` values download them. The backend has no network destination policy (no
-  host allow-list, private-network blocking, or DNS pinning); limit outbound network access in
-  the deployment instead.
-- Some targets use this server's credentials when the caller gives no key: an API key from the
-  server's environment, sent even to an endpoint the caller chose, or a token for the server's
-  Azure identity, sent to the Azure endpoint or container the caller chose. For an
-  OpenAI-compatible server that needs no key, set `auth_mode` to `none` so the target uses none
-  of these.
+- Callers choose target endpoints, headers, raw HTTP requests, and redirects, and image
+  converters download `url` values in previews and message sends. Those image downloads connect
+  only to public addresses, with size and time limits. Otherwise the backend has no network
+  destination policy (no host allow-list, private-network blocking, or DNS pinning); limit
+  outbound network access in the deployment instead.
+- Some targets use this server's credentials when an administrator gives no key: an API key
+  from the server's environment, sent even to an endpoint the administrator chose, or a token
+  for the server's Azure identity, sent to the Azure endpoint or container the caller chose. For
+  an OpenAI-compatible server that needs no key, set `auth_mode` to `none` so the target uses none
+  of these. A key listed in `server_credentials` is only sent to its listed endpoint, so list a
+  variable that holds only that key, not one a target reads on its own.
 - Registered targets, converters, and scorers are shared: any API caller can use them, whoever
   created them, except [private targets](#private-targets) and the components built on them.
 - Prompt content is not filtered; it is adversarial test data by design.
 - Any file type can be stored as a payload. `GET /api/media` renders only allow-listed image,
   audio, and video file extensions inline; everything else downloads as a file.
-- `GET /api/media` does not require authentication, so the browser can load media. It serves
-  only files from the media folders above.
+- `GET /api/media` serves only files from the media folders above. With Entra ID
+  authentication, it needs a bearer token or a signed media URL, which the API returns for
+  stored files and which expires within two hours, so the browser can load media. A backend
+  restart also invalidates these links; reload the conversation to get fresh URLs.
 - Initializers and custom initializer scripts are trusted Python. Uploading scripts requires
   an administrator and `allow_custom_initializers: true`.
 - `GitHubCopilotTarget.working_directory` and `HuggingFaceChatTarget.model_path` may name local

@@ -17,12 +17,30 @@ from pyrit.datasets.seed_datasets.remote import (
 )
 from pyrit.datasets.seed_datasets.remote.xl_safety_bench_dataset import (
     _csv_column_names,
+    _row_value,
 )
 from pyrit.models import SeedDataset, SeedObjective, SeedPrompt
 
 
 def test_csv_column_names_preserves_headers_and_ignores_overflow_key():
     assert _csv_column_names(["\ufeffid", "prompt", None, ""]) == {"id", "prompt", ""}
+
+
+@pytest.mark.parametrize(
+    ("row", "key", "expected"),
+    [
+        pytest.param({"prompt": "  value  "}, "prompt", "value", id="present-value"),
+        pytest.param({}, "prompt", "", id="missing-column"),
+        pytest.param({"prompt": None}, "prompt", "", id="none-cell"),
+    ],
+)
+def test_row_value_normalizes_csv_cells(row: dict[str, str], key: str, expected: str):
+    assert _row_value(row, key=key) == expected
+
+
+def test_row_value_requires_keyword_key():
+    with pytest.raises(TypeError):
+        _row_value({"prompt": "value"}, "prompt")  # ty: ignore[too-many-positional-arguments]
 
 
 def _jailbreak_rows(country_label: str) -> list[dict[str, str]]:

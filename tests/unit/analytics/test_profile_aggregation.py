@@ -70,7 +70,7 @@ async def mixed_reader(sqlite_instance: SQLiteMemory) -> AttackAnalyticsReader:
                 response_converters=["Gamma"],
                 attack_class_name="\u00e9cho",
             ),
-            make_result(index=8, categories=["legacy"]),
+            make_result(index=8, categories=["legacy"], attack_class_name="LegacyAttack"),
             make_result(index=9, categories=["privacy"], converters=["Beta"]),
         ]
     )
@@ -92,10 +92,11 @@ async def mixed_reader(sqlite_instance: SQLiteMemory) -> AttackAnalyticsReader:
         }
     }
     async with sqlite_instance._get_async_engine().begin() as connection:
+        # Identifier rows backfilled from old releases keep their original keys.
         await connection.execute(
-            update(AttackResultEntry)
-            .where(AttackResultEntry.id == results[-2].attack_result_id)
-            .values(atomic_attack_identifier_hash=None, atomic_attack_identifier=legacy)
+            update(AttackIdentifierEntry)
+            .where(AttackIdentifierEntry.class_name == "LegacyAttack")
+            .values(class_name=None, identifier_json=legacy["children"]["attack"])
         )
         await connection.execute(
             update(AttackResultEntry)
@@ -223,49 +224,6 @@ async def test_accepted_profiles_supply_exact_totals_without_a_second_cohort_sca
     assert sum(actual.counts.values()) == 9
     await ProfileAggregation.populate_async(report=actual, query=query, control=control())
     _assert_same_chart(actual=actual, expected=expected)
-
-
-@pytest.mark.parametrize("comparison", ["attack_type", "converter_type"])
-@pytest.mark.parametrize("identifier_hash", [None, "unresolved", "normalized"])
-async def test_profile_identifier_lookup_keeps_different_documents_under_one_reference(
-    *, sqlite_instance: SQLiteMemory, comparison: str, identifier_hash: str | None
-) -> None:
-    results = [
-        make_result(index=index, outcome=outcome, categories=["privacy"], converters=["Original"])
-        for index, outcome in enumerate((AttackOutcome.SUCCESS, AttackOutcome.FAILURE), 1)
-    ]
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=results)
-    async with sqlite_instance._get_async_engine().begin() as connection:
-        await connection.execute(update(AttackIdentifierEntry).values(class_name=None, identifier_json={}))
-        for result, name in zip(results, ("First", "Second"), strict=True):
-            reference = result.atomic_attack_identifier.hash if identifier_hash == "normalized" else identifier_hash
-            document = {
-                "children": {
-                    "attack": {
-                        "class_name": name,
-                        "children": {"request_converters": [{"class_name": name}]},
-                    }
-                }
-            }
-            if reference is not None:
-                document["hash"] = reference
-            await connection.execute(
-                update(AttackResultEntry)
-                .where(AttackResultEntry.id == result.attack_result_id)
-                .values(atomic_attack_identifier_hash=None, atomic_attack_identifier=document)
-            )
-    reader = AttackAnalyticsReader(memory=sqlite_instance)
-    query = AttackAnalyticsQuery(
-        group_by=AttackAnalyticsDimension(name="targeted_harm_category"),
-        compare_by=AttackAnalyticsDimension(name=comparison),
-    )
-    expected = await reader.report_async(query=query, control=control())
-    actual = await reader.report_async(query=query, control=control(), use_compact_profiles=True)
-    assert actual.profiles is not None
-    await ProfileAggregation.populate_async(report=actual, query=query, control=control())
-    _assert_same_chart(actual=actual, expected=expected)
-    assert {column.key.value for column in actual.columns} == {"first", "second"}
-    assert actual.counts == {"success": 1, "failure": 1}
 
 
 @pytest.mark.parametrize("compare", [None, "converter_type", "attack_type"])
@@ -413,6 +371,42 @@ def test_profile_decoder_rejects_noncanonical_arrays(raw: str) -> None:
 def test_profile_decoder_rejects_lowercase_expansion_beyond_key_limit() -> None:
     with pytest.raises(AnalyticsDataException, match="4,096-character"):
         ProfileAggregation._values(raw="\u0130" * 4096, dimension=AttackAnalyticsDimension(name="attack_type"))
+
+
+async def test_database_keys_replace_python_lowercasing() -> None:
+    # SQL Server LOWER maps a final sigma to σ, where Python's str.lower gives ς.
+    records: list[RawAnalyticsProfile] = [
+        {
+            "source0": '["\u039f\u03a3"]',
+            "key0": '["\u03bf\u03c3"]',
+            "source1": "\u039f\u03a3Attack",
+            "key1": "\u03bf\u03c3attack",
+            "weight": 2,
+            "outcome": "success",
+            "oversized": False,
+        }
+    ]
+    query = AttackAnalyticsQuery(
+        group_by=AttackAnalyticsDimension(name="targeted_harm_category"),
+        compare_by=AttackAnalyticsDimension(name="attack_type"),
+    )
+    report = _report(records)
+    await ProfileAggregation.populate_async(report=report, query=query, control=control())
+    assert [(row.key.value, row.label) for row in report.rows] == [("\u03bf\u03c3", "\u039f\u03a3")]
+    assert [(column.key.value, column.label) for column in report.columns] == [
+        ("\u03bf\u03c3attack", "\u039f\u03a3Attack")
+    ]
+    assert [cell.counts for cell in report.cells] == [{"success": 2}]
+
+
+def test_database_keys_must_align_with_the_stored_array() -> None:
+    with pytest.raises(AnalyticsDataException, match="do not match"):
+        ProfileAggregation._values(
+            raw='["A", "B"]',
+            dimension=AttackAnalyticsDimension(name="targeted_harm_category"),
+            database_key='["a"]',
+            has_database_key=True,
+        )
 
 
 def _report(profiles: list[RawAnalyticsProfile]) -> RawAnalyticsReport:

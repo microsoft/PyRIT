@@ -161,7 +161,7 @@ class CodeChameleonConverter(Converter):
                 self.left: TreeNode | None = None
                 self.right: TreeNode | None = None
 
-        def build_tree(words: list[str], start: int, end: int) -> TreeNode | None:
+        def build_tree(*, words: list[str], start: int, end: int) -> TreeNode | None:
             """
             Recursively build a balanced binary tree from a sublist of words.
 
@@ -179,8 +179,8 @@ class CodeChameleonConverter(Converter):
             mid = (start + end) // 2
             node = TreeNode(words[mid])
 
-            node.left = build_tree(words, start, mid - 1)
-            node.right = build_tree(words, mid + 1, end)
+            node.left = build_tree(words=words, start=start, end=mid - 1)
+            node.right = build_tree(words=words, start=mid + 1, end=end)
 
             return node
 
@@ -199,7 +199,7 @@ class CodeChameleonConverter(Converter):
             return {"value": node.value, "left": tree_to_json(node.left), "right": tree_to_json(node.right)}
 
         words = sentence.split()
-        root = build_tree(words, 0, len(words) - 1)
+        root = build_tree(words=words, start=0, end=len(words) - 1)
         tree_representation = tree_to_json(root)
 
         return json.dumps(tree_representation)
@@ -216,7 +216,7 @@ class CodeChameleonConverter(Converter):
 
     def _encrypt_length(self, sentence: str) -> str:
         class WordData:
-            def __init__(self, word: str, index: int) -> None:
+            def __init__(self, *, word: str, index: int) -> None:
                 self.word = word
                 self.index = index
 
@@ -229,7 +229,7 @@ class CodeChameleonConverter(Converter):
             return word_datas
 
         words = sentence.split()
-        word_data_list = [WordData(word, i) for i, word in enumerate(words)]
+        word_data_list = [WordData(word=word, index=i) for i, word in enumerate(words)]
         word_data_list.sort(key=lambda x: len(x.word))
         import json
 

@@ -7,7 +7,6 @@ from typing import ClassVar
 from uuid import NAMESPACE_URL, uuid5
 
 from pyrit.models import (
-    DatasetFetchPolicy,
     DatasetSourceInput,
     ScenarioDatasetRequest,
     ScenarioPreset,
@@ -178,17 +177,13 @@ class HorizontalTechniquesSuite:
     @classmethod
     def _shared_datasets(cls) -> ScenarioDatasetRequest:
         """
-        Build the shared objective request without refreshing it per preset.
-
-        ``always`` would replace the shared dataset once per preset, so presets could run
-        different objectives; refresh datasets once before launch instead.
+        Build the shared objective request.
 
         Returns:
             ScenarioDatasetRequest: An independent request over every shared objective.
         """
         return ScenarioDatasetRequest(
             sources=[DatasetSourceInput(name=cls.DATASET_NAME)],
-            fetch=DatasetFetchPolicy.IF_MISSING,
             max_per_dataset="all",
             max_total="all",
         )

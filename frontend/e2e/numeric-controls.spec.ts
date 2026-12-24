@@ -7,8 +7,8 @@ import { READY_RUNTIME } from './_runtime'
 import { makeTarget } from './_targets'
 
 const DATASET_DEFAULTS: ScenarioDatasetSettings = {
-  sources: [{ name: 'harmbench', max_size: 5, fetch: 'if_missing', configured_provider: false }],
-  max_per_dataset: 5, max_total: 5, fetch: 'if_missing', filters: {},
+  sources: [{ name: 'harmbench', max_size: 5, configured_provider: false }],
+  max_per_dataset: 5, max_total: 5, filters: {},
 }
 const DATASET_OPTIONS = {
   mode: 'any' as const, allowed_names: [], per_dataset_limit: true,
@@ -16,9 +16,12 @@ const DATASET_OPTIONS = {
 }
 const DATASETS = {
   items: [
-    { name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true, origins: [], logical_examples: null },
-    { name: 'custom_objectives', selection_key: 'dataset:named:custom_objectives', loaded: true, provider_available: true,
-      origins: ['user'], logical_examples: 10, modalities: ['text', 'image_path'], harm_categories: [], has_unlabeled_harm_categories: false },
+    { name: 'harmbench', dataset_name: 'harmbench', loaded: false, provider_available: true, origins: [], seed_group_count: null },
+    { name: 'custom_objectives', dataset_name: 'custom_objectives', loaded: true, provider_available: true,
+      origins: ['user'], seed_group_count: 10, modalities: ['text', 'image_path'], harm_categories: [], has_unlabeled_harm_categories: false },
+    // Generated in the GUI: stored, with no provider to download a fresh copy from.
+    { name: 'generated_objectives', dataset_name: 'generated_objectives', loaded: true, provider_available: false,
+      origins: ['generated'], seed_group_count: 4, modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false },
   ],
 }
 
@@ -69,6 +72,7 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       '/api/auth/access': { isAdmin: true },
       '/api/health': { status: 'healthy' },
       '/api/runtime': READY_RUNTIME,
+      '/api/agent/status': { eligible_target_names: [], excluded_targets: [] },
       '/api/version': mockVersion({ display: 'Mock PyRIT', default_labels: { operator: 'test' } }),
       '/api/targets': {
         items: [makeTarget({ target_registry_name: 'mock-target' })],
@@ -101,12 +105,13 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}`]: SCENARIO,
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/datasets`]: { items: datasetItems },
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/estimate`]: SCENARIO.default_run_size,
+      [`/api/scenarios/catalog/${SCENARIO.scenario_name}/readiness`]: { bindings: [], issues: [] },
     }
     if (path.endsWith('/datasets/load')) {
       const edits: ScenarioDatasetRequest = route.request().postDataJSON()?.datasets ?? {}
       const names = (edits.sources ?? DATASET_DEFAULTS.sources).map((source) => source.name)
       datasetItems = datasetItems.map((item) => names.includes(item.name)
-        ? { ...item, loaded: true, logical_examples: 200, modalities: ['text'], harm_categories: ['malware'] }
+        ? { ...item, loaded: true, seed_group_count: 200, modalities: ['text'], harm_categories: ['malware'] }
         : item)
       await route.fulfill({ json: { settings: DATASET_DEFAULTS, items: datasetItems.filter((item) => names.includes(item.name)) } })
       return
@@ -115,16 +120,13 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       const edits: ScenarioDatasetRequest = route.request().postDataJSON()?.datasets ?? {}
       const limit = (value: ScenarioDatasetRequest['max_total'], fallback: number | 'all'): number | 'all' =>
         typeof value === 'number' || value === 'all' ? value : fallback
-      const fetch = edits.fetch === 'default' ? DATASET_DEFAULTS.fetch : edits.fetch ?? DATASET_DEFAULTS.fetch
       const effective: ScenarioDatasetSettings = {
         ...DATASET_DEFAULTS,
         max_per_dataset: limit(edits.max_per_dataset, DATASET_DEFAULTS.max_per_dataset),
         max_total: limit(edits.max_total, DATASET_DEFAULTS.max_total),
-        fetch,
         sources: (edits.sources ?? DATASET_DEFAULTS.sources).map((source) => ({
           name: source.name,
           max_size: limit(source.max_size, DATASET_DEFAULTS.max_per_dataset),
-          fetch: source.fetch === 'default' ? fetch : source.fetch ?? fetch,
           configured_provider: false,
         })),
       }
@@ -229,21 +231,17 @@ test('native shared dynamic parameter controls step once', async ({ page }) => {
   await expectNativeSteps(page.getByRole('spinbutton', { name: 'temperature', exact: true }), 0.5)
 })
 
-test('dataset sources and explicit loading are separate from Parameters', async ({ page }, testInfo) => {
+test('dataset sources load automatically and are separate from Parameters', async ({ page }, testInfo) => {
   await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   const section = page.getByRole('region', { name: 'Datasets', exact: true })
   await expect(section.getByRole('table', { name: 'Selected datasets' })).toBeVisible()
   await expect(section.getByRole('columnheader', { name: 'Size' })).toBeVisible()
-  await expect(section.getByRole('button', { name: 'Edit harmbench objective limit' })).toHaveText('Up to 5')
-  await expect(section.getByText('Not stored in memory', { exact: true })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Parameters' }).getByRole('table')).toHaveCount(0)
   await expect(section.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveText('Up to 5')
   await expect(section.getByText('Details and advanced settings')).toHaveCount(0)
-  await section.screenshot({ path: testInfo.outputPath('datasets-default.png') })
-  await section.getByRole('button', { name: 'Load datasets' }).click()
+  // The missing default dataset has a provider, so it loads without a Load button.
   await expect(section.getByRole('button', { name: 'Edit harmbench objective limit' })).toHaveText('Up to 5 of 200')
-  await expect(section.getByRole('button', { name: 'Load datasets' })).toHaveCount(0)
-  await expect(section.getByRole('radio', { name: 'Load missing', exact: true })).toBeChecked()
+  await expect(section.getByRole('button', { name: /Load datasets/ })).toHaveCount(0)
   await expect(section.getByRole('button', { name: 'Filter harm category malware' })).toBeVisible()
   await expect(section.getByRole('button', { name: 'Filter data type Text' })).toBeVisible()
   await section.screenshot({ path: testInfo.outputPath('datasets-loaded.png') })
@@ -258,13 +256,34 @@ test('dataset sources and explicit loading are separate from Parameters', async 
   // Reset clears only source and per-dataset edits, so a total-only edit doesn't offer it.
   await expect(section.getByRole('button', { name: 'Reset datasets' })).toHaveCount(0)
   await expect(section.getByRole('alert')).toContainText('Maximum objectives must be a positive integer')
-  await expect(page.getByRole('button', { name: 'Launch scan', exact: true })).toBeDisabled()
+  // Launch scan stays enabled and lists the invalid limit with a way back to it.
+  await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
+  await expect(page.getByTestId('launch-problems'))
+    .toContainText('Maximum objectives must be a positive integer.Go to datasets')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await section.screenshot({ path: testInfo.outputPath('datasets-invalid.png') })
   await section.getByRole('button', { name: 'Edit Maximum objectives' }).click()
   await expect(total).toHaveValue('0')
   await page.getByRole('button', { name: 'Reset to 5', exact: true }).click()
   await page.getByRole('button', { name: 'Done', exact: true }).click()
   await expect(section.getByRole('alert')).not.toBeVisible()
+
+  // The box stays editable while all is available; clearing it means all available.
+  await section.getByRole('button', { name: 'Edit Maximum objectives' }).click()
+  await total.fill('')
+  const all = page.getByRole('checkbox', { name: 'All available for Maximum objectives', exact: true })
+  await expect(all).toBeChecked()
+  await expect(total).toBeEditable()
+  await expect(total).toHaveAttribute('placeholder', 'All available')
+  // Any typed text, even an invalid limit, unchecks Use all available; clearing the box checks it again.
+  await total.fill('0')
+  await expect(all).not.toBeChecked()
+  await total.fill('')
+  await expect(all).toBeChecked()
+  await total.fill('7')
+  await expect(all).not.toBeChecked()
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await expect(section.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveText('Up to 7')
 })
 
 test('native Azure ML advanced controls retain steps and reset to default guidance', async ({ page }) => {
@@ -299,7 +318,6 @@ test('dataset rows add immediately, edit in place, share filters, and reset with
   await page.getByRole('option', { name: 'custom_objectives (User)', exact: true }).click()
   await expect(section.getByText('custom_objectives (User)', { exact: true })).toBeVisible()
   await section.getByRole('button', { name: 'Remove harmbench' }).click()
-  await expect(section.getByRole('button', { name: 'Load datasets' })).toHaveCount(0)
   await section.getByRole('button', { name: 'Edit custom_objectives objective limit' }).click()
   await page.getByRole('textbox', { name: 'custom_objectives objective limit' }).fill('3')
   await page.getByRole('button', { name: 'Done', exact: true }).click()
@@ -311,63 +329,68 @@ test('dataset rows add immediately, edit in place, share filters, and reset with
   await expect(section.getByText('Filters:', { exact: true })).toHaveCount(0)
   await section.getByRole('button', { name: 'Reset datasets' }).click()
   await expect(section.getByText('harmbench (Unknown)', { exact: true })).toBeVisible()
-  await expect(section.getByRole('button', { name: 'Load datasets' })).toBeVisible()
+  // harmbench loaded when the page opened; resetting back to it does not load it again.
+  await expect(section.getByRole('button', { name: 'Edit harmbench objective limit' })).toHaveText('Up to 5 of 200')
   await expect(section.getByRole('button', { name: 'Remove type filter text' })).toHaveCount(0)
 })
 
-for (const [label, fetch] of [['Stored only', 'never'], ['Load missing', 'if_missing']] as const) {
-  test(`dataset manual loading preserves the ${fetch} launch policy`, async ({ page }) => {
-    await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
-    const section = page.getByRole('region', { name: 'Datasets', exact: true })
-    const policy = section.getByRole('radio', { name: label, exact: true })
-    await expect(section.getByRole('radio', { name: 'Load missing', exact: true })).toBeChecked()
-    if (fetch === 'if_missing') {
-      await section.getByRole('radio', { name: 'Stored only', exact: true }).check()
+test('a dataset load keeps Launch usable while it runs and a failed load offers Retry', async ({ page }, testInfo) => {
+  let releaseFirstLoad: () => void = () => {}
+  const firstLoadHeld = new Promise<void>((resolve) => { releaseFirstLoad = resolve })
+  let attempts = 0
+  await page.route('**/datasets/load', async (route) => {
+    attempts += 1
+    if (attempts > 1) {
+      await route.fallback()
+      return
     }
-    await policy.check()
-    const load = page.waitForRequest((request) => new URL(request.url()).pathname.endsWith('/datasets/load'))
-    await section.getByRole('button', { name: 'Load datasets' }).click()
-    const request = await load
-    expect(request.postDataJSON().datasets.fetch).toBe(fetch)
-    expect(request.postDataJSON().datasets.sources[0].fetch).toBe(fetch)
-    await expect(section.getByRole('button', { name: 'Load datasets' })).toHaveCount(0)
-    await expect(policy).toBeChecked()
-    await expect(section.getByRole('radio')).toHaveCount(3)
-  })
-}
-
-test('dataset refresh requires preview confirmation and warns before replacing user data', async ({ page }) => {
-  const launches: ScenarioDatasetRequest[] = []
-  await page.route('**/api/scenarios/runs', async (route) => {
-    launches.push(route.request().postDataJSON().datasets)
-    await route.fulfill({
-      status: 400,
-      json: { detail: 'Mock launch stopped after checking the refresh request.' },
-    })
+    await firstLoadHeld
+    await route.fulfill({ status: 503, json: { detail: 'Mock provider is offline.' } })
   })
   await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
-  await page.getByRole('combobox', { name: 'Objective Target', exact: true }).selectOption('mock-target')
   const section = page.getByRole('region', { name: 'Datasets', exact: true })
+  const harmbench = section.getByRole('row').filter({ hasText: 'harmbench (Unknown)' })
+  await expect(section.getByRole('status')).toHaveText('Loading datasets...')
+  // The row's state sits under the dataset name, the column a narrow screen keeps in view.
+  await expect(harmbench.getByRole('cell').first().getByText('Loading...', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('launch-scenario-btn')).toBeEnabled()
+  const table = section.getByRole('table', { name: 'Selected datasets' })
+  // Measured from the section's top, so scrolling the page does not change it.
+  const tableOffset = async (): Promise<number | undefined> => {
+    const [sectionBox, tableBox] = [await section.boundingBox(), await table.boundingBox()]
+    return sectionBox && tableBox ? tableBox.y - sectionBox.y : undefined
+  }
+  const tableOffsetWhileLoading = await tableOffset()
+  expect(tableOffsetWhileLoading).toEqual(expect.any(Number))
+  await section.screenshot({ path: testInfo.outputPath('datasets-auto-loading.png') })
+  releaseFirstLoad()
+  await expect(section.getByRole('alert')).toHaveText("Couldn't load harmbench: Mock provider is offline.")
+  const retry = section.getByRole('button', { name: 'Retry loading harmbench', exact: true })
+  await expect(retry).toBeVisible()
+  await expect(page.getByTestId('launch-scenario-btn')).toBeEnabled()
+  await section.screenshot({ path: testInfo.outputPath('datasets-load-error.png') })
+  await retry.click()
+  await expect(section.getByRole('button', { name: 'Edit harmbench objective limit' })).toHaveText('Up to 5 of 200')
+  await expect(section.getByRole('alert')).toHaveCount(0)
+  // The load announcement takes no space, so the table sits where it did while the dataset loaded.
+  await expect.poll(tableOffset).toBeCloseTo(Number(tableOffsetWhileLoading), 0)
+  expect(attempts).toBe(2)
+})
+
+test('each missing dataset is loaded once, without asking for a fresh copy', async ({ page }) => {
+  const loads: unknown[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.endsWith('/datasets/load')) loads.push(request.postDataJSON().datasets ?? {})
+  })
+  await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
+  const section = page.getByRole('region', { name: 'Datasets', exact: true })
+  await expect(section.getByRole('button', { name: 'Edit harmbench objective limit' })).toHaveText('Up to 5 of 200')
+  await expect(section.getByRole('radio')).toHaveCount(0)
+  // Opening the picker reloads the catalog; nothing already tried loads again.
   await section.getByRole('combobox', { name: 'Add dataset' }).click()
-  await page.getByRole('option', { name: 'custom_objectives (User)', exact: true }).click()
-  await section.getByRole('button', { name: 'Remove harmbench' }).click()
-  await section.getByRole('radio', { name: 'Refresh', exact: true }).check()
-  await expect(section.getByRole('radio', { name: 'Refresh', exact: true })).toBeChecked()
-  await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
-  const preview = page.getByRole('dialog', { name: 'Run preview' })
-  await expect(preview.getByRole('alert')).toContainText('full stored datasets: custom_objectives')
-  await expect(preview.getByRole('alert')).toContainText('User or unknown-origin data will be replaced: custom_objectives')
-  await expect(preview.getByRole('alert')).toContainText('prevent older runs from resuming')
-  expect(launches).toHaveLength(0)
-  await preview.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(preview).not.toBeVisible()
-  expect(launches).toHaveLength(0)
-  await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
-  await preview.getByRole('button', { name: 'Launch scan', exact: true }).click()
-  await expect(page.getByText('Mock launch stopped after checking the refresh request.', { exact: true })).toBeVisible()
-  expect(launches).toEqual([{
-    fetch: 'always', sources: [{ name: 'custom_objectives', fetch: 'always' }],
-  }])
+  await page.getByRole('option', { name: 'generated_objectives (Generated)', exact: true }).click()
+  await expect(section.getByRole('row').filter({ hasText: 'generated_objectives (Generated)' })).toBeVisible()
+  expect(loads).toEqual([{}])
 })
 
 test('native round-robin weights step once and preserve bounds and integer validation', async ({ page }) => {

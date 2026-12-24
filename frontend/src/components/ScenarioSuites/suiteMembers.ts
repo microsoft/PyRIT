@@ -1,11 +1,21 @@
-import { techniqueSetMembers } from '@/components/Scenarios/scenarioTechniqueSets'
+import type { ScannerColumnLabels } from '@/components/Scenarios/ScenarioCatalogTable'
 import type {
   PresetIssue,
+  PresetTechnique,
   RegisteredScenario,
   ScenarioPresetResponse,
   ScenarioSuiteEntryStatus,
+  ScenarioSuiteLaunchEntrySnapshot,
   ScenarioSuiteResponse,
 } from '@/types'
+
+/** Each scenario in a preset runs with its own pinned settings, so the columns drop "Default". */
+export const MEMBER_COLUMNS: ScannerColumnLabels = {
+  scenario: 'Scenario / purpose',
+  datasets: 'Datasets',
+  techniques: 'Techniques',
+  runSize: 'Run size',
+}
 
 /**
  * One scenario inside a preset, as the GUI shows it. The backend stores a preset as a
@@ -55,17 +65,18 @@ export function memberDescription(member: SavedScenario): string | null {
   return member.preset?.preset.description || member.scenario?.description || null
 }
 
-/** The concrete techniques a member runs, expanding any technique set it pins. */
-export function memberTechniqueNames(member: SavedScenario): string[] {
+/**
+ * The techniques a member runs, with their converters, as the server resolved them. A
+ * scenario this deployment can't resolve lists what it stores, and its issues say why.
+ */
+export function memberTechniques(member: SavedScenario): PresetTechnique[] {
   const { preset, scenario } = member
-  const selections = preset?.preset.techniques
-  if (!selections || selections.length === 0) {
-    return uniqueNames(scenario?.default_techniques ?? [])
+  if (preset?.resolved_techniques) {
+    return preset.resolved_techniques
   }
-  return uniqueNames(selections.flatMap((name) => {
-    const members = scenario ? techniqueSetMembers(scenario, name) : []
-    return members.length > 0 ? members : [name]
-  }))
+  const stored = preset?.preset.techniques ?? []
+  const names = stored.length > 0 ? stored : scenario?.default_techniques ?? []
+  return uniqueNames(names).map((name) => ({ name, converters: [] }))
 }
 
 export function memberDatasetNames(member: SuiteMember): string[] {
@@ -79,28 +90,23 @@ function suiteIssues(item: ScenarioSuiteResponse): PresetIssue[] {
   return item.entry_statuses.flatMap((status) => status.issues)
 }
 
-/** A preset with issues cannot launch here, so only the Registry lists it. */
+/** A preset with no scenarios or with issues cannot launch, so only the Registry lists it. */
 export function suiteNeedsAttention(item: ScenarioSuiteResponse): boolean {
-  return suiteIssues(item).length > 0
+  return item.suite.entries.length === 0 || suiteIssues(item).length > 0
 }
 
 /**
- * The preset's total attack count, or null unless every scenario has an exact estimate.
- * An approximate or missing estimate would make the sum look more certain than it is.
+ * The launch entry for a member as the operator saw it. The scenario's origin and version
+ * come from the preset the card shows, so if it changed after the preset was read the
+ * server's version check rejects the launch instead of running content nobody saw.
  */
-export function suiteTotalAttacks(members: SuiteMember[]): number | null {
-  if (members.length === 0) {
-    return null
+export function memberLaunchEntry(member: SuiteMember): ScenarioSuiteLaunchEntrySnapshot {
+  return {
+    entry_id: member.entryId,
+    preset_name: member.presetName,
+    origin: member.preset?.origin ?? member.status.origin,
+    preset_version: member.preset ? member.preset.version : member.status.preset_version,
   }
-  let total = 0
-  for (const member of members) {
-    const runSize = member.preset?.run_size
-    if (!runSize || runSize.status !== 'exact' || runSize.estimated_attack_count === null) {
-      return null
-    }
-    total += runSize.estimated_attack_count
-  }
-  return total
 }
 
 /** Other presets that run the same stored scenario, so an edit there changes them too. */
@@ -117,8 +123,4 @@ export function otherSuitesUsing(
 
 export function formatScenarioCount(count: number): string {
   return `${count} scenario${count === 1 ? '' : 's'}`
-}
-
-export function formatAttackCount(count: number): string {
-  return `${count.toLocaleString()} attack${count === 1 ? '' : 's'}`
 }

@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+import userEvent from '@testing-library/user-event'
+import { FluentProvider, tokens, webLightTheme } from '@fluentui/react-components'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import TargetBadge from './TargetBadge'
 import type { FlatTargetInput } from '@/test-utils/targetFixtures'
@@ -33,14 +34,27 @@ const flatBaseTarget: FlatTargetInput = {
 const baseTarget: TargetInstance = makeTarget(flatBaseTarget)
 
 describe('TargetBadge', () => {
-  it('renders the type and model name as the visible badge label', () => {
+  it('renders the registry and model name as the visible badge label', () => {
     render(
       <TestWrapper>
         <TargetBadge target={baseTarget} />
       </TestWrapper>
     )
     const badge = screen.getByTestId('target-badge')
-    expect(badge).toHaveTextContent('OpenAIChatTarget (gpt-4o)')
+    expect(badge).toHaveTextContent('azure_openai_gpt4o (gpt-4o)')
+  })
+
+  it('distinguishes targets with the same class and model by registry name', () => {
+    const secondTarget = makeTarget({ ...flatBaseTarget, target_registry_name: 'azure_openai_gpt4o_backup' })
+    render(
+      <TestWrapper>
+        <TargetBadge target={baseTarget} />
+        <TargetBadge target={secondTarget} />
+      </TestWrapper>
+    )
+    const badges = screen.getAllByTestId('target-badge')
+    expect(badges[0]).toHaveTextContent('azure_openai_gpt4o (gpt-4o)')
+    expect(badges[1]).toHaveTextContent('azure_openai_gpt4o_backup (gpt-4o)')
   })
 
   it('uses the registry name in its accessible name so screen readers can disambiguate', () => {
@@ -52,14 +66,14 @@ describe('TargetBadge', () => {
     expect(screen.getByLabelText(/azure_openai_gpt4o/)).toBeInTheDocument()
   })
 
-  it('renders only the type when no model name is set', () => {
+  it('renders only the registry name when no model name is set', () => {
     render(
       <TestWrapper>
         <TargetBadge target={makeTarget({ ...flatBaseTarget, model_name: null })} />
       </TestWrapper>
     )
     const badge = screen.getByTestId('target-badge')
-    expect(badge).toHaveTextContent('OpenAIChatTarget')
+    expect(badge).toHaveTextContent('azure_openai_gpt4o')
     expect(badge).not.toHaveTextContent('gpt-4o')
   })
 
@@ -75,7 +89,7 @@ describe('TargetBadge', () => {
         </TestWrapper>
       )
     ).not.toThrow()
-    expect(screen.getByTestId('target-badge')).toHaveTextContent('TextTarget')
+    expect(screen.getByTestId('target-badge')).toHaveTextContent(/^t$/)
   })
 
   it('shows count in display name for RoundRobinTarget with inner targets', () => {
@@ -95,7 +109,7 @@ describe('TargetBadge', () => {
       </TestWrapper>
     )
     const badge = screen.getByTestId('target-badge')
-    expect(badge).toHaveTextContent('RoundRobinTarget (gpt-4o ×3)')
+    expect(badge).toHaveTextContent('rr_test (gpt-4o ×3)')
   })
 
   it('prefers underlying_model_name over model_name for RoundRobinTarget badge', () => {
@@ -116,6 +130,57 @@ describe('TargetBadge', () => {
     )
     const badge = screen.getByTestId('target-badge')
     // Should show the underlying model, not the deployment name
-    expect(badge).toHaveTextContent('RoundRobinTarget (gpt-4o ×2)')
+    expect(badge).toHaveTextContent('rr_mixed (gpt-4o ×2)')
+  })
+
+  it('keeps the target class and model in the hover card', async () => {
+    const user = userEvent.setup()
+    render(
+      <TestWrapper>
+        <TargetBadge target={baseTarget} />
+      </TestWrapper>
+    )
+    await user.hover(screen.getByTestId('target-badge'))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('OpenAIChatTarget (gpt-4o)')
+  })
+
+  it('names the accepted file types on hover when the target takes files', async () => {
+    const user = userEvent.setup()
+    const target = makeTarget({
+      ...flatBaseTarget,
+      capabilities: {
+        ...flatBaseTarget.capabilities!,
+        supported_input_modalities: ['text', 'binary_path'],
+        input_file_types: ['application/pdf', 'text/*'],
+      },
+    })
+    render(
+      <TestWrapper>
+        <TargetBadge target={target} />
+      </TestWrapper>
+    )
+    await user.hover(screen.getByTestId('target-badge'))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Files: PDF, any text')
+  })
+
+  it('marks the target badge in red when hasError is true', () => {
+    const rendered = render(
+      <TestWrapper>
+        <TargetBadge target={baseTarget} />
+      </TestWrapper>
+    )
+    expect(screen.getByTestId('target-badge')).not.toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+    })
+
+    rendered.rerender(
+      <TestWrapper>
+        <TargetBadge target={baseTarget} hasError />
+      </TestWrapper>
+    )
+    expect(screen.getByTestId('target-badge')).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+      color: tokens.colorStatusDangerForeground1,
+    })
   })
 })

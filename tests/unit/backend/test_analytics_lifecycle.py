@@ -63,7 +63,7 @@ def analytics_runtime(*, tmp_path: Path, analytics_service: AttackResultAnalytic
 
 async def _apply_async(runtime: RuntimeLifecycle) -> None:
     _, version = await runtime.source.read_with_version_async()
-    assert runtime.begin_apply(version=version)["outcome"] == "accepted"
+    assert runtime.begin_apply(version=version).outcome == "accepted"
     assert runtime.apply_task is not None
     await wait_for_completion_async(future=runtime.apply_task)
 
@@ -428,7 +428,7 @@ async def test_actual_app_lifespan_restarts_with_a_fresh_native_sdk_async(
                 assert app.state.runtime_lifecycle.state == "ready"
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),
-                    base_url="http://test",
+                    base_url="http://localhost",
                     headers=compatibility_headers,
                 ) as client:
                     response = await client.post("/api/analytics/attacks/query", json={})

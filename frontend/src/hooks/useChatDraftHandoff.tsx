@@ -19,7 +19,7 @@ const ChatDraftHandoffContext = createContext<ChatDraftHandoffContextValue | nul
 function allDraftAttachments(draft?: ChatDraftContent | null): MessageAttachment[] {
   if (!draft) return []
   return [
-    ...draft.attachments ?? [],
+    ...draft.attachments,
     ...draft.conversation?.messages.flatMap((message: ConversationDraftMessage) => message.pieces
       .filter((piece: ConversationDraftPiece) => piece.previewUrl?.startsWith('blob:')).map(draftAttachment)) ?? [],
   ]
@@ -36,7 +36,7 @@ function allDraftsAttachments(drafts: Map<string, ChatDraftContextState>): Messa
 function allImportAttachments(payload?: Pick<PendingImportPayload, 'content' | 'conversation'> | null): MessageAttachment[] {
   if (!payload) return []
   return [
-    ...payload.content?.attachments ?? [],
+    ...payload.content.attachments ?? [],
     ...payload.conversation?.composerDraft?.attachments ?? [],
     ...payload.conversation?.messages.flatMap((message: ConversationDraftMessage) => message.pieces
       .filter((piece: ConversationDraftPiece) => piece.previewUrl?.startsWith('blob:')).map(draftAttachment)) ?? [],
@@ -262,7 +262,7 @@ export function ChatDraftProvider({ children }: { children: ReactNode }) {
     currentAttackId?: string | null,
     currentConversationId?: string | null,
   ): ChatDraftContextState | null => {
-    void draftsVersion
+    if (draftsVersion < 0) return null
     if (currentAttackId === undefined && currentConversationId === undefined) {
       return preservedDraftRef.current
     }

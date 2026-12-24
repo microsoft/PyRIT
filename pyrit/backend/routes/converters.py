@@ -20,17 +20,26 @@ from pyrit.backend.models import (
     CreateConverterRequest,
     ProblemDetail,
 )
-from pyrit.backend.models.common import IdentifierStr, NotSaveableProblemDetail
+from pyrit.backend.models.common import IdentifierStr, NotSaveableProblemDetail, SaveabilityResponse
 from pyrit.backend.models.converters import (
+    ConverterSaveabilityRequest,
     UnregisteredConverter,
 )
+from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
 from pyrit.backend.routes.common import (
+    DELETE_ENTRY_RESPONSES,
     NOT_SAVEABLE_PROBLEM_TYPE,
+    SAVED_RECIPE_RESPONSES,
+    UPDATE_SAVED_ENTRY_RESPONSES,
+    ExpectedHash,
+    delete_refusals_as_http,
     not_saveable_response,
+    read_saved_entry_async,
     saved_entry_owner_from_request,
+    update_saved_entry_route_async,
 )
 from pyrit.backend.services import get_converter_service
-from pyrit.backend.services.saved_entries import SavedEntryRemovalError
+from pyrit.models.catalog import RegistryRecipeKind
 from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
 from pyrit.registry.instance_registry import RegistryNameTakenError
 
@@ -67,6 +76,31 @@ async def list_converter_types() -> ConverterTypeResponse:  # pyrit-async-suffix
     """
     service = get_converter_service()
     return await service.list_converter_types_async()
+
+
+@router.post(
+    "/saveability",
+    response_model=SaveabilityResponse,
+    responses={400: {"model": ProblemDetail, "description": "Invalid converter type or parameters"}},
+)
+async def check_converter_saveability(  # pyrit-async-suffix-exempt
+    *,
+    body: ConverterSaveabilityRequest,
+) -> SaveabilityResponse:
+    """
+    Say whether a converter could be saved as asked, without building or saving it.
+
+    Only the type and parameters are checked, by the checks saving runs before the converter is built. The name isn't
+    checked, and the converter isn't built, so its constructor's own checks don't run: a null reason means the save
+    checks pass, not that creating the converter succeeds.
+
+    Returns:
+        SaveabilityResponse: Why the converter can't be saved, or no reason when the save checks pass.
+    """
+    try:
+        return await get_converter_service().check_saveability_async(request=body)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
 
 @router.post(
@@ -158,26 +192,67 @@ async def get_converter(converter_id: IdentifierStr) -> ConverterInstance:  # py
     return converter
 
 
-@router.delete(
-    "/{converter_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    responses={
-        404: {"model": ProblemDetail, "description": "Converter not found"},
-        409: {"model": ProblemDetail, "description": "The converter is saved, so it can't be removed yet"},
-    },
-)
-async def delete_converter(converter_id: IdentifierStr) -> None:  # pyrit-async-suffix-exempt
-    """Delete a converter instance by registry name."""
+@router.delete("/{converter_id}", status_code=status.HTTP_204_NO_CONTENT, responses=DELETE_ENTRY_RESPONSES)
+async def delete_converter(  # pyrit-async-suffix-exempt
+    *, converter_id: IdentifierStr, request: Request, expected_hash: ExpectedHash = None
+) -> None:
+    """
+    Delete a converter for everyone, with its saved file if it was saved.
+
+    A startup converter comes back when the configuration is applied again or the backend restarts.
+
+    Raises:
+        HTTPException: 404 if no converter you can see has the name, 409 if it changed since it was read or a saved
+            entry names it, or 503 if saved entries can't be read or written.
+    """
     service = get_converter_service()
-    try:
-        removed = await service.delete_converter_async(converter_id=converter_id)
-    except SavedEntryRemovalError as e:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+    with delete_refusals_as_http():
+        removed = await service.delete_converter_async(
+            converter_id=converter_id,
+            expected_hash=expected_hash,
+            recipes_source=getattr(request.app.state, "registry_recipes_source", None),
+        )
     if not removed:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Converter '{converter_id}' not found",
         )
+
+
+@router.get("/{converter_id}/recipe", response_model=SavedEntryResponse, responses=SAVED_RECIPE_RESPONSES)
+async def get_saved_converter_recipe(  # pyrit-async-suffix-exempt
+    *, converter_id: IdentifierStr, request: Request
+) -> SavedEntryResponse:
+    """
+    Get a saved converter's recipe and its file version, to change it with PUT on the converter.
+
+    Returns:
+        SavedEntryResponse: The file's version, problem, and recipe.
+
+    Raises:
+        HTTPException: 404 if no saved converter you can see has the name, 503 if storage can't be read.
+    """
+    return await read_saved_entry_async(
+        kind=RegistryRecipeKind.CONVERTERS, name=converter_id, request=request, running_only=True
+    )
+
+
+@router.put("/{converter_id}", response_model=SavedEntryUpdateResponse, responses=UPDATE_SAVED_ENTRY_RESPONSES)
+async def update_saved_converter(  # pyrit-async-suffix-exempt
+    *, converter_id: IdentifierStr, body: UpdateSavedEntryRequest, request: Request
+) -> SavedEntryUpdateResponse | JSONResponse:
+    """
+    Change a saved converter: send the recipe its GET returned, changed, with its version.
+
+    The converter is rebuilt with your rights through the API that creates one, and replaces the running one. Its
+    name, its class or attack type, and who saved it stay the same.
+
+    Returns:
+        SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable problem response.
+    """
+    return await update_saved_entry_route_async(
+        kind=RegistryRecipeKind.CONVERTERS, name=converter_id, body=body, request=request, running_only=True
+    )
 
 
 @router.post(
@@ -187,7 +262,7 @@ async def delete_converter(converter_id: IdentifierStr) -> None:  # pyrit-async-
         400: {"model": ProblemDetail, "description": "Invalid converter configuration"},
     },
 )
-async def preview_conversion(request: ConverterPreviewRequest) -> ConverterPreviewResponse:  # pyrit-async-suffix-exempt
+async def preview_conversion(*, body: ConverterPreviewRequest) -> ConverterPreviewResponse:  # pyrit-async-suffix-exempt
     """
     Preview conversion through a converter pipeline.
 
@@ -196,11 +271,14 @@ async def preview_conversion(request: ConverterPreviewRequest) -> ConverterPrevi
 
     Returns:
         ConverterPreviewResponse: Original, converted values, and conversion steps.
+
+    Raises:
+        HTTPException: 400 for an invalid pipeline, or 500 when conversion fails.
     """
     service = get_converter_service()
 
     try:
-        return await service.preview_conversion_async(request=request)
+        return await service.preview_conversion_async(request=body)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

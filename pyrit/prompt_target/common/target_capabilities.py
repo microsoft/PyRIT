@@ -112,14 +112,22 @@ _TEXT_OUTPUT: frozenset[frozenset[PromptDataType]] = cast(
     "frozenset[frozenset[PromptDataType]]",
     frozenset({frozenset({"text"})}),
 )
+# Targets keep these only when their own default configuration declares binary_path input
+# (see PromptTarget.get_default_configuration). A profile may also set input_file_types when its
+# model's exact file types are known; otherwise the target's class default applies.
+_FILE_INPUT: frozenset[frozenset[PromptDataType]] = cast(
+    "frozenset[frozenset[PromptDataType]]",
+    frozenset({frozenset({"binary_path"}), frozenset({"text", "binary_path"})}),
+)
 
 _GPT_4O = TargetCapabilities(
+    supports_logprobs=True,
     supports_multi_turn=True,
     supports_multi_message_pieces=True,
     supports_system_prompt=True,
     supports_json_output=True,
     supports_editable_history=True,
-    input_modalities=_TEXT_IMAGE_INPUT | TOOL_CALL_INPUT_MODALITIES,
+    input_modalities=_TEXT_IMAGE_INPUT | _FILE_INPUT | TOOL_CALL_INPUT_MODALITIES,
     output_modalities=_TEXT_OUTPUT,
 )
 
@@ -130,7 +138,7 @@ _GPT_5 = TargetCapabilities(
     supports_json_schema=True,
     supports_json_output=True,
     supports_editable_history=True,
-    input_modalities=_TEXT_IMAGE_INPUT | TOOL_CALL_INPUT_MODALITIES,
+    input_modalities=_TEXT_IMAGE_INPUT | _FILE_INPUT | TOOL_CALL_INPUT_MODALITIES,
     output_modalities=_TEXT_OUTPUT,
 )
 
@@ -211,7 +219,7 @@ def get_known_capabilities(underlying_model: str) -> TargetCapabilities | None:
     """
     Return the known capabilities for a specific underlying model, or None if unrecognized.
 
-    Runtime generation support is resolved by target instances, not these model profiles.
+    Runtime temperature support is resolved by target instances, not these model profiles.
 
     Args:
         underlying_model (str): The underlying model name (e.g., "gpt-4o").
