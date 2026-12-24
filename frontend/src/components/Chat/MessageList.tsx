@@ -474,9 +474,11 @@ interface CollapsibleMessageContentProps {
   children: ReactNode
   label: string
   testId: string
+  /** Called when the reader opens or closes the message, so the transcript keeps their place. */
+  onReaderResize: () => void
 }
 
-function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessageContentProps) {
+function CollapsibleMessageContent({ children, label, testId, onReaderResize }: CollapsibleMessageContentProps) {
   const styles = useMessageListStyles()
   const contentId = useId()
   const contentRef = useRef<HTMLDivElement>(null)
@@ -507,6 +509,7 @@ function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessa
           // Pointer focus must not move the control before its click completes.
           if (!expanded && overflowing && event.target.matches(':focus-visible')) {
             focusTargetRef.current = event.target
+            onReaderResize()
             setExpanded(true)
           }
         }}
@@ -524,7 +527,10 @@ function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessa
           aria-controls={contentId}
           aria-label={`${expanded ? 'Show less' : 'Show more'} of ${label}`}
           data-testid={testId}
-          onClick={() => setExpanded((current: boolean) => !current)}
+          onClick={() => {
+            onReaderResize()
+            setExpanded((current: boolean) => !current)
+          }}
         >
           {expanded ? 'Show less' : 'Show more'}
         </Button>
@@ -542,8 +548,9 @@ export default function MessageList({
 }: MessageListProps) {
   const styles = useMessageListStyles()
   // Historical pages keep their reading position; live/manual transcripts follow near the end.
-  const { ref: listRef, onScroll: handleListScroll } = useFollowLatest<HTMLDivElement>({
-    content: messages, enabled: !savedEvidence,
+  // The list only mounts once loading ends, so that change must count as new content too.
+  const { ref: listRef, onScroll: handleListScroll, stopFollowing } = useFollowLatest<HTMLDivElement>({
+    content: isLoading ? null : messages, enabled: !savedEvidence,
   })
   const copyMenuId = useId()
   const isCopyConversationDisabled = copyConversationDisabled || Boolean(copyConversationDisabledReason)
@@ -683,6 +690,7 @@ export default function MessageList({
                       key={`${conversationId ?? ''}:${i}`}
                       label={`${messageLabel}, reasoning summary ${i + 1}`}
                       testId={`toggle-message-${index}-reasoning-${i}-btn`}
+                      onReaderResize={stopFollowing}
                     >
                       <Text className={styles.reasoningText} block>
                         {summary}
@@ -701,6 +709,7 @@ export default function MessageList({
                       key={conversationId}
                       label={`${messageLabel}, original text`}
                       testId={`toggle-message-${index}-original-btn`}
+                      onReaderResize={stopFollowing}
                     >
                       <Text className={styles.originalText}>{message.originalContent}</Text>
                     </CollapsibleMessageContent>
@@ -748,6 +757,7 @@ export default function MessageList({
                             key={conversationId}
                             label={`${messageLabel}, text piece ${piece.pieceIndex + 1}`}
                             testId={`toggle-message-${index}-piece-${piece.pieceIndex}-btn`}
+                            onReaderResize={stopFollowing}
                           >
                             {message.isLoading ? (
                               <Text className={styles.loadingEllipsis}>{piece.content}</Text>
