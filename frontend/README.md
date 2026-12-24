@@ -591,6 +591,15 @@ and detached elements remain excluded. Await role queries after dialog
 transitions, including when returning to background controls. This is not a
 layout engine; use Playwright for assertions about element dimensions or positioning.
 
+The setup also inserts only the generated Fluent UI styles that tests read, because
+JSDOM checks every rule each time it computes a style. To assert on another property
+of a `makeStyles` class, add it to the list in `src/setupTests.ts`; until then the
+property reads as empty.
+
+CI runs the unit tests in two shards and checks the coverage thresholds on their
+combined coverage. It skips them when a pull request changes nothing in `frontend/`,
+so unit tests cannot read files outside it.
+
 ### E2E Test Modes
 
 E2E flow tests run in two modes controlled by Playwright projects and an environment variable:
@@ -628,12 +637,13 @@ an empty Operation picker can mean its saved-ID lookup is still loading.
 The operation-picker suite keeps this persistence barrier local so its deliberate
 early-startup interactions remain unsynchronized.
 
-CI runs two isolated mock shards, one serial seeded job, and one isolated
-analytics job, with one worker per job. Mock and seeded jobs start their own
-Vite server and Python backend because mock specs still depend on backend auth
-bootstrap and some API calls. The seeded job serves a production build through
-`vite preview`, and the analytics job serves its production build from the
-disposable SQLite fixture. Jobs never share backend state.
+CI runs two isolated mock shards, one `dev-server` job, one serial seeded
+job, and one isolated analytics job, with one worker per job. Mock and seeded
+jobs start their own Vite server and Python backend because mock specs still
+depend on backend auth bootstrap and some API calls. They serve a production
+build through `vite preview`, except `dev-server`, and the analytics job
+serves its production build from the disposable SQLite fixture. Jobs never share
+backend state.
 The required **Frontend E2E Tests** check merges their reports and fails
 if any shard fails, is cancelled, or is missing a report. Skipped and flaky tests
 also fail CI.
@@ -653,10 +663,10 @@ disables server reuse.
 In CI with `E2E_SEEDED_MODE=true`, Playwright starts its own backend and Vite
 servers with reuse disabled, even when `E2E_FRONTEND_PORT` is set. Adding
 `E2E_PRODUCTION_FRONTEND=true` builds the frontend and serves it with
-`vite preview` instead of the dev server. CI sets it for the seeded job because
-those specs reload the app often, and each production-bundle load is much
-faster. Mock specs need the dev server because some import `/src` modules in
-the browser.
+`vite preview` instead of the dev server, because specs reload the app often and
+each production-bundle load is much faster. A mock test that loads source files in
+the browser, such as `/src` modules or an `e2e/fixtures` page, needs the dev server:
+put `@dev-server` in its title so the `dev-server` project runs it.
 
 Node 24.0.0 through 26.13.x can abort the Vite dev server under sustained E2E
 traffic with `Lazy deopt after a fast API call with return value is unsupported`
