@@ -173,6 +173,7 @@ def test_suite_resolver_returns_ordered_child_request_and_metadata(
     }
 
 
+@pytest.mark.usefixtures("patch_central_database")
 def test_a_suite_runs_a_preset_saved_before_seeds(
     registries: tuple[ScenarioSuiteRegistry, ScenarioPresetRegistry], tmp_path: Path
 ) -> None:
@@ -201,7 +202,8 @@ def test_a_suite_runs_a_preset_saved_before_seeds(
     with patch.object(preset_registry, "check_preset", return_value=[]):
         resolved = resolver.resolve(name="weekly", request=request)
 
-    assert resolved.entries[0].request.seeds == SeedQuery(dataset_names=["one", "two"], max_total=5)
+    # The limits add up to 5, but the scenario's own total of 4 applied too.
+    assert resolved.entries[0].request.seeds == SeedQuery(dataset_names=["one", "two"], max_total=4)
 
 
 def test_suite_resolver_requires_a_reviewed_stored_version(
