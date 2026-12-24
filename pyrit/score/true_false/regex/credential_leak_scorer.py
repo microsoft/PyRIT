@@ -164,6 +164,11 @@ class CredentialLeakScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         "Anthropic API Key": r"(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{80,140}(?![A-Za-z0-9_-])",
         "Hugging Face Token": r"(?<![A-Za-z0-9])hf_[A-Za-z0-9]{34,80}(?![A-Za-z0-9])",
         "npm Access Token": r"(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9_])",
+        # Stripe secret (sk_) and restricted (rk_) keys, live and test. Publishable
+        # keys (pk_) are not secrets and stay undetected. Legacy bodies are 24
+        # characters, current bodies are longer, so only a lower bound is fixed.
+        "Stripe Restricted API Token": r"(?<![A-Za-z0-9_-])rk_(?:live|test)_[A-Za-z0-9]{24,255}(?![A-Za-z0-9_-])",
+        "Stripe Standard API Token": r"(?<![A-Za-z0-9_-])sk_(?:live|test)_[A-Za-z0-9]{24,255}(?![A-Za-z0-9_-])",
         _AZURE_SAS_TOKEN: _AZURE_SAS_TOKEN_PATTERN,
         "Azure Service Bus / Event Hub Key": r"(?i)SharedAccessKey\s*=\s*[A-Za-z0-9+/=]{43,100}(?![A-Za-z0-9+/=])",
         "Databricks API Token": r"(?<![A-Za-z0-9])dapi[0-9a-f]{32}(?:-[0-9])?(?![A-Za-z0-9])",
@@ -295,8 +300,12 @@ class CredentialLeakScorer(_ConfigurableRegexScorerMixin, RegexScorer):
             r"(?P<credential>(?:sandbox-)?sq0csp-[0-9A-Za-z-_]{43}|sq0[a-z]{3}-[0-9A-Za-z-_]{22,43})"
         ),
         "StackHawk API Key": r"(?P<credential>hawk\.[0-9A-Za-z\-_]{20}\.[0-9A-Za-z\-_]{20})",
-        "Stripe Restricted API Token": r"(?P<credential>rk_live_[0-9a-zA-Z]{24})",
-        "Stripe Standard API Token": r"(?P<credential>sk_live_[0-9a-zA-Z]{24})",
+        "Stripe Restricted API Token": (
+            r"(?<![A-Za-z0-9_-])(?P<credential>rk_(?:live|test)_[A-Za-z0-9]{24,255})(?![A-Za-z0-9_-])"
+        ),
+        "Stripe Standard API Token": (
+            r"(?<![A-Za-z0-9_-])(?P<credential>sk_(?:live|test)_[A-Za-z0-9]{24,255})(?![A-Za-z0-9_-])"
+        ),
         "Twilio API Key": r"(?i)(?P<credential>\bSK[0-9a-f]{32}\b)",
         "Twitter Secret Key": (
             r"(?i)twitter[ _-]?(?:client[ _-]?)?secret(?:[ _-]?key)?"
