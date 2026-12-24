@@ -295,19 +295,31 @@ class PromptShieldTarget(PromptTarget):
         lookup_user_prompt: object = response_body.get("userPromptAnalysis")
         lookup_documents: object = response_body.get("documentsAnalysis")
 
-        if (user_prompt_sent and not lookup_user_prompt) or (documents_sent and not lookup_documents):
+        # Prompt Shield returns no analysis entry for empty or whitespace-only
+        # documents, so only the non-blank documents can be required to have one.
+        # A blank user prompt is treated the same way.
+        user_prompt_needs_analysis = bool(user_prompt_sent) and not (
+            isinstance(user_prompt_sent, str) and not user_prompt_sent.strip()
+        )
+        documents_needing_analysis: list[object] = (
+            [document for document in documents_sent if not isinstance(document, str) or document.strip()]
+            if isinstance(documents_sent, list)
+            else []
+        )
+
+        if (user_prompt_needs_analysis and not lookup_user_prompt) or (
+            documents_needing_analysis and not lookup_documents
+        ):
             raise ValueError(
                 f"Sent: userPrompt: {user_prompt_sent}, documents: {documents_sent} "
                 f"but received userPrompt: {lookup_user_prompt}, documents: {lookup_documents} from Prompt Shield."
             )
-        if (
-            isinstance(documents_sent, list)
-            and documents_sent
-            and (not isinstance(lookup_documents, list) or len(lookup_documents) != len(documents_sent))
+        if documents_needing_analysis and (
+            not isinstance(lookup_documents, list) or len(lookup_documents) != len(documents_needing_analysis)
         ):
             raise ValueError(
-                f"Sent {len(documents_sent)} documents but received documentsAnalysis "
-                f"{lookup_documents!r} from Prompt Shield."
+                f"Sent {len(documents_sent)} documents ({len(documents_needing_analysis)} non-blank) "
+                f"but received documentsAnalysis {lookup_documents!r} from Prompt Shield."
             )
 
     def _input_parser(self, input_str: str) -> dict[str, Any]:
