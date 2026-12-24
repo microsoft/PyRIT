@@ -24,6 +24,7 @@ from pyrit.models import (
     ScenarioDatasetSettings,
     ScenarioIdentifier,
     ScenarioModuleSummary,
+    ScenarioRequirementsSummary,
     ScenarioRunSizeEstimate,
     ScenarioTechniqueSummary,
     class_name_to_snake_case,
@@ -98,6 +99,12 @@ class ScenarioMetadata(RegistryMetadata):
     include_baseline_by_default: bool = field(kw_only=True, default=True)
     uses_default_adversarial_target: bool = field(kw_only=True, default=False)
     max_concrete_techniques: int | None = field(kw_only=True, default=None)
+
+    # Why the scenario can't run an exact list of seed groups, or None when it can.
+    exact_selection_unsupported_reason: str | None = field(kw_only=True, default=None)
+
+    # What the scenario requires from each role of a run, read from an unconfigured instance.
+    requirements: ScenarioRequirementsSummary = field(kw_only=True, default_factory=ScenarioRequirementsSummary)
 
 
 class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
@@ -322,6 +329,8 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             include_baseline_by_default=instance.BASELINE_ATTACK_POLICY.value == "enabled",
             uses_default_adversarial_target=instance.uses_default_adversarial_target,
             max_concrete_techniques=instance.MAX_CONCRETE_TECHNIQUES,
+            exact_selection_unsupported_reason=cls.get_exact_selection_unsupported_reason(),
+            requirements=instance.get_requirements().describe(),
         )
 
     async def create_and_estimate_async(

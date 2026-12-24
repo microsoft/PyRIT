@@ -48,8 +48,10 @@ from pyrit.models import (
     AttackSeedGroup,
     AttackTechniqueIdentifier,
     ComponentIdentifier,
+    CoPyRITAgentConversation,
     FindingField,
     FindingFields,
+    MessagePiece,
     Operation,
     RetryEvent,
     ScenarioAttackResultDelta,
@@ -117,6 +119,7 @@ from unit.mocks import (
     make_scenario_result,
     make_sequential_attack_results,
     make_technique_class,
+    save_agent_conversation_async,
 )
 
 if TYPE_CHECKING:
@@ -171,6 +174,62 @@ async def test_missing_operation_rejected_before_initializers_async(sqlite_insta
             assert await sqlite_instance.get_scenario_results_async() == []
         finally:
             await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_prepended_agent_conversation_is_rejected_before_initializers_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    conversation = CoPyRITAgentConversation(title="Which targets?")
+    conversation_id = str(conversation.id)
+    await save_agent_conversation_async(
+        memory=sqlite_instance,
+        conversation=conversation,
+        messages=[
+            MessagePiece(role="user", original_value=conversation.title, conversation_id=conversation_id).to_message()
+        ],
+    )
+    service = ScenarioRunService()
+    with patch.object(service, "_run_initializers_async", new_callable=AsyncMock) as initialize:
+        try:
+            with pytest.raises(ValueError, match="agent conversation"):
+                await service.start_run_async(
+                    request=RunScenarioRequest(
+                        scenario_name="technique.execute",
+                        target_name="target",
+                        scenario_params={"objective": "x", "prepended_conversation_id": conversation_id},
+                    )
+                )
+            initialize.assert_not_awaited()
+            assert await sqlite_instance.get_scenario_results_async() == []
+        finally:
+            await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("conversation_id", ["library-history", "ede2527e-9d94-4dda-bf3a-bfed7b15ebc0"])
+async def test_standalone_history_is_accepted_for_scan_preparation_async(
+    sqlite_instance: SQLiteMemory, conversation_id: str
+) -> None:
+    await sqlite_instance.add_message_to_memory_async(
+        request=MessagePiece(role="user", original_value="History", conversation_id=conversation_id).to_message()
+    )
+    service = ScenarioRunService()
+    request = RunScenarioRequest(
+        scenario_name="technique.execute",
+        target_name="target",
+        scenario_params={"objective": "x", "prepended_conversation_id": conversation_id},
+    )
+    try:
+        with (
+            patch.object(service, "_prepare_run_async", new_callable=AsyncMock) as prepare,
+            patch.object(service, "_schedule_prepared_run_async", new_callable=AsyncMock) as schedule,
+        ):
+            await service.start_run_async(request=request)
+            assert prepare.await_args.kwargs["request"].scenario_params == request.scenario_params
+            schedule.assert_awaited_once()
+    finally:
+        await service.close_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -637,6 +696,47 @@ def test_capture_launch_references_skips_unused_shared_adversarial_target() -> N
     resolve_target.assert_not_called()
 
 
+def test_capture_launch_references_uses_the_catalog_factory_over_a_registered_namesake() -> None:
+    service = ScenarioRunService(memory=MagicMock())
+    metadata = SimpleNamespace(
+        default_objective_scorer_identifier=SimpleNamespace(hash="launch-scorer"),
+        technique_class=_StubTechnique,
+        default_techniques=("role_play",),
+        uses_default_adversarial_target=True,
+    )
+    registry = MagicMock()
+    registry.get_class_metadata.return_value = metadata
+    technique_registry = MagicMock()
+    technique_registry.get_factories.return_value = {
+        "role_play": SimpleNamespace(uses_default_adversarial_target=True),
+    }
+    request = RunScenarioRequest(scenario_name="test", target_name=None, techniques=["role_play"])
+
+    with (
+        patch.object(
+            _StubTechnique,
+            "_factory_sources",
+            {"role_play": SimpleNamespace(uses_default_adversarial_target=False)},
+            create=True,
+        ),
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch(
+            "pyrit.registry.components.attack_technique_registry.AttackTechniqueRegistry.get_registry_singleton",
+            return_value=technique_registry,
+        ),
+        patch.object(_svc_mod, "get_default_adversarial_target", side_effect=AssertionError("unused target resolved")),
+        patch.object(service._configuration_resolver, "resolve_adversarial_target") as resolve_target,
+    ):
+        references = service._capture_launch_references(
+            request=request,
+            scenario_class=MagicMock(),
+            init_kwargs={"scenario_techniques": [_StubTechnique.ROLE_PLAY]},
+        )
+
+    assert references == {"objective_scorer_hash": "launch-scorer"}
+    resolve_target.assert_not_called()
+
+
 def test_capture_launch_references_includes_run_local_simulation_target() -> None:
     service = ScenarioRunService(memory=MagicMock())
     metadata = SimpleNamespace(
@@ -691,13 +791,10 @@ def test_targetless_rerun_validates_all_modern_role_references(current_hash: str
         metadata={_svc_mod._LAUNCH_REFERENCES_METADATA_KEY: {"objective_scorer_hash": "launch-scorer"}},
     )
     request = RunScenarioRequest(scenario_name="test")
-    readiness = SimpleNamespace(
-        issues=[],
-        bindings=[SimpleNamespace(role="objective_scorer", identifier=SimpleNamespace(hash=current_hash))],
-    )
+    bindings = [SimpleNamespace(role="objective_scorer", identifier=SimpleNamespace(hash=current_hash))]
     with (
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
-        patch.object(service._configuration_resolver, "resolve_readiness", return_value=readiness) as resolve,
+        patch.object(service._configuration_resolver, "resolve_role_bindings", return_value=bindings) as resolve,
     ):
         if current_hash == "launch-scorer":
             service._validate_rerun_references(stored=stored, request=request)
@@ -706,6 +803,19 @@ def test_targetless_rerun_validates_all_modern_role_references(current_hash: str
                 service._validate_rerun_references(stored=stored, request=request)
     resolve.assert_called_once_with(scenario_name="test", request=request, dataset_config=None)
     registry.create_and_initialize_async.assert_not_called()
+
+
+def test_launch_callback_records_the_bound_roles_and_leaves_readiness_issues_to_launch() -> None:
+    scenario = MagicMock(spec=Scenario)
+    scenario.get_role_bindings.return_value = [
+        SimpleNamespace(role="objective_target", identifier=SimpleNamespace(hash="target-hash"))
+    ]
+
+    metadata = ScenarioRunService._resolved_role_metadata(scenario)
+
+    # The callback never asks for readiness: initialize_async raises any issue before it stores the run.
+    assert metadata == {_svc_mod._LAUNCH_REFERENCES_METADATA_KEY: {"objective_target_hash": "target-hash"}}
+    scenario.get_readiness_async.assert_not_called()
 
 
 def test_rerun_validation_uses_saved_launch_scorer_not_effective_scorer() -> None:
@@ -2184,9 +2294,7 @@ class TestScenarioRunServiceStartRun:
         mock_ir = mock_all_registries["initializer_registry"]
         mock_init_instance = mock_ir.create_and_configure.return_value
 
-        response = await service.start_run_async(
-            request=_make_request(initializers=["target", "load_default_datasets"])
-        )
+        response = await service.start_run_async(request=_make_request(initializers=["target", "load_datasets"]))
 
         assert response.status == ScenarioRunState.IN_PROGRESS
         assert mock_init_instance.initialize_async.await_count == 2

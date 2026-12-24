@@ -34,6 +34,16 @@ converters have already run by this point, so role-specific converter choices re
 the target must receive one flattened request. The context is ephemeral and does not replace the
 structured messages stored in memory.
 
+When replaying history, Chat Completions targets omit `reasoning` pieces and any messages
+that contain only those pieces, including when wrapped in `RoundRobinTarget`. The saved
+messages and the current request stay intact.
+
+Targets that run tools locally, such as `OpenAIResponseTarget` and `OpenAIChatTarget`, return tool
+calls and results with the reply. To keep them even if the send fails or is cancelled, implement
+the optional `ToolRoundRecorder` protocol on the send context. The target calls `record_tool_round`
+as soon as every call in a round has a result. If the round ends early, unfinished calls receive
+error results. `ProvidedHistorySendContext` keeps these messages in `tool_round_messages`.
+
 Prepended request converters apply only to `user` messages by default. Every other role, including
 `system`, `developer`, `tool`, and `assistant` / `simulated_assistant`, requires explicit opt-in.
 
@@ -86,6 +96,19 @@ Read saved request and response evidence with
 `RequestGenerationInfo.from_metadata(metadata=piece.prompt_metadata)` to inspect the
 requested temperature, resolved value, and source. Unknown provider defaults remain
 `None`. See [Chat temperature](../../gui/0_gui.md#temperature) for the UI.
+
+A request can also carry a `GrammarSpec` (a Lark or regex grammar) that constrains that request's output.
+Targets with `supports_grammar` (currently `OpenAIResponseTarget`) send it as a custom grammar tool and force
+the model to call it; nothing about it is stored on the target, so concurrent requests with different grammars
+can share one instance. A target that cannot honor the grammar raises instead of dropping it, and a request
+grammar cannot be combined with a grammar tool configured on the target or with a pinned `tool_choice`.
+
+```python
+from pyrit.models import GrammarSpec, RequestGenerationConfig
+
+grammar = GrammarSpec(name="digits", definition="start: /[0-9]+/")
+metadata = RequestGenerationConfig(grammar=grammar).to_metadata()
+```
 
 ## Chat-style targets vs general targets
 
@@ -311,6 +334,7 @@ A `TargetConfiguration` composes three concerns:
 | `supports_json_output`           | The target supports a "json" response format that guarantees valid JSON output.                                                          |
 | `supports_json_schema`           | The target supports constraining output to a caller-provided JSON schema.                                                                |
 | `supports_temperature`           | The adapter and configured model mode support per-request temperature overrides.                                                        |
+| `supports_grammar`               | The adapter can constrain one request's output with a request-local grammar (`GrammarSpec`).                                             |
 | `supports_function_tools`        | Function tools are configured and advertised to the model. OpenAI and LiteLLM targets set this from their configured and declared tools. |
 | `supports_responses`             | The target replies to requests. Defaults to `True`; write-only targets such as `TextTarget` and `AzureBlobStorageTarget` declare `False`. |
 | `input_modalities`               | The set of input modality combinations the target accepts (e.g. `{text}`, `{text, image_path}`).                                         |

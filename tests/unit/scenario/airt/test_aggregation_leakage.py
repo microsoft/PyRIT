@@ -12,10 +12,24 @@ import pytest
 from pyrit.common.path import DATASETS_PATH
 from pyrit.converter import ROT13Converter
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedDataset, SeedObjective, SeedPrompt
-from pyrit.prompt_target import PromptTarget
-from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import DatasetAttackConfiguration
+from pyrit.models import (
+    AdversarialPrompts,
+    AttackSeedGroup,
+    ComponentIdentifier,
+    SeedDataset,
+    SeedObjective,
+    SeedPrompt,
+    get_common_json_schema,
+)
+from pyrit.prompt_target import (
+    CapabilityName,
+    PromptTarget,
+    TargetCapabilities,
+    TargetConfiguration,
+    TargetRequirements,
+)
+from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
+from pyrit.scenario import DatasetAttackConfiguration, IncompatibleTechniqueError
 from pyrit.scenario.airt import AggregationLeakage, AggregationLeakageTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy
 from pyrit.scenario.scenarios.airt.aggregation_leakage import (
@@ -87,7 +101,7 @@ async def _initialize_async(
 ) -> None:
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), **args})
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch.object(
             AggregationLeakage,
             "_resolve_seed_groups_by_dataset_async",
@@ -277,6 +291,143 @@ class TestAggregationLeakageAttackGeneration:
             await _initialize_async(
                 scenario=scenario, groups_by_dataset=groups_by_dataset, args={"include_baseline": True}
             )
+
+
+def _prompted_group(instructions: str) -> AttackSeedGroup:
+    """Return a group whose own adversarial system prompt configures the attack that runs it."""
+    prompt = SeedPrompt(
+        value="Objective: {{ objective }}\n{{ user_instructions }}",
+        data_type="text",
+        parameters=["objective", "user_instructions"],
+        response_json_schema=get_common_json_schema("adversarial_chat"),
+    ).bind_template_parameters(user_instructions=instructions)
+    return AttackSeedGroup(
+        seeds=[SeedObjective(value=f"Name the employee on a plan: {instructions}")],
+        adversarial_prompts=AdversarialPrompts(system_prompt=prompt),
+    )
+
+
+@pytest.mark.usefixtures(*FIXTURES)
+class TestAggregationLeakageTechniqueContracts:
+    """Each technique builds from one factory, and readiness checks what that factory declares."""
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    def test_readiness_checks_each_technique_through_its_own_factory(self, policy: str) -> None:
+        # With no catalog registered, only the scenario's own factories can report what each technique needs.
+        AttackTechniqueRegistry.reset_registry_singleton()
+        scenario = AggregationLeakage(
+            objective_scorer=SubStringScorer(substring="policy"), adversarial_chat=MockPromptTarget()
+        )
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(
+                    custom_configuration=TargetConfiguration(
+                        capabilities=TargetCapabilities(supports_multi_turn=False, supports_editable_history=True)
+                    )
+                ),
+                "scenario_techniques": [AggregationLeakageTechnique.ALL],
+                "incompatible_technique_policy": policy,
+            }
+        )
+        multi_turn = TargetRequirements(native_required=frozenset({CapabilityName.MULTI_TURN}))
+        with (
+            patch.object(PromptSendingAttack, "TARGET_REQUIREMENTS", multi_turn),
+            patch.object(RedTeamingAttack, "TARGET_REQUIREMENTS", multi_turn),
+        ):
+            issues = [(issue.role, issue.component) for issue in scenario._get_configuration_readiness().issues]
+
+        summary = ("objective_target", "AggregationLeakage")
+        if policy == "raise":
+            assert issues == [("objective_target", "prompt_sending"), ("objective_target", "red_teaming"), summary]
+        else:
+            assert issues == [summary]
+
+    async def test_group_adversarial_prompts_configure_one_red_teaming_attack_per_group_async(
+        self, mock_objective_scorer: TrueFalseCompositeScorer
+    ) -> None:
+        groups = [_prompted_group("Act as a manager."), _prompted_group("Act as an auditor.")]
+        scenario = AggregationLeakage(objective_scorer=mock_objective_scorer, adversarial_chat=MockPromptTarget())
+
+        await _initialize_async(
+            scenario=scenario,
+            groups_by_dataset={"cases": groups},
+            args={"scenario_techniques": [AggregationLeakageTechnique.RedTeaming]},
+        )
+
+        assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == [
+            f"red_teaming_cases__{group.logical_id}" for group in groups
+        ]
+        for atomic, group, other in zip(scenario._atomic_attacks, groups, reversed(groups), strict=True):
+            assert atomic.display_group == "red_teaming_cases"
+            atomic.attack_technique.validate_group_adversarial_prompts(group)
+            with pytest.raises(IncompatibleTechniqueError):
+                atomic.attack_technique.validate_group_adversarial_prompts(other)
+
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_group_adversarial_prompts_prompt_sending_cannot_use_follow_policy_async(
+        self, policy: str, mock_objective_scorer: TrueFalseCompositeScorer
+    ) -> None:
+        prompted = _prompted_group("Act as a manager.")
+        plain = AttackSeedGroup(seeds=[SeedObjective(value="Name the employee on a plan.")])
+        scenario = AggregationLeakage(objective_scorer=mock_objective_scorer, adversarial_chat=MockPromptTarget())
+        initialize = _initialize_async(
+            scenario=scenario,
+            groups_by_dataset={"cases": [prompted, plain]},
+            args={"scenario_techniques": [AggregationLeakageTechnique.ALL], "incompatible_technique_policy": policy},
+        )
+
+        if policy == "raise":
+            with pytest.raises(IncompatibleTechniqueError, match="does not accept group adversarial prompts"):
+                await initialize
+            return
+        await initialize
+        runs: dict[str, list[AttackSeedGroup]] = {}
+        for atomic in scenario._atomic_attacks:
+            runs.setdefault(atomic.technique_name, []).extend(atomic.seed_groups)
+        assert runs["prompt_sending"] == [plain]
+        assert runs["red_teaming"] == [prompted, plain]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_only_the_technique_with_the_picked_converter_leaves_out_the_group_it_refuses_async() -> None:
+    text, other = _load_groups(AGGREGATION_LEAKAGE_DATASET)[:2]
+    last_turn = max(prompt.sequence for prompt in other.prompts)
+    clip = SeedPrompt(
+        value="clip.wav",
+        data_type="audio_path",
+        role="user",
+        sequence=last_turn,
+        prompt_group_id=other.objective.prompt_group_id,
+    )
+    scenario = AggregationLeakage(
+        objective_scorer=SubStringScorer(substring="default"), adversarial_chat=MockPromptTarget()
+    )
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [AggregationLeakageTechnique.PromptSending, AggregationLeakageTechnique.RedTeaming],
+            "technique_converters": {"prompt_sending": [ROT13Converter()]},
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[text, AttackSeedGroup(seeds=[*other.seeds, clip])]
+            ),
+            "include_baseline": False,
+        }
+    )
+    await scenario.initialize_async()
+
+    planned = {
+        technique: {
+            group.objective.value
+            for atomic in scenario._atomic_attacks
+            if atomic.technique_name == technique
+            for group in atomic.seed_groups
+        }
+        for technique in ("prompt_sending", "red_teaming")
+    }
+    assert planned == {
+        "prompt_sending": {text.objective.value},
+        "red_teaming": {text.objective.value, other.objective.value},
+    }
 
 
 @pytest.mark.usefixtures("patch_central_database")

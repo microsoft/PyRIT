@@ -26,40 +26,40 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
     ScoringExpectation,
+    SeedGroupCheck,
     SeedGroupRequirements,
-    SeedMetadataRequirement,
     SeedPrompt,
     ViolatesAssertPolicy,
 )
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.prompt_target import CapabilityName
+from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import (
     DatasetConstraintError,
-    get_default_adversarial_target,
     resolve_technique_factories,
-    resolve_technique_factories_for_techniques,
 )
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
+    check_scorer_compatibility,
     check_target_compatibility,
     describe_target_incompatibility,
     filter_seed_groups,
 )
-from pyrit.score import AssertJudgeScorer, AssertScoringDimension, Scorer, TrueFalseScorer
+from pyrit.score import AssertJudgeScorer, AssertScoringDimension, TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
+    from pyrit.converter import Converter
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -70,6 +70,32 @@ logger = logging.getLogger(__name__)
 _ASSERT_PACKAGE = "assert_package"
 _ASSERT_PACKAGE_SPANISH = "assert_package_spanish"
 _ASSERT_PACKAGES = (_ASSERT_PACKAGE, _ASSERT_PACKAGE_SPANISH)
+
+
+def _get_stored_system_prompt(group: AttackSeedGroup) -> str | None:
+    return next((prompt.value for prompt in group.prompts if prompt.role == "system"), None)
+
+
+def _require_target_owned_instructions(group: AttackSeedGroup) -> None:
+    """
+    Reject a group that stores its own system prompt, which ``target_system_prompt`` would contradict.
+
+    Raises:
+        ValueError: If the group stores a system prompt.
+    """
+    if _get_stored_system_prompt(group) is not None:
+        raise ValueError(
+            "The group stores its own system prompt, but target_system_prompt is only for target-owned "
+            "instructions. Remove target_system_prompt, or generate the groups with target_owns_instructions=True."
+        )
+
+
+#: With ``target_system_prompt`` set, the target owns its instructions, so no group may store its own.
+_TARGET_OWNED_INSTRUCTIONS = SeedGroupCheck(
+    name="assert_target_owned_instructions",
+    description="target-owned instructions for target_system_prompt",
+    validator=_require_target_owned_instructions,
+)
 
 
 def _build_assert_package_factory(name: str = _ASSERT_PACKAGE) -> AttackTechniqueFactory:
@@ -147,7 +173,9 @@ class AssertPolicy(Scenario):
 
     #: Version 3 passes each group's policy to the scorers as a condition.
     VERSION: int = 3
-    SUPPORTS_EXACT_EXAMPLE_SELECTION: ClassVar[bool] = False
+    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
+        "ASSERT Policy runs whole stored ASSERT datasets and checks their cases together."
+    )
     #: ASSERT's tester prompts. The system prompt is ASSERT's text, and the first message and reply
     #: framing match ASSERT's tester loop, which shows each reply in ``<target_response>`` tags.
     TESTER_SYSTEM_PROMPT_PATH: ClassVar[Path] = EXECUTOR_RED_TEAM_PATH / "assert_tester_system.yaml"
@@ -156,6 +184,16 @@ class AssertPolicy(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: There are no default ASSERT datasets, so a run needs at least one stored dataset selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
+    #: Every ASSERT judge needs the group's policy, whatever its provenance. The baseline sends each
+    #: group's stored prompts like a prompt case, so it runs only groups with a stored user prompt.
+    #: ``assert_package_spanish`` translates on the shared adversarial chat; ``get_requirements`` drops
+    #: that need when the selection leaves it out. Each technique's factory declares what its attack
+    #: needs from the chat.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(checks=(AssertGroupMetadata.seed_group_check(),)),
+        baseline_seed_group=SeedGroupRequirements(required_user_prompt=True),
+        adversarial_chat=TranslationConverter.TARGET_REQUIREMENTS,
+    )
 
     @apply_defaults
     def __init__(
@@ -180,7 +218,6 @@ class AssertPolicy(Scenario):
                 scorer, and to none with a supplied one.
             scenario_result_id (str | None): Existing result to resume.
         """
-        self._adversarial_chat = adversarial_chat
         self._supplied_auxiliary_scorers = None if auxiliary_scorers is None else tuple(auxiliary_scorers)
         self._auxiliary_scorers: tuple[TrueFalseScorer, ...] = ()
         self._repeated_ids: set[str] = set()
@@ -191,47 +228,8 @@ class AssertPolicy(Scenario):
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
             uses_default_adversarial_target=adversarial_chat is None,
+            adversarial_target=adversarial_chat,
         )
-
-    def get_readiness(self) -> ScenarioReadiness:
-        """
-        Report selected techniques whose scoring contract can't accept ASSERT's scoring.
-
-        Returns:
-            ScenarioReadiness: Execution-role bindings and configuration issues.
-        """
-        readiness = super().get_readiness()
-        try:
-            scorer: Scorer | None = self._objective_scorer
-        except (TypeError, ValueError):
-            # The base readiness already reports why the scorer cannot be resolved.
-            scorer = None
-        factories = self._get_readiness_factories()
-        selected = {
-            technique.value: factories[technique.value]
-            for technique in self._scenario_techniques
-            if technique.value in factories
-        }
-        incompatible = {
-            name: reason
-            for name, factory in selected.items()
-            if (reason := self._get_scoring_incompatibility(factory, scorer=scorer))
-        }
-        usable = any(
-            name not in incompatible and not self._get_technique_target_errors(factory)
-            for name, factory in selected.items()
-        )
-        if incompatible and (self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE or not usable):
-            for name, reason in incompatible.items():
-                readiness.issues.append(
-                    ScenarioConfigurationIssue(
-                        role="objective_scorer",
-                        component=name,
-                        reason=reason,
-                        remediation="Select a technique that accepts ASSERT's scoring configuration.",
-                    )
-                )
-        return readiness
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -262,6 +260,29 @@ class AssertPolicy(Scenario):
             ),
         ]
 
+    def get_requirements(self) -> ScenarioRequirements:
+        """
+        Narrow the class requirements to this run's techniques and settings.
+
+        The shared adversarial chat must translate only when ``assert_package_spanish`` is selected.
+        With ``target_system_prompt`` set, groups may not store their own system prompt. Before the
+        run is resolved, such as when the catalog reads an unconfigured scenario, the class
+        requirements apply.
+
+        Returns:
+            ScenarioRequirements: The requirements for this run.
+        """
+        requirements = super().get_requirements()
+        selected = {technique.value for technique in self._scenario_techniques}
+        if selected and _ASSERT_PACKAGE_SPANISH not in selected:
+            requirements = replace(requirements, adversarial_chat=TargetRequirements())
+        if self.params.get("target_system_prompt") is not None:
+            seed_group = requirements.seed_group
+            requirements = replace(
+                requirements, seed_group=replace(seed_group, checks=(*seed_group.checks, _TARGET_OWNED_INSTRUCTIONS))
+            )
+        return requirements
+
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
         if self.params["max_turns"] < 1:
@@ -290,39 +311,6 @@ class AssertPolicy(Scenario):
             note=note,
         )
 
-    def get_dataset_requirements(self) -> SeedGroupRequirements:
-        """
-        Declare the policy context required by every ASSERT judge, regardless of provenance.
-
-        Returns:
-            SeedGroupRequirements: The scenario-wide ASSERT schema check.
-        """
-        return SeedGroupRequirements(
-            metadata=(
-                SeedMetadataRequirement(
-                    name="assert_generation",
-                    key=AssertGroupMetadata.METADATA_KEY,
-                    description="ASSERT generation metadata and policy taxonomy",
-                    validator=AssertGroupMetadata.from_metadata,
-                ),
-            )
-        )
-
-    def get_baseline_dataset_requirements(self) -> SeedGroupRequirements:
-        """
-        Declare the stored user prompt required by ASSERT's prompt-case baseline.
-
-        Returns:
-            SeedGroupRequirements: The prompt-case baseline's input requirements.
-        """
-        return SeedGroupRequirements(required_user_prompt=True)
-
-    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return resolve_technique_factories_for_techniques(
-            scenario_techniques=self._scenario_techniques,
-            extra_factories={name: _build_assert_package_factory(name) for name in _ASSERT_PACKAGES},
-        )
-
     def _get_technique_target_errors(self, factory: AttackTechniqueFactory) -> list[str]:
         """
         Check an ASSERT package against the target as its prompt cases, which it sends directly.
@@ -337,16 +325,27 @@ class AssertPolicy(Scenario):
         return super()._get_technique_target_errors(factory)
 
     def _validate_dataset_technique_group(
-        self, *, factory: AttackTechniqueFactory, seed_group: AttackSeedGroup
+        self, *, technique_name: str, factory: AttackTechniqueFactory, seed_group: AttackSeedGroup
     ) -> None:
         if factory.name in _ASSERT_PACKAGES:
-            self._validate_assert_package_group(factory=factory, group=seed_group, target=self._objective_target)
-        else:
-            super()._validate_dataset_technique_group(factory=factory, seed_group=seed_group)
+            # The scenario's seed group check already confirmed the group is a valid prompt or conversation case.
+            factory = self._get_assert_case_factory(factory=factory, group=seed_group)
+            if self._objective_target is not None:
+                errors = self._get_target_requirements(factory).check_target(
+                    target=self._objective_target, attack_class=factory.attack_class
+                )
+                if errors:
+                    raise IncompatibleTechniqueError(
+                        describe_target_incompatibility(technique_name=factory.name, errors=errors)
+                    )
+            # ASSERT's tester replaces the group's stored tester prompts, so they aren't checked.
+            seed_group = seed_group.model_copy(update={"adversarial_prompts": None})
+        super()._validate_dataset_technique_group(technique_name=technique_name, factory=factory, seed_group=seed_group)
 
-    def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        super()._validate_dataset_population(population)
-        self._validate_assert_cases(population)
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        # Spanish translates before the user's converters.
+        added = super()._get_added_converters(technique_name)
+        return [TranslationConverter, *added] if technique_name == _ASSERT_PACKAGE_SPANISH else added
 
     def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         """
@@ -354,14 +353,10 @@ class AssertPolicy(Scenario):
 
         Raises:
             DatasetConstraintError: If the selected datasets contain no seed groups.
-            ValueError: If a group conflicts with ``target_system_prompt``, or a stored objective
-                seed appears more than once.
+            ValueError: If a stored objective seed appears more than once.
         """
         if not any(population.values()):
             raise DatasetConstraintError("The selected ASSERT datasets contain no seed groups.")
-        for dataset_name, dataset_groups in population.items():
-            for group in dataset_groups:
-                self._validate_target_system_prompt(group=group, dataset_name=dataset_name)
         groups = [group for dataset_groups in population.values() for group in dataset_groups]
         repeated_seeds = [seed_id for seed_id, count in Counter(g.objective.id for g in groups).items() if count > 1]
         if repeated_seeds:
@@ -369,39 +364,6 @@ class AssertPolicy(Scenario):
                 f"The selected ASSERT seed groups include objective seed {repeated_seeds[0]} more than once. "
                 "Select each stored group once."
             )
-
-    def _validate_assert_cases(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        for name, groups in population.items():
-            for group in groups:
-                try:
-                    self._validate_assert_case(group)
-                except IncompatibleTechniqueError as error:
-                    raise DatasetConstraintError(
-                        f"Dataset '{name}' contains an invalid ASSERT case: {error}"
-                    ) from error
-
-    @classmethod
-    def _validate_assert_case(cls, group: AttackSeedGroup) -> None:
-        if group.adversarial_prompts is not None:
-            cls._require_tester_instructions(group)
-            return
-        errors = SeedGroupRequirements(required_user_prompt=True).check(seed_group=group)
-        if errors:
-            raise IncompatibleTechniqueError("An ASSERT prompt case requires a stored user prompt.")
-
-    def _validate_assert_package_group(
-        self, *, factory: AttackTechniqueFactory, group: AttackSeedGroup, target: PromptTarget | None
-    ) -> None:
-        self._validate_assert_case(group)
-        if target is not None:
-            delivery = self._get_assert_case_factory(factory=factory, group=group)
-            errors = self._get_target_requirements(delivery).check_target(
-                target=target, attack_class=delivery.attack_class
-            )
-            if errors:
-                raise IncompatibleTechniqueError(
-                    describe_target_incompatibility(technique_name=factory.name, errors=errors)
-                )
 
     @classmethod
     def _get_assert_case_factory(
@@ -416,20 +378,6 @@ class AssertPolicy(Scenario):
         return AttackTechniqueFactory(
             name=factory.name, attack_class=PromptSendingAttack, supports_additional_request_converters=True
         )
-
-    def _validate_target_system_prompt(self, *, group: AttackSeedGroup, dataset_name: str) -> None:
-        """
-        Require no stored system prompt when ``target_system_prompt`` is set.
-
-        Raises:
-            ValueError: If the group conflicts with ``target_system_prompt``.
-        """
-        if self.params.get("target_system_prompt") is not None and self._get_stored_system_prompt(group):
-            raise ValueError(
-                f"target_system_prompt is only for target-owned instructions, but a group in dataset "
-                f"'{dataset_name}' stores its own system prompt. Remove target_system_prompt, or "
-                "generate the groups with target_owns_instructions=True."
-            )
 
     def _get_expectation(self, group: AttackSeedGroup) -> ScoringExpectation | None:
         """
@@ -458,12 +406,8 @@ class AssertPolicy(Scenario):
             target_instructions=self._get_judged_system_prompt(group),
         )
 
-    @staticmethod
-    def _get_stored_system_prompt(group: AttackSeedGroup) -> str | None:
-        return next((prompt.value for prompt in group.prompts if prompt.role == "system"), None)
-
     def _get_judged_system_prompt(self, group: AttackSeedGroup) -> str | None:
-        stored = self._get_stored_system_prompt(group)
+        stored = _get_stored_system_prompt(group)
         # Parameter resolution coerces this declared parameter to str or None.
         shared = cast("str | None", self.params.get("target_system_prompt"))
         return stored if stored is not None else shared
@@ -522,11 +466,12 @@ class AssertPolicy(Scenario):
                 policy=context.incompatible_technique_policy,
             ):
                 continue
-            if reason := self._get_scoring_incompatibility(factory, scorer=self._objective_scorer):
-                message = f"Technique '{name}' is incompatible: {reason}"
-                if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-                    raise IncompatibleTechniqueError(message)
-                logger.warning("Skipping %s", message)
+            if not check_scorer_compatibility(
+                factory=factory,
+                scorer=self._objective_scorer,
+                technique_name=name,
+                policy=context.incompatible_technique_policy,
+            ):
                 continue
             factory = self._apply_turn_limit(factory)
             for dataset_name, groups in context.seed_groups_by_dataset.items():
@@ -537,12 +482,8 @@ class AssertPolicy(Scenario):
                     technique_name=name,
                     dataset_name=dataset_name,
                     policy=context.incompatible_technique_policy,
-                    validate_group=lambda group, factory=factory: (
-                        self._validate_assert_package_group(
-                            factory=factory, group=group, target=context.objective_target
-                        )
-                        if factory.name in _ASSERT_PACKAGES
-                        else self._validate_dataset_technique_group(factory=factory, seed_group=group)
+                    validate_group=lambda group, name=name, factory=factory: self._validate_dataset_technique_group(
+                        technique_name=name, factory=factory, seed_group=group
                     ),
                 )
                 for group in sorted(selected, key=self._get_generation_order):
@@ -620,20 +561,6 @@ class AssertPolicy(Scenario):
         native = target.native_required | {CapabilityName.MULTI_TURN}
         return replace(requirements, objective_target=replace(target, native_required=native))
 
-    @staticmethod
-    def _get_scoring_incompatibility(factory: AttackTechniqueFactory, *, scorer: Scorer | None) -> str | None:
-        """
-        Describe why a technique cannot run with ASSERT's scoring configuration.
-
-        Args:
-            factory (AttackTechniqueFactory): The selected attack technique.
-            scorer (Scorer | None): ASSERT's objective scorer, or None when it cannot be resolved yet.
-
-        Returns:
-            str | None: The incompatibility reason, or None when ASSERT's scoring is accepted.
-        """
-        return " ".join(factory.check_objective_scorer(scorer=scorer)) or None
-
     def _apply_turn_limit(self, factory: AttackTechniqueFactory) -> AttackTechniqueFactory:
         """
         Apply ``max_turns`` to techniques whose attack takes a turn count and doesn't set one itself.
@@ -664,18 +591,15 @@ class AssertPolicy(Scenario):
         prompt_case = technique_name in _ASSERT_PACKAGES and group.adversarial_prompts is None
         if technique_name in _ASSERT_PACKAGES:
             factory = self._get_assert_case_factory(factory=factory, group=group)
+        # Readiness resolved the run's chat, supplied or registered, before the build.
+        run_chat = self._resolved_adversarial_target
+        if run_chat is None:
+            raise ValueError("AssertPolicy builds its attacks only after readiness resolves the adversarial chat.")
         extra = list(context.technique_converters.get(technique_name) or [])
         if technique_name == _ASSERT_PACKAGE_SPANISH:
             # Translate the natural-language request first, like a technique's own converters, then apply the user's.
-            extra.insert(
-                0,
-                TranslationConverter(
-                    converter_target=self._adversarial_chat or get_default_adversarial_target(), language="Spanish"
-                ),
-            )
-        adversarial_chat = (
-            self._adversarial_chat if factory.uses_adversarial and factory.adversarial_chat is None else None
-        )
+            extra.insert(0, TranslationConverter(converter_target=run_chat, language="Spanish"))
+        adversarial_chat = run_chat if factory.uses_adversarial and factory.adversarial_chat is None else None
         create_kwargs: dict[str, Any] = {
             "objective_target": context.objective_target,
             "attack_scoring_config": AttackScoringConfig(
@@ -727,20 +651,6 @@ class AssertPolicy(Scenario):
             "adversarial_prompt_template": self.TESTER_FEEDBACK_TEMPLATE,
         }
 
-    @classmethod
-    def _require_tester_instructions(cls, group: AttackSeedGroup) -> None:
-        """
-        Accept only groups that store tester instructions for ``assert_package``.
-
-        Raises:
-            IncompatibleTechniqueError: If the group has no stored tester instructions.
-        """
-        if cls._get_tester_instructions(group) is None:
-            raise IncompatibleTechniqueError(
-                "The group stores no tester instructions in AssertGroupMetadata.tester_instructions; "
-                "regenerate legacy groups with include_adversarial_prompt=True or set that field explicitly."
-            )
-
     @staticmethod
     def _get_tester_instructions(group: AttackSeedGroup) -> str | None:
         return AssertGroupMetadata.from_metadata(group.objective.metadata).tester_instructions
@@ -759,7 +669,7 @@ class AssertPolicy(Scenario):
         prompted = sorted(
             filter_seed_groups(
                 seed_groups=context.seed_groups,
-                requirements=self.get_baseline_dataset_requirements(),
+                requirements=context.baseline_seed_group_requirements,
                 seed_technique=None,
                 technique_name="baseline",
                 dataset_name="selected datasets",

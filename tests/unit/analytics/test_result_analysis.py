@@ -22,11 +22,14 @@ from pyrit.models import (
     AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    AttackSeedGroup,
     ComponentIdentifier,
     IdentifierFilter,
     IdentifierType,
     ObjectiveTargetEvaluationIdentifier,
     OutcomeStatistics,
+    SeedObjective,
+    SeedPrompt,
 )
 
 
@@ -233,20 +236,27 @@ def _make_attack_with_target(
     *,
     outcome: AttackOutcome = AttackOutcome.SUCCESS,
     timestamp: datetime | None = None,
+    seed_group: AttackSeedGroup | None = None,
+    attributed_seed_group_id: str | None = None,
 ) -> AttackResult:
     attack = ComponentIdentifier(
         class_name="PromptSendingAttack",
         class_module="pyrit.executor.attack.single_turn.prompt_sending",
         children={"objective_target": target},
     )
-    atomic = AtomicAttackIdentifier.build(attack_identifier=attack)
+    atomic = AtomicAttackIdentifier.build(attack_identifier=attack, seed_group=seed_group)
     return AttackResult(
         conversation_id="conv-1",
         objective="test objective",
         atomic_attack_identifier=atomic,
         outcome=outcome,
         timestamp=timestamp or datetime.now(UTC),
+        attribution_data={"seed_group_id": attributed_seed_group_id} if attributed_seed_group_id else None,
     )
+
+
+def _make_seed_group(prompt: str) -> AttackSeedGroup:
+    return AttackSeedGroup(seeds=[SeedObjective(value="test objective"), SeedPrompt(value=prompt)])
 
 
 async def test_get_cached_results_for_technique_returns_matching():
@@ -288,6 +298,48 @@ async def test_get_cached_results_for_technique_filters_out_target_mismatches():
 
     assert len(results) == 1
     assert results[0].atomic_attack_identifier == _make_attack_with_target(target_match).atomic_attack_identifier
+
+
+async def test_get_cached_results_for_technique_matches_the_seed_group_that_ran():
+    """Same objective, different prompt: only the result that ran the requested group is returned."""
+    target = _make_target_component()
+    current, changed = _make_seed_group("current prompt"), _make_seed_group("changed prompt")
+    match = _make_attack_with_target(target, seed_group=current)
+    memory = MagicMock(spec=MemoryInterface)
+    memory.get_attack_results_async = AsyncMock(
+        return_value=[
+            _make_attack_with_target(target, seed_group=changed),
+            # A copy credited to the current group still ran the changed one.
+            _make_attack_with_target(target, seed_group=changed, attributed_seed_group_id=current.logical_id),
+            # Attribution alone does not show what ran.
+            _make_attack_with_target(target, attributed_seed_group_id=current.logical_id),
+            match,
+        ]
+    )
+
+    results = await get_cached_results_for_technique_async(
+        memory,
+        technique_eval_hash="tech-hash",
+        objective_target_eval_hash=ObjectiveTargetEvaluationIdentifier(target).eval_hash,
+        seed_group_ids={current.logical_id},
+    )
+
+    assert results == [match]
+
+
+async def test_get_cached_results_for_technique_returns_every_seed_group_by_default():
+    target = _make_target_component()
+    candidates = [_make_attack_with_target(target, seed_group=_make_seed_group(prompt)) for prompt in ("one", "two")]
+    memory = MagicMock(spec=MemoryInterface)
+    memory.get_attack_results_async = AsyncMock(return_value=candidates)
+
+    results = await get_cached_results_for_technique_async(
+        memory,
+        technique_eval_hash="tech-hash",
+        objective_target_eval_hash=ObjectiveTargetEvaluationIdentifier(target).eval_hash,
+    )
+
+    assert {id(result) for result in results} == {id(candidate) for candidate in candidates}
 
 
 async def test_get_cached_results_for_technique_returns_empty_when_no_candidates():

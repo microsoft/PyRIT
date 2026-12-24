@@ -42,8 +42,11 @@ Resizing the window or sidebar updates those bounds automatically.
 Opening a saved attack with related conversations automatically opens the
 desktop conversation drawer. This default applies once per attack; later send
 refreshes do not override your open/closed choice. Creating, copying, or repeating
-conversations still opens the desktop drawer. On narrow screens the drawer opens
-only when requested and closes after selecting a conversation.
+conversations still opens the desktop drawer. On narrow and tablet-width screens
+(at most 900px wide) the drawer opens only when requested and closes after
+selecting a conversation, and the sidebar collapses to its icon rail. At tablet
+widths the drawer flies out within the chat section over the transcript; on
+narrow screens it remains a full-height overlay.
 
 Each saved turn, including a system turn, has a **Copy or Branch** menu with
 visible descriptions for each action. **Copy to next message** copies only that message
@@ -551,8 +554,8 @@ Use the arrow keys on a stage's reorder button to move it. Focus stays on that
 stage, including when the same converter occurs more than once.
 
 **Convert** processes each input piece separately, including multiple attachments
-of the same type. **Add converted value** replaces the applied selection with the
-current successful results. Failed pieces remain unconverted and show an error.
+of the same type, and puts the successful results into the prompt, which then shows
+the original and converted values. Failed pieces remain unconverted and show an error.
 Changing an input or its pipeline clears the affected results and selections;
 late responses cannot restore them.
 

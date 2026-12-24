@@ -386,7 +386,7 @@ def test_get_attack_result_label_condition_multiple_labels(uninitialized_memory_
 def test_get_message_pieces_memory_label_conditions_single_label(uninitialized_memory_interface: AzureSQLMemory):
     """Test that _get_message_pieces_memory_label_conditions builds a valid condition."""
     conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"operation": "test_op"}
+        memory_labels={"campaign": "test_op"}
     )
     assert len(conditions) == 1
     compiled = str(conditions[0].compile(compile_kwargs={"literal_binds": False}))
@@ -399,20 +399,54 @@ def test_get_message_pieces_memory_label_conditions_uses_attack_result_labels(
 ):
     """Test that only AttackResultEntry labels are queried."""
     conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"operation": "test_op", "operator": "roakey"}
+        memory_labels={"campaign": "test_op", "team": "red"}
     )
     compiled = str(conditions[0].compile(compile_kwargs={"literal_binds": False}))
     assert 'JSON_VALUE("AttackResultEntries".labels' in compiled
     assert 'JSON_VALUE("PromptMemoryEntries".labels' not in compiled
 
 
+def test_get_message_pieces_memory_label_conditions_match_attribution_columns(
+    uninitialized_memory_interface: AzureSQLMemory,
+) -> None:
+    """Operator and operation are stored in their own columns, so they are not looked up in the labels JSON."""
+    conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
+        memory_labels={"operation": "test_op", "operator": "roakey"}
+    )
+    compiled = conditions[0].compile()
+    assert "JSON_VALUE" not in str(compiled)
+    assert '"AttackResultEntries".operation' in str(compiled)
+    assert '"AttackResultEntries".operator' in str(compiled)
+    assert sorted(compiled.params.values()) == [["roakey"], ["test_op"]]
+
+
 def test_get_message_pieces_memory_label_conditions_bind_params(uninitialized_memory_interface: AzureSQLMemory):
     """Test that bind parameters are created for AttackResultEntry labels."""
     conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"operation": "test_op"}
+        memory_labels={"campaign": "test_op"}
     )
     params = conditions[0].compile().params
-    assert params == {"are_ml_path_0": '$."operation"', "are_ml_0": "test_op"}
+    assert params == {"are_label_path_0": '$."campaign"', "are_label_0_0": "test_op"}
+
+
+@pytest.mark.parametrize("key", ["caf\u00e9", r"run\id", 'team"name', ""])
+def test_get_message_pieces_memory_label_conditions_match_literal_keys_with_attribution(
+    uninitialized_memory_interface: AzureSQLMemory, key: str
+) -> None:
+    """Keys that are unsafe in a JSON path are compared as bound names on the attack result the operator matches."""
+    conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
+        memory_labels={"operator": "roakey", key: "red", "team": "blue"}
+    )
+    assert len(conditions) == 1
+    compiled = conditions[0].compile()
+    assert str(compiled).count('FROM "AttackResultEntries"') == 1
+    assert compiled.params == {
+        "operator_1": ["roakey"],
+        "are_label_path_0": '$."team"',
+        "are_label_0_0": "blue",
+        "are_literal_key_0": key,
+        "are_literal_0_0": "red",
+    }
 
 
 def test_label_conditions_bind_whole_keys_with_dot_or_hyphen(uninitialized_memory_interface: AzureSQLMemory):
@@ -432,10 +466,10 @@ def test_label_conditions_bind_whole_keys_with_dot_or_hyphen(uninitialized_memor
         memory_labels={"team.name": "red", "run-id": "r1"}
     )[0]
     assert piece_condition.compile().params == {
-        "are_ml_path_0": '$."team.name"',
-        "are_ml_0": "red",
-        "are_ml_path_1": '$."run-id"',
-        "are_ml_1": "r1",
+        "are_label_path_0": '$."team.name"',
+        "are_label_0_0": "red",
+        "are_label_path_1": '$."run-id"',
+        "are_label_1_0": "r1",
     }
 
 

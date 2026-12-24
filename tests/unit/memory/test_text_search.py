@@ -3,7 +3,6 @@
 
 import json
 from typing import Any
-from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
@@ -113,7 +112,9 @@ async def test_scalar_pattern_conflicts_async(sqlite_instance: MemoryInterface) 
     with pytest.raises(ValueError, match="either"):
         await sqlite_instance.get_attack_results_async(objective="", objective_pattern="")
     with pytest.raises(ValueError, match="either"):
-        await sqlite_instance.get_seed_examples_async(dataset_name=None, limit=1, value_search="", value_pattern="")
+        await sqlite_instance.get_seed_group_page_async(
+            dataset_names=[None], limit=1, value_search="", value_pattern=""
+        )
     with pytest.raises(ValueError, match="either"):
         await sqlite_instance.get_scenario_results_async(scenario_name="", scenario_name_pattern="")
     with pytest.raises(ValueError, match="either"):
@@ -153,9 +154,9 @@ async def test_empty_and_null_json_and_list_values_async(sqlite_instance: Memory
     assert [seed.value for seed in await sqlite_instance.get_seeds_async(value_pattern="")] == [""]
     assert [seed.value for seed in await sqlite_instance.get_seeds_async(authors_patterns=[""])] == [""]
     assert len(await sqlite_instance.get_seeds_async(value="")) == 2
-    examples, total, _ = await sqlite_instance.get_seed_examples_async(dataset_name=None, limit=10, value_pattern="")
+    groups, total, _ = await sqlite_instance.get_seed_group_page_async(dataset_names=[None], limit=10, value_pattern="")
     assert total == 1
-    assert next(iter(examples.values()))[0].value == ""
+    assert next(iter(groups.values()))[0].value == ""
 
 
 async def test_exact_removal_and_dataset_precedence_async(sqlite_instance: MemoryInterface) -> None:
@@ -226,23 +227,11 @@ async def test_list_patterns_keep_all_and_example_exact_lists_keep_any_async(sql
     )
     seeds = await sqlite_instance.get_seeds_async(authors_patterns=["a%", "%b"])
     assert [seed.value for seed in seeds] == ["both"]
-    examples, total, _ = await sqlite_instance.get_seed_examples_async(
-        dataset_name=None, limit=10, harm_categories=["unknown", "WEB"]
+    groups, total, _ = await sqlite_instance.get_seed_group_page_async(
+        dataset_names=[None], limit=10, harm_categories=["unknown", "WEB"]
     )
     assert total == 2
-    assert {members[0].value for members in examples.values()} == {"both", "last"}
-
-
-async def test_candidate_filter_uses_the_same_contract_async(sqlite_instance: MemoryInterface) -> None:
-    batch = await sqlite_instance.prepare_seed_batch_async(
-        seeds=[SeedPrompt(value="100%"), SeedPrompt(value="100X")], added_by="test"
-    )
-    literal_seeds = await sqlite_instance.filter_seed_candidates_async(seeds=batch.seeds, filters={"value": "100%"})
-    pattern_seeds = await sqlite_instance.filter_seed_candidates_async(
-        seeds=batch.seeds, filters={"value_pattern": "100%"}
-    )
-    assert [seed.value for seed in literal_seeds] == ["100%"]
-    assert [seed.value for seed in pattern_seeds] == ["100%", "100X"]
+    assert {members[0].value for members in groups.values()} == {"both", "last"}
 
 
 @pytest.mark.parametrize(
@@ -261,33 +250,11 @@ async def test_candidate_filter_uses_the_same_contract_async(sqlite_instance: Me
         ],
     ],
 )
-async def test_empty_candidate_filters_validate_without_database_async(
+async def test_invalid_seed_filters_raise_async(
     *, sqlite_instance: MemoryInterface, filters: dict[str, Any], error: str
 ) -> None:
-    with patch.object(sqlite_instance, "_run_database_operation_async", new_callable=AsyncMock) as operation:
-        with pytest.raises(ValueError, match=error):
-            await sqlite_instance.filter_seed_candidates_async(seeds=[], filters=filters)
-        operation.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "filters",
-    [
-        {},
-        {"value": ""},
-        {"value_pattern": ""},
-        {"value_pattern": "text%"},
-        {"authors_patterns": []},
-        {"authors_patterns": ["text%"]},
-        {"dataset_name": "exact", "dataset_name_pattern": "text/"},
-    ],
-)
-async def test_valid_empty_candidate_filters_preserve_shortcut_async(
-    *, sqlite_instance: MemoryInterface, filters: dict[str, Any]
-) -> None:
-    with patch.object(sqlite_instance, "_run_database_operation_async", new_callable=AsyncMock) as operation:
-        assert await sqlite_instance.filter_seed_candidates_async(seeds=[], filters=filters) == []
-        operation.assert_not_called()
+    with pytest.raises(ValueError, match=error):
+        await sqlite_instance.get_seeds_async(**filters)
 
 
 def test_analytics_pattern_query_round_trips_and_conflicts_are_rejected() -> None:

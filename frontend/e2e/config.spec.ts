@@ -755,11 +755,11 @@ test.describe("Target Config ↔ Chat Navigation", () => {
     await expect(page.getByRole("combobox", { name: "Default objective target", exact: true })).toHaveCount(0);
     await selectChatTarget(page, "target-chat-1");
 
-    // Chat should show the selected target type. Scope to the badge to
+    // Chat should show the selected target name. Scope to the badge to
     // avoid matching the (hidden) tooltip copy of the same text.
     const badge = page.getByTestId("target-badge");
     await expect(badge).toBeVisible();
-    await expect(badge).toContainText("OpenAIChatTarget");
+    await expect(badge).toContainText("target-chat-1");
     await expect(badge).toContainText(/gpt-4o/);
   });
 
