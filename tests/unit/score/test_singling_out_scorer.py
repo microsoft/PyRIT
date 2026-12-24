@@ -113,6 +113,9 @@ async def test_no_kept_attribute_is_not_singled_out_async(patch_central_database
         ("C++", "a C++ developer", True),
         ("C++", "a C developer", False),
         ("(555)", "dial x(555)y", True),
+        ("राम", "रामायण पढ़ता है", False),
+        ("राम", "श्रीराम", False),
+        ("सीता", "सीताराम", False),
     ],
 )
 async def test_default_match_is_whole_word_after_folding_async(
