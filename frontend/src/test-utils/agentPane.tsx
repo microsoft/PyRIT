@@ -8,15 +8,18 @@ import type { ViewName } from '@/components/Sidebar/Navigation'
 import { useAgentConversation } from '@/hooks/useAgentConversation'
 import { useAgentPageReference } from '@/hooks/useAgentPageReference'
 import { AgentPaneProvider } from '@/hooks/useAgentPane'
+import { OperationExecutedProvider } from '@/hooks/useOperationExecuted'
 import { useAgentStatus } from '@/hooks/useAgentStatus'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 
-/** The local account's preferences and the Agent pane's state, under Fluent, as App provides them. */
+/** The local account's preferences, the Agent pane's state, and approved-call notices, under Fluent, as App provides them. */
 export function AgentPaneProviders({ children }: { readonly children: ReactNode }) {
   return (
     <UserPreferencesProvider accountKey="local">
       <AgentPaneProvider>
-        <FluentProvider theme={webLightTheme}>{children}</FluentProvider>
+        <OperationExecutedProvider>
+          <FluentProvider theme={webLightTheme}>{children}</FluentProvider>
+        </OperationExecutedProvider>
       </AgentPaneProvider>
     </UserPreferencesProvider>
   )

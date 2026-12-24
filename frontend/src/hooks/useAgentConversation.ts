@@ -20,7 +20,7 @@ import type {
 import { mergeBackendMessages } from '@/utils/messageMapper'
 
 import { useAgentPane } from './useAgentPane'
-import { notifyOperationExecuted } from './useOperationExecuted'
+import { useNotifyOperationExecuted } from './useOperationExecuted'
 
 const READ_RETRY_DELAY_MS = 2_000
 // Read failures that mean the backend itself is down or restarting, as opposed to refusing the read.
@@ -116,6 +116,7 @@ function waitAsync(milliseconds: number, signal: AbortSignal): Promise<void> {
  * reads, Send, or Stop return later. After a refresh, the saved one is read the same way.
  */
 export function useAgentConversation(operator: string | null): AgentConversationRead {
+  const notifyOperationExecuted = useNotifyOperationExecuted()
   const { conversationId: savedConversationId, setPreferences } = useAgentPane()
   // Kept from the first render, so another tab opening a conversation doesn't switch this one's.
   const [restoredId] = useState(savedConversationId)
@@ -146,7 +147,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
       if (call.status === 'executing') continue
       if (unconfirmedCalls.current.delete(call.id) && call.status === 'succeeded') notifyOperationExecuted(call)
     }
-  }, [])
+  }, [notifyOperationExecuted])
 
   // The open conversation's reads confirm its calls. One the owner left is read on its own, so pages that refresh
   // after a confirmed call still learn of it.
