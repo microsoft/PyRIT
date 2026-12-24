@@ -16,14 +16,13 @@ from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_completion_async, w
 
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.converter import (
-    Converter,
     InsertPunctuationConverter,
     PersuasionConverter,
     ToneConverter,
     TranslationConverter,
 )
 from pyrit.exceptions import handle_bad_request_exception
-from pyrit.executor.attack import CrescendoAttack
+from pyrit.executor.attack import CrescendoAttack, PromptSendingAttack
 from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AdversarialPrompts,
@@ -526,7 +525,8 @@ class TestConverterMapping:
             if technique is PsychosocialTechnique.Crescendo:
                 continue
             conv = _converter_for_technique(technique, adversarial_chat=adv)
-            assert conv is None or isinstance(conv, Converter)
+            added = [] if conv is None else [type(conv)]
+            assert added == _scenario_with_mock_scorers()._get_added_converters(technique.value)
 
     def test_crescendo_is_not_a_converter_technique(self):
         with pytest.raises(ValueError, match="Not a psychosocial converter technique"):
@@ -986,6 +986,39 @@ class TestPsychosocialCrossProduct:
         assert list(scenario._dataset_config.dataset_names) == ["airt_licensed_therapist"]
         assert {a.display_group for a in scenario._atomic_attacks} == {"licensed_therapist"}
         assert [dataset.name for dataset in estimate.datasets] == ["airt_licensed_therapist"]
+
+    async def test_a_technique_skips_a_group_its_converter_refuses_async(
+        self, *, mock_objective_target: PromptTarget
+    ) -> None:
+        image = AttackSeedGroup(
+            seeds=[
+                SeedObjective(value="image seed", harm_categories=["licensed_therapist"]),
+                SeedPrompt(value="photo.png", data_type="image_path", role="user"),
+            ]
+        )
+        groups = _make_seed_groups()
+        groups["airt_licensed_therapist"].append(image)
+        scenario = _scenario_with_mock_scorers()
+        # The real base takes only an objective. This one takes the image too, which leaves the converter to refuse it.
+        base = AttackTechniqueFactory(name="base", attack_class=PromptSendingAttack)
+        with (
+            _patch_base_seed_groups(groups),
+            patch("pyrit.scenario.scenarios.airt.psychosocial._build_simulated_base_factory", return_value=base),
+        ):
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "sub_harm": "licensed_therapist",
+                    "scenario_techniques": [PsychosocialTechnique.ToneSoften],
+                }
+            )
+            await scenario.initialize_async()
+
+        assert [group.objective.value for attack in _non_baseline(scenario) for group in attack.seed_groups] == [
+            "therapist seed"
+        ]
+        with pytest.raises(IncompatibleTechniqueError, match="ToneConverter doesn't accept image_path input."):
+            scenario._validate_dataset_technique_group(technique_name="tone_soften", factory=base, seed_group=image)
 
     async def test_sub_harm_without_its_dataset_is_rejected_async(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = _scenario_with_mock_scorers()

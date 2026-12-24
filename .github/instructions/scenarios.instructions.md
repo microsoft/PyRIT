@@ -437,7 +437,9 @@ async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list
 2. Iterates every (technique × dataset) pair from `context.seed_groups_by_dataset`.
 3. Calls `factory.create()` with the objective target, conditional scorer override, and any
    `context.technique_converters` (from `--techniques <technique>:converter.<name>`) as
-   `extra_request_converters`.
+   `extra_request_converters`. Seed groups that hold a data type the technique's converters don't
+   accept are skipped or raise first. A scenario that appends converters of its own overrides
+   `_get_added_converters`, so readiness and launch check those too.
 4. Builds each `AtomicAttack` with a unique `atomic_attack_name` and a `display_group`
    (customizable via `display_group_fn`).
 

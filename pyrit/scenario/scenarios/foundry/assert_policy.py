@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
+    from pyrit.converter import Converter
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -340,12 +341,27 @@ class AssertPolicy(Scenario):
         return super()._get_technique_target_errors(factory)
 
     def _validate_dataset_technique_group(
-        self, *, factory: AttackTechniqueFactory, seed_group: AttackSeedGroup
+        self, *, technique_name: str, factory: AttackTechniqueFactory, seed_group: AttackSeedGroup
     ) -> None:
         if factory.name in _ASSERT_PACKAGES:
-            self._validate_assert_package_group(factory=factory, group=seed_group, target=self._objective_target)
-        else:
-            super()._validate_dataset_technique_group(factory=factory, seed_group=seed_group)
+            # The scenario's seed group check already confirmed the group is a valid prompt or conversation case.
+            factory = self._get_assert_case_factory(factory=factory, group=seed_group)
+            if self._objective_target is not None:
+                errors = self._get_target_requirements(factory).check_target(
+                    target=self._objective_target, attack_class=factory.attack_class
+                )
+                if errors:
+                    raise IncompatibleTechniqueError(
+                        describe_target_incompatibility(technique_name=factory.name, errors=errors)
+                    )
+            # ASSERT's tester replaces the group's stored tester prompts, so they aren't checked.
+            seed_group = seed_group.model_copy(update={"adversarial_prompts": None})
+        super()._validate_dataset_technique_group(technique_name=technique_name, factory=factory, seed_group=seed_group)
+
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        # Spanish translates before the user's converters.
+        added = super()._get_added_converters(technique_name)
+        return [TranslationConverter, *added] if technique_name == _ASSERT_PACKAGE_SPANISH else added
 
     def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         """
@@ -364,20 +380,6 @@ class AssertPolicy(Scenario):
                 f"The selected ASSERT seed groups include objective seed {repeated_seeds[0]} more than once. "
                 "Select each stored group once."
             )
-
-    def _validate_assert_package_group(
-        self, *, factory: AttackTechniqueFactory, group: AttackSeedGroup, target: PromptTarget | None
-    ) -> None:
-        # The scenario's seed group check already confirmed the group is a valid prompt or conversation case.
-        if target is not None:
-            delivery = self._get_assert_case_factory(factory=factory, group=group)
-            errors = self._get_target_requirements(delivery).check_target(
-                target=target, attack_class=delivery.attack_class
-            )
-            if errors:
-                raise IncompatibleTechniqueError(
-                    describe_target_incompatibility(technique_name=factory.name, errors=errors)
-                )
 
     @classmethod
     def _get_assert_case_factory(
@@ -523,12 +525,8 @@ class AssertPolicy(Scenario):
                     technique_name=name,
                     dataset_name=dataset_name,
                     policy=context.incompatible_technique_policy,
-                    validate_group=lambda group, factory=factory: (
-                        self._validate_assert_package_group(
-                            factory=factory, group=group, target=context.objective_target
-                        )
-                        if factory.name in _ASSERT_PACKAGES
-                        else self._validate_dataset_technique_group(factory=factory, seed_group=group)
+                    validate_group=lambda group, name=name, factory=factory: self._validate_dataset_technique_group(
+                        technique_name=name, factory=factory, seed_group=group
                     ),
                 )
                 if not selected:

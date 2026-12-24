@@ -161,6 +161,20 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.queryByText('Not stored in memory')).not.toBeInTheDocument()
   })
 
+  it('says a default the compatible listing omits is not stored yet', () => {
+    render(<Harness compatibleOnly datasets={[STORED]}
+      defaults={{ ...DEFAULTS, sources: [{ name: 'generated', max_size: 5, fetch: 'if_missing', configured_provider: false }] }} />)
+    expect(screen.getByText('Not stored in memory')).toBeInTheDocument()
+    expect(screen.queryByText('Not in the compatible list')).not.toBeInTheDocument()
+  })
+
+  it('says a picked dataset the compatible listing omits is not compatible, beside a default', () => {
+    render(<Harness compatibleOnly datasets={[STORED]} initialRequest={{ sources: [{ name: 'picked' }] }}
+      defaults={{ ...DEFAULTS, sources: [{ name: 'generated', max_size: 5, fetch: 'if_missing', configured_provider: false }] }} />)
+    expect(screen.getByText('Not in the compatible list')).toBeInTheDocument()
+    expect(screen.queryByText('Not stored in memory')).not.toBeInTheDocument()
+  })
+
   it('offers a removed compatible default again before it is stored', async () => {
     const user = userEvent.setup()
     const onChange = jest.fn()

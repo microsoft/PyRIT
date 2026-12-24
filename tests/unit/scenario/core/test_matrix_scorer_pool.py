@@ -305,11 +305,11 @@ class TestPoolBaselines:
         narrow = _factory(name="narrow")
         rejected = groups[3].logical_id
 
-        def reject_last(group: AttackSeedGroup) -> None:
+        def reject_last(group: AttackSeedGroup, **_: object) -> None:
             if group.logical_id == rejected:
                 raise IncompatibleTechniqueError("this technique cannot run that group")
 
-        narrow.validate_group_adversarial_prompts = reject_last
+        narrow.validate_group = reject_last
         attacks = _builder(CompatibleScorers(candidates=[SubStringScorer(substring="x")])).build(
             technique_factories={"wide": _factory(name="wide"), "narrow": narrow},
             dataset_groups={"d": groups},
