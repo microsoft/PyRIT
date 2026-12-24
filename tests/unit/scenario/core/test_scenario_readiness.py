@@ -12,6 +12,7 @@ from pyrit.backend.services import ScenarioRunService, ScenarioService
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.backend.services.scenario_run_service import ScenarioRunConflictError
 from pyrit.converter import StringJoinConverter, TranslationConverter
+from pyrit.datasets import load_datasets_async
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
 from pyrit.memory import CentralMemory
 from pyrit.message_normalizer import HistorySquashNormalizer
@@ -162,7 +163,7 @@ class TestScenarioReadiness:
     async def test_missing_roles_aggregate_before_generation_or_persistence_async(self) -> None:
         scenario = Execute()
         scenario.set_params_from_args(args={"objective": "Return a response"})
-        with patch.object(scenario._dataset_config, "prepare_async", new_callable=AsyncMock) as prepare:
+        with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare:
             with pytest.raises(ScenarioConfigurationError) as error:
                 await scenario.initialize_async()
         assert {issue.role for issue in error.value.issues} == {
@@ -393,7 +394,7 @@ class TestScenarioReadiness:
                 assert {issue.role for issue in readiness.issues} == {"adversarial_target"}
                 assert any("system_prompt" in issue.reason for issue in readiness.issues)
                 with (
-                    patch.object(scenario._dataset_config, "prepare_async", new_callable=AsyncMock) as prepare,
+                    patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
                     patch.object(scenario, "_build_atomic_attacks_async", new_callable=AsyncMock) as build,
                     pytest.raises(ScenarioConfigurationError, match="system_prompt"),
                 ):
@@ -430,7 +431,7 @@ class TestScenarioReadiness:
         try:
             with (
                 patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
-                patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+                patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
                 patch.object(service, "_schedule_prepared_run_async", new_callable=AsyncMock) as schedule,
                 pytest.raises(ScenarioConfigurationError, match="system_prompt"),
             ):
@@ -513,7 +514,7 @@ class TestScenarioReadiness:
             second.get_identifier().hash,
             first.get_identifier().hash,
         ]
-        with patch.object(resumed._dataset_config, "prepare_async", new_callable=AsyncMock) as prepare:
+        with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare:
             with pytest.raises(ValueError, match="saved scenario dependencies changed"):
                 await resumed.initialize_async()
         prepare.assert_not_awaited()
@@ -545,7 +546,7 @@ class TestScenarioReadiness:
                 "scenario_techniques": [scenario._technique_class("red_teaming")],
             }
         )
-        with patch.object(scenario._dataset_config, "prepare_async", new_callable=AsyncMock) as prepare:
+        with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare:
             with pytest.raises(ScenarioConfigurationError) as error:
                 await scenario.initialize_async()
         assert {issue.role for issue in error.value.issues} == {"adversarial_targets"}
@@ -703,7 +704,7 @@ class TestScenarioReadiness:
             assert (issue.role, issue.component) == ("objective_scorer", "tap")
             assert "preserves_float_scale_value" in issue.reason
             with (
-                patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+                patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
                 pytest.raises(IncompatibleTechniqueError, match="preserves_float_scale_value"),
             ):
                 await scenario.initialize_async()
@@ -838,11 +839,8 @@ class TestScenarioReadiness:
             scenario_name="technique.execute", scenario_params={"objective": "Return a response"}
         )
         service = ScenarioRunService()
-        original_prepare = DatasetAttackConfiguration.prepare_async
         try:
-            with patch.object(
-                DatasetAttackConfiguration, "prepare_async", autospec=True, side_effect=original_prepare
-            ) as prepare:
+            with patch("pyrit.scenario.core.scenario.load_datasets_async", wraps=load_datasets_async) as prepare:
                 kwargs = {
                     "request": request,
                     "init_kwargs": {"objective_target": target, "scenario_techniques": original._scenario_techniques},

@@ -1365,12 +1365,12 @@ export const datasetsApi = {
   },
 
   /**
-   * Loads one dataset from its registered provider unless it is already stored.
+   * Loads one dataset from its registered provider unless it is already stored. `reload` replaces the stored copy.
    * Large providers can take minutes, so this uses the same timeout as loading a scan's datasets.
    */
-  loadDataset: async (datasetName: string): Promise<DatasetInfo> => {
+  loadDataset: async (datasetName: string, reload = false): Promise<DatasetInfo> => {
     const response = await apiClient.post<DatasetInfo>(
-      '/datasets/load', { dataset_name: datasetName }, { timeout: DATASET_LOAD_TIMEOUT_MS },
+      '/datasets/load', { dataset_name: datasetName, reload }, { timeout: DATASET_LOAD_TIMEOUT_MS },
     )
     return response.data
   },

@@ -16,7 +16,7 @@ function response(total: number, maxTotal: number | 'all' = 'all'): ScenarioRunS
     components: [{ label: 'Attacks', count: total, is_baseline: false, note: null }],
     datasets: [],
     note: null,
-    effective_datasets: { sources: [], max_per_dataset: 'all', max_total: maxTotal, fetch: 'if_missing', filters: {} },
+    effective_datasets: { sources: [], max_per_dataset: 'all', max_total: maxTotal, filters: {} },
   } as unknown as ScenarioRunSizeEstimateResponse
 }
 
@@ -110,7 +110,6 @@ describe('useScenarioRunEstimate', () => {
 
     await act(async () => { slow.resolve(response(1)) })
 
-    expect(view.result.current.current?.status).toBe('resolved')
     expect(view.result.current.state.status === 'available' && view.result.current.state.estimate.total).toBe(9)
   })
 

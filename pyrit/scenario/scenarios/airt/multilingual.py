@@ -42,6 +42,9 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pyrit.converter import Converter
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
@@ -390,6 +393,10 @@ class Multilingual(Scenario):
         metadata = super()._build_initial_scenario_metadata()
         metadata[_LANGUAGES_METADATA_KEY] = list(self._resolved_languages)
         return metadata
+
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        # Every technique sends through this one or RandomTranslationConverter, which takes the same data types.
+        return [TranslationConverter]
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

@@ -101,13 +101,14 @@ class TechniqueBundle:
 
     def validate_group(self, seed_group: AttackSeedGroup) -> None:
         """
-        Check group prompts before candidate selection.
+        Check that the technique can send the group, before candidate selection.
 
         Raises:
-            IncompatibleTechniqueError: If a concrete attack cannot bind the group's prompts.
+            IncompatibleTechniqueError: If the factory's technique can't send the group, or a concrete
+                attack cannot bind the group's prompts.
         """
         if self.factory is not None:
-            self.factory.validate_group_adversarial_prompts(seed_group)
+            self.factory.validate_group(seed_group)
         elif seed_group.adversarial_prompts is not None:
             raise IncompatibleTechniqueError("Group adversarial prompts require a technique factory.")
 
@@ -118,8 +119,8 @@ class TechniqueBundle:
         Returns:
             TechniqueBundle: The concrete technique and its full behavioral identity.
         """
-        await asyncio.to_thread(self.validate_group, seed_group)
         if self.factory is None:
+            self.validate_group(seed_group)
             return self
         assert self.attack_scoring_config is not None
         technique = await asyncio.to_thread(
