@@ -330,10 +330,25 @@ class TestCheckTargetHealth:
         target = _ProbedTarget()
         # Paced to 120 requests a minute, the target waits half a second before each request.
         target._max_requests_per_minute = 120
+        loop = asyncio.get_running_loop()
+        current_time = loop.time()
+        sleep_async = asyncio.sleep
 
-        with patch.object(target_health, "HEALTH_PROBE_TIMEOUT_SECONDS", 0.25):
+        async def pace_async(delay: float) -> None:
+            nonlocal current_time
+            current_time += delay
+            # Let the loop dispatch any deadline reached by the simulated wait.
+            await sleep_async(0)
+            await sleep_async(0)
+
+        with (
+            patch.object(target_health, "HEALTH_PROBE_TIMEOUT_SECONDS", 0.25),
+            patch.object(loop, "time", side_effect=lambda: current_time),
+            patch("pyrit.prompt_target.common.utils.asyncio.sleep", side_effect=pace_async) as pace,
+        ):
             health = await check_target_health_async(target=target)
 
+        pace.assert_awaited_once_with(0.5)
         assert health.status is TargetHealthStatus.HEALTHY
 
     async def test_probe_without_an_answer_before_its_deadline_is_inconclusive(self) -> None:
