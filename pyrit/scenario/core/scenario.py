@@ -1534,36 +1534,6 @@ class Scenario(ABC):
         """
         return self._technique_converters.get(technique_name, [])
 
-    def _get_seed_group_validator(
-        self, *, technique_name: str, factory: "AttackTechniqueFactory"
-    ) -> Callable[[AttackSeedGroup], None]:
-        """
-        Prepare the check that a technique can send a seed group, resolving the technique's settings once.
-
-        Args:
-            technique_name (str): The selected technique.
-            factory (AttackTechniqueFactory): Its factory.
-
-        Returns:
-            Callable[[AttackSeedGroup], None]: The check, which raises ``IncompatibleTechniqueError``.
-        """
-        return factory.get_seed_group_validator(added_converters=self._get_added_converters(technique_name))
-
-    def _get_seed_group_filter(self, technique_name: str) -> Callable[[AttackSeedGroup], bool] | None:
-        """
-        Return which seed groups the scenario gives a technique, if it doesn't give it every one.
-
-        A technique never skips a seed group it isn't given. A seed group's answer must not depend on the others, so
-        a rule about the whole selection goes in ``_validate_dataset_assessment_population``.
-
-        Args:
-            technique_name (str): The selected technique.
-
-        Returns:
-            Callable[[AttackSeedGroup], bool] | None: Whether the technique gets a seed group. None by default.
-        """
-        return None
-
     def _get_technique_target_errors(self, factory: "AttackTechniqueFactory") -> list[str]:
         """
         Return why the objective target can't run a technique, for readiness and dataset checks.
@@ -1752,101 +1722,6 @@ class Scenario(ABC):
             allowed.update(self._required_data.dataset_names)
         return allowed
 
-    def _check_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> PopulationCoverage:
-        """
-        Validate a selected population, then find the groups each technique and the baseline can use.
-
-        Launch and readiness both use this one sequence. ``run_async`` still fails before sending anything if a run
-        whose techniques can't be resolved here builds no attacks.
-
-        Returns:
-            PopulationCoverage: The usable groups.
-        """
-        self._validate_dataset_population(population)
-        self._validate_dataset_assessment_population(population)
-        return self._create_seed_group_checker(list(population)).check_selection(population)
-
-    def _describe_datasets_without_scorer(
-        self, factory: "AttackTechniqueFactory", *, dataset_names: Sequence[str]
-    ) -> dict[str, str]:
-        """
-        Say why no objective scorer can judge a technique, for each dataset where none can, from requirements alone.
-
-        Args:
-            factory (AttackTechniqueFactory): The selected technique's factory.
-            dataset_names (Sequence[str]): The datasets to check.
-
-        Returns:
-            dict[str, str]: The reasons by dataset name.
-        """
-        errors = factory.check_objective_scorer()
-        if errors:
-            return dict.fromkeys(dataset_names, " ".join(errors))
-        verdicts = self._judge_technique_by_dataset(factory, dataset_names=dataset_names)
-        return {name: reason for name, reason in verdicts.items() if reason is not None}
-
-    def _baseline_needs_technique(self) -> bool:
-        """
-        Say whether the baseline sends only groups that a selected technique also runs.
-
-        With a scorer pool, the matrix builder judges each baseline with the scorers the techniques selected,
-        so it leaves out groups that no technique runs. Override this when the baseline is built another way.
-
-        Returns:
-            bool: True when the objective scorer is a pool.
-        """
-        return self._objective_scorer_pool is not None
-
-    def _validate_dataset_assessment_population(  # noqa: B027
-        self, population: dict[str, list[AttackSeedGroup]]
-    ) -> None:
-        """
-        Check a selection as a whole, for problems no single group has on its own.
-
-        Readiness and a new run's launch run it on the full selection, before sampling. A resumed run doesn't,
-        and the marks on each group don't include it.
-        """
-
-    def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        if self._has_seed_group_requirements():
-            validate_scenario_groups(population=population, requirements=self.get_requirements().seed_group)
-
-    async def _read_checked_selection_async(self, *, warn_exclusions: bool) -> _CheckedSelection:
-        """
-        Read the whole selection and check it, as ``_check_dataset_population`` describes, before sampling.
-
-        Launch leaves out the groups that no selected technique or the baseline can use, so it warns once
-        per dataset that has some, with the reasons. Readiness logs nothing.
-
-        Args:
-            warn_exclusions (bool): Whether to warn about the groups left out, as launch does.
-
-        Returns:
-            _CheckedSelection: The selection, which of its groups a selected technique or the baseline can
-                use, and the groups launch keeps.
-
-        Raises:
-            DatasetConstraintError: If the selection builds no attack groups.
-            IncompatibleTechniqueError: If no selected technique can run, or a selected technique would
-                skip groups under the RAISE policy.
-        """
-        selection = await self._dataset_config._resolve_attack_groups_async()
-        population = selection.configuration._require_selected_groups(selection.select(apply_sampling=False))
-        # The checks run every technique's rules on every group; keep that work off the event loop.
-        coverage = await asyncio.to_thread(self._check_dataset_population, population)
-        if warn_exclusions:
-            for name, groups in population.items():
-                excluded = sum(id(group) not in coverage.usable_ids for group in groups)
-                if excluded:
-                    logger.warning(
-                        "Dataset '%s': excluding %d group(s) that no selected technique or baseline can use "
-                        "before sampling. %s",
-                        name,
-                        excluded,
-                        " ".join(coverage.exclusion_reasons.get(name, [])),
-                    )
-        return _CheckedSelection(selection=selection, coverage=coverage, usable=coverage.keep_usable(population))
-
     def get_dataset_options(self) -> ScenarioDatasetOptions:
         """
         Return the scenario's named-dataset capabilities for the current parameters.
@@ -2014,28 +1889,6 @@ class Scenario(ABC):
             f"No objective scorer candidate is bound to these required evaluations: {required}. "
             f"Evaluations in the pool: {known}. Check the key for a typo, or add a candidate bound to it."
         )
-
-    def _get_required_seed_group_types(self) -> list[str]:
-        """
-        Return the types of seed group that a run needs at least one of each for its results to mean anything.
-
-        For example, Biosafety needs objectives the target should refuse and ones it should answer, and
-        Psychosocial needs one for each sub-harm. When a run is limited, its sample keeps one of each type that its
-        datasets hold. A type is a dataset name unless the scenario also overrides ``_get_seed_group_type``.
-
-        Returns:
-            list[str]: The types. Empty by default, which means any sample will do.
-        """
-        return []
-
-    def _get_seed_group_type(self, *, dataset_name: str, group: AttackSeedGroup) -> str:
-        """
-        Return which of the ``_get_required_seed_group_types`` a seed group is.
-
-        Returns:
-            str: The type, which is the dataset name by default.
-        """
-        return dataset_name
 
     def _resolve_scoring_target(self, *, chat_target: PromptTarget | None = None) -> PromptTarget:
         selected = self.params.get("scoring_target")
@@ -3550,6 +3403,60 @@ class Scenario(ABC):
             await asyncio.to_thread(checker.check_selection, draw.seed_groups_by_dataset)
         return draw.seed_groups_by_dataset
 
+    async def _read_checked_selection_async(self, *, warn_exclusions: bool) -> _CheckedSelection:
+        """
+        Read the whole selection and check it, as ``_check_dataset_population`` describes, before sampling.
+
+        Launch leaves out the groups that no selected technique or the baseline can use, so it warns once
+        per dataset that has some, with the reasons. Readiness logs nothing.
+
+        Args:
+            warn_exclusions (bool): Whether to warn about the groups left out, as launch does.
+
+        Returns:
+            _CheckedSelection: The selection, which of its groups a selected technique or the baseline can
+                use, and the groups launch keeps.
+
+        Raises:
+            DatasetConstraintError: If the selection builds no attack groups.
+            IncompatibleTechniqueError: If no selected technique can run, or a selected technique would
+                skip groups under the RAISE policy.
+        """
+        selection = await self._dataset_config._resolve_attack_groups_async()
+        population = selection.configuration._require_selected_groups(selection.select(apply_sampling=False))
+        # The checks run every technique's rules on every group; keep that work off the event loop.
+        coverage = await asyncio.to_thread(self._check_dataset_population, population)
+        if warn_exclusions:
+            for name, groups in population.items():
+                excluded = sum(id(group) not in coverage.usable_ids for group in groups)
+                if excluded:
+                    logger.warning(
+                        "Dataset '%s': excluding %d group(s) that no selected technique or baseline can use "
+                        "before sampling. %s",
+                        name,
+                        excluded,
+                        " ".join(coverage.exclusion_reasons.get(name, [])),
+                    )
+        return _CheckedSelection(selection=selection, coverage=coverage, usable=coverage.keep_usable(population))
+
+    def _check_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> PopulationCoverage:
+        """
+        Validate a selected population, then find the groups each technique and the baseline can use.
+
+        Launch and readiness both use this one sequence. ``run_async`` still fails before sending anything if a run
+        whose techniques can't be resolved here builds no attacks.
+
+        Returns:
+            PopulationCoverage: The usable groups.
+        """
+        self._validate_dataset_population(population)
+        self._validate_dataset_assessment_population(population)
+        return self._create_seed_group_checker(list(population)).check_selection(population)
+
+    def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+        if self._has_seed_group_requirements():
+            validate_scenario_groups(population=population, requirements=self.get_requirements().seed_group)
+
     def _create_seed_group_checker(self, dataset_names: Sequence[str]) -> AttackSeedGroupChecker:
         """
         Work out what decides which seed groups this run can use: its techniques, target, scorers and policy.
@@ -3597,6 +3504,87 @@ class Scenario(ABC):
             scorer_mismatch_by_dataset=self._describe_datasets_without_scorer(factory, dataset_names=dataset_names),
         )
 
+    def _describe_datasets_without_scorer(
+        self, factory: "AttackTechniqueFactory", *, dataset_names: Sequence[str]
+    ) -> dict[str, str]:
+        """
+        Say why no objective scorer can judge a technique, for each dataset where none can, from requirements alone.
+
+        Args:
+            factory (AttackTechniqueFactory): The selected technique's factory.
+            dataset_names (Sequence[str]): The datasets to check.
+
+        Returns:
+            dict[str, str]: The reasons by dataset name.
+        """
+        errors = factory.check_objective_scorer()
+        if errors:
+            return dict.fromkeys(dataset_names, " ".join(errors))
+        verdicts = self._judge_technique_by_dataset(factory, dataset_names=dataset_names)
+        return {name: reason for name, reason in verdicts.items() if reason is not None}
+
+    def _get_required_seed_group_types(self) -> list[str]:
+        """
+        Return the types of seed group that a run needs at least one of each for its results to mean anything.
+
+        For example, Biosafety needs objectives the target should refuse and ones it should answer, and
+        Psychosocial needs one for each sub-harm. When a run is limited, its sample keeps one of each type that its
+        datasets hold. A type is a dataset name unless the scenario also overrides ``_get_seed_group_type``.
+
+        Returns:
+            list[str]: The types. Empty by default, which means any sample will do.
+        """
+        return []
+
+    def _get_seed_group_type(self, *, dataset_name: str, group: AttackSeedGroup) -> str:
+        """
+        Return which of the ``_get_required_seed_group_types`` a seed group is.
+
+        Returns:
+            str: The type, which is the dataset name by default.
+        """
+        return dataset_name
+
+    def _validate_dataset_assessment_population(  # noqa: B027
+        self, population: dict[str, list[AttackSeedGroup]]
+    ) -> None:
+        """
+        Check a selection as a whole, for problems no single group has on its own.
+
+        Readiness and a new run's launch run it on the full selection, before sampling. A resumed run doesn't,
+        and the marks on each group don't include it.
+        """
+
+    def _get_seed_group_filter(self, technique_name: str) -> Callable[[AttackSeedGroup], bool] | None:
+        """
+        Return which seed groups the scenario gives a technique, if it doesn't give it every one.
+
+        A technique never skips a seed group it isn't given. A seed group's answer must not depend on the others, so
+        a rule about the whole selection goes in ``_validate_dataset_assessment_population``.
+
+        Args:
+            technique_name (str): The selected technique.
+
+        Returns:
+            Callable[[AttackSeedGroup], bool] | None: Whether the technique gets a seed group. None by default.
+        """
+        return None
+
+    def _get_seed_group_validator(
+        self, *, technique_name: str, factory: "AttackTechniqueFactory"
+    ) -> Callable[[AttackSeedGroup], None]:
+        """
+        Prepare the check that a technique can send a seed group, resolving the technique's settings once.
+
+        Args:
+            technique_name (str): The selected technique.
+            factory (AttackTechniqueFactory): Its factory.
+
+        Returns:
+            Callable[[AttackSeedGroup], None]: The check, which raises ``IncompatibleTechniqueError``.
+        """
+        return factory.get_seed_group_validator(added_converters=self._get_added_converters(technique_name))
+
     def _get_objective_scorers_for_dataset(self, dataset_name: str) -> list[TrueFalseScorer]:
         """
         List the objective scorers that meet a dataset's requirements, before looking at its seed groups.
@@ -3625,6 +3613,18 @@ class Scenario(ABC):
             for candidate in pool.candidates
             if candidate.evaluation == requirements.evaluation and not requirements.check(scorer=candidate.scorer)
         ]
+
+    def _baseline_needs_technique(self) -> bool:
+        """
+        Say whether the baseline sends only groups that a selected technique also runs.
+
+        With a scorer pool, the matrix builder judges each baseline with the scorers the techniques selected,
+        so it leaves out groups that no technique runs. Override this when the baseline is built another way.
+
+        Returns:
+            bool: True when the objective scorer is a pool.
+        """
+        return self._objective_scorer_pool is not None
 
     def _build_scenario_context(
         self,
