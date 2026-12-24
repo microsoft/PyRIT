@@ -184,9 +184,10 @@ async def test_async_memory_uses_async_driver(sqlite_instance: SQLiteMemory) -> 
     assert messages[0].message_pieces[0].original_value == "hello"
 
 
-async def test_failed_first_initialization_can_retry() -> None:
+@pytest.mark.parametrize("in_memory", [True, False])
+async def test_failed_first_initialization_can_retry(*, tmp_path: Path, in_memory: bool) -> None:
     memory = SQLiteMemory.__new__(SQLiteMemory)
-    memory.__init__(db_path=":memory:", _defer_initialization=True)
+    memory.__init__(db_path=":memory:" if in_memory else tmp_path / "retry.db", _defer_initialization=True)
     try:
         with (
             patch.object(memory, "_run_schema_migration", side_effect=RuntimeError("schema check failed")),

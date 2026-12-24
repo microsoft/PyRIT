@@ -4,12 +4,12 @@
 import asyncio
 import json
 import os
-import shutil
 import tempfile
 import uuid
 from collections.abc import AsyncGenerator, Callable, Collection, MutableSequence, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -803,8 +803,8 @@ class HealthCheckedTarget(MockPromptTarget):
         return [MessagePiece(role="assistant", original_value=self.reply, conversation_id=conversation_id).to_message()]
 
 
-async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:
-    # Create a test Azure SQL Server DB using in-memory SQLite
+async def get_azure_sql_memory_async(*, database: Path) -> AsyncGenerator[AzureSQLMemory, None]:
+    # Open the migrated SQLite file as an Azure SQL database.
     # This allows testing actual SQL queries (including JOINs and metadata filtering)
     # without requiring a real Azure SQL instance
     with (
@@ -816,8 +816,6 @@ async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:
         )
         os.environ[AzureSQLMemory.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN] = "valid_sas_token"
 
-        temp_dir = tempfile.mkdtemp()
-        database = os.path.join(temp_dir, "azure-test.db")
         # Both test engines use SQLite; no Azure credentials or service calls are allowed.
         azure_sql_memory = AzureSQLMemory.__new__(AzureSQLMemory)
         azure_sql_memory.__init__(
@@ -830,13 +828,9 @@ async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:
         create_auth_token_mock.return_value = "token"
         enable_azure_authorization_mock.return_value = None
 
-        # Create a temporary directory for results
-        azure_sql_memory.results_path = temp_dir
+        azure_sql_memory.results_path = str(database.parent)
 
         azure_sql_memory.disable_embedding()
-
-        # Initialize the database schema
-        await azure_sql_memory.reset_database_async()
 
         CentralMemory.set_memory_instance(azure_sql_memory)
         try:
@@ -848,9 +842,6 @@ async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:
                 yield azure_sql_memory
         finally:
             await azure_sql_memory.dispose_engine_async()
-
-    if os.path.exists(temp_dir):
-        shutil.rmtree(temp_dir)
 
 
 def get_image_message_piece() -> MessagePiece:

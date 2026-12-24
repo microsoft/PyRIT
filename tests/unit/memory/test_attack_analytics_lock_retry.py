@@ -56,13 +56,12 @@ def _sqlite_error(code: int) -> OperationalError:
 
 
 @pytest.fixture
-async def file_memory(tmp_path: Path) -> AsyncGenerator[SQLiteMemory, None]:
+async def file_memory(*, migrated_db_path: Path, tmp_path: Path) -> AsyncGenerator[SQLiteMemory, None]:
     memory = SQLiteMemory.__new__(SQLiteMemory)
     with patch.object(memory, "cleanup"):
-        memory.__init__(db_path=tmp_path / "analytics-retry.sqlite", _defer_initialization=True)
+        memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     memory.results_path = str(tmp_path)
     try:
-        await memory.initialize_async()
         await memory.add_attack_results_to_memory_async(
             attack_results=[
                 AttackResult(

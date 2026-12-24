@@ -277,9 +277,9 @@ async def test_sqlite_protects_observation_message_references(
 
 
 @pytest.fixture
-async def file_memory(tmp_path: Path) -> AsyncIterator[SQLiteMemory]:
+async def file_memory(migrated_db_path: Path) -> AsyncIterator[SQLiteMemory]:
     memory = SQLiteMemory.__new__(SQLiteMemory)
-    memory.__init__(db_path=tmp_path / "observations.db", silent=True)
+    memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     try:
         yield memory
     finally:

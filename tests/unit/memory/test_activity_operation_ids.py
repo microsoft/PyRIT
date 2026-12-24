@@ -375,7 +375,7 @@ async def _foreign_key_memory_async(db_path: Path) -> AsyncGenerator[SQLiteMemor
     # SQLiteMemory(...) would return the sqlite_instance singleton when that fixture is active.
     memory = SQLiteMemory.__new__(SQLiteMemory)
     with patch.object(memory, "cleanup"):
-        memory.__init__(db_path=db_path, silent=True)
+        memory.__init__(db_path=db_path, skip_schema_migration=True)
     for engine in (memory.engine, memory._get_async_engine().sync_engine):
         event.listen(engine, "connect", _enforce_foreign_keys)
     memory.engine.dispose()
@@ -386,19 +386,19 @@ async def _foreign_key_memory_async(db_path: Path) -> AsyncGenerator[SQLiteMemor
 
 
 @pytest.fixture
-async def foreign_key_memory(tmp_path: Path) -> AsyncIterator[SQLiteMemory]:
-    async with _foreign_key_memory_async(tmp_path / "foreign-keys.db") as memory:
+async def foreign_key_memory(migrated_db_path: Path) -> AsyncIterator[SQLiteMemory]:
+    async with _foreign_key_memory_async(migrated_db_path) as memory:
         yield memory
 
 
 @pytest.fixture(params=[False, True], ids=["unenforced", "foreign_keys"])
 async def insert_memory(
-    request: pytest.FixtureRequest, sqlite_instance: SQLiteMemory, tmp_path: Path
+    request: pytest.FixtureRequest, sqlite_instance: SQLiteMemory, migrated_db_path: Path
 ) -> AsyncIterator[MemoryInterface]:
     if not request.param:
         yield sqlite_instance
         return
-    async with _foreign_key_memory_async(tmp_path / "foreign-keys.db") as memory:
+    async with _foreign_key_memory_async(migrated_db_path) as memory:
         yield memory
 
 

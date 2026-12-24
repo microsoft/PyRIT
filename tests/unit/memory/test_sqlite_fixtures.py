@@ -34,10 +34,12 @@ _sqlite_template = contextmanager(unit_fixtures.sqlite_template.__wrapped__)
 
 
 @pytest.mark.parametrize("operation", ["branch", "delete"])
-async def test_concurrent_sqlite_tests_release_workers_after_watchdog_async(tmp_path: Path, operation: str) -> None:
+async def test_concurrent_sqlite_tests_release_workers_after_watchdog_async(
+    migrated_db_path: Path, operation: str
+) -> None:
     memory = SQLiteMemory.__new__(SQLiteMemory)
     with patch.object(memory, "cleanup"):
-        memory.__init__(db_path=tmp_path / "watchdog.db", skip_schema_migration=True)
+        memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     started, release = asyncio.Event(), asyncio.Event()
     before = asyncio.all_tasks()
     module = test_conversation_branching if operation == "branch" else test_interface_observations
@@ -60,7 +62,6 @@ async def test_concurrent_sqlite_tests_release_workers_after_watchdog_async(tmp_
             event.remove(MemorySession, "after_flush", pause_after_flush)
 
     try:
-        await asyncio.to_thread(migration.run_schema_migrations, engine=memory.engine)
         with patch.object(module, "wait_for_completion_async", side_effect=expire_async):
             with pytest.raises(TimeoutError, match="forced watchdog expiry"):
                 if operation == "branch":
@@ -177,14 +178,19 @@ def test_sqlite_template_closes_connections_on_test_failure(sqlite_connections: 
     _assert_closed(sqlite_connections)
 
 
-def test_sqlite_instance_copies_migrated_schema_and_revision(sqlite_instance: SQLiteMemory) -> None:
+def test_template_copies_have_the_migrated_schema_and_revision(
+    sqlite_instance: SQLiteMemory, migrated_db_path: Path
+) -> None:
     engine = create_engine("sqlite:///:memory:")
+    file_engine = create_engine(f"sqlite:///{migrated_db_path}")
     try:
         migration.run_schema_migrations(engine=engine)
-        migration.check_schema_migrations(engine=sqlite_instance.engine)
-        assert _schema_snapshot(sqlite_instance.engine) == _schema_snapshot(engine)
+        for copy in (sqlite_instance.engine, file_engine):
+            migration.check_schema_migrations(engine=copy)
+            assert _schema_snapshot(copy) == _schema_snapshot(engine)
     finally:
         engine.dispose()
+        file_engine.dispose()
 
 
 async def test_sqlite_instance_isolates_rows_schema_and_results(

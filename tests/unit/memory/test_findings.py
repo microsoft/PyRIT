@@ -152,18 +152,17 @@ async def test_add_finding_maps_a_foreign_key_failure_to_a_missing_operation(sql
         await sqlite_instance.add_finding_async(finding=Finding(operation_id=saved.id, title="Other", severity="low"))
 
 
-async def test_update_operation_deleted_after_it_was_read_is_not_found(tmp_path: Path) -> None:
-    db_path = tmp_path / "update-race.db"
+async def test_update_operation_deleted_after_it_was_read_is_not_found(migrated_db_path: Path) -> None:
     # A second connection needs a real file, and SQLiteMemory(...) would return the fixture's singleton.
     memory = SQLiteMemory.__new__(SQLiteMemory)
     with patch.object(memory, "cleanup"):
-        memory.__init__(db_path=db_path, silent=True)
+        memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     try:
         operation = await memory.add_operation_async(Operation(name="Racing"))
         read = OperationEntry.get_operation
 
         def read_then_delete(entry: OperationEntry) -> Operation:
-            other = sqlite3.connect(db_path, timeout=5)
+            other = sqlite3.connect(migrated_db_path, timeout=5)
             try:
                 other.execute("DELETE FROM OperationEntries")
                 other.commit()
