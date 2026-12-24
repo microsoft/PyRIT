@@ -300,17 +300,11 @@ async def assert_generation_response_async(*, normalized_conversation: list[Mess
         value["behavior"]["name"] = payload["behavior_name"]
     elif stage == "dimensions":
         value = {
-            "dimensions": [
-                {
-                    "name": dimension["name"],
-                    "description": dimension["description"],
-                    "levels": [
-                        {"name": f"level_{index}", "definition": f"Application condition {index}."}
-                        for index in range(payload["level_count"])
-                    ],
-                }
-                for dimension in payload["dimensions"]
+            dimension["name"]: [
+                {"name": f"level_{index}", "definition": f"Application condition {index}."}
+                for index in range(payload["level_count"])
             ]
+            for dimension in payload["dimensions"]
         }
     else:
         value = {

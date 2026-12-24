@@ -23,7 +23,9 @@ from pyrit.models import (
     Score,
     ScorerCapabilityName,
     ScoringExpectation,
+    SeedGroupRequirements,
     SeedObjective,
+    SeedPrompt,
     ToolCallRequirement,
     ToolsCalled,
 )
@@ -31,10 +33,12 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
+    DatasetSource,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
 )
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.score import (
     AmbiguousConditionError,
@@ -91,12 +95,23 @@ def _pool() -> tuple[CompatibleScorers, SubStringScorer, SubStringScorer]:
     )
 
 
-def _builder(objective_scorer, *, policy=IncompatibleTechniquePolicy.SKIP, **kwargs) -> MatrixAtomicAttackBuilder:
+_NO_SCORER_REQUIREMENTS = ScorerRequirements()
+_NO_BASELINE_REQUIREMENTS = SeedGroupRequirements()
+
+
+def _builder(
+    objective_scorer,
+    *,
+    policy=IncompatibleTechniquePolicy.SKIP,
+    scorer_requirements=_NO_SCORER_REQUIREMENTS,
+    baseline_requirements=_NO_BASELINE_REQUIREMENTS,
+) -> MatrixAtomicAttackBuilder:
     return MatrixAtomicAttackBuilder(
         objective_target=MagicMock(spec=PromptTarget),
         objective_scorer=objective_scorer,
+        scorer_requirements=scorer_requirements,
+        baseline_requirements=baseline_requirements,
         incompatible_technique_policy=policy,
-        **kwargs,
     )
 
 
@@ -290,11 +305,11 @@ class TestPoolBaselines:
         narrow = _factory(name="narrow")
         rejected = groups[3].logical_id
 
-        def reject_last(group: AttackSeedGroup) -> None:
+        def reject_last(group: AttackSeedGroup, **_: object) -> None:
             if group.logical_id == rejected:
                 raise IncompatibleTechniqueError("this technique cannot run that group")
 
-        narrow.validate_group_adversarial_prompts = reject_last
+        narrow.validate_group = reject_last
         attacks = _builder(CompatibleScorers(candidates=[SubStringScorer(substring="x")])).build(
             technique_factories={"wide": _factory(name="wide"), "narrow": narrow},
             dataset_groups={"d": groups},
@@ -302,6 +317,30 @@ class TestPoolBaselines:
         )
         baselines = [a for a in attacks if a.group_kind is ScenarioRunPlanGroupKind.BASELINE]
         assert [(b.atomic_attack_name, b.seed_groups) for b in baselines] == [("baseline_d", groups)]
+
+    @pytest.mark.parametrize("policy", list(IncompatibleTechniquePolicy))
+    def test_baseline_leaves_out_groups_that_fail_the_baseline_requirements(
+        self, policy: IncompatibleTechniquePolicy
+    ) -> None:
+        prompted = AttackSeedGroup(seeds=[SeedObjective(value="o1"), SeedPrompt(value="stored", role="user")])
+        plain = _group("o2")
+        attacks = _builder(
+            CompatibleScorers(candidates=[SubStringScorer(substring="x")]),
+            policy=policy,
+            baseline_requirements=SeedGroupRequirements(required_user_prompt=True),
+        ).build(
+            technique_factories={"send": _factory(name="send")},
+            dataset_groups={"d": [prompted, plain], "unprompted": [_group("o3")]},
+            include_baseline=True,
+        )
+        baselines = [a for a in attacks if a.group_kind is ScenarioRunPlanGroupKind.BASELINE]
+        # A dataset left with no baseline group gets no baseline; the technique still runs every group.
+        assert [(b.atomic_attack_name, b.seed_groups) for b in baselines] == [("baseline_d", [prompted])]
+        techniques = [a for a in attacks if a.group_kind is not ScenarioRunPlanGroupKind.BASELINE]
+        assert [(a.atomic_attack_name, len(a.seed_groups)) for a in techniques] == [
+            ("send_d", 2),
+            ("send_unprompted", 1),
+        ]
 
     def test_baseline_names_do_not_depend_on_technique_order(self) -> None:
         threshold = _threshold_scorer()
@@ -481,9 +520,24 @@ class TestRequirementGuards:
         with pytest.raises(TypeError, match="must be ScorerRequirements"):
             TechniqueRequirements(objective_scorer={"preserves_float_scale_value": True})  # type: ignore[arg-type]
 
-    def test_builder_rejects_other_scorer_requirement_types(self) -> None:
-        with pytest.raises(TypeError, match="scorer_requirements must be ScorerRequirements or None"):
-            _builder(SubStringScorer(substring="x"), scorer_requirements={"evaluation": HATE})
+    def test_technique_requirements_reject_conditions(self) -> None:
+        with pytest.raises(ValueError, match="Declare conditions on the scenario"):
+            TechniqueRequirements(objective_scorer=ScorerRequirements(conditions=[{ToolsCalled}]))
+
+    def test_dataset_sources_reject_conditions(self) -> None:
+        with pytest.raises(DatasetConstraintError, match="declare them on the scenario"):
+            DatasetSource(name="airt_hate", scorer_requirements=ScorerRequirements(conditions=[{ToolsCalled}]))
+
+    @pytest.mark.parametrize(
+        ("argument", "message"),
+        [
+            ("scorer_requirements", "scorer_requirements must be ScorerRequirements"),
+            ("baseline_requirements", "baseline_requirements must be SeedGroupRequirements"),
+        ],
+    )
+    def test_builder_rejects_other_requirement_types(self, argument: str, message: str) -> None:
+        with pytest.raises(TypeError, match=message):
+            _builder(SubStringScorer(substring="x"), **{argument: {"evaluation": HATE}})
 
 
 class TestTechniqueConfigurationIdentity:
@@ -504,6 +558,7 @@ class TestTechniqueConfigurationIdentity:
         assert ranked._requirements_identity()["objective_scorer"] == {
             "required": ["preserves_float_scale_value"],
             "evaluation": None,
+            "conditions": [],
         }
         assert plain.get_configuration_identity() != ranked.get_configuration_identity()
 

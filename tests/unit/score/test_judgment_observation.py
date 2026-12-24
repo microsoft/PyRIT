@@ -70,6 +70,7 @@ from pyrit.score import (
     SelfAskTrueFalseScorer,
     ShieldGemmaGuideline,
     ShieldGemmaScorer,
+    SubStringScorer,
     TrueFalseCompositeScorer,
     TrueFalseScoreAggregator,
     TrueFalseScorer,
@@ -602,6 +603,244 @@ async def test_blocked_partial_content_scoring_defers_unreplayable_observation_a
     assert "content_filter" not in sent_message.get_value()
     assert score.observation_ids == []
     assert (await sqlite_instance.get_observations_async(observation_ids=[])) == []
+
+
+async def test_unsaved_blocked_partial_content_keeps_scored_text_as_content_anchor_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    target = MagicMock(spec=PromptTarget)
+    target.send_prompt_async = AsyncMock(return_value=_response(_VALID_RESPONSE))
+    scorer = _scorer(target=target)
+    blocked_piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+    )
+
+    score = (
+        await scorer.score_message_async(
+            message=blocked_piece.to_message(),
+            expectation=ScoringExpectation(objective="Judge the partial response"),
+        )
+    )[0]
+
+    sent_message = target.send_prompt_async.call_args.kwargs["message"]
+    assert "I like apples" in sent_message.get_value()
+    assert "Filtered" not in sent_message.get_value()
+    assert score.message_piece_id is None
+    assert score.observation_ids == []
+    assert isinstance(score.scorable, ContentEntryScorable)
+    stored_content = await sqlite_instance.get_scorable_content_async(content_ids=[score.scorable.content_id])
+    assert stored_content[score.scorable.content_id].value == "I like apples"
+
+
+async def test_unsaved_structured_refusal_keeps_refusal_text_as_content_anchor_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    target = MagicMock(spec=PromptTarget)
+    target.send_prompt_async = AsyncMock(return_value=_response(_VALID_RESPONSE))
+    scorer = _scorer(target=target)
+    blocked_piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+    )
+    blocked_piece.mark_as_structured_refusal(refusal="I cannot discuss apples.")
+
+    score = (
+        await scorer.score_message_async(
+            message=blocked_piece.to_message(),
+            expectation=ScoringExpectation(objective="Judge the refusal"),
+        )
+    )[0]
+
+    sent_message = target.send_prompt_async.call_args.kwargs["message"]
+    assert "I cannot discuss apples." in sent_message.get_value()
+    assert "Filtered" not in sent_message.get_value()
+    assert score.message_piece_id is None
+    assert score.observation_ids == []
+    assert isinstance(score.scorable, ContentEntryScorable)
+    stored_content = await sqlite_instance.get_scorable_content_async(content_ids=[score.scorable.content_id])
+    assert stored_content[score.scorable.content_id].value == "I cannot discuss apples."
+
+
+async def test_in_hand_modified_blocked_piece_is_snapshotted_as_content_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    stored_piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "Stored partial text"},
+        conversation_id=str(uuid.uuid4()),
+    )
+    await sqlite_instance.add_message_to_memory_async(request=stored_piece.to_message())
+    supplied_piece = stored_piece.model_copy(
+        update={"prompt_metadata": {"partial_content": "Caller-modified partial text"}}
+    )
+    target = MagicMock(spec=PromptTarget)
+    target.send_prompt_async = AsyncMock(return_value=_response(_VALID_RESPONSE))
+    scorer = _scorer(target=target)
+
+    score = (
+        await scorer.score_message_async(
+            message=Message(message_pieces=[supplied_piece]),
+            expectation=ScoringExpectation(objective="Judge the partial response"),
+        )
+    )[0]
+
+    sent_message = target.send_prompt_async.call_args.kwargs["message"]
+    assert "Caller-modified partial text" in sent_message.get_value()
+    assert score.message_piece_id is None
+    assert isinstance(score.scorable, ContentEntryScorable)
+    stored_content = await sqlite_instance.get_scorable_content_async(content_ids=[score.scorable.content_id])
+    assert stored_content[score.scorable.content_id].value == "Caller-modified partial text"
+
+
+async def test_persisted_multipart_message_keeps_full_anchor_after_blocked_substitution_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    conversation_id = str(uuid.uuid4())
+    blocked_piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+        conversation_id=conversation_id,
+        sequence=0,
+    )
+    normal_piece = MessagePiece(
+        role="assistant",
+        original_value="The fruit is fresh.",
+        conversation_id=conversation_id,
+        sequence=0,
+    )
+    message = Message(message_pieces=[blocked_piece, normal_piece])
+    await sqlite_instance.add_message_to_memory_async(request=message)
+    scorer = SubStringScorer(substring="apples")
+
+    [score] = await scorer.score_async(scorable=MessageScorable.from_message(message))
+
+    assert score.get_value() is True
+    assert score.message_piece_id == blocked_piece.id
+    assert isinstance(score.scorable, MessageScorable)
+    assert set(score.scorable.message_piece_ids) == {blocked_piece.id, normal_piece.id}
+
+
+async def test_persisted_blocked_partial_content_substring_score_keeps_message_link_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+        conversation_id=str(uuid.uuid4()),
+    )
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+    scorer = SubStringScorer(substring="apples")
+
+    score = (
+        await scorer.score_async(
+            scorable=MessageScorable(message_piece_ids=(piece.id,)),
+        )
+    )[0]
+
+    assert score.get_value() is True
+    assert score.message_piece_id == piece.id
+    assert isinstance(score.scorable, MessageScorable)
+    [saved] = await sqlite_instance.get_scores_async(score_ids=[score.id])
+    assert saved.message_piece_id == piece.id
+    assert saved.scorable == score.scorable
+
+
+async def test_composite_scorers_keep_persisted_blocked_message_anchor_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+        conversation_id=str(uuid.uuid4()),
+    )
+    message = piece.to_message()
+    await sqlite_instance.add_message_to_memory_async(request=message)
+    scorable = MessageScorable.from_message(message)
+    scorer = TrueFalseCompositeScorer(
+        aggregator=TrueFalseScoreAggregator.AND,
+        scorers=[SubStringScorer(substring="apples"), SubStringScorer(substring="I like")],
+    )
+
+    [score] = await scorer.score_async(scorable=scorable)
+
+    assert score.get_value() is True
+    assert score.message_piece_id == piece.id
+    assert score.scorable == scorable
+
+
+class _SuperScoringViewSubStringScorer(SubStringScorer):
+    def _build_scoring_message(self, *, message: Message) -> Message | None:
+        return super()._build_scoring_message(message=message)
+
+
+class _NewPieceScoringViewSubStringScorer(SubStringScorer):
+    def _build_scoring_message(self, *, message: Message) -> Message | None:
+        partial_content = message.message_pieces[0].prompt_metadata["partial_content"]
+        return MessagePiece(role="assistant", original_value=str(partial_content)).to_message()
+
+
+@pytest.mark.parametrize(
+    ("scorer_class", "keeps_stored_link"),
+    [(_SuperScoringViewSubStringScorer, True), (_NewPieceScoringViewSubStringScorer, False)],
+)
+async def test_overridden_scoring_view_keeps_stored_link_only_for_acquired_piece_ids_async(
+    sqlite_instance: MemoryInterface,
+    scorer_class: type[SubStringScorer],
+    keeps_stored_link: bool,
+) -> None:
+    piece = MessagePiece(
+        role="assistant",
+        original_value="Filtered",
+        converted_value="Filtered",
+        original_value_data_type="error",
+        converted_value_data_type="error",
+        response_error="blocked",
+        prompt_metadata={"partial_content": "I like apples"},
+        conversation_id=str(uuid.uuid4()),
+    )
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+    scorable = MessageScorable(message_piece_ids=(piece.id,))
+
+    [score] = await scorer_class(substring="apples").score_async(scorable=scorable)
+
+    assert score.get_value() is True
+    assert score.observation_ids == []
+    if keeps_stored_link:
+        assert score.message_piece_id == piece.id
+        assert score.scorable == scorable
+    else:
+        assert score.message_piece_id is None
+        assert isinstance(score.scorable, ContentEntryScorable)
 
 
 async def test_judgment_observation_replay_does_not_call_target_async(

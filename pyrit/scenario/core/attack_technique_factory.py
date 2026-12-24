@@ -25,11 +25,11 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from enum import Enum
 from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NotRequired, ParamSpec, Self, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NotRequired, ParamSpec, Self, TypedDict, TypeVar, cast
 
 from pydantic import BaseModel
 
-from pyrit.common import REQUIRED_VALUE, get_global_default_values
+from pyrit.common import REQUIRED_VALUE, get_global_default_values, print_deprecation_message
 from pyrit.common.apply_defaults import resolve_constructor_defaults
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.executor.attack import (
@@ -42,14 +42,15 @@ from pyrit.executor.attack import (
     RedTeamingAttack,
 )
 from pyrit.models import (
+    AttackSeedGroup,
     AttackTechniqueSeedGroup,
     CapabilityName,
     ComponentIdentifier,
     Identifiable,
     NextMessageSystemPromptPaths,
-    PromptDataType,
     SeedGroupRequirements,
     SeedIdentifier,
+    SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
     SimulatedConversationMode,
@@ -59,21 +60,24 @@ from pyrit.models import (
     load_simulated_target_prompt,
     resolve_prompt_source,
 )
+from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.core._attack_adversarial_config import _AttackAdversarialConfigHelper
 from pyrit.scenario.core._attack_constructor_compatibility import ScorerOverridePolicy, _ConstructorCompatibilityHelper
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
-from pyrit.scenario.core.technique_requirements import IncompatibleTechniqueError, TechniqueRequirements
+from pyrit.scenario.core.technique_requirements import (
+    IncompatibleTechniqueError,
+    TechniqueRequirements,
+    validate_request_converters,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from pyrit.converter import Converter
     from pyrit.executor.attack import AttackStrategy
-    from pyrit.models import AttackSeedGroup
     from pyrit.models.technique_edit import SimulationChanges, SimulationSettings
-    from pyrit.prompt_normalizer import ConverterConfiguration
     from pyrit.prompt_target import PromptTarget
     from pyrit.score import Scorer
 
@@ -523,13 +527,10 @@ class AttackTechniqueFactory(Identifiable):
         seed_technique = AttackTechniqueSeedGroup(seeds=seeds)
         requirements = requirements or TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True))
         if use_target_tools:
-            target, tools = requirements.objective_target, cls._TARGET_TOOL_REQUIREMENTS
             requirements = replace(
                 requirements,
-                objective_target=replace(
-                    target,
-                    native_required=target.native_required | tools.native_required,
-                    required_input_modalities=target.required_input_modalities | tools.required_input_modalities,
+                objective_target=TargetRequirements.combine(
+                    requirements.objective_target, cls._TARGET_TOOL_REQUIREMENTS
                 ),
             )
         return cls(
@@ -756,10 +757,9 @@ class AttackTechniqueFactory(Identifiable):
         Return whether ``converter_type`` can safely follow the baked request converter chain.
 
         The factory starts with a text objective and projects the possible output modalities
-        through each baked request converter. Conditional converter configurations preserve the
-        unconverted modality as another possible path. The appended converter must accept every
-        resulting modality, and the attack class must expose ``attack_converter_config`` so the
-        converter is not silently ignored by ``create()``.
+        through each baked request converter that applies to a message's first piece. The appended
+        converter must accept every resulting modality, and the attack class must expose
+        ``attack_converter_config`` so the converter is not silently ignored by ``create()``.
 
         Args:
             converter_type (type[Converter]): The request converter type to append.
@@ -772,37 +772,26 @@ class AttackTechniqueFactory(Identifiable):
         """
         if "attack_converter_config" not in self._compatibility_helper.accepted_params:
             return False
+        try:
+            validate_request_converters(
+                configurations=self._get_request_converters([converter_type]),
+                seed_group=AttackSeedGroup(seeds=[SeedObjective(value="objective")]),
+                history_roles=[],
+            )
+        except IncompatibleTechniqueError:
+            return False
+        return True
 
-        output_types: set[PromptDataType] = {"text"}
-        converter_config = self._attack_kwargs.get("attack_converter_config")
-        if converter_config is None:
-            return "text" in converter_type.SUPPORTED_INPUT_TYPES
-        if not isinstance(converter_config, AttackConverterConfig):
-            raise TypeError("attack_converter_config must be an AttackConverterConfig")
-
-        for configuration in converter_config.request_converters:
-            next_output_types: set[PromptDataType] = set()
-            for output_type in output_types:
-                applies_to_type = (
-                    not configuration.prompt_data_types_to_apply
-                    or output_type in configuration.prompt_data_types_to_apply
-                )
-                if not applies_to_type:
-                    next_output_types.add(output_type)
-                    continue
-
-                converted_types: set[PromptDataType] = {output_type}
-                for built_in_converter in configuration.converters:
-                    if not all(built_in_converter.input_supported(data_type) for data_type in converted_types):
-                        return False
-                    converted_types = set(built_in_converter.supported_output_types)
-
-                next_output_types.update(converted_types)
-                if configuration.indexes_to_apply:
-                    next_output_types.add(output_type)
-            output_types = next_output_types
-
-        return bool(output_types) and output_types.issubset(converter_type.SUPPORTED_INPUT_TYPES)
+    def _get_request_converters(
+        self, added_converters: Sequence[Converter | type[Converter]]
+    ) -> list[ConverterConfiguration]:
+        # Only the declared data types are read here, so a converter's type stands in for one not built yet.
+        added = ConverterConfiguration.from_converters(
+            converters=[cast("Converter", item) for item in added_converters]
+        )
+        # Added converters replace an inherited default configuration, but follow a baked one.
+        config = self._compose_converter_config(extra_request_converters=added) or self.get_converter_config()
+        return config.request_converters
 
     @property
     def adversarial_chat(self) -> PromptTarget | None:
@@ -1329,12 +1318,22 @@ class AttackTechniqueFactory(Identifiable):
         """
         Check named group inputs without constructing an attack or resolving targets.
 
+        Deprecated: use ``validate_group``, which also checks the technique's request converters.
+
         Args:
             seed_group (AttackSeedGroup): The group prepared for this technique.
 
         Raises:
             IncompatibleTechniqueError: If the technique cannot use the named prompts.
         """
+        print_deprecation_message(
+            old_item="AttackTechniqueFactory.validate_group_adversarial_prompts",
+            new_item="AttackTechniqueFactory.validate_group",
+            removed_in="1.5.0",
+        )
+        self._validate_group_adversarial_prompts(seed_group)
+
+    def _validate_group_adversarial_prompts(self, seed_group: AttackSeedGroup) -> None:
         prompts = seed_group.adversarial_prompts
         if prompts is None:
             return
@@ -1349,6 +1348,31 @@ class AttackTechniqueFactory(Identifiable):
             requirements.validate_prompts(prompts=prompts, system_prompt_prefix=self._adversarial_system_prompt_prefix)
         except ValueError as exc:
             raise IncompatibleTechniqueError(f"Factory '{self._name}': {exc}") from exc
+
+    def validate_group(
+        self, seed_group: AttackSeedGroup, *, added_converters: Sequence[Converter | type[Converter]] = ()
+    ) -> None:
+        """
+        Check that this technique can send a group prepared for it, without constructing an attack.
+
+        The group's adversarial prompts must suit the technique, and its request converters must accept
+        the data type of every prompt they convert.
+
+        Args:
+            seed_group (AttackSeedGroup): The group prepared for this technique, with its own seeds merged in.
+            added_converters (Sequence[Converter | type[Converter]]): Request converters the caller
+                appends when it creates the attack.
+
+        Raises:
+            IncompatibleTechniqueError: If the technique can't send the group.
+        """
+        self._validate_group_adversarial_prompts(seed_group)
+        config = self.get_effective_attack_kwargs().get("prepended_conversation_config")
+        validate_request_converters(
+            configurations=self._get_request_converters(added_converters),
+            seed_group=seed_group,
+            history_roles=(config or PrependedConversationConfig()).apply_converters_to_roles,
+        )
 
     def create(
         self,
@@ -1431,7 +1455,7 @@ class AttackTechniqueFactory(Identifiable):
         """
         create_time_target: PromptTarget | None = adversarial_chat
         if seed_group is not None:
-            self.validate_group_adversarial_prompts(seed_group)
+            self._validate_group_adversarial_prompts(seed_group)
         if seed_group is not None and seed_group.adversarial_prompts is not None:
             if any(
                 prompt is not None

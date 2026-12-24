@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from unit.mocks import patch_resolved_attack_groups
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.executor.attack import (
@@ -183,11 +184,7 @@ async def test_matrix_attack_templates_are_loaded_off_loop_async(
     _build_rapid_response_technique.cache_clear()
     with (
         patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=registry),
-        patch.object(
-            DatasetAttackConfiguration,
-            "get_attack_groups_by_dataset_async",
-            return_value={"local": _make_seed_groups("local")},
-        ),
+        patch_resolved_attack_groups({"local": _make_seed_groups("local")}),
     ):
         scenario = RapidResponse(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "include_baseline": False})
@@ -285,12 +282,7 @@ class TestRapidResponseBasic:
         assert scenario._objective_scorer == mock_objective_scorer
 
     @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
-    @patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value=ALL_HARM_SEED_GROUPS,
-    )
+    @patch_resolved_attack_groups(ALL_HARM_SEED_GROUPS)
     async def test_initialization_defaults_to_light_technique(
         self,
         _mock_groups,
@@ -316,7 +308,7 @@ class TestRapidResponseBasic:
         # Neutralize the provider fetch so the empty-memory path raises loudly instead of fetching
         # the real default dataset from the provider.
         with patch(
-            "pyrit.scenario.core.dataset_configuration.DatasetConfiguration.prepare_async",
+            "pyrit.scenario.core.scenario.load_datasets_async",
             new_callable=AsyncMock,
         ):
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -324,12 +316,7 @@ class TestRapidResponseBasic:
                 await scenario.initialize_async()
 
     @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
-    @patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value=ALL_HARM_SEED_GROUPS,
-    )
+    @patch_resolved_attack_groups(ALL_HARM_SEED_GROUPS)
     async def test_memory_labels_stored(
         self,
         _mock_groups,
@@ -374,12 +361,7 @@ class TestRapidResponseAttackGeneration:
     ):
         """Helper: initialize scenario and return atomic attacks."""
         groups = seed_groups or {"hate": _make_seed_groups("hate")}
-        with patch.object(
-            DatasetAttackConfiguration,
-            "get_attack_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value=groups,
-        ):
+        with patch_resolved_attack_groups(groups):
             scenario = RapidResponse(
                 objective_scorer=mock_objective_scorer,
             )
@@ -491,12 +473,7 @@ class TestRapidResponseAttackGeneration:
 
         groups = {"hate": _make_seed_groups("hate")}
         with (
-            patch.object(
-                DatasetAttackConfiguration,
-                "get_attack_groups_by_dataset_async",
-                new_callable=AsyncMock,
-                return_value=groups,
-            ),
+            patch_resolved_attack_groups(groups),
             patch.object(AttackTechniqueFactory, "create", _spy_create),
         ):
             scenario = RapidResponse(objective_scorer=mock_objective_scorer)
@@ -590,12 +567,7 @@ class TestRapidResponseAttackGeneration:
             tags=["core", "single_turn"],
         )
 
-        with patch.object(
-            DatasetAttackConfiguration,
-            "get_attack_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value=groups,
-        ):
+        with patch_resolved_attack_groups(groups):
             scenario = RapidResponse(
                 objective_scorer=mock_objective_scorer,
             )
