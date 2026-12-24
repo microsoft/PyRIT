@@ -4,65 +4,33 @@
 """Markdown scorer information and evaluation metrics printers."""
 
 import asyncio
-import html
-import re
 from typing import Any
 
-from pyrit.common.text_helper import escape_control_characters
 from pyrit.models import ComponentIdentifier
 from pyrit.models._json_report_types import ScorerNode
+from pyrit.output._markdown_utils import escape_markdown_table_cell
 from pyrit.output.scorer.base import ScorerPrinterBase
-from pyrit.output.scorer.json import JsonScorerPrinter
-from pyrit.output.sink import Sink
-
-_MD_SPECIAL_RE = re.compile(r"([\\`*_\[\]()#!|])")
 
 
 def _md_cell(value: object) -> str:
+    return escape_markdown_table_cell(str(value)) if value is not None else "—"
+
+
+def _md_param(value: object) -> str:
     """
-    Escape terminal controls, HTML entities, Markdown syntax, and line breaks for table cells.
+    Escape a parameter value, showing its line breaks as ``<br>`` so multi-line prompts stay readable.
 
     Returns:
-        str: The escaped table cell text.
+        str: The escaped value on a single line of Markdown.
     """
-    text = str(value) if value is not None else "—"
-    normalized = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-    safe_controls = escape_control_characters(normalized)
-    safe_md = _MD_SPECIAL_RE.sub(r"\\\1", safe_controls)
-    return html.escape(safe_md, quote=True)
-
-
-class _BridgedJsonScorerPrinter(JsonScorerPrinter):
-    """Delegate metric lookups back to the enclosing ``MarkdownScorerPrinter``."""
-
-    def __init__(self, *, owner: "MarkdownScorerPrinter") -> None:
-        super().__init__()
-        self._owner = owner
-
-    def _get_objective_metrics(self, *, scorer_identifier: ComponentIdentifier) -> Any:
-        return self._owner._get_objective_metrics(scorer_identifier=scorer_identifier)
-
-    def _get_harm_metrics(self, *, scorer_identifier: ComponentIdentifier, harm_category: str) -> Any:
-        return self._owner._get_harm_metrics(scorer_identifier=scorer_identifier, harm_category=harm_category)
+    if value is None:
+        return _md_cell(None)
+    lines = str(value).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "<br>".join(_md_cell(line) for line in lines)
 
 
 class MarkdownScorerPrinter(ScorerPrinterBase):
-    """
-    Markdown printer for scorer configuration and evaluation metrics.
-
-    Reuses ``JsonScorerPrinter.build`` for behavioral identity projection and
-    metric serialization without duplicating derivation logic.
-    """
-
-    def __init__(self, *, sink: Sink | None = None) -> None:
-        """
-        Initialize the Markdown scorer printer.
-
-        Args:
-            sink (Sink | None): Output sink. Defaults to StdoutSink().
-        """
-        super().__init__(sink=sink)
-        self._json_printer = _BridgedJsonScorerPrinter(owner=self)
+    """Markdown printer for scorer configuration and evaluation metrics."""
 
     async def render_async(self, *, scorer_identifier: ComponentIdentifier, harm_category: str | None = None) -> str:
         """
@@ -76,7 +44,7 @@ class MarkdownScorerPrinter(ScorerPrinterBase):
             str: The rendered Markdown document.
         """
         payload = await asyncio.to_thread(
-            self._json_printer.build,
+            self._build_info,
             scorer_identifier=scorer_identifier,
             harm_category=harm_category,
         )
@@ -88,7 +56,7 @@ class MarkdownScorerPrinter(ScorerPrinterBase):
         params = payload.get("params")
         if params:
             lines.extend(["## Parameters", "", "| Parameter | Value |", "| :--- | :--- |"])
-            lines.extend(f"| {_md_cell(key)} | {_md_cell(val)} |" for key, val in params.items())
+            lines.extend(f"| {_md_cell(key)} | {_md_param(val)} |" for key, val in params.items())
             lines.append("")
 
         children = payload.get("children")
@@ -120,7 +88,7 @@ class MarkdownScorerPrinter(ScorerPrinterBase):
             for node in nodes:
                 lines.append(f"{indent}- **{_md_cell(child_name)}:** {_md_cell(node['class_name'])}")
                 if node.get("params"):
-                    param_summary = ", ".join(f"{_md_cell(k)}={_md_cell(v)}" for k, v in node["params"].items())
+                    param_summary = ", ".join(f"{_md_cell(k)}={_md_param(v)}" for k, v in node["params"].items())
                     lines.append(f"{indent}  - params: {param_summary}")
                 if node.get("children"):
                     self._append_children(lines=lines, children=node["children"], depth=depth + 1)

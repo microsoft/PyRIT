@@ -477,7 +477,8 @@ async def output_scorer_async(
         harm_category (str | None): The harm's HarmCategory or HarmCategoryPillar name, e.g.
             "VIOLENT_CONTENT". None for objective scorers.
         format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
-        sink (Sink | None): Output sink. Defaults to StdoutSink.
+        sink (Sink | None): Output sink. Defaults to IPythonMarkdownSink in notebooks, StdoutSink otherwise, for
+            "markdown", and to StdoutSink for "pretty" and "json".
 
     Raises:
         ValueError: If ``format`` is not a supported value.

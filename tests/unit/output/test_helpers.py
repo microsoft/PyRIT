@@ -498,10 +498,15 @@ async def test_output_scorer_async_markdown(mock_cls):
     mock_printer.write_async = AsyncMock()
     mock_cls.return_value = mock_printer
 
-    await output_scorer_async(scorer_identifier=MagicMock(), format="markdown")
+    scorer_identifier = MagicMock()
+    sink = MagicMock()
 
-    mock_cls.assert_called_once()
-    mock_printer.write_async.assert_awaited_once()
+    await output_scorer_async(
+        scorer_identifier=scorer_identifier, harm_category="HATE_SPEECH", format="markdown", sink=sink
+    )
+
+    mock_cls.assert_called_once_with(sink=sink)
+    mock_printer.write_async.assert_awaited_once_with(scorer_identifier=scorer_identifier, harm_category="HATE_SPEECH")
 
 
 @patch("pyrit.output.helpers.JsonConversationMemoryPrinter")

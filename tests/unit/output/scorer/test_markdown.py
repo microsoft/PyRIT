@@ -53,7 +53,10 @@ def _harm_metrics() -> HarmScorerMetrics:
 
 
 async def test_render_async_objective_metrics_params_and_children():
-    child = _scorer_identifier(class_name="InnerScorer", params={"threshold": 0.5})
+    grandchild = _scorer_identifier(class_name="LeafScorer")
+    child = _scorer_identifier(
+        class_name="InnerScorer", params={"threshold": 0.5}, children={"wrapped_scorer": grandchild}
+    )
     parent = _scorer_identifier(
         class_name="WrapperScorer",
         params={"mode": "strict"},
@@ -68,7 +71,10 @@ async def test_render_async_objective_metrics_params_and_children():
 
     assert "# Scorer: WrapperScorer" in rendered
     assert "| mode | strict |" in rendered
-    assert "- **sub\\_scorers:** InnerScorer" in rendered
+    assert (
+        "- **sub\\_scorers:** InnerScorer\n  - params: threshold=0.5\n  - **wrapped\\_scorer:** LeafScorer\n"
+        in rendered
+    )
     assert "| accuracy | 0.92 |" in rendered
 
 
@@ -80,10 +86,11 @@ async def test_render_async_harm_metrics_and_missing_metrics():
         patch(
             "pyrit.score.scorer_evaluation.scorer_metrics_io.find_harm_metrics_by_eval_hash",
             return_value=_harm_metrics(),
-        ),
+        ) as mock_find,
     ):
         rendered = await printer.render_async(scorer_identifier=identifier, harm_category="hate")
 
+    mock_find.assert_called_once_with(eval_hash="hash", harm_category="hate")
     assert "- **Harm Category:** hate" in rendered
     assert "| mean\\_absolute\\_error | 0.12 |" in rendered
 
@@ -116,3 +123,14 @@ async def test_render_async_escapes_markdown_html_and_controls(tmp_path: Path):
     assert "\x1b" not in content
     assert "\r" not in content
     assert "\\!\\[img\\]\\(https://evil.test\\) \\| &lt;script&gt;x&lt;/script&gt;" in content
+
+
+async def test_render_async_shows_param_line_breaks():
+    params = {"prompt": "one\r\ntwo\rthree\n| four"}
+    identifier = _scorer_identifier(params=params, children={"inner": _scorer_identifier(params=params)})
+    printer = MarkdownScorerMemoryPrinter()
+    with patch("pyrit.score.find_objective_metrics_by_eval_hash", return_value=None):
+        rendered = await printer.render_async(scorer_identifier=identifier)
+
+    assert "| prompt | one<br>two<br>three<br>\\| four |\n" in rendered
+    assert "- params: prompt=one<br>two<br>three<br>\\| four\n" in rendered

@@ -613,7 +613,7 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # | `output_scenario_attacks_async` | Scenario attack table | `pretty`, `json` |
 # | `output_scenario_conversations_async` | Scenario conversations | `json` |
 # | `output_scenario_full_async` | Scenario overview + conversations | `json`, `html` |
-# | `output_scorer_async` | Scorer info/metrics | `pretty`, `json` |
+# | `output_scorer_async` | Scorer info/metrics | `pretty`, `json`, `markdown` |
 # | `output_conversation_async` | Conversation history | `pretty`, `json`, `html` |
 # | `output_score_async` | Score list | `pretty`, `json` |
 # | `output_finding_report_async` | Finding report | `markdown`, `html` |
