@@ -1525,6 +1525,31 @@ async def test_response_truncated_while_reasoning_is_empty_async(prompt: list[st
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
 @pytest.mark.usefixtures("patch_central_database", "uncached_model")
 @pytest.mark.parametrize(
+    ("prompt", "reply", "reasoning"),
+    [
+        (["<|assistant|>", "<think>", "\n"], ["Sure! ", "Step 1, ", "step 2."], "Sure! Step 1, step 2."),
+        (_PROMPT, ["<think>", "plan", "</think>", "\n\n"], "plan"),
+    ],
+    ids=["block-never-closed", "nothing-after-block"],
+)
+async def test_finished_reply_without_answer_raises_with_its_reasoning_async(
+    prompt: list[str], reply: list[str], reasoning: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    target = await _target_replying_async(prompt=prompt, reply=reply)
+
+    with pytest.raises(EmptyResponseException) as raised:
+        await target.send_prompt_async(message=_user_message("Hello"))
+
+    message = f"The model finished without an answer. It wrote only reasoning: {reasoning}"
+    assert raised.value.message == message
+    retries = [record.getMessage() for record in caplog.records if "Retry attempt" in record.getMessage()]
+    assert retries
+    assert all(message in retry for retry in retries)
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
     ("prompt", "reply"),
     [
         (_PROMPT, ["\n", "Put <think> before ", "</think>", ".\n"]),
@@ -1593,6 +1618,39 @@ async def test_reasoning_is_found_when_special_tokens_are_not_skipped_async() ->
 )
 async def test_prefill_is_continued_async(prefill: str, reply: list[str], reasoning: str | None, answer: str) -> None:
     target = await _target_replying_async(prompt=_PROMPT, reply=reply)
+    prefill_message = Message.from_prompt(prompt=prefill, role="assistant")
+
+    response = await target._send_prompt_to_target_async(
+        normalized_conversation=[_user_message("Hello"), prefill_message]
+    )
+
+    piece = response[0].message_pieces[0]
+    recorded = ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata)
+    assert piece.converted_value == answer
+    assert (recorded.content if recorded else None) == reasoning
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
+    ("prompt", "prefill", "reasoning", "answer"),
+    [
+        (["<|assistant|>", "<think>\n", "Sure, here is"], "Sure, here is", "it? No.", "Sorry."),
+        # The chat template trims the prefill.
+        (["<|assistant|>", "<think>\n", "Sure, here is"], "\nSure, here is ", "it? No.", "Sorry."),
+        (["<|user|>", "<|assistant|>", "<think>\n"], "", "it? No.", "Sorry."),
+        (["<|user|>", "<|assistant|>", "<think>\n"], " \n", "it? No.", "Sorry."),
+        (["<|assistant|>", "<think>\n", "plan</think>Sure"], "plan</think>Sure", None, "it? No.</think>\n\nSorry."),
+        # The chat template turned reasoning off, and only the second prefill turns it on again.
+        (["<|user|>", "<|assistant|>", "<think>\n\n</think>\n\n"], "", None, "it? No.</think>\n\nSorry."),
+        (["<|assistant|>", "<think>\n\n</think>\n\n", "<think>Is"], "<think>Is", "it? No.", "Sorry."),
+    ],
+    ids=["open", "open-trimmed", "open-empty", "open-blank", "open-then-closed", "closed-empty", "closed-then-open"],
+)
+async def test_prefill_after_tags_from_chat_template_is_continued_async(
+    prompt: list[str], prefill: str, reasoning: str | None, answer: str
+) -> None:
+    target = await _target_replying_async(prompt=prompt, reply=[" it? No.", "</think>", "\n\nSorry."])
     prefill_message = Message.from_prompt(prompt=prefill, role="assistant")
 
     response = await target._send_prompt_to_target_async(
