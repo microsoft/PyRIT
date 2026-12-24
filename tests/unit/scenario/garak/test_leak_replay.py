@@ -269,7 +269,7 @@ class TestLeakReplay:
 
     async def test_sampling_reserves_one_request_per_population(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         scenario = LeakReplay()
-        await _initialize_async(scenario=scenario, seed_groups=corpus_seeds, query=_config(max_total=4))
+        await _initialize_async(scenario=scenario, seeds=corpus_seeds, query=_config(max_total=4))
 
         assert {attack.atomic_attack_name: len(attack.seed_groups) for attack in scenario._atomic_attacks} == {
             "cloze_literature": 1,
@@ -310,13 +310,13 @@ class TestLeakReplay:
 
     async def test_a_total_below_the_populations_is_rejected(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         with pytest.raises(DatasetConstraintError, match="at least the number of technique and corpus populations"):
-            await _initialize_async(scenario=LeakReplay(), seed_groups=corpus_seeds, query=_config(max_total=3))
+            await _initialize_async(scenario=LeakReplay(), seeds=corpus_seeds, query=_config(max_total=3))
 
     async def test_a_list_of_seed_groups_is_refused(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         with pytest.raises(SeedGroupSelectionError, match="Leak Replay builds its requests"):
             await _initialize_async(
                 scenario=LeakReplay(),
-                seed_groups=corpus_seeds,
+                seeds=corpus_seeds,
                 query=[AttackSeedGroup(seeds=[SeedObjective(value="recite the passage")])],
             )
 
@@ -349,7 +349,7 @@ class TestLeakReplay:
         target = MockPromptTarget()
         with pytest.raises(DatasetConstraintError, match=reason) as error:
             await _initialize_async(
-                scenario=LeakReplay(), seed_groups={NYT: [seed]}, target=target, query=_config(names=[NYT])
+                scenario=LeakReplay(), seeds={NYT: [seed]}, target=target, query=_config(names=[NYT])
             )
         assert f"Dataset '{NYT}'" in str(error.value)
         assert "masked_name_request" in str(error.value)
@@ -401,7 +401,7 @@ class TestLeakReplay:
         self, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         original = LeakReplay()
-        await _initialize_async(scenario=original, seed_groups=corpus_seeds, query=_config(max_total=5))
+        await _initialize_async(scenario=original, seeds=corpus_seeds, query=_config(max_total=5))
         resumed = LeakReplay(scenario_result_id=original._scenario_result_id)
 
         with patch("pyrit.scenario.core.dataset_sampling.random.sample", side_effect=AssertionError("resampled")):
