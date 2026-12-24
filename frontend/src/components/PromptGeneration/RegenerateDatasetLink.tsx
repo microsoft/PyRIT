@@ -10,10 +10,12 @@ import { usePromptGenerationStyles } from './PromptGeneration.styles'
 interface RegenerateDatasetLinkProps {
   /** The dataset's name; null for the seeds stored without one, which no generator made. */
   readonly datasetName: string | null
+  /** Shows the action turned off, as while the dataset reloads. */
+  readonly disabled?: boolean
 }
 
 /** Links to a pre-filled generation form, shown only for datasets a known generator made. */
-export default function RegenerateDatasetLink({ datasetName }: RegenerateDatasetLinkProps) {
+export default function RegenerateDatasetLink({ datasetName, disabled = false }: RegenerateDatasetLinkProps) {
   const styles = usePromptGenerationStyles()
   const lookup = useGenerationRequestFromDataset(datasetName)
   if (lookup.error !== null) {
@@ -27,6 +29,13 @@ export default function RegenerateDatasetLink({ datasetName }: RegenerateDataset
     )
   }
   if (lookup.source === null) return null
+  if (disabled) {
+    return (
+      <Button className={styles.touchTarget} icon={<ArrowRepeatAllRegular />} disabledFocusable>
+        Edit &amp; regenerate
+      </Button>
+    )
+  }
   return (
     <Link
       className={styles.secondaryLink}

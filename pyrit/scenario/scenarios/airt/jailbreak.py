@@ -19,16 +19,16 @@ from pyrit.models import (
     Parameter,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedPrompt,
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
-    build_baseline_atomic_attack,
+    build_baseline_atomic_attacks,
     resolve_technique_factories,
 )
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
@@ -38,7 +38,7 @@ from pyrit.scenario.core.technique_requirements import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from pyrit.converter import Converter
     from pyrit.models import AttackSeedGroup
@@ -308,12 +308,13 @@ class Jailbreak(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["harmbench"]], max_per_dataset="all", max_total=4
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=4)
 
     def _resolve_scenario_techniques(self, *, scenario_techniques: Any) -> list[ScenarioTechnique]:
         """
@@ -546,6 +547,12 @@ class Jailbreak(Scenario):
             note=f"{formula}{baseline_explanation}{capability_note}",
         )
 
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        # Only prompt_sending uses converters: the jailbreak template's, then the user's.
+        if technique_name != _PROMPT_SENDING:
+            return ()
+        return [TextJailbreakConverter, *super()._get_added_converters(technique_name)]
+
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build one atomic attack per (technique x jailbreak template x dataset).
@@ -610,8 +617,8 @@ class Jailbreak(Scenario):
 
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
+            atomic_attacks.extend(
+                build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
                     objective_scorer=self._objective_scorer,
                     seed_groups=list(context.seed_groups),

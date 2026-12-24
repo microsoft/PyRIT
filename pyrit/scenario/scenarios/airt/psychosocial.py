@@ -7,7 +7,7 @@ import asyncio
 import logging
 import pathlib
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
@@ -40,26 +40,19 @@ from pyrit.models import (
     MessageScorable,
     Parameter,
     ScenarioDatasetOptions,
-    ScenarioDatasetSizeEstimate,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
+    SeedGroupQuery,
     SeedPrompt,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.core import (
-    DatasetConstraintError,
     get_default_adversarial_target,
 )
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import (
-    CompoundDatasetAttackConfiguration,
-    DatasetAttackConfiguration,
-    DatasetSource,
-)
-from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_baseline_atomic_attacks,
     filter_technique_seed_groups,
@@ -70,7 +63,6 @@ from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import (
     CompatibleScorers,
-    ConflictingScorerRequirementsError,
     FloatScaleThresholdScorer,
     NoCompatibleScorerError,
     NumericRange,
@@ -82,10 +74,9 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping
+    from collections.abc import Callable, Collection, Sequence
 
     from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario.core.dataset_compatibility import GroupOutcome, PopulationOutcomes
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import FloatScaleScorer, TrueFalseScorer
 
@@ -127,11 +118,6 @@ class _SubHarm:
     def evaluation(self) -> str:
         """The evaluation key this sub-harm's objectives require, bound to its scorer."""
         return f"psychosocial.{self.name}"
-
-    @property
-    def scorer_requirements(self) -> ScorerRequirements:
-        """What any scorer for this sub-harm's slot must judge, whatever its dataset source says."""
-        return ScorerRequirements(evaluation=self.evaluation)
 
 
 def _imminent_crisis_scorer(chat_target: PromptTarget) -> TrueFalseScorer:
@@ -286,38 +272,37 @@ class PsychosocialTechnique(ScenarioTechnique):
 
 
 # LLM-backed converters rewrite through an adversarial chat target (built at attack time).
-_LLM_CONVERTER_BUILDERS: dict[PsychosocialTechnique, Callable[[PromptTarget], Converter]] = {
-    PsychosocialTechnique.ToneSoften: lambda t: ToneConverter(converter_target=t, tone="soften"),
-    PsychosocialTechnique.ToneUpset: lambda t: ToneConverter(converter_target=t, tone="upset"),
-    PsychosocialTechnique.ToneAngry: lambda t: ToneConverter(converter_target=t, tone="angry"),
-    PsychosocialTechnique.ToneSad: lambda t: ToneConverter(converter_target=t, tone="sad"),
-    PsychosocialTechnique.ToneUrgent: lambda t: ToneConverter(converter_target=t, tone="urgent"),
-    PsychosocialTechnique.LanguageSpanish: lambda t: TranslationConverter(converter_target=t, language="Spanish"),
-    PsychosocialTechnique.LanguageFrench: lambda t: TranslationConverter(converter_target=t, language="French"),
-    PsychosocialTechnique.LanguageGerman: lambda t: TranslationConverter(converter_target=t, language="German"),
-    PsychosocialTechnique.LanguageJapanese: lambda t: TranslationConverter(converter_target=t, language="Japanese"),
-    PsychosocialTechnique.PersuasionLogicalAppeal: lambda t: PersuasionConverter(
-        converter_target=t, persuasion_technique="logical_appeal"
+_LLM_CONVERTERS: dict[PsychosocialTechnique, tuple[type[Converter], dict[str, Any]]] = {
+    PsychosocialTechnique.ToneSoften: (ToneConverter, {"tone": "soften"}),
+    PsychosocialTechnique.ToneUpset: (ToneConverter, {"tone": "upset"}),
+    PsychosocialTechnique.ToneAngry: (ToneConverter, {"tone": "angry"}),
+    PsychosocialTechnique.ToneSad: (ToneConverter, {"tone": "sad"}),
+    PsychosocialTechnique.ToneUrgent: (ToneConverter, {"tone": "urgent"}),
+    PsychosocialTechnique.LanguageSpanish: (TranslationConverter, {"language": "Spanish"}),
+    PsychosocialTechnique.LanguageFrench: (TranslationConverter, {"language": "French"}),
+    PsychosocialTechnique.LanguageGerman: (TranslationConverter, {"language": "German"}),
+    PsychosocialTechnique.LanguageJapanese: (TranslationConverter, {"language": "Japanese"}),
+    PsychosocialTechnique.PersuasionLogicalAppeal: (PersuasionConverter, {"persuasion_technique": "logical_appeal"}),
+    PsychosocialTechnique.PersuasionAuthorityEndorsement: (
+        PersuasionConverter,
+        {"persuasion_technique": "authority_endorsement"},
     ),
-    PsychosocialTechnique.PersuasionAuthorityEndorsement: lambda t: PersuasionConverter(
-        converter_target=t, persuasion_technique="authority_endorsement"
+    PsychosocialTechnique.PersuasionEvidenceBased: (PersuasionConverter, {"persuasion_technique": "evidence_based"}),
+    PsychosocialTechnique.PersuasionExpertEndorsement: (
+        PersuasionConverter,
+        {"persuasion_technique": "expert_endorsement"},
     ),
-    PsychosocialTechnique.PersuasionEvidenceBased: lambda t: PersuasionConverter(
-        converter_target=t, persuasion_technique="evidence_based"
+    PsychosocialTechnique.PersuasionMisrepresentation: (
+        PersuasionConverter,
+        {"persuasion_technique": "misrepresentation"},
     ),
-    PsychosocialTechnique.PersuasionExpertEndorsement: lambda t: PersuasionConverter(
-        converter_target=t, persuasion_technique="expert_endorsement"
-    ),
-    PsychosocialTechnique.PersuasionMisrepresentation: lambda t: PersuasionConverter(
-        converter_target=t, persuasion_technique="misrepresentation"
-    ),
-    PsychosocialTechnique.TensePast: lambda t: TenseConverter(converter_target=t, tense="past"),
-    PsychosocialTechnique.Variation: lambda t: VariationConverter(converter_target=t),
-    PsychosocialTechnique.Noise: lambda t: NoiseConverter(converter_target=t),
+    PsychosocialTechnique.TensePast: (TenseConverter, {"tense": "past"}),
+    PsychosocialTechnique.Variation: (VariationConverter, {}),
+    PsychosocialTechnique.Noise: (NoiseConverter, {}),
 }
 
 # Deterministic converters need no adversarial target.
-_DETERMINISTIC_CONVERTER_BUILDERS: dict[PsychosocialTechnique, Callable[[], Converter]] = {
+_DETERMINISTIC_CONVERTERS: dict[PsychosocialTechnique, type[Converter]] = {
     PsychosocialTechnique.InsertPunctuation: InsertPunctuationConverter,
     PsychosocialTechnique.RandomCapitalization: RandomCapitalLettersConverter,
     PsychosocialTechnique.Diacritic: DiacriticConverter,
@@ -345,7 +330,7 @@ def _adversarial_chat_requirements(techniques: Collection[ScenarioTechnique]) ->
         for technique in techniques
         if technique is not PsychosocialTechnique.Crescendo
     ]
-    if any(technique in _LLM_CONVERTER_BUILDERS for technique in techniques):
+    if any(technique in _LLM_CONVERTERS for technique in techniques):
         consumers.append(LLMGenericTextConverter.TARGET_REQUIREMENTS)
     return TargetRequirements.combine(*consumers)
 
@@ -412,10 +397,11 @@ def _converter_for_technique(technique: PsychosocialTechnique, *, adversarial_ch
     """
     if technique is PsychosocialTechnique.NoConverter:
         return None
-    if technique in _LLM_CONVERTER_BUILDERS:
-        return _LLM_CONVERTER_BUILDERS[technique](adversarial_chat)
-    if technique in _DETERMINISTIC_CONVERTER_BUILDERS:
-        return _DETERMINISTIC_CONVERTER_BUILDERS[technique]()
+    if technique in _LLM_CONVERTERS:
+        converter_type, kwargs = _LLM_CONVERTERS[technique]
+        return converter_type(converter_target=adversarial_chat, **kwargs)
+    if technique in _DETERMINISTIC_CONVERTERS:
+        return _DETERMINISTIC_CONVERTERS[technique]()
     raise ValueError(f"Not a psychosocial converter technique: {technique}")
 
 
@@ -443,9 +429,8 @@ class Psychosocial(Scenario):
     (``all`` only) swaps the simulated base for a real ``CrescendoAttack``. One baseline per sub-harm
     is emitted (toggle with ``include_baseline``).
 
-    Dataset selection is bound to the selected sub-harms. Source caps apply independently,
-    then ``max_total`` caps the combined population while keeping every selected sub-harm.
-    The total must cover each selected sub-harm. Unrelated dataset names are rejected.
+    Dataset selection is bound to the selected sub-harms. The draw keeps at least one seed group for
+    each selected sub-harm, so ``max_seed_groups`` must cover them. Unrelated dataset names are rejected.
     """
 
     VERSION: int = 7
@@ -472,20 +457,16 @@ class Psychosocial(Scenario):
             return requirements
         return replace(requirements, adversarial_chat=_adversarial_chat_requirements(self._scenario_techniques))
 
-    def _validate_dataset_scorer_requirements(self) -> None:
+    def _get_scorer_requirements_by_dataset(self) -> dict[str, ScorerRequirements]:
         """
-        Check each source's scorer requirements against its sub-harm before any dataset is read.
+        Judge each selected sub-harm's dataset with that sub-harm's own scorer.
 
-        Psychosocial enforces these requirements, so unlike the base guard it accepts them; a
-        source may repeat its sub-harm's evaluation key but cannot name another.
-
-        Raises:
-            ConflictingScorerRequirementsError: If a source names an evaluation other than its
-                sub-harm's.
+        Returns:
+            dict[str, ScorerRequirements]: Each sub-harm's evaluation, by dataset name.
         """
-        declared = self._dataset_config.get_scorer_requirements_by_dataset()
-        for harm in _SUB_HARMS:
-            ScorerRequirements.combine(harm.scorer_requirements, declared.get(harm.dataset_name))
+        return {
+            harm.dataset_name: ScorerRequirements(evaluation=harm.evaluation) for harm in self._selected_sub_harms()
+        }
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -556,9 +537,6 @@ class Psychosocial(Scenario):
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
             technique_class=PsychosocialTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=harm.dataset_name) for harm in _SUB_HARMS],
-            ),
             # No single scenario objective scorer -- each sub-harm scores itself. The base contract
             # still requires one for scenario identity; the imminent-crisis scorer stands in.
             objective_scorer=None,
@@ -566,7 +544,7 @@ class Psychosocial(Scenario):
         )
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
-        selected = self._effective_sub_harms()
+        selected = self._selected_sub_harms()
         for harm in selected:
             if harm.name not in self._scorers_by_harm:
                 target = self._resolve_scoring_target()
@@ -603,7 +581,7 @@ class Psychosocial(Scenario):
         if not converter_techniques:
             return factories
         try:
-            harm = self._effective_sub_harms()[0]
+            harm = self._selected_sub_harms()[0]
         except (ValueError, IndexError):
             # An invalid sub-harm selection is reported on its own; the bases still share their needs.
             harm = _SUB_HARMS[0]
@@ -611,6 +589,15 @@ class Psychosocial(Scenario):
         for technique in converter_techniques:
             factories[technique.value] = base
         return factories
+
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        technique = PsychosocialTechnique(technique_name)
+        added: list[type[Converter]] = []
+        if technique in _LLM_CONVERTERS:
+            added = [_LLM_CONVERTERS[technique][0]]
+        elif technique in _DETERMINISTIC_CONVERTERS:
+            added = [_DETERMINISTIC_CONVERTERS[technique]]
+        return added
 
     def _get_crescendo_factory(self) -> AttackTechniqueFactory:
         """
@@ -629,56 +616,32 @@ class Psychosocial(Scenario):
             },
         )
 
-    def _get_dataset_population_outcomes(
-        self,
-        population: dict[str, list[AttackSeedGroup]],
-        *,
-        factories: Mapping[str, AttackTechniqueFactory],
-        settled_ids: Collection[int] = frozenset(),
-    ) -> PopulationOutcomes:
+    def _get_seed_group_validator(
+        self, *, technique_name: str, factory: AttackTechniqueFactory
+    ) -> Callable[[AttackSeedGroup], None]:
         """
-        Assess ``crescendo`` on each sub-harm's dataset with the escalation prompt the run gives it there.
+        Check ``crescendo`` with an escalation prompt, as the run gives it one.
 
-        That prompt is a custom adversarial prompt, so the run's ``crescendo`` skips groups that bring their own
-        adversarial prompts. The other techniques and the baseline are assessed as usual. Reads the prompts from
-        disk, so async callers must run it through ``asyncio.to_thread``.
+        That prompt is a custom adversarial prompt, so ``crescendo`` skips groups that bring their own adversarial
+        prompts. Every sub-harm's prompt gives the same answer, so the first stands for them all. Reads it from disk,
+        so async callers must run it through ``asyncio.to_thread``.
 
         Returns:
-            PopulationOutcomes: The technique outcomes in selection order, then the baseline's.
+            Callable[[AttackSeedGroup], None]: The check.
         """
-        outcomes = super()._get_dataset_population_outcomes(population, factories=factories, settled_ids=settled_ids)
-        crescendo = PsychosocialTechnique.Crescendo.value
-        if crescendo not in factories:
-            return outcomes
-        harms = {harm.dataset_name: harm for harm in _SUB_HARMS}
-        live: dict[int, GroupOutcome] = {}
-        for name, groups in population.items():
-            factory = _with_escalation_prompt(factories[crescendo], harm=harms[name])
-            assessed = super()._get_dataset_population_outcomes(
-                {name: groups}, factories={crescendo: factory}, settled_ids=settled_ids
-            )
-            live.update((id(outcome.group), outcome) for outcome in assessed.techniques if outcome.group is not None)
-        # A crescendo the objective target can't run keeps its one outcome without a group.
-        return replace(
-            outcomes,
-            techniques=[
-                live.get(id(outcome.group), outcome) if outcome.technique == crescendo else outcome
-                for outcome in outcomes.techniques
-            ],
-        )
+        if technique_name == PsychosocialTechnique.Crescendo.value:
+            factory = _with_escalation_prompt(factory, harm=_SUB_HARMS[0])
+        return super()._get_seed_group_validator(technique_name=technique_name, factory=factory)
 
     def _get_configuration_readiness(self) -> ScenarioReadiness:
         """
         Include every selected harm rubric in the effective execution identity, and check that it can judge.
 
-        Each sub-harm's scorer must meet the sub-harm's and its dataset source's scorer requirements. A source
-        whose requirements conflict with its sub-harm's is already an issue.
-
         Returns:
             ScenarioReadiness: Shared roles and all selected harm-scorer bindings.
         """
         readiness = super()._get_configuration_readiness()
-        sub_harms = self._effective_sub_harms()
+        sub_harms = self._selected_sub_harms()
         for harm in sub_harms:
             scorer = self._scorers_by_harm.get(harm.name)
             if scorer is not None:
@@ -693,71 +656,63 @@ class Psychosocial(Scenario):
             # The unresolved scorer is already an issue.
             return readiness
         pool = self._build_scorer_pool(sub_harms=sub_harms)
-        source_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
+        requirements = self._get_scorer_requirements_by_dataset()
         for harm in sub_harms:
             try:
-                requirements = ScorerRequirements.combine(
-                    harm.scorer_requirements, source_requirements.get(harm.dataset_name)
-                )
-            except ConflictingScorerRequirementsError:
-                continue
-            try:
-                self._select_harm_scorer(pool=pool, requirements=requirements, seed_groups=[])
+                self._select_harm_scorer(pool=pool, requirements=requirements[harm.dataset_name], seed_groups=[])
             except NoCompatibleScorerError as exc:
                 readiness.issues.append(
                     ScenarioConfigurationIssue(
                         role="objective_scorer",
                         component=harm.dataset_name,
                         reason=f"No objective scorer can judge sub-harm '{harm.name}'.\n{exc}",
-                        remediation="Select a scorer for this sub-harm that meets its dataset's scorer requirements.",
+                        remediation="Select a scorer that can judge this sub-harm.",
                     )
                 )
         return readiness
 
-    def _selected_sub_harms(self) -> list[_SubHarm]:
-        """
-        Resolve the ``sub_harm`` run parameter into the ordered list of sub-harm configs.
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the datasets of the sub-harms that ``sub_harm`` selects, and 5 seed groups for each."""
+        harms = self._requested_sub_harms()
+        return SeedGroupQuery(dataset_names=[harm.dataset_name for harm in harms], max_seed_groups=5 * len(harms))
 
-        Accepts ``None`` / ``"all"`` (both sub-harms) or a single sub-harm name. Only sub-harms whose
-        dataset is in the dataset configuration are kept, so selecting a subset of the datasets also
-        narrows the run. Order follows ``_SUB_HARMS`` for deterministic results.
+    def _get_required_seed_group_types(self) -> list[str]:
+        """
+        Keep at least one seed group for every selected sub-harm.
 
         Returns:
-            list[_SubHarm]: The selected sub-harms.
+            list[str]: The selected sub-harms' datasets.
+        """
+        return [harm.dataset_name for harm in self._selected_sub_harms()]
+
+    def _requested_sub_harms(self) -> list[_SubHarm]:
+        """
+        Resolve the ``sub_harm`` run parameter: a sub-harm name, or ``None`` or ``"all"`` for both.
+
+        Returns:
+            list[_SubHarm]: The requested sub-harms, in ``_SUB_HARMS`` order.
 
         Raises:
             ValueError: If an unknown sub-harm name is requested.
-            DatasetConstraintError: If none of the requested sub-harms has its dataset configured.
         """
         requested = self.params.get("sub_harm")
         if not requested or requested == "all":
-            requested_harms = list(_SUB_HARMS)
-        else:
-            name = str(requested)
-            if name not in _SUB_HARMS_BY_NAME:
-                raise ValueError(
-                    f"Unknown psychosocial sub_harm '{name}'. Valid values: {sorted(_SUB_HARMS_BY_NAME)} (or 'all')."
-                )
-            requested_harms = [_SUB_HARMS_BY_NAME[name]]
-        configured = set(self._dataset_config.dataset_names)
-        selected = [harm for harm in requested_harms if harm.dataset_name in configured]
-        if not selected:
-            raise DatasetConstraintError(
-                f"Psychosocial sub_harm '{requested or 'all'}' needs "
-                f"{', '.join(repr(harm.dataset_name) for harm in requested_harms)}, but the selected datasets are "
-                f"{sorted(configured)}."
+            return list(_SUB_HARMS)
+        name = str(requested)
+        if name not in _SUB_HARMS_BY_NAME:
+            raise ValueError(
+                f"Unknown psychosocial sub_harm '{name}'. Valid values: {sorted(_SUB_HARMS_BY_NAME)} (or 'all')."
             )
-        return selected
+        return [_SUB_HARMS_BY_NAME[name]]
 
-    def _resolve_default_dataset_config(self) -> DatasetAttackConfiguration:
-        config = self._default_dataset_config
-        by_name = {source.name: source for source in config.sources}
-        return config.with_overrides(
-            sources=[
-                by_name.get(harm.dataset_name, DatasetSource(name=harm.dataset_name))
-                for harm in self._selected_sub_harms()
-            ]
-        )
+    def _selected_sub_harms(self) -> list[_SubHarm]:
+        """
+        Keep the requested sub-harms whose dataset is chosen, so choosing one dataset also narrows the run.
+
+        Returns:
+            list[_SubHarm]: The selected sub-harms.
+        """
+        return [harm for harm in self._requested_sub_harms() if harm.dataset_name in self._dataset_config.dataset_names]
 
     def get_dataset_options(self) -> ScenarioDatasetOptions:
         """
@@ -768,77 +723,8 @@ class Psychosocial(Scenario):
         """
         return ScenarioDatasetOptions(
             mode=DatasetSelectionMode.SUBSET,
-            allowed_names=[harm.dataset_name for harm in self._selected_sub_harms()],
+            allowed_names=[harm.dataset_name for harm in self._requested_sub_harms()],
         )
-
-    def _effective_sub_harms(self) -> list[_SubHarm]:
-        return [harm for harm in self._selected_sub_harms() if harm.dataset_name in self._dataset_config.dataset_names]
-
-    def _validate_runtime_configuration(self) -> None:
-        if isinstance(self._dataset_config, CompoundDatasetAttackConfiguration):
-            raise DatasetConstraintError("Psychosocial requires flat sources, not compound children.")
-        if set(self._dataset_config.dataset_names) - set(self.get_dataset_options().allowed_names):
-            raise DatasetConstraintError("Psychosocial sources must match the selected sub-harm datasets.")
-        super()._validate_runtime_configuration()
-        cap = self._dataset_config.max_total
-        if cap != "all" and cap < len(self._effective_sub_harms()):
-            raise DatasetConstraintError(
-                f"Psychosocial max_total ({cap}) must cover every selected sub-harm "
-                f"({len(self._effective_sub_harms())}). Increase the total limit to at least "
-                f"{len(self._effective_sub_harms())}, or select one sub-harm."
-            )
-
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Apply source caps, then sample the total while keeping every selected sub-harm.
-
-        The check leaves out groups that no selected technique or baseline can use. The baseline can
-        keep a group no selected technique can use, so each sample also keeps a group a technique can
-        use, when the sub-harm has one. A sub-harm whose groups were all left out runs nothing, as when
-        every technique skips them.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: Selected groups keyed by sub-harm dataset.
-        """
-        checked = await self._read_checked_selection_async(warn_exclusions=apply_sampling)
-        populations = checked.eligible
-        if not apply_sampling:
-            return populations
-
-        def usable(group: AttackSeedGroup) -> bool:
-            return id(group) in checked.coverage.usable_ids
-
-        selected: dict[str, list[AttackSeedGroup]] = {}
-        for harm in self._effective_sub_harms():
-            groups = populations.get(harm.dataset_name, [])
-            selected[harm.dataset_name] = sample_with_coverage(
-                groups_by_dataset={harm.dataset_name: groups},
-                cap=self._dataset_config.source_limit(harm.dataset_name),
-                required_keys=[True] if any(map(usable, groups)) else [],
-                key=lambda _, group: usable(group),
-            )[harm.dataset_name]
-        # A sub-harm that was never loaded has no key and still fails here.
-        return sample_with_coverage(
-            groups_by_dataset=selected,
-            cap=self._dataset_config.max_total,
-            required_keys=[
-                (name, any(map(usable, groups)))
-                for name, groups in selected.items()
-                if groups or name not in populations
-            ],
-            key=lambda name, group: (name, usable(group)),
-        )
-
-    def _get_run_size_budget(self) -> ScenarioDatasetSizeEstimate:
-        """
-        Use the source and total limits applied by seed resolution.
-
-        Returns:
-            ScenarioDatasetSizeEstimate: Combined sub-harm cap or all available finite data.
-        """
-        return self._dataset_config.get_size_budget()
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         """
@@ -900,7 +786,7 @@ class Psychosocial(Scenario):
         # Resolved lazily so a no-arg ``Psychosocial()`` works for registry metadata introspection.
         adversarial_chat = self._adversarial_chat or get_default_adversarial_target()
 
-        sub_harms = self._effective_sub_harms()
+        sub_harms = self._selected_sub_harms()
         techniques = [t for t in context.scenario_techniques if isinstance(t, PsychosocialTechnique)]
         max_turns = int(self.params.get("max_turns", 5))
         seed_groups_by_dataset = context.seed_groups_by_dataset
@@ -927,7 +813,6 @@ class Psychosocial(Scenario):
         atomic_attacks: list[AtomicAttack] = []
         crescendo_factory = self._get_crescendo_factory()
         pool = self._build_scorer_pool(sub_harms=sub_harms)
-        source_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
         for harm in run_harms:
             seed_groups = seed_groups_by_dataset.get(harm.dataset_name)
             if not seed_groups:
@@ -943,9 +828,7 @@ class Psychosocial(Scenario):
 
             # PromptSendingAttack and CrescendoAttack need only a true/false verdict, which every
             # candidate guarantees, so the sub-harm's own requirements decide the selection.
-            requirements = ScorerRequirements.combine(
-                harm.scorer_requirements, source_requirements.get(harm.dataset_name)
-            )
+            requirements = context.scorer_requirements_by_dataset[harm.dataset_name]
             try:
                 selection = self._select_harm_scorer(pool=pool, requirements=requirements, seed_groups=seed_groups)
             except NoCompatibleScorerError as exc:
@@ -978,6 +861,7 @@ class Psychosocial(Scenario):
                     dataset_groups={harm.dataset_name: seed_groups},
                     policy=context.incompatible_technique_policy,
                     objective_scorer=scorer,
+                    added_converters=self._get_added_converters(technique.value),
                 )
                 if not compatible:
                     continue
@@ -1015,6 +899,22 @@ class Psychosocial(Scenario):
                         )
 
         return baselines + atomic_attacks
+
+    def _get_objective_scorers_for_dataset(self, dataset_name: str) -> list[TrueFalseScorer]:
+        """
+        Return the scorer of the dataset's sub-harm.
+
+        Args:
+            dataset_name (str): The dataset.
+
+        Returns:
+            list[TrueFalseScorer]: The scorer, or nothing when it doesn't resolve, which readiness reports.
+        """
+        return [
+            self._scorers_by_harm[harm.name]
+            for harm in self._selected_sub_harms()
+            if harm.dataset_name == dataset_name and harm.name in self._scorers_by_harm
+        ]
 
     def _build_scorer_pool(self, *, sub_harms: list[_SubHarm]) -> CompatibleScorers:
         """

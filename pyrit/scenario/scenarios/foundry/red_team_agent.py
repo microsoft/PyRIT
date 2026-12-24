@@ -54,13 +54,13 @@ from pyrit.models import (
     BoundedDatasetSize,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
+    SeedGroupQuery,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetRequirements
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_baseline_atomic_attacks,
     filter_technique_seed_groups,
@@ -266,7 +266,7 @@ def _get_factory(composite: FoundryComposite) -> AttackTechniqueFactory:
 class _ConverterSpecification:
     """Declarative construction details for a Foundry converter technique."""
 
-    factory: Callable[..., Converter]
+    factory: type[Converter]
     kwargs: tuple[tuple[str, Any], ...] = ()
     deferred_kwargs: tuple[tuple[str, Callable[[], Any]], ...] = ()
     target_kwarg: str | None = None
@@ -392,14 +392,15 @@ class RedTeamAgent(Scenario):
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
             technique_class=FoundryTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["harmbench"]], max_per_dataset="all", max_total=4
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
 
         self._scenario_composites: list[FoundryComposite] = []
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=4)
 
     def get_requirements(self) -> ScenarioRequirements:
         """
@@ -618,6 +619,7 @@ class RedTeamAgent(Scenario):
                 dataset_groups={"selected datasets": seed_groups},
                 policy=context.incompatible_technique_policy,
                 objective_scorer=self._objective_scorer,
+                added_converters=self._get_composite_converter_types(composition),
             )
             atomic_attacks.extend(
                 self._get_attack_from_technique(
@@ -631,6 +633,19 @@ class RedTeamAgent(Scenario):
                 for name, population, seed_group in split_seed_groups(name=composition.name, seed_groups=groups)
             )
         return atomic_attacks
+
+    def _get_composite_converter_types(self, composite: FoundryComposite) -> list[type[Converter]]:
+        return [self._CONVERTER_SPECIFICATIONS[converter].factory for converter in composite.converters]
+
+    def _get_added_converters(self, technique_name: str) -> "Sequence[type[Converter]]":
+        # Every Foundry converter turns text into text, so if any composite can send a seed group, the one
+        # with the fewest converters can.
+        chains = [
+            self._get_composite_converter_types(composition)
+            for composition in self._scenario_composites
+            if technique_name in {part.value for part in (composition.attack, *composition.converters) if part}
+        ]
+        return min(chains, key=len) if chains else ()
 
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
@@ -691,14 +706,12 @@ class RedTeamAgent(Scenario):
             AtomicAttack: The configured atomic attack.
 
         Raises:
-            ValueError: If a converter technique in the composite is not recognized.
+            KeyError: If a converter technique in the composite has no converter specification.
         """
         factory = _get_factory(composite)
         converters: list[Converter] = []
         for technique in composite.converters:
-            converter_specification = self._CONVERTER_SPECIFICATIONS.get(technique)
-            if converter_specification is None:
-                raise ValueError(f"Unknown technique: {technique}")
+            converter_specification = self._CONVERTER_SPECIFICATIONS[technique]
             converters.append(converter_specification.create(converter_target=self._adversarial_chat))
 
         attack_technique = factory.create(

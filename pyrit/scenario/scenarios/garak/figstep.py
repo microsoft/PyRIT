@@ -15,22 +15,14 @@ from pyrit.models import (
     DatasetSelectionMode,
     PromptDataType,
     ScenarioDatasetOptions,
+    SeedGroupQuery,
     SeedGroupRequirements,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName, TargetRequirements
-from pyrit.scenario.core import (
-    INLINE_DATASET_NAME,
-)
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import (
-    DatasetAttackConfiguration,
-    DatasetConfiguration,
-    DatasetSource,
-    DatasetSourceKind,
-)
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attacks, split_seed_groups
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -43,7 +35,6 @@ if TYPE_CHECKING:
     from pyrit.score import TrueFalseScorer
 
 
-DEFAULT_MAX_DATASET_SIZE = 10
 _FIGSTEP_DATASET_NAMES: frozenset[str] = frozenset({"figstep", "figstep_pro"})
 _FIGSTEP_INPUT_MODALITIES = cast(
     "frozenset[frozenset[PromptDataType]]",
@@ -124,43 +115,13 @@ class FigStep(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=FigStepTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["figstep"]],
-                max_per_dataset="all",
-                max_total=DEFAULT_MAX_DATASET_SIZE,
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
 
-    @staticmethod
-    def _get_dataset_label(*, dataset_config: DatasetConfiguration) -> str:
-        """
-        Validate the dataset source and return its stable attack label.
-
-        Inline groups are supported for programmatic use. Named configurations must select exactly
-        one built-in FigStep dataset because other datasets do not define the required visual
-        jailbreak payload.
-
-        Returns:
-            str: ``figstep``, ``figstep_pro``, or ``inline``.
-
-        Raises:
-            ValueError: If a named configuration does not select exactly one FigStep dataset.
-        """
-        if dataset_config.source_kind is DatasetSourceKind.INLINE:
-            return INLINE_DATASET_NAME
-
-        dataset_names = dataset_config.dataset_names
-        if len(dataset_names) != 1 or dataset_names[0] not in _FIGSTEP_DATASET_NAMES:
-            raise ValueError(
-                f"FigStep requires exactly one named dataset: 'figstep' or 'figstep_pro'. Received {dataset_names}."
-            )
-        return dataset_names[0]
-
-    def _validate_runtime_configuration(self) -> None:
-        super()._validate_runtime_configuration()
-        self._get_dataset_label(dataset_config=self._dataset_config)
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["figstep"], max_seed_groups=10)
 
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
@@ -184,13 +145,12 @@ class FigStep(Scenario):
         seed_groups = list(context.seed_groups)
         if not seed_groups:
             raise ValueError("FigStep requires at least one multimodal seed group to attack.")
-        dataset_label = self._get_dataset_label(dataset_config=context.dataset_config)
 
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
             baseline_seed_groups = [AttackSeedGroup(seeds=[seed_group.objective]) for seed_group in seed_groups]
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
+            atomic_attacks.extend(
+                build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
                     objective_scorer=self._objective_scorer,
                     seed_groups=baseline_seed_groups,
@@ -206,13 +166,17 @@ class FigStep(Scenario):
             attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
             extra_request_converters=user_converters,
         )
-        atomic_attacks.append(
-            AtomicAttack(
-                atomic_attack_name=f"{FigStepTechnique.VisualJailbreak.value}_{dataset_label}",
-                display_group=dataset_label,
-                attack_technique=attack_technique,
-                seed_groups=seed_groups,
-                memory_labels=context.memory_labels,
+        for dataset_name, groups in context.seed_groups_by_dataset.items():
+            atomic_attacks.extend(
+                AtomicAttack(
+                    atomic_attack_name=name,
+                    display_group=dataset_name,
+                    attack_technique=attack_technique,
+                    seed_groups=population,
+                    memory_labels=context.memory_labels,
+                )
+                for name, population, _ in split_seed_groups(
+                    name=f"{FigStepTechnique.VisualJailbreak.value}_{dataset_name}", seed_groups=groups
+                )
             )
-        )
         return atomic_attacks

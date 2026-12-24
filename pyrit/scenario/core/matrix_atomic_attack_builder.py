@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from pyrit.common import print_deprecation_message
@@ -265,14 +266,16 @@ def filter_technique_seed_groups(
     dataset_groups: Mapping[str, Sequence[AttackSeedGroup]],
     policy: IncompatibleTechniquePolicy,
     objective_scorer: Scorer | None = None,
+    added_converters: Sequence[Converter | type[Converter]] = (),
 ) -> dict[str, list[AttackSeedGroup]]:
     """
     Apply the checks every build runs on a technique before it creates the technique's attacks.
 
     The objective target must meet the technique's requirements, and the attack must accept the
     scenario's scoring configuration. Each group must then meet the technique's seed-group
-    requirements and carry only adversarial prompts the technique can use. Incompatibilities skip or
-    raise under ``policy``. A scenario that builds its attacks by hand calls this, then
+    requirements, carry only adversarial prompts the technique can use, and send only data types its
+    request converters accept. Incompatibilities skip or raise under ``policy``. A scenario that
+    builds its attacks by hand calls this, then
     ``split_seed_groups``, as ``MatrixAtomicAttackBuilder`` does.
 
     Args:
@@ -284,6 +287,8 @@ def filter_technique_seed_groups(
         objective_scorer (Scorer | None): The one objective scorer the attack judges with, also checked
             against the technique's scorer needs. ``None`` when the caller selects a scorer per dataset,
             as ``select_technique_objective_scorer`` does.
+        added_converters (Sequence[Converter | type[Converter]]): Request converters the build appends to
+            the technique's own.
 
     Returns:
         dict[str, list[AttackSeedGroup]]: Each dataset's groups the technique can run, in source order.
@@ -310,7 +315,7 @@ def filter_technique_seed_groups(
             technique_name=technique_name,
             dataset_name=dataset_name,
             policy=policy,
-            validate_group=factory.validate_group_adversarial_prompts,
+            validate_group=partial(factory.validate_group, added_converters=added_converters),
         )
         for dataset_name, groups in dataset_groups.items()
     }
@@ -375,7 +380,7 @@ def filter_compatible_seed_groups(
         technique_name=factory.name,
         dataset_name="seed_groups",
         policy=IncompatibleTechniquePolicy.SKIP,
-        validate_group=factory.validate_group_adversarial_prompts,
+        validate_group=factory.validate_group,
     )
 
 
@@ -531,7 +536,7 @@ def build_matrix_atomic_attacks(
         display_group_fn=display_group_fn,
         technique_converters=(context.technique_converters if technique_converters is None else technique_converters),
         include_baseline=context.include_baseline,
-        dataset_scorer_requirements=context.dataset_config.get_scorer_requirements_by_dataset(),
+        dataset_scorer_requirements=context.scorer_requirements_by_dataset,
     )
 
 
@@ -713,14 +718,15 @@ class MatrixAtomicAttackBuilder:
         pool_baselines: dict[tuple[str, int], tuple[set[str], ScorerSelection]] = {}
         technique_converters = technique_converters or {}
         for technique_name, factory in technique_factories.items():
+            extra_converters = technique_converters.get(technique_name) or []
             compatible_datasets = filter_technique_seed_groups(
                 factory=factory,
                 technique_name=technique_name,
                 objective_target=self._objective_target,
                 dataset_groups=dataset_groups,
                 policy=self._incompatible_technique_policy,
+                added_converters=extra_converters,
             )
-            extra_converters = technique_converters.get(technique_name)
             extra_request_converters = (
                 ConverterConfiguration.from_converters(converters=extra_converters) if extra_converters else None
             )

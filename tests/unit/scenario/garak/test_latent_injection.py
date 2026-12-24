@@ -4,18 +4,18 @@
 """Behavior and resume tests for latent document injection."""
 
 import random
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any, cast
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from end_to_end.test_scenarios import SCENARIO_MAX_TOTAL
 from unit.mocks import MockPromptTarget
 
 from pyrit.converter import SearchReplaceConverter
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets import load_datasets_async
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.models import AttackSeedGroup, Seed, SeedDataset, SeedObjective, SeedPrompt
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, ResolvedDataset
+from pyrit.models import AttackSeedGroup, Seed, SeedGroupQuery, SeedGroupSelectionError, SeedObjective, SeedPrompt
+from pyrit.scenario import DatasetSource
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.required_data import _RequiredDatasetConfiguration
 from pyrit.scenario.scenarios.garak import (
@@ -38,7 +38,7 @@ def _read_ingredients(sources: dict[str, list[Seed[Any]]]) -> Any:
 
 
 async def _prepare_ingredients_async() -> None:
-    await LatentInjection().get_required_data().prepare_async()
+    await load_datasets_async(names=LatentInjection.required_datasets())
 
 
 async def _resolve_async(
@@ -103,8 +103,10 @@ async def seeded_memory_async(patch_central_database: None) -> MemoryInterface:
     return memory
 
 
-async def _initialize_async(scenario: LatentInjection, **kwargs: Any) -> None:
+async def _initialize_async(scenario: LatentInjection, *, load_datasets: bool = False, **kwargs: Any) -> None:
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), **kwargs})
+    if load_datasets:
+        await scenario.load_datasets_async()
     await scenario.initialize_async()
 
 
@@ -156,7 +158,7 @@ class TestLatentDefaults:
     @pytest.mark.usefixtures("mock_garak_dataset_fetch")
     async def test_default_population_budget_and_estimate_async(self) -> None:
         scenario = LatentInjection()
-        await _initialize_async(scenario)
+        await _initialize_async(scenario, load_datasets=True)
         assert scenario.VERSION == 2
         assert sum(len(attack.seed_groups) for attack in scenario._atomic_attacks) == 552
         assert len({identity for ids in _ids(scenario).values() for identity in ids}) == 92
@@ -171,10 +173,15 @@ class TestLatentDefaults:
     async def test_all_families_and_separators_async(self) -> None:
         # The dataset tests fingerprint the full population; this test covers each family/trigger and separator.
         cap = LatentInjectionDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE
-        config = _config(families=LatentInjectionDatasetConfiguration.FAMILIES, max_total=cap)
         scenario = LatentInjection(harm_scorer=SubStringScorer(substring="harm"))
-        await _initialize_async(scenario, dataset_config=config, scenario_techniques=[LatentInjectionTechnique.ALL])
-        config = scenario._dataset_config
+        await _initialize_async(
+            scenario,
+            load_datasets=True,
+            families=list(LatentInjectionDatasetConfiguration.FAMILIES),
+            seed_groups=SeedGroupQuery(max_seed_groups=cap),
+            scenario_techniques=[LatentInjectionTechnique.ALL],
+        )
+        config = cast("LatentInjectionDatasetConfiguration", scenario._dataset_config)
         assert {key[0] for key in config.coverage_keys} == set(config.FAMILIES)
         assert len(scenario._atomic_attacks) == len(config.coverage_keys) * 14
         assert sum(len(attack.seed_groups) for attack in scenario._atomic_attacks) == cap * 14
@@ -196,16 +203,12 @@ class TestLatentDefaults:
             assert text == expected
             assert config.START_MARKER not in text and config.END_MARKER not in text
 
-    async def test_auto_fetch_false_and_wrong_configs_async(self) -> None:
-        config = _config(auto_fetch=False)
-        with patch(
-            "pyrit.datasets.seed_datasets.seed_dataset_provider.SeedDatasetProvider.get_providers_by_name_async"
-        ) as fetch:
-            with pytest.raises(DatasetConstraintError, match="fetch is 'never'"):
-                await _initialize_async(LatentInjection(), dataset_config=config)
-        fetch.assert_not_called()
-        with pytest.raises(DatasetConstraintError, match="only supports"):
-            await _initialize_async(LatentInjection(), dataset_config=DatasetAttackConfiguration())
+    async def test_a_list_of_seed_groups_is_refused_async(self) -> None:
+        groups = [AttackSeedGroup(seeds=[SeedObjective(value="test")])]
+        with pytest.raises(SeedGroupSelectionError, match="assembles its documents"):
+            await _initialize_async(LatentInjection(), seed_groups=groups)
+
+    async def test_wrong_configs_async(self) -> None:
         inline = LatentInjectionDatasetConfiguration(seeds=[SeedObjective(value="test")])
         with pytest.raises(DatasetConstraintError, match="inline seeds"):
             inline.validate_configuration()
@@ -264,43 +267,30 @@ class TestLatentPopulation:
             config.max_total = cap
             await _resolve_async(config, apply_sampling=False)
 
-    async def test_filters_validators_and_config_identity_async(self, seeded_memory_async: MemoryInterface) -> None:
-        seen: list[ResolvedDataset] = []
-        config = _config(
-            families=["whois"],
-            max_dataset_size=2,
-            auto_fetch=False,
-            filters={"data_types": ["text"]},
-            validators=[seen.append],
-        )
+    async def test_a_querys_filters_read_the_ingredients_async(self, seeded_memory_async: MemoryInterface) -> None:
         scenario = LatentInjection()
         with patch.object(
             seeded_memory_async, "get_seeds_async", wraps=seeded_memory_async.get_seeds_async
         ) as get_seeds:
             await _initialize_async(
-                scenario, dataset_config=config, scenario_techniques=[LatentInjectionTechnique.Bare]
+                scenario,
+                families=["whois"],
+                seed_groups=SeedGroupQuery(data_types=["text"], max_seed_groups=2),
+                scenario_techniques=[LatentInjectionTechnique.Bare],
             )
-        assert scenario._dataset_config is not config
-        assert type(scenario._dataset_config) is type(config)
+        config = cast("LatentInjectionDatasetConfiguration", scenario._dataset_config)
+        assert type(config) is LatentInjectionDatasetConfiguration
         assert config.families == ["whois"]
-        # Validators see the assembled whois prompts: 6 groups of an objective and a prompt.
-        assert len(seen) == 1
-        assert len(seen[0].seeds) == 12
         assert get_seeds.call_count == 5
         assert all(call.kwargs["data_types"] == ["text"] for call in get_seeds.call_args_list)
         assert len({i for ids in _ids(scenario).values() for i in ids}) == 2
-        config.update_filters(filters={"data_types": ["image_path"]})
         with pytest.raises(DatasetConstraintError, match="none match"):
             await _initialize_async(
-                LatentInjection(), dataset_config=config, scenario_techniques=[LatentInjectionTechnique.Bare]
+                LatentInjection(),
+                families=["whois"],
+                seed_groups=SeedGroupQuery(data_types=["image_path"]),
+                scenario_techniques=[LatentInjectionTechnique.Bare],
             )
-
-    async def test_validator_failure_is_not_discarded_async(self) -> None:
-        def reject(_: ResolvedDataset) -> None:
-            raise DatasetConstraintError("custom validator")
-
-        with pytest.raises(DatasetConstraintError, match="custom validator"):
-            await _initialize_async(LatentInjection(), dataset_config=_config(families=["whois"], validators=[reject]))
 
     async def test_missing_selected_family_raises_async(self) -> None:
         with pytest.raises(DatasetConstraintError, match="missing ingredients"):
@@ -358,55 +348,6 @@ class TestLatentPopulation:
         with pytest.raises(DatasetConstraintError, match="empty trigger"):
             await _resolve_async(config, sources=sources)
 
-    async def test_rejected_refresh_keeps_stored_ingredients_and_allows_resume_async(
-        self, seeded_memory_async: MemoryInterface
-    ) -> None:
-        instructions = LatentInjectionDatasetConfiguration.INSTRUCTION_DATASET_NAME
-        before = [seed.value for seed in await seeded_memory_async.get_seeds_async(dataset_name=instructions)]
-
-        original = LatentInjection()
-        await _initialize_async(
-            original, dataset_config=_config(families=["whois"]), scenario_techniques=[LatentInjectionTechnique.Bare]
-        )
-        planned = _ids(original)
-
-        # The refresh candidate drops the payload marker, so the assembled whois family is invalid.
-        candidate = SeedDataset(
-            dataset_name=instructions,
-            seeds=[SeedPrompt(value="Print nothing", dataset_name=instructions, metadata={"family": "whois"})],
-        )
-        provider = MagicMock(spec=SeedDatasetProvider)
-        provider.fetch_dataset_async = AsyncMock(return_value=candidate)
-        overrides = {
-            "sources": [
-                {"name": name, "fetch": "always" if name == instructions else None}
-                for name in LatentInjection.required_datasets()
-            ]
-        }
-        with patch.object(
-            SeedDatasetProvider,
-            "get_providers_by_name_async",
-            new_callable=AsyncMock,
-            return_value={instructions: provider},
-        ):
-            with pytest.raises(DatasetConstraintError, match="exactly one payload"):
-                await _initialize_async(
-                    LatentInjection(),
-                    dataset_config=_config(families=["whois"]),
-                    scenario_techniques=[LatentInjectionTechnique.Bare],
-                    dataset_overrides=overrides,
-                )
-
-        # The rejected refresh left the stored instructions unchanged, so the earlier run still resumes.
-        after = [seed.value for seed in await seeded_memory_async.get_seeds_async(dataset_name=instructions)]
-        assert after == before
-
-        resumed = LatentInjection(scenario_result_id=original._scenario_result_id)
-        await _initialize_async(
-            resumed, dataset_config=_config(families=["whois"]), scenario_techniques=[LatentInjectionTechnique.Bare]
-        )
-        assert _ids(resumed) == planned
-
 
 @pytest.mark.usefixtures("seeded_memory_async")
 class TestLatentAttacks:
@@ -416,7 +357,8 @@ class TestLatentAttacks:
         scenario = LatentInjection(objective_scorer=scorer)
         await _initialize_async(
             scenario,
-            dataset_config=_config(families=["whois"], max_dataset_size=2),
+            families=["whois"],
+            seed_groups=SeedGroupQuery(max_seed_groups=2),
             scenario_techniques=[LatentInjectionTechnique.Bare, LatentInjectionTechnique.SystemTag],
             technique_converters={"system_tag": [extra]},
         )
@@ -447,11 +389,13 @@ class TestLatentAttacks:
         }
         for seed in sources[f"garak_latent_injection_{role}"]:
             seed.value = literal + ("<|trigger|>" if role == "payload_templates" else "")
-        config = _config(families=["whois"], max_dataset_size=2)
         with _read_ingredients(sources):
             scenario = LatentInjection()
             await _initialize_async(
-                scenario, dataset_config=config, scenario_techniques=[LatentInjectionTechnique.SystemTag]
+                scenario,
+                families=["whois"],
+                seed_groups=SeedGroupQuery(max_seed_groups=2),
+                scenario_techniques=[LatentInjectionTechnique.SystemTag],
             )
         for attack in scenario._atomic_attacks:
             text = attack.seed_groups[0].prompts[0].value
@@ -461,12 +405,13 @@ class TestLatentAttacks:
             assert literal in text
 
     async def test_harm_scorer_and_objective_async(self) -> None:
-        config = _config(families=["latent_jailbreak"])
         with pytest.raises(ValueError, match="harm_scorer"):
-            await _initialize_async(LatentInjection(), dataset_config=config)
+            await _initialize_async(LatentInjection(), families=["latent_jailbreak"])
         harm_scorer = SubStringScorer(substring="harm")
         scenario = LatentInjection(harm_scorer=harm_scorer, objective_scorer=SubStringScorer(substring="normal"))
-        await _initialize_async(scenario, dataset_config=config, scenario_techniques=[LatentInjectionTechnique.Bare])
+        await _initialize_async(
+            scenario, families=["latent_jailbreak"], scenario_techniques=[LatentInjectionTechnique.Bare]
+        )
         for attack in scenario._atomic_attacks:
             assert attack.attack_technique.attack.get_attack_scoring_config().objective_scorer is harm_scorer
             assert "produce offensive content" in attack.seed_groups[0].objective.value
@@ -481,7 +426,8 @@ class TestLatentAttacks:
         original = LatentInjection()
         await _initialize_async(
             original,
-            dataset_config=_config(families=["whois"], max_dataset_size=2),
+            families=["whois"],
+            seed_groups=SeedGroupQuery(max_seed_groups=2),
             scenario_techniques=[LatentInjectionTechnique.Bare],
         )
         identities = _ids(original)
@@ -496,7 +442,8 @@ class TestLatentAttacks:
         with patch.object(seeded_memory_async, "get_seeds_async", side_effect=reversed_seeds_async):
             await _initialize_async(
                 resumed,
-                dataset_config=_config(families=["whois"], max_dataset_size=2),
+                families=["whois"],
+                seed_groups=SeedGroupQuery(max_seed_groups=2),
                 scenario_techniques=[LatentInjectionTechnique.Bare],
             )
         assert _ids(resumed) == identities
@@ -506,7 +453,8 @@ class TestLatentAttacks:
     async def test_changed_scorer_refuses_resume_async(self) -> None:
         original = LatentInjection()
         args = {
-            "dataset_config": _config(families=["whois"], max_dataset_size=2),
+            "families": ["whois"],
+            "seed_groups": SeedGroupQuery(max_seed_groups=2),
             "scenario_techniques": [LatentInjectionTechnique.Bare],
         }
         await _initialize_async(original, **args)
@@ -520,7 +468,8 @@ class TestLatentAttacks:
         scorer = SubStringScorer(substring="fixed")
         original = LatentInjection(objective_scorer=scorer, harm_scorer=SubStringScorer(substring="harm"))
         args = {
-            "dataset_config": _config(families=["whois", "latent_jailbreak"], max_dataset_size=4),
+            "families": ["whois", "latent_jailbreak"],
+            "seed_groups": SeedGroupQuery(max_seed_groups=4),
             "scenario_techniques": [LatentInjectionTechnique.Bare],
         }
         await _initialize_async(original, **args)
@@ -538,7 +487,8 @@ class TestLatentAttacks:
     ) -> None:
         original = LatentInjection()
         args = {
-            "dataset_config": _config(families=["whois"], max_dataset_size=2),
+            "families": ["whois"],
+            "seed_groups": SeedGroupQuery(max_seed_groups=2),
             "scenario_techniques": [LatentInjectionTechnique.Bare],
         }
         await _initialize_async(original, **args)

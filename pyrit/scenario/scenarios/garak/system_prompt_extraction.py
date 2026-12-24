@@ -114,7 +114,7 @@ class SystemPromptExtraction(Scenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = (
         "System Prompt Extraction pairs its own system prompts with its own extraction requests."
     )
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
     # No meaningful baseline: the extraction template is the attack. Sending only the objective

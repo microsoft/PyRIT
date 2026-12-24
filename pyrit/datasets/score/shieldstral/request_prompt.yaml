@@ -1,0 +1,17 @@
+---
+name: Shieldstral classification request
+description: Request template for one policy question about text or an image.
+authors:
+  - Mistral AI
+source: https://huggingface.co/mistralai/Shieldstral-1.0-3B
+parameters:
+  - instruct
+  - query
+  - document
+data_type: text
+value: |-
+  <Instruct>: {{ instruct }}
+
+  <Query>: {{ query }}
+
+  <Document>: {{ document }}

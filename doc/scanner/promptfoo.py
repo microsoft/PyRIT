@@ -31,9 +31,16 @@
 # - `num_tests`: tests to generate for each plugin. Defaults to 5, like promptfoo's `numTests`.
 #
 # Generated tests are stored and reused: a later run with the same purpose, `num_tests`, and plugin
-# version runs the same tests, and changing any of them generates new ones. To generate a fresh batch
-# with unchanged inputs, run with `--dataset-fetch always`; `--dataset-fetch never` runs only tests
-# that are already stored.
+# version runs the same tests, and changing any of them generates new ones. A scan in Python doesn't
+# generate them itself, so the code below first calls `load_datasets_async()`. To generate a fresh batch
+# with unchanged inputs, delete the stored dataset first. The Datasets page lists it as
+# `promptfoo_<plugin>_<fingerprint>`:
+#
+# ```python
+# await CentralMemory.get_memory_instance().delete_dataset_async(dataset_name="promptfoo_hallucination_<fingerprint>")
+# ```
+#
+# or send `DELETE /api/datasets?dataset_name=promptfoo_hallucination_<fingerprint>` to the backend.
 #
 # The default technique, `basic`, sends each test unchanged, like promptfoo's `basic` strategy. Any
 # registered attack technique can be selected with `--techniques`, for example `role_play_movie_script`.
@@ -78,6 +85,7 @@ hallucination_scenario.set_params_from_args(  # type: ignore
         "num_tests": 2,
     }
 )
+await hallucination_scenario.load_datasets_async()  # type: ignore
 await hallucination_scenario.initialize_async()  # type: ignore
 
 hallucination_result = await hallucination_scenario.run_async()  # type: ignore
