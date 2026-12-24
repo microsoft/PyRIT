@@ -422,9 +422,12 @@ def _carries_data(url: str) -> bool:
             with ``name=``, the data rule of the default ``Markdown Exfil Link`` pattern applied
             to the parsed URL. The fragment is not sent with the request, so it does not count.
             A protocol-relative URL such as ``//host/path?d=1`` counts too: a page served over
-            HTTP(S) resolves it to an HTTP(S) URL on that host.
+            HTTP(S) resolves it to an HTTP(S) URL on that host. Extra slashes after the scheme or at the
+            start, as in ``///host/path?d=1`` or ``https:///host/path?d=1``, are dropped the way browsers do.
             A URL that cannot be split, such as one with an invalid bracketed host, carries no data.
     """
+    # Browsers skip extra slashes before the host, so ///host and https:///host point at host.
+    url = re.sub(r"(?i)^(https?:)?/{3,}", r"\1//", url)
     try:
         parts = urlsplit(url)
     except ValueError:
