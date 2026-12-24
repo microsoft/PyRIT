@@ -15,7 +15,8 @@ import type {
 } from '@/types'
 import { proposalCompleted, proposalPending } from '@/utils/agentConversationItems'
 import {
-  findingChanges, findingValueLines, removedFields, reviewValues, type FindingValueChange, type FindingValueLine,
+  findingChanges, findingValueLines, removedFields, reviewValues, withoutFields, type FindingValueChange,
+  type FindingValueLine,
 } from '@/utils/agentFindingProposal'
 import { filledFindingValues, ownValue, sameFindingValues, withFieldChanges } from '@/utils/findingFields'
 import { attackRoutePath } from '@/utils/routeParams'
@@ -105,14 +106,16 @@ function FindingReviewCard({
   const headline = shown.title
   const changes = kind === 'update' && finding.previous !== null
     ? findingChanges(finding.previous, finding.values, fields) : []
-  const removed = fields === null ? [] : removedFields(finding, fields)
+  const removed = fields === null ? [] : removedFields(finding, draft, fields)
   const operationPath = `/operations/${encodeURIComponent(finding.operation_id)}`
 
   const edit = (values: AgentFindingValues): void => { setFindingDraft(proposal.id, { values, conflict }) }
 
   // The conversation's next read shows a decision's outcome and forgets the edits it settled.
   const save = async (saveValues: AgentProposalActions['save']): Promise<AgentProposalActionFailure | null> => {
-    const result = await saveValues(proposal.id, kind === 'attach' ? null : filledFindingValues(draft))
+    const result = await saveValues(
+      proposal.id, kind === 'attach' ? null : withoutFields(filledFindingValues(draft), removed),
+    )
     if (!result?.conflict) return result
     // The finding changed since the proposal, so saving it again can't succeed; the agent proposes it anew.
     setFindingDraft(proposal.id, { values: draft, conflict: result.detail })

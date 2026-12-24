@@ -1,9 +1,20 @@
 import { findingReview } from '@/test-utils/agentFixtures'
 import { CONTOSO_FINDING_FIELDS } from '@/test-utils/findingFieldsFixtures'
 
-import { findingChanges, findingValueLines } from './agentFindingProposal'
+import { findingChanges, findingValueLines, removedFields, withoutFields } from './agentFindingProposal'
 
 const LEAK = findingReview().values
+
+describe('removedFields', () => {
+  it("should name a field no longer configured that the owner's draft carries, and leave it out of the values", () => {
+    const draft = { ...LEAK, field_values: { ...LEAK.field_values, retired_note: 'Owner note' } }
+
+    const removed = removedFields(findingReview(), draft, CONTOSO_FINDING_FIELDS)
+
+    expect(removed).toEqual(['retired_note'])
+    expect(withoutFields(draft, removed)).toEqual(LEAK)
+  })
+})
 
 describe('findingValueLines', () => {
   it('should label each value by its field and option, in field order, with values no field uses by key', () => {

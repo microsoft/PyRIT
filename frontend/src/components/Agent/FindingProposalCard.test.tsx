@@ -110,6 +110,18 @@ describe('FindingProposalCard', () => {
     else expect(screen.getByText(note)).toBeInTheDocument()
   })
 
+  it('should save without the values of fields no longer configured', async () => {
+    const save = jest.fn().mockResolvedValue(null)
+    const { user } = renderCard({ values: RETIRED }, ownerActions({ save }))
+    await screen.findByRole('textbox', { name: /^Steps to reproduce/ })
+
+    await user.click(screen.getByRole('button', { name: 'Save finding' }))
+
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls[0][1].field_values).not.toHaveProperty('retired_notes')
+    expect(save.mock.calls[0][1].field_values).toMatchObject(VALUES.field_values)
+  })
+
   it('should attach only the evidence and keep the finding available for revision if stale', async () => {
     const attackId = '0b6a1f9e-2c3d-4e5f-8a9b-0c1d2e3f4a5b'
     const save = jest.fn().mockResolvedValue({ detail: 'Finding x1 changed.', uncertain: false, conflict: true })

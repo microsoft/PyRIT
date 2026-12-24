@@ -64,17 +64,31 @@ export function findingChanges(
   ]
 }
 
-/** The fields a proposal set that are no longer configured, which saving leaves out unless the finding has them saved. */
-export function removedFields(finding: AgentFindingReview, fields: FindingFields): string[] {
+/**
+ * The fields the values set that are no longer configured, whether the agent or the owner set them. Saving leaves them
+ * out, unless the finding has the same value saved.
+ */
+export function removedFields(finding: AgentFindingReview, values: AgentFindingValues, fields: FindingFields): string[] {
   const configured = new Set([fields.severity, ...fields.fields].flatMap(
     (field: FindingField) => choiceLevels(field).map((level: { key: string }) => level.key),
   ))
   const saved = finding.previous?.field_values ?? {}
-  return Object.entries(finding.values.field_values)
+  return Object.entries(values.field_values)
     .filter(([key, value]: [string, string]) => (
       filled(value) !== null && !configured.has(key) && ownValue(saved, key) !== value
     ))
     .map(([key]: [string, string]) => key)
+}
+
+/** The values without the given fields. */
+export function withoutFields(values: AgentFindingValues, keys: readonly string[]): AgentFindingValues {
+  const dropped = new Set(keys)
+  return {
+    ...values,
+    field_values: Object.fromEntries(
+      Object.entries(values.field_values).filter(([key]: [string, string]) => !dropped.has(key)),
+    ),
+  }
 }
 
 /** What the owner reviews before saving: the agent's values, except that only a person marks a new finding demonstrated. */
