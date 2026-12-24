@@ -381,11 +381,14 @@ class A2ATarget(PromptTarget):
                 copy.CopyFrom(interface)
                 kept.append(copy)
         if not kept:
-            listed = ", ".join(f"{i.url} ({i.protocol_binding})" for i in card.supported_interfaces) or "none"
+            listed = (
+                ", ".join(f"{i.url} ({i.protocol_binding} {i.protocol_version})" for i in card.supported_interfaces)
+                or "none"
+            )
             raise ValueError(
                 f"The agent card for {self._endpoint} lists no JSON-RPC interface on that origin (listed: {listed}). "
-                "A2ATarget sends requests and credentials only to the endpoint's origin. To use another "
-                "JSON-RPC interface, set endpoint to its URL and protocol_version to its version."
+                "Discovery uses only interfaces on the endpoint's origin. To use another JSON-RPC interface, "
+                "set endpoint to its URL and protocol_version to '0.3' or '1.0' to match its version."
             )
         card.ClearField("supported_interfaces")
         card.supported_interfaces.extend(kept)

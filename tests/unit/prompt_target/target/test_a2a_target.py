@@ -950,7 +950,7 @@ async def test_a2a_discovery_refuses_a_card_without_json_rpc_on_the_endpoint_ori
         api_key="test-api-key",
         transport=httpx.MockTransport(handle_async),
     )
-    with pytest.raises(ValueError, match="lists no JSON-RPC interface on that origin"):
+    with pytest.raises(ValueError, match=r"lists no JSON-RPC interface on that origin \(listed: .*\(JSONRPC 0\.3\.0\)"):
         await target.send_prompt_async(message=_user_message())
     assert [(request.method, request.url.host) for request in requests] == [("GET", "agent.example.com")]
 
