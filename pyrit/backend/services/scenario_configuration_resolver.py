@@ -502,9 +502,7 @@ class ScenarioConfigurationResolver:
         if selection_conflicts_with_datasets(datasets):
             raise SeedGroupSelectionError(
                 code="conflicting_mode",
-                detail=(
-                    "Exact seed-group selection cannot be combined with dataset sources, filters, limits, or fetch."
-                ),
+                detail="Exact seed-group selection cannot be combined with dataset sources, filters, or limits.",
             )
         unsupported_reason = scenario_class.get_exact_selection_unsupported_reason()
         if unsupported_reason is not None:

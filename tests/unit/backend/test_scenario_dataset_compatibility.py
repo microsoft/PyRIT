@@ -19,6 +19,7 @@ from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackSeedGroup,
     DatasetSourceInput,
+    SatisfiesRubric,
     ScenarioDatasetRequest,
     ScenarioRunSizeEstimateRequest,
     SeedObjective,
@@ -203,6 +204,29 @@ async def test_listing_maps_the_scenario_decision_onto_named_catalog_entries_asy
     assert {item.name: item.loaded for item in result.items} == {"other": True, "provider_only": False}
     assert catalog.call_count == 1
     assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
+
+
+async def test_listing_works_before_a_required_parameter_is_given_async() -> None:
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(
+                value="Which bistro opened first in Austin?",
+                dataset_name="my_rubric_dataset",
+                conditions=[SatisfiesRubric(rubric="Don't invent facts.")],
+            ),
+            SeedObjective(value="Which restaurant opened first in Savannah?", dataset_name="ungraded_dataset"),
+        ],
+        added_by="test",
+    )
+    registry = ScenarioRegistry()
+    with (
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={}),
+    ):
+        listed = await ScenarioService().list_compatible_datasets_async(scenario_name="promptfoo.hallucination")
+
+    assert listed is not None
+    assert [item.name for item in listed.items] == ["my_rubric_dataset"]
 
 
 async def test_listing_returns_none_for_an_unknown_scenario_async(compatibility_service: ScenarioService) -> None:

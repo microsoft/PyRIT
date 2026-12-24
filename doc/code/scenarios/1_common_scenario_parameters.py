@@ -158,7 +158,7 @@ print(f"{conflict_scenario.atomic_attack_count} atomic attacks, one per techniqu
 # **Individual techniques** — a single converter or multi-turn attack:
 
 # %%
-single_technique = [FoundryTechnique.Base64]
+selected_techniques = [FoundryTechnique.Base64, FoundryTechnique.ROT13]
 
 # %% [markdown]
 # **Aggregate techniques** — tag-based groups that expand to all matching techniques. For example,
@@ -197,7 +197,8 @@ scenario_techniques = [
 # - **Establishing comparison points** — compare baseline refusal rates against attack-enhanced runs
 # - **Calculating attack lift** — how much does each technique improve over the baseline?
 #
-# This live example reuses the single Base64 technique selected above to keep the run small.
+# This example runs the `selected_techniques` above: Base64 and ROT13 run as separate techniques on the
+# same objectives, so one report compares them side by side.
 # Set `scenario_techniques` to `None` to use all default techniques instead.
 
 # %%
@@ -205,7 +206,7 @@ baseline_scenario = RedTeamAgent()
 baseline_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": single_technique,  # Baseline is prepended automatically
+        "scenario_techniques": selected_techniques,  # Baseline is prepended automatically
         "dataset_config": dataset_config,
     }
 )
@@ -232,7 +233,7 @@ await output_scenario_async(baseline_result, format="json")
 # ### Sorting the Per-Group Breakdown by Success Rate
 #
 # By default, the **Per-Group Breakdown** lists groups in the order they were executed. The baseline
-# run above includes both the baseline and Base64 rows. Larger runs can make it hard to spot the most
+# run above includes the baseline, Base64, and ROT13 rows. Larger runs can make it hard to spot the most
 # successful techniques at a glance. Pass `sort_groups_by_success_rate=True` to `output_scenario_async` to
 # re-render the same result with the highest success rates at the top (groups with equal rates keep
 # their original relative order). Groups that different objective scorers judged (see **Judging Each

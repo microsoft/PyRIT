@@ -413,6 +413,10 @@ and paper but not its authors, which come from stored seeds, and a **Load datase
 button that loads it into memory without leaving the page. Scans that use a dataset
 also load it automatically.
 
+**Reload** on a loaded dataset's page gets a new copy from its provider. It replaces every
+stored row, edits included, so it asks first. If it fails, or someone changes the dataset
+meanwhile, the stored rows stay.
+
 Each row's **…** menu copies the full text of a text row, opens **Details** below the
 table, or stages the row in Chat without copying text or reattaching files. **Use in a
 new attack** starts one. **Use in the current conversation** adds to the conversation
@@ -468,9 +472,7 @@ returns to the catalog.
 A change names the dataset version it started from. When a teammate changed other rows, or
 other fields of the same row, meanwhile, it saves with their changes kept; when you both
 changed a field, or you removed something they changed, your edits stay in the drawer with
-their version above it, and **Use theirs** or **Keep mine** settles each one. A scan whose
-dataset is set to **Regenerate** gets a fresh copy of a provider's dataset, which replaces its
-stored rows, edits included.
+their version above it, and **Use theirs** or **Keep mine** settles each one.
 
 ### Generate datasets
 
@@ -550,6 +552,15 @@ deployment's [finding fields](../code/setup/finding_fields.md), which by default
 are severity, harm type, and description. A model score does not create a
 finding automatically.
 
+The **Operations** page lists operations by **Date**, newest first. Filter
+the list by target or operator, or search names, targets, and operators.
+**Targets** are the underlying models of the objective targets. **Activity**
+counts the operation's attacks, including those inside scenario runs, and its
+scenario runs. **Date** is the day of the latest of these, or the day the
+operation was created if it has none.
+
+![Operations page listing operations by date, with their targets, operators, findings, and activity](images/operations.png)
+
 Select an operation in the labels bar to associate new chats and scans with it.
 The operation page brings its findings, linked evidence, and execution history
 together.
@@ -589,8 +600,6 @@ includes its sub-findings, numbered under it in the order they were added (1,
 1.1, 1.2, …), with its paths, their saved descriptions, and any steps that were not
 demonstrated. Evidence appears as links to the attacks in PyRIT, without transcripts or media. Nothing
 is redacted, so store and share exported files with care.
-
-![Operations page with a test operation](images/operations.png)
 
 ## Configuration
 

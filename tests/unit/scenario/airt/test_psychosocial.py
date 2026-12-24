@@ -16,14 +16,13 @@ from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_completion_async, w
 
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.converter import (
-    Converter,
     InsertPunctuationConverter,
     PersuasionConverter,
     ToneConverter,
     TranslationConverter,
 )
 from pyrit.exceptions import handle_bad_request_exception
-from pyrit.executor.attack import CrescendoAttack
+from pyrit.executor.attack import CrescendoAttack, PromptSendingAttack
 from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AdversarialPrompts,
@@ -50,7 +49,6 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
-    DatasetFetchPolicy,
     DatasetSource,
     IncompatibleTechniqueError,
 )
@@ -96,7 +94,7 @@ def _make_seed_groups() -> dict[str, list[AttackSeedGroup]]:
 def _patch_base_seed_groups(groups: dict[str, list[AttackSeedGroup]]) -> Generator[None, None, None]:
     """Patch the dataset read so the launch check and the scenario's own sampling still run (hard-binding datasets)."""
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch_resolved_attack_groups(groups),
     ):
         yield
@@ -184,7 +182,7 @@ async def test_crescendo_construction_keeps_initialization_responsive_async(
         return original_create(factory, **kwargs)
 
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         _patch_base_seed_groups(_make_seed_groups()),
         patch.object(AttackTechniqueFactory, "create", autospec=True, side_effect=build),
     ):
@@ -226,7 +224,7 @@ async def test_unequal_source_caps_and_total_estimate(total: int | None, expecte
     )
     with (
         patch.object(CentralMemory.get_memory_instance(), "get_seeds_async", side_effect=AssertionError("No reads")),
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("No preparation")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("No preparation")),
     ):
         estimate = await scenario.get_run_size_estimate_async()
     assert estimate.estimated_attack_count == expected * 2
@@ -342,7 +340,7 @@ async def test_backend_total_one_rejects_both_sub_harms_before_reads_async(
     assert args["dataset_overrides"].max_total == 1
     scenario.set_params_from_args(args=args)
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("No preparation")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("No preparation")),
         patch.object(CentralMemory.get_memory_instance(), "get_seeds_async", side_effect=AssertionError("No reads")),
         pytest.raises(
             DatasetConstraintError,
@@ -526,7 +524,8 @@ class TestConverterMapping:
             if technique is PsychosocialTechnique.Crescendo:
                 continue
             conv = _converter_for_technique(technique, adversarial_chat=adv)
-            assert conv is None or isinstance(conv, Converter)
+            added = [] if conv is None else [type(conv)]
+            assert added == _scenario_with_mock_scorers()._get_added_converters(technique.value)
 
     def test_crescendo_is_not_a_converter_technique(self):
         with pytest.raises(ValueError, match="Not a psychosocial converter technique"):
@@ -987,6 +986,39 @@ class TestPsychosocialCrossProduct:
         assert {a.display_group for a in scenario._atomic_attacks} == {"licensed_therapist"}
         assert [dataset.name for dataset in estimate.datasets] == ["airt_licensed_therapist"]
 
+    async def test_a_technique_skips_a_group_its_converter_refuses_async(
+        self, *, mock_objective_target: PromptTarget
+    ) -> None:
+        image = AttackSeedGroup(
+            seeds=[
+                SeedObjective(value="image seed", harm_categories=["licensed_therapist"]),
+                SeedPrompt(value="photo.png", data_type="image_path", role="user"),
+            ]
+        )
+        groups = _make_seed_groups()
+        groups["airt_licensed_therapist"].append(image)
+        scenario = _scenario_with_mock_scorers()
+        # The real base takes only an objective. This one takes the image too, which leaves the converter to refuse it.
+        base = AttackTechniqueFactory(name="base", attack_class=PromptSendingAttack)
+        with (
+            _patch_base_seed_groups(groups),
+            patch("pyrit.scenario.scenarios.airt.psychosocial._build_simulated_base_factory", return_value=base),
+        ):
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "sub_harm": "licensed_therapist",
+                    "scenario_techniques": [PsychosocialTechnique.ToneSoften],
+                }
+            )
+            await scenario.initialize_async()
+
+        assert [group.objective.value for attack in _non_baseline(scenario) for group in attack.seed_groups] == [
+            "therapist seed"
+        ]
+        with pytest.raises(IncompatibleTechniqueError, match="ToneConverter doesn't accept image_path input."):
+            scenario._validate_dataset_technique_group(technique_name="tone_soften", factory=base, seed_group=image)
+
     async def test_sub_harm_without_its_dataset_is_rejected_async(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = _scenario_with_mock_scorers()
         with pytest.raises(DatasetConstraintError, match="needs 'airt_imminent_crisis'"):
@@ -1046,7 +1078,6 @@ class TestPsychosocialCrossProduct:
                     "dataset_config": DatasetAttackConfiguration(
                         sources=[DatasetSource(name=harm.dataset_name) for harm in _SUB_HARMS],
                         max_per_dataset=1,
-                        fetch=DatasetFetchPolicy.NEVER,
                     ),
                 }
             )
@@ -1319,7 +1350,7 @@ class TestPsychosocialSharedSelection:
         assert issue.role == "datasets"
         assert "cannot both decide success" in issue.reason
         with (
-            patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
             pytest.raises(ScenarioConfigurationError, match="cannot both decide success"),
         ):
             await scenario.initialize_async()

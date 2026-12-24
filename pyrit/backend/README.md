@@ -337,7 +337,7 @@ saved to a dataset.
 The list replaces the scenario's default population and passes to the scenario as inline
 seed groups, each stored row keyed by its dataset's name. Every entry runs, in request
 order within each dataset (typed groups under inline), without caps or resampling; named
-sources, filters, limits, and fetch overrides cannot be combined with it. Techniques treat
+sources, filters, and limits cannot be combined with it. Techniques treat
 these groups as they do dataset groups. A
 selected technique that can't run a group as given runs only its objective where the
 technique allows, with a warning in the server log. Otherwise, under the default `skip`
@@ -511,48 +511,32 @@ dataset returns 502 naming the dataset and the provider's error, here and when s
 it automatically for selected datasets that aren't stored and have a provider, once per dataset per page visit.
 Discovery GETs, readiness, and estimates never fetch or write datasets.
 
-`POST /api/datasets/load` loads one named dataset, by its `dataset_name` from `GET /api/datasets`, with `if_missing`,
-and returns it as `GET /api/datasets` lists it. A stored dataset comes back unchanged. An empty `dataset_name` (the
+`POST /api/datasets/load` loads one named dataset, by its `dataset_name` from `GET /api/datasets`, and returns it as
+`GET /api/datasets` lists it. A stored dataset comes back unchanged. With `reload: true`, a new copy from its provider
+replaces the stored one, including manual edits; if that fails, the stored copy stays. If the stored dataset changes
+while it reloads, the request returns 409 and the changed copy stays. An empty `dataset_name` (the
 unnamed aggregate), a name without a registered provider, or fetched data that fails PyRIT's checks (such as seeds named
 for another dataset) returns 400. A provider that raises an error while fetching, for example because its source is
 unreachable or it rejects empty or invalid data, returns 502 naming the dataset and the provider's error, as the
 scenario load route does; other failures, such as a memory error while storing, keep their usual status. A dataset
 still missing from memory after the load also returns 502. The GUI's dataset page calls it from **Load
 dataset**. [Browse stored seeds](../../doc/code/datasets/0_dataset.md#browse-stored-seeds) describes the counts and
-row previews the dataset page shows.
+row previews the dataset page shows. The page sends `reload` from **Reload**.
 
-The scan-level `datasets.fetch` is `if_missing` (the GUI's **Cached**) or `always` (**Regenerate**). Under `always`,
-a new run generates each stored dataset that has no configured or registered provider again from its recorded
-generation, through the library's `get_recorded_generation_providers_async`. It uses the name's most recently
-completed `/api/prompt-generations` record, which produced the stored seeds, and the request its newest objective
-records, as `GET /api/prompt-generations/from-dataset` reads it. That request includes a saved ASSERT review. It runs
-with the record's targets through every stage without the review pause, during dataset preparation. That makes model
-calls, can take several minutes, and creates no generation record. A stored dataset keeps its stored copy instead,
-and the backend logs a warning with the reason, when:
-
-- it has no completed generation record, or that record's generator isn't available;
-- its newest objective records no settings of that generator, or unreadable ones, such as data uploaded later under
-  its name or an objective added by hand;
-- a target the remaining stages need isn't registered for the caller, or can't run them.
-
-`GET /api/datasets` reports `regeneration_available` for each stored dataset that `always` would generate again. A
-registered provider takes precedence, and so does one a scenario configures, which only the scan knows. `if_missing`,
-the dataset load endpoint, estimates, and resumed runs never generate. Requests still accept the deprecated `never`
-and per-source `sources[].fetch` from saved presets and older clients, without a server-side warning; both will be
-removed in 1.4.0. The GUI doesn't send them.
+Scan requests have no `fetch` setting and are refused if they send one. Runs and presets saved with one still load,
+rerun, and resume; the setting is ignored.
 
 `POST /api/scenarios/runs` accepts an optional UUID query parameter, `client_request_id`, which is saved with the
 run. A start refused after its run was saved returns **409** with `type: /errors/scenario-start-outcome-unknown`
 instead of the refusal, because the run may still go ahead.
 
 `POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
-Operation validation run first, and sources the run could never load, such as a missing `never` source or a missing
-source without a provider, are rejected without fetching. The run is then stored, admitted to the existing queue,
+Operation validation run first, and sources the run could never load, such as a missing source
+without a provider, are rejected without fetching. The run is then stored, admitted to the existing queue,
 and reported with `dataset_preparation_pending: true` in its summary and progress header until its datasets are
-prepared; attacks start only after that. Preparation honors the effective `if_missing`, `always`, or deprecated
-`never` policy. If it fails, the run fails without executing attacks and can't be resumed; start a new run instead.
+prepared; attacks start only after that. If preparation fails, the run fails without executing attacks and can't be resumed; start a new run instead.
 The GUI sends the flag for scans that use datasets, and `pyrit_scan`, `pyrit_shell`, and scenario suites send it for
-every new run, so a scan launches while its datasets load or generate again, and cancelling the run stops them.
+every new run, so a scan launches while its datasets load, and cancelling the run stops them.
 Without it, the request prepares datasets before it returns, as before, and can't be cancelled meanwhile.
 
 Loads and runs that write the same dataset name in the same memory take turns, and each checks what is stored again

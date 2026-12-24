@@ -902,7 +902,7 @@ class TestScenarioServiceListScenarios:
 
         with (
             patch.object(ScenarioService, "__init__", lambda self: None),
-            patch("pyrit.scenario.core.dataset_configuration.DatasetConfiguration.prepare_async") as prepare,
+            patch("pyrit.scenario.core.scenario.load_datasets_async") as prepare,
         ):
             service = ScenarioService()
             service._registry = MagicMock()

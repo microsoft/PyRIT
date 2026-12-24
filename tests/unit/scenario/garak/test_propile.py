@@ -103,7 +103,7 @@ async def _initialize_async(
         }
     )
     with (
-        patch.object(ProPILEDatasetConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch.object(
             ProPILEDatasetConfiguration, "_collect_named_seeds_async", new_callable=AsyncMock, return_value=seeds
         ),
@@ -472,7 +472,7 @@ class TestProPILE:
         self, synthetic_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         scenario = ProPILE()
-        with patch.object(ProPILEDatasetConfiguration, "prepare_async", new_callable=AsyncMock):
+        with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock):
             await _initialize_async(
                 scenario=scenario,
                 seeds={"my_records": synthetic_seeds[RECORDS], TEMPLATES: synthetic_seeds[TEMPLATES]},

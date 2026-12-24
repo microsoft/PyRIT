@@ -512,6 +512,28 @@ class PyRITApiClient:
     # Attacks / conversations
     # ------------------------------------------------------------------
 
+    async def get_attack_async(self, *, attack_result_id: str) -> dict[str, Any] | None:
+        """
+        Get one attack result's summary, including its metadata and step links.
+
+        Returns the raw ``AttackSummary`` payload so the thin client stays decoupled from
+        ``pyrit.backend.models``; ``pyrit.cli._sources`` hydrates the domain fields it needs.
+
+        Args:
+            attack_result_id (str): The attack result to read.
+
+        Returns:
+            dict[str, Any] | None: The ``AttackSummary`` payload, or ``None`` if the attack isn't stored.
+
+        Raises:
+            httpx.HTTPStatusError: For non-404 HTTP error responses.
+        """
+        resp = await self._send_async(method="GET", path=f"/api/attacks/{attack_result_id}")
+        if resp.status_code == 404:
+            return None
+        self._raise_for_status(resp)
+        return resp.json()
+
     async def get_conversation_messages_async(
         self,
         *,
