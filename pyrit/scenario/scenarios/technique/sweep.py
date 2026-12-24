@@ -109,6 +109,8 @@ class Sweep(Scenario):
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+        # The techniques each first-success sequence tries, by atomic attack name.
+        self._sequence_technique_names: dict[str, tuple[str | None, ...]] = {}
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -275,6 +277,7 @@ class Sweep(Scenario):
             list[AtomicAttack]: Selected technique attacks and the optional shared baseline, or one
                 attack per objective with ``stop_on_success``.
         """
+        self._sequence_technique_names = {}
         if self.params.get("stop_on_success"):
             return await run_legacy_sync_async(self._build_first_success_attacks, context=context)
         return await run_legacy_sync_async(
@@ -337,12 +340,15 @@ class Sweep(Scenario):
             )
             for atomic_attack_name, group in name_objective_attacks(prefix=dataset_name, seed_groups=seed_groups):
                 children: list[SequentialChildAttack] = []
+                technique_names: list[str | None] = []
                 if context.include_baseline:
                     children.append(
                         baseline.to_sequential_child(
                             seed_group=group, objective_scorer=judge, technique_name=_BASELINE_TECHNIQUE_NAME
                         )
                     )
+                    technique_names.append(None)
+                objective_cells = list(cells_by_objective.get((dataset_name, group.logical_id), {}).values())
                 children.extend(
                     cell.attack_technique.to_sequential_child(
                         seed_group=group,
@@ -350,11 +356,13 @@ class Sweep(Scenario):
                         objective_scorer=cell.objective_scorer,
                         technique_name=cell.technique_name,
                     )
-                    for cell in cells_by_objective.get((dataset_name, group.logical_id), {}).values()
+                    for cell in objective_cells
                 )
+                technique_names.extend(cell.technique_name or cell.atomic_attack_name for cell in objective_cells)
                 if not children:
                     skipped_objectives += 1
                     continue
+                self._sequence_technique_names[atomic_attack_name] = tuple(technique_names)
                 attacks.append(
                     AtomicAttack(
                         atomic_attack_name=atomic_attack_name,
@@ -385,6 +393,26 @@ class Sweep(Scenario):
                     skipped_objectives,
                 )
         return attacks
+
+    def _get_error_policy_techniques(self, *, atomic_attack: AtomicAttack) -> tuple[str | None, ...]:
+        """
+        Name the technique of each attempt in a first-success sequence, in order.
+
+        With ``stop_on_success``, one atomic attack tries an objective's techniques in turn, so any of them
+        can be the one whose error fails the attack. The baseline attempt is ``None``.
+
+        Args:
+            atomic_attack (AtomicAttack): The atomic attack.
+
+        Returns:
+            tuple[str | None, ...]: The sequence's attempt techniques, or the default label.
+        """
+        name = atomic_attack.atomic_attack_name
+        if atomic_attack.trial_index is not None:
+            name = name.removesuffix(f"_trial_{atomic_attack.trial_index}")
+        return self._sequence_technique_names.get(name) or super()._get_error_policy_techniques(
+            atomic_attack=atomic_attack
+        )
 
     def _build_judged_cells(
         self,

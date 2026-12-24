@@ -27,9 +27,14 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from pyrit.common.path import EXECUTOR_SIMULATED_TARGET_PATH
 from pyrit.exceptions import (
     AdversarialChatResponseBlockedException,
+    ComponentRole,
     EmptyResponseException,
     InvalidJsonException,
+    clear_execution_context,
+    execution_context,
+    get_execution_context,
     remove_markdown_json,
+    set_execution_context,
 )
 from pyrit.executor.attack.component import (
     _AdversarialConversationManager,
@@ -558,6 +563,7 @@ async def _generate_one_shot_history_async(
         conversation_type=ConversationType.PREPARATION,
         description="simulated tool history generation",
     )
+    caller_context = get_execution_context()
     try:
         history = await _write_one_shot_history_async(
             objective=objective,
@@ -574,6 +580,12 @@ async def _generate_one_shot_history_async(
         InvalidJsonException,
         _InvalidHistoryError,
     ) as error:
+        # A raised error leaves the adversarial chat's context set for whoever reports it; this one is reported as
+        # a preparation failure, so the caller's context comes back.
+        if caller_context is None:
+            clear_execution_context()
+        else:
+            set_execution_context(caller_context)
         kind = (
             AttackPreparationFailureKind.from_exception(error)
             if isinstance(error, AdversarialChatResponseBlockedException)
@@ -642,13 +654,18 @@ async def _write_one_shot_history_async(
     )
     issues: list[str] = []
     for attempt in range(1, max_attempts + 1):
-        history, issues = await send_json_with_retry_async(
-            normalizer=normalizer,
-            target=adversarial_chat,
-            message=request,
-            conversation_id=conversation_id,
-            parse=parse,
-        )
+        with execution_context(
+            component_role=ComponentRole.ADVERSARIAL_CHAT,
+            component_identifier=adversarial_chat.get_identifier(),
+            objective=objective,
+        ):
+            history, issues = await send_json_with_retry_async(
+                normalizer=normalizer,
+                target=adversarial_chat,
+                message=request,
+                conversation_id=conversation_id,
+                parse=parse,
+            )
         if not issues:
             return history
         logger.info("One-shot tool history attempt %d failed validation: %s", attempt, issues)

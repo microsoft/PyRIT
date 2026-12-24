@@ -41,6 +41,7 @@ from pyrit.models.catalog import (
     ScenarioRunSummary,
     TargetInstance,
 )
+from pyrit.scenario import ScenarioErrorPolicy
 from unit.mocks import make_scenario_result, make_sequential_attack_results
 
 # ---------------------------------------------------------------------------
@@ -384,6 +385,29 @@ def test_print_catalog_required_parameters_and_falsy_defaults(
     label_line = next(line for line in output.splitlines() if "- label" in line)
     assert "[default:" not in label_line
     assert "[required]" not in label_line
+
+
+@pytest.mark.parametrize("round_trip", [False, True])
+def test_print_scenario_list_shows_an_enum_default_by_its_value(
+    *, capsys: pytest.CaptureFixture[str], round_trip: bool
+) -> None:
+    scenario = _make_scenario(
+        supported_parameters=[
+            Parameter(
+                name="error_policy",
+                description="What an error does.",
+                param_type=ScenarioErrorPolicy,
+                default=ScenarioErrorPolicy.CONTINUE,
+            )
+        ]
+    )
+    if round_trip:
+        scenario = RegisteredScenario.model_validate_json(scenario.model_dump_json())
+    _output.print_scenario_list(items=[scenario])
+
+    line = next(line for line in capsys.readouterr().out.splitlines() if "- error_policy" in line)
+    assert "[default: 'continue']" in line
+    assert "[choices: continue, fail_fast]" in line
 
 
 # ---------------------------------------------------------------------------

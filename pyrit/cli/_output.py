@@ -13,6 +13,7 @@ import is deferred to each function so importing this module stays cheap.
 from __future__ import annotations
 
 import sys
+from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -185,7 +186,9 @@ def print_scenario_list(*, items: list[RegisteredScenario]) -> None:
                 if p.required:
                     default_str = " [required]"
                 else:
-                    default_str = f" [default: {p.default!r}]" if p.default is not None else ""
+                    # An enum default prints as its value, as it does once the catalog is serialized.
+                    default = p.default.value if isinstance(p.default, Enum) else p.default
+                    default_str = f" [default: {default!r}]" if default is not None else ""
                 type_str = f" ({p.type_name})" if p.type_name else ""
                 choices_str = f" [choices: {', '.join(p.choices)}]" if p.choices else ""
                 print(f"      - {p.name}{type_str}{default_str}{choices_str}: {p.description}")

@@ -6,7 +6,7 @@ export const HELP_DEFINITIONS = {
   requestConverters: 'Transform prompts before they are sent to the target. Converters run in the order shown.',
   responseConverters: 'Transform target responses before scoring. Converters run in the order shown.',
   maxConcurrency: 'Limits how much work one scenario runs at the same time. Lower values reduce load on its targets.',
-  maxRetries: 'How many objectives may end incomplete from unexpected errors (each trial counts separately) before the run stops and fails. Retries rerun only unfinished work and can increase target calls and run time.',
+  maxRetries: 'How many objectives may end incomplete (each trial counts separately) before the run fails. Retries rerun only unfinished work and can increase target calls and run time. Under the fail_fast error policy, the run also stops starting new attacks once the failures exceed this number.',
   promptRepetitions: 'How many conversations receive the next prompt. Additional conversations copy the current history before sending.',
   privateTarget: 'Everyone can see and use a shared target. Only me keeps the target, and anything you build with it, visible and usable only by you.',
   targetAccount: "Shared targets are available to everyone; yours only to you. The icon shows the last check: a key if it worked, a lock if the credentials were rejected, an error if the target can't be used. Point to it for the reason.",

@@ -228,7 +228,7 @@ class AtomicAttack:
             if group_kind is not ScenarioRunPlanGroupKind.BASELINE:
                 attack_technique.validate_group_adversarial_prompts(sg)
 
-        self._seed_groups = seed_groups
+        self._seed_groups = list(seed_groups)
         self._validate_unique_objective_hashes()
         attack_technique.requirements.validate_target(
             target=attack_technique.attack.get_objective_target(),
@@ -241,6 +241,13 @@ class AtomicAttack:
                 seed_technique=attack_technique.seed_technique,
             )
             for group in seed_groups
+        }
+        # Objective texts are unique within an atomic attack (checked above), so they key the objective each
+        # group executes with; a logical ID would hash every seed again. Unique objectives give unique logical
+        # IDs, so the prepared groups follow the inputs' order.
+        self._prepared_objectives = {
+            group.objective.value: prepared.seed_group.objective.value
+            for group, prepared in zip(self._seed_groups, self._prepared_seed_groups.values(), strict=True)
         }
         self._adversarial_chat = adversarial_chat
         self._simulated_conversation_adversarial_chat_eval_hash = simulated_conversation_chat_eval_hash(
@@ -458,6 +465,15 @@ class AtomicAttack:
             list[str]: List of objectives from all seed groups.
         """
         return [sg.objective.value for sg in self._seed_groups if sg.objective is not None]
+
+    @property
+    def prepared_objectives(self) -> list[str | None]:
+        """
+        The objectives the seed groups execute with after technique preparation, in ``seed_groups`` order.
+
+        ``None`` marks a seed group whose objective changed after this atomic attack was built.
+        """
+        return [self._prepared_objectives.get(group.objective.value) for group in self._seed_groups]
 
     @property
     def seed_groups(self) -> list[AttackSeedGroup]:

@@ -448,6 +448,8 @@ class PyRITShell(cmd.Cmd):
                                             Use list-converters to see names.
             --max-concurrency <N>           Maximum concurrent operations
             --max-retries <N>               Budget of unplanned failures before the run fails
+            --error-policy <policy>         continue (default) keeps starting independent attacks after
+                                            an error; fail_fast stops once failures exceed --max-retries
             --memory-labels <JSON>          JSON string of labels
             --operation-id <UUID>           Saved Operation ID (see list-operations)
             --datasets <name[:N|:all]> ...  Select sources and optional caps

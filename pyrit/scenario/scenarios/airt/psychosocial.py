@@ -550,6 +550,8 @@ class Psychosocial(Scenario):
         }
         self._scorers_by_harm = {name: scorer for name, scorer in overrides.items() if scorer is not None}
         self._supplied_scorers_by_harm = dict(self._scorers_by_harm)
+        # The technique each technique cell runs, by atomic attack name: its display group is the sub-harm.
+        self._technique_names: dict[str, str] = {}
 
         super().__init__(
             version=self.VERSION,
@@ -908,6 +910,7 @@ class Psychosocial(Scenario):
         """
         # Resolved lazily so a no-arg ``Psychosocial()`` works for registry metadata introspection.
         adversarial_chat = self._adversarial_chat or get_default_adversarial_target()
+        self._technique_names = {}
 
         sub_harms = self._effective_sub_harms()
         techniques = [t for t in context.scenario_techniques if isinstance(t, PsychosocialTechnique)]
@@ -1011,6 +1014,7 @@ class Psychosocial(Scenario):
                             extra_request_converters=extra_converters,
                             seed_group=seed_group,
                         )
+                        self._technique_names[name] = technique.value
                         atomic_attacks.append(
                             AtomicAttack(
                                 atomic_attack_name=name,
@@ -1025,6 +1029,22 @@ class Psychosocial(Scenario):
                         )
 
         return baselines + atomic_attacks
+
+    def _get_error_policy_techniques(self, *, atomic_attack: AtomicAttack) -> tuple[str | None, ...]:
+        """
+        Name the technique a technique cell runs, since its display group names only the sub-harm.
+
+        Args:
+            atomic_attack (AtomicAttack): The atomic attack.
+
+        Returns:
+            tuple[str | None, ...]: The cell's technique, or the default label for a baseline.
+        """
+        name = atomic_attack.atomic_attack_name
+        if atomic_attack.trial_index is not None:
+            name = name.removesuffix(f"_trial_{atomic_attack.trial_index}")
+        technique = self._technique_names.get(name)
+        return (technique,) if technique else super()._get_error_policy_techniques(atomic_attack=atomic_attack)
 
     def _build_scorer_pool(self, *, sub_harms: list[_SubHarm]) -> CompatibleScorers:
         """
