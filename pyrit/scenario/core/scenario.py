@@ -3877,7 +3877,7 @@ class Scenario(ABC):
         draw = await drawer.draw_async(memory=self._memory)
         self._seed_group_draw_report = draw.report
         if not draw.report.kept_count:
-            raise DatasetConstraintError(f"No seed group in the selected datasets can run.\n{draw.report.text}")
+            raise DatasetConstraintError(draw.report.nothing_kept_message)
         report = draw.report
         unused_techniques = report.techniques_without_compatible_seed_groups or report.techniques_left_out_by_maximum
         logger.log(logging.WARNING if report.reached_check_limit or unused_techniques else logging.INFO, report.text)

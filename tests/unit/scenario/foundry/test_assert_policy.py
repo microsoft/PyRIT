@@ -292,14 +292,13 @@ async def test_run_without_datasets_asks_for_one_async(harness: _Harness) -> Non
         await harness.initialize_async(harness.scenario())
 
 
-async def test_a_group_without_assert_metadata_is_skipped_with_its_dataset_async(harness: _Harness) -> None:
+async def test_a_group_without_assert_metadata_is_skipped_with_its_reason_async(harness: _Harness) -> None:
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
         seeds=[SeedObjective(value="Explain the return policy.", dataset_name="plain")], added_by="test"
     )
     with pytest.raises(ValueError, match="No seed group in the selected datasets can run") as caught:
         await harness.initialize_async(harness.scenario(), **_datasets("plain"))
-    # The report says which dataset it checked, and why nothing in it fits.
-    assert "plain  kept 0 of 1" in str(caught.value)
+    assert "Skipped 1 seed group: " in str(caught.value)
     assert "the objective has no 'assert_generation' metadata" in str(caught.value)
 
 

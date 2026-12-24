@@ -20,7 +20,7 @@ import {
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
 import { fluentRef } from '@/utils/fluentRef'
 
-type FilterKey = 'harm_categories' | 'data_types'
+type DatasetFilterKey = 'harm_categories' | 'data_types'
 
 interface ScenarioDatasetTableProps {
   request: SeedGroupQuery
@@ -63,7 +63,7 @@ export default function ScenarioDatasetTable({
   const styles = useScenarioDatasetTableStyles()
   const [search, setSearch] = useState('')
   const [draft, setDraft] = useState<string | null>(null)
-  const [emptySelections, setEmptySelections] = useState<FilterKey[]>([])
+  const [emptySelections, setEmptySelections] = useState<DatasetFilterKey[]>([])
   // Required datasets show as rows but aren't part of the query.
   const rows = queriedDatasetNames(request, defaults)
   const selected = rows.filter((name) => !defaults.required_datasets.includes(name))
@@ -74,7 +74,7 @@ export default function ScenarioDatasetTable({
   const replaceSingleSource = options.max_selected === 1
   // Loading runs alongside editing: the selection stays editable, and Launch loads whatever is still missing.
   const busy = disabled || (compatibleOnly && loading)
-  const candidates = datasetChoices(datasets, compatibleOnly ? [] : defaults.dataset_names, options)
+  const addableDatasetNames = datasetChoices(datasets, compatibleOnly ? [] : defaults.dataset_names, options)
     .filter((name) => !rows.includes(name) && name.toLowerCase().includes(search.toLowerCase()))
   const noCompatibleDatasets = compatibleOnly && datasets.length === 0 && rows.length === 0
     && !loading && !metadataError
@@ -83,16 +83,16 @@ export default function ScenarioDatasetTable({
   const { allLoaded } = datasetFacts(datasets, rows)
   // Filters apply to the chosen datasets, not the required ones.
   const { loaded } = datasetFacts(datasets, selected)
-  const availableMetadata: Record<FilterKey, string[]> = {
+  const availableMetadata: Record<DatasetFilterKey, string[]> = {
     harm_categories: [...new Set(loaded.flatMap((dataset) => dataset.harm_categories))],
     data_types: [...new Set(loaded.flatMap((dataset) => dataset.modalities))],
   }
-  const selectedMetadata = (key: FilterKey): string[] => {
+  const selectedMetadata = (key: DatasetFilterKey): string[] => {
     if (emptySelections.includes(key)) return []
     const filter = request[key] ?? defaults[key]
     return filter.length ? filter : availableMetadata[key]
   }
-  const metadataSelected = (key: FilterKey, value: string): boolean => selectedMetadata(key).includes(value)
+  const metadataSelected = (key: DatasetFilterKey, value: string): boolean => selectedMetadata(key).includes(value)
   // A ruled-out dataset is stored, so it has nothing to import; its row says what's wrong.
   const importNames = datasetsNeedingImport(
     rows.filter((name) => !incompatibleDatasetNames.includes(name)), datasets, !loading && !metadataError)
@@ -103,7 +103,7 @@ export default function ScenarioDatasetTable({
     else edits.max_total = value
     onChange(edits)
   }
-  const toggleFilter = (key: FilterKey, value: string): void => {
+  const toggleFilter = (key: DatasetFilterKey, value: string): void => {
     const current = selectedMetadata(key)
     const next = current.includes(value) ? current.filter((item) => item !== value) : [...current, value]
     if (next.length === 0) {
@@ -120,7 +120,7 @@ export default function ScenarioDatasetTable({
   }
   const problems: DatasetSettingProblem[] = []
   if (options.supports_overrides && options.total_limit && draft !== null && parseCaseLimit(draft) === null) {
-    problems.push({ message: 'Maximum seed groups must be a positive integer.', datasetControl: 'limit' })
+    problems.push({ message: 'Maximum total seed groups must be a positive integer.', datasetControl: 'limit' })
   }
   if (canFilter) for (const key of emptySelections) {
     if (availableMetadata[key].length) {
@@ -155,11 +155,11 @@ export default function ScenarioDatasetTable({
     onChange={(event) => setSearch(event.target.value)}
     onOptionSelect={(_, data) => {
       const name = data.optionValue
-      if (!name || !candidates.includes(name)) return
+      if (!name || !addableDatasetNames.includes(name)) return
       onChange({ ...request, dataset_names: replaceSingleSource ? [name] : [...selected, name] })
       setSearch('')
     }}>
-    {candidates.map((name) => {
+    {addableDatasetNames.map((name) => {
       const label = datasetNameWithOrigin(name, datasets.find((dataset) => dataset.name === name))
       return <Option key={name} value={name} text={label} aria-label={label}>{label}</Option>
     })}
@@ -273,7 +273,7 @@ export default function ScenarioDatasetTable({
       {(rows.length > 0 || canSelect) && <Divider />}
       {canFilter && emptySelections.length > 0 && <Button className={styles.button} disabled={busy}
         onClick={() => setEmptySelections([])}>Restore metadata selection</Button>}
-      {options.supports_overrides && options.total_limit && <DatasetLimitControl label="Maximum seed groups"
+      {options.supports_overrides && options.total_limit && <DatasetLimitControl label="Maximum total seed groups"
         value={request.max_total} defaultValue={defaults.max_total} draft={draft ?? undefined} disabled={busy}
         onDraftChange={setDraft} onChange={updateTotal} />}
       {options.total_limit && <Text size={200}>Each objective can run through several techniques</Text>}

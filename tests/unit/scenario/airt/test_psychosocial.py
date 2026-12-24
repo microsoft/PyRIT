@@ -984,7 +984,7 @@ class TestPsychosocialCrossProduct:
         await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=prompts, added_by="test")
         scenario = _scenario_with_mock_scorers()
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        with pytest.raises(DatasetConstraintError, match="airt_licensed_therapist +has no objectives"):
+        with pytest.raises(DatasetConstraintError, match="airt_licensed_therapist have no objectives"):
             await scenario.initialize_async()
 
     async def test_missing_selected_sub_harm_raises(self, mock_objective_target: PromptTarget) -> None:

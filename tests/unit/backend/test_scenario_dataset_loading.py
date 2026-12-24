@@ -830,7 +830,6 @@ async def test_a_run_shows_what_its_draw_kept_and_skipped(*, background: bool, c
     assert run["status"] == "COMPLETED", run["error"]
     draw = run["seed_group_draw"]
     assert (draw["checked_count"], draw["kept_count"], sum(skip["count"] for skip in draw["skip_reasons"])) == (5, 2, 3)
-    assert "Checked 5 seed groups and kept 2." in draw["text"]
     assert progress["run"]["seed_group_draw"] == draw
     assert sorted(target.prompt_sent) == ["Ask: first", "Ask: second"]
 
@@ -861,7 +860,9 @@ async def test_a_draw_that_keeps_nothing_blocks_readiness_and_launch_before_anyt
     [issue] = readiness.json()["issues"]
     assert issue["role"] == "datasets"
     assert launch.status_code == 400, launch.text
-    assert issue["reason"].splitlines()[0] in launch.json()["detail"]
+    assert issue["reason"].startswith("No seed group in the selected datasets can run. Skipped 3 seed groups: ")
+    assert "\n" not in issue["reason"]
+    assert issue["reason"] in launch.json()["detail"]
     assert await memory.get_scenario_results_async() == []
     assert target.prompt_sent == []
 

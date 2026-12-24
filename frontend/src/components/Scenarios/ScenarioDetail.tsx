@@ -728,7 +728,6 @@ function ScenarioLaunchForm({
   )
   // The server loads these before it checks the selection, so readiness leaves their contents to launch.
   const missingDatasets = shownReadiness?.missing_datasets ?? []
-  const seedGroupDrawReport = shownReadiness?.seed_group_draw?.text
   const datasetSelectionKey = JSON.stringify(selectedDatasetNames)
   const reloadDatasetMetadata = datasetMetadata.reload
   const previousDatasetSelection = useRef(datasetSelectionKey)
@@ -1282,11 +1281,6 @@ function ScenarioLaunchForm({
                 <Text size={200} className={styles.hint} data-testid="datasets-loaded-at-launch">
                   The dataset selection is checked when the scan starts, after {missingDatasets.join(', ')}
                   {missingDatasets.length === 1 ? ' loads' : ' load'}.
-                </Text>
-              )}
-              {seedGroupDrawReport && (
-                <Text block font="monospace" size={200} className={styles.seedGroupDraw} data-testid="seed-group-draw-report">
-                  {seedGroupDrawReport}
                 </Text>
               )}
               {datasetIssues.map((issue) => (

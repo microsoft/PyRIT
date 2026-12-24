@@ -1086,7 +1086,7 @@ describe('ScenarioPresetRegistry', () => {
       await user.click(within(dialog).getByRole('checkbox', { name: 'baseline' }))
       await user.click(within(dialog).getByRole('combobox', { name: 'Add dataset' }))
       await user.click(screen.getByRole('option', { name: 'xstest (Unknown)' }))
-      await editLimit(user, 'Maximum seed groups', '25')
+      await editLimit(user, 'Maximum total seed groups', '25')
       await setMaxTurns(user, dialog, '9')
       expect(mockCreatePreset).not.toHaveBeenCalled()
       await user.click(within(dialog).getByRole('button', { name: 'Add' }))
@@ -1128,8 +1128,8 @@ describe('ScenarioPresetRegistry', () => {
       ['a parameter that is not an integer', 'max_turns must be an integer.', async (user: User, dialog: HTMLElement) => {
         await setMaxTurns(user, dialog, '2.5')
       }],
-      ['an invalid dataset limit', 'Maximum seed groups must be a positive integer.', async (user: User) => {
-        await editLimit(user, 'Maximum seed groups', '0')
+      ['an invalid dataset limit', 'Maximum total seed groups must be a positive integer.', async (user: User) => {
+        await editLimit(user, 'Maximum total seed groups', '0')
       }],
     ])('refuses to add a scenario with %s and says why', async (_, message, configure) => {
       const user = userEvent.setup()

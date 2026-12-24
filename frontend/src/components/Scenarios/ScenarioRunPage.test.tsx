@@ -12,7 +12,7 @@ import { attacksApi, operationsApi, scenariosApi } from '@/services/api'
 import { DEFAULT_FINDING_FIELDS_FIXTURE } from '@/test-utils/findingFieldsFixtures'
 import type {
   AttackFindingItem, ScenarioActiveConversation, ScenarioHierarchyNode, ScenarioHierarchyProjection,
-  ScenarioProgressResult, ScenarioProgressSummary, ScenarioRunPlan, ScenarioRunSummary,
+  ScenarioProgressResult, ScenarioProgressSummary, ScenarioRunPlan, ScenarioRunSummary, SeedGroupDrawReport,
 } from '@/types'
 import { scenarioRunAttackRoutePath, scenarioRunRoutePath } from '@/utils/routeParams'
 import { INITIAL_SCENARIO_RUN_PROGRESS_STATE, type ScenarioRunProgressState } from '@/utils/scenarioRunProgress'
@@ -1195,17 +1195,28 @@ describe('ScenarioRunPage', () => {
     expect(wrapper).toHaveAttribute('inert')
   })
 
-  it('shows what the run kept and skipped, also with a single atomic attack', async () => {
-    const seedGroupDraw = {
+  it.each([
+    ['with', TECHNIQUE, ['Identity for test.scenario', 'Identity for Seed groups']],
+    ['without', null, ['Identity for Seed groups']],
+  ])('expands what the run kept and skipped as JSON %s a saved identity, also with a single atomic attack', async (
+    _, identity, rowNames,
+  ) => {
+    const user = userEvent.setup()
+    const seedGroupDraw: SeedGroupDrawReport = {
       checked_count: 3, kept_count: 2, max_total: 'all' as const, reached_check_limit: false, datasets: [],
-      skipped: [{ reason: 'no audio', count: 1 }], techniques_without_compatible_seed_groups: [], techniques_left_out_by_maximum: [],
-      text: 'Kept 2 of 3 seed groups.\nSkipped 1: no audio.',
+      skip_reasons: [{ reason: 'no audio', count: 1 }], techniques_without_compatible_seed_groups: [], techniques_left_out_by_maximum: [],
     }
-    state = makeState({ plan: SINGLE_PLAN, run: { ...RUN, seed_group_draw: seedGroupDraw }, results: [ATTEMPT] })
+    state = makeState({
+      plan: SINGLE_PLAN, run: { ...RUN, scenario_identity: identity, seed_group_draw: seedGroupDraw }, results: [ATTEMPT],
+    })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
 
-    expect(screen.getByRole('heading', { name: 'Scenario configuration' })).toBeInTheDocument()
-    expect((await screen.findByTestId('seed-group-draw-report')).textContent).toBe(seedGroupDraw.text)
+    const rows = within(screen.getByRole('table', { name: 'Scenario configuration' })).getAllByRole('button')
+    expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual(rowNames)
+    expect(screen.queryByRole('region', { name: 'Identity for Seed groups' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Identity for Seed groups' }))
+    const report = screen.getByRole('region', { name: 'Identity for Seed groups' })
+    expect(JSON.parse(report.textContent ?? '')).toEqual(seedGroupDraw)
   })
 
   it('shows a single completed atomic attack as one framed card without group sections', async () => {

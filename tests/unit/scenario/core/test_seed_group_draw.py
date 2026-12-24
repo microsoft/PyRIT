@@ -171,7 +171,7 @@ async def test_draw_reports_a_dataset_the_check_limit_left_out_async(
 
     draw = await _draw_async(sqlite_instance, "airt_hate", "or_bench", max_total=1)
 
-    assert draw.report.datasets[1].nothing_checked_reason == "none among the 20 checked"
+    assert draw.report.datasets[1].nothing_checked_reason == "has no seed groups among the 20 checked"
 
 
 async def test_draw_keeps_a_seed_group_for_each_type_and_technique_async(sqlite_instance: MemoryInterface) -> None:

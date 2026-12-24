@@ -51,7 +51,7 @@ def test_a_query_keeps_its_own_values_and_takes_the_rest_from_the_default() -> N
     assert SeedGroupQuery(harm_categories=[]).with_defaults(default).harm_categories == []
 
 
-def test_the_report_reads_the_same_everywhere_and_round_trips() -> None:
+def test_the_report_reads_as_text_and_round_trips_without_it() -> None:
     report = SeedGroupDrawReport(
         checked_count=1_250,
         kept_count=12,
@@ -81,4 +81,39 @@ def test_the_report_reads_the_same_everywhere_and_round_trips() -> None:
             "Try again, choose other datasets, or loosen the filters."
         ),
     ]
+    assert "text" not in report.model_dump()
     assert SeedGroupDrawReport.model_validate_json(report.model_dump_json()) == report
+
+
+def test_the_message_for_a_draw_that_kept_nothing_gives_only_the_reasons() -> None:
+    filtered = "has no objectives that match the filters"
+    report = SeedGroupDrawReport(
+        checked_count=1_000,
+        kept_count=0,
+        max_total=5,
+        reached_check_limit=True,
+        datasets=[
+            SeedGroupDrawDatasetReport(
+                name="airt_hate", checked_count=0, kept_count=0, nothing_checked_reason=filtered
+            ),
+            SeedGroupDrawDatasetReport(name="harmbench", checked_count=1_000, kept_count=0),
+            SeedGroupDrawDatasetReport(
+                name="tap", checked_count=0, kept_count=0, nothing_checked_reason="has no objectives"
+            ),
+            SeedGroupDrawDatasetReport(name="xstest", checked_count=0, kept_count=0, nothing_checked_reason=filtered),
+        ],
+        skip_reasons=[
+            SeedGroupDrawSkipReason(reason="The target doesn't accept image_path input.", count=999),
+            SeedGroupDrawSkipReason(reason="It has no prompt", count=1),
+        ],
+        techniques_without_compatible_seed_groups=["flip"],
+    )
+
+    assert report.nothing_kept_message == (
+        "No seed group in the selected datasets can run. "
+        "airt_hate and xstest have no objectives that match the filters. "
+        "tap has no objectives. "
+        "Skipped 999 seed groups: The target doesn't accept image_path input. "
+        "Skipped 1 seed group: It has no prompt. "
+        "Stopped after checking 1,000 seed groups. Try again, choose other datasets, or loosen the filters."
+    )

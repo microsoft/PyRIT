@@ -27,7 +27,6 @@ import type {
   ScenarioReadiness,
   ScenarioRunSizeEstimateRequest,
   ScenarioRunSizeEstimateResponse,
-  SeedGroupDrawReport,
   TargetInstance,
   TechniqueConfiguration,
   TechniqueOverride,
@@ -262,14 +261,14 @@ async function confirmRunPreview(user: ReturnType<typeof userEvent.setup>): Prom
 }
 
 async function openSeedGroupLimit(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  await user.click(await screen.findByRole('button', { name: 'Edit Maximum seed groups' }))
+  await user.click(await screen.findByRole('button', { name: 'Edit Maximum total seed groups' }))
 }
 
 async function setSeedGroupLimit(user: ReturnType<typeof userEvent.setup>, value: string): Promise<void> {
   await openSeedGroupLimit(user)
-  const all = screen.getByRole('checkbox', { name: 'All available for Maximum seed groups' })
+  const all = screen.getByRole('checkbox', { name: 'All available for Maximum total seed groups' })
   if (all instanceof HTMLInputElement && all.checked) await user.click(all)
-  const input = screen.getByRole('textbox', { name: 'Maximum seed groups' })
+  const input = screen.getByRole('textbox', { name: 'Maximum total seed groups' })
   await user.clear(input)
   await user.type(input, value)
   await user.keyboard('{Escape}')
@@ -1195,7 +1194,7 @@ describe('ScenarioDetail', () => {
     }
     await user.click(screen.getByRole('button', { name: 'Launch scan' }))
     const problems = screen.getByTestId('launch-problems')
-    expect(problems).toHaveTextContent('Maximum seed groups must be a positive integer.Go to datasets')
+    expect(problems).toHaveTextContent('Maximum total seed groups must be a positive integer.Go to datasets')
     expect(problems).toHaveTextContent('Max concurrency must be an integer from 1 to 100.')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
@@ -1841,7 +1840,7 @@ describe('ScenarioDetail', () => {
     expect(within(estimate).getByRole('status')).toHaveTextContent(
       'Showing the last successful estimate. Deliberate estimate failure',
     )
-    expect(screen.getByRole('button', { name: 'Edit Maximum seed groups' })).toHaveTextContent('Up to 3')
+    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^3$/)
   })
 
   it('does not request a preview while the custom technique selection is empty', async () => {
@@ -2632,7 +2631,7 @@ describe('ScenarioDetail', () => {
 
     expect(await screen.findByRole('heading', { name: 'Parameters' })).toBeInTheDocument()
     expect(screen.queryByText('Advanced options')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Edit Maximum seed groups' })).toHaveTextContent('Up to 8')
+    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^8$/)
     const estimate = screen.getByTestId('run-estimate')
     expect(within(estimate).getByText('Dataset selection limit')).toBeInTheDocument()
     expect(within(estimate).getByText('8')).toBeInTheDocument()
@@ -2669,7 +2668,7 @@ describe('ScenarioDetail', () => {
 
     renderDetail('/scanner/launch/foundry.red_team_agent')
 
-    expect(await screen.findByRole('button', { name: 'Edit Maximum seed groups' })).toHaveTextContent('Up to 5')
+    expect(await screen.findByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^5$/)
     expect(await screen.findByText('Up to 10')).toBeInTheDocument()
     expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seeds')
   })
@@ -2683,7 +2682,7 @@ describe('ScenarioDetail', () => {
       },
     }))
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    expect(await screen.findByRole('button', { name: 'Edit Maximum seed groups' })).toHaveTextContent('All available')
+    expect(await screen.findByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent('All available')
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
     expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seeds')
   })
@@ -2698,7 +2697,7 @@ describe('ScenarioDetail', () => {
     }))
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await screen.findByRole('table', { name: 'Selected datasets' })
-    expect(screen.queryByRole('textbox', { name: 'Maximum seed groups' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Maximum total seed groups' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Use all data' })).not.toBeInTheDocument()
     expect(within(screen.getByTestId('run-estimate')).getByText('Dataset selection limit')).toBeInTheDocument()
     expect(within(screen.getByTestId('run-estimate')).getByText('Not applicable')).toBeInTheDocument()
@@ -2734,7 +2733,7 @@ describe('ScenarioDetail', () => {
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await setSeedGroupLimit(user, '2')
     await openSeedGroupLimit(user)
-    await user.click(screen.getByRole('checkbox', { name: 'All available for Maximum seed groups' }))
+    await user.click(screen.getByRole('checkbox', { name: 'All available for Maximum total seed groups' }))
     await user.keyboard('{Escape}')
     await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('seeds.max_total', 'all'))
     expect(within(screen.getByTestId('run-estimate')).getByText('No total limit')).toBeInTheDocument()
@@ -2756,7 +2755,7 @@ describe('ScenarioDetail', () => {
     }))
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await openSeedGroupLimit(user)
-    await user.click(screen.getByRole('checkbox', { name: 'All available for Maximum seed groups' }))
+    await user.click(screen.getByRole('checkbox', { name: 'All available for Maximum total seed groups' }))
     await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('seeds.max_total', 'all'))
     await user.click(screen.getByRole('button', { name: 'Reset to 5' }))
     await user.keyboard('{Escape}')
@@ -2833,14 +2832,14 @@ describe('ScenarioDetail', () => {
     })
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await screen.findByRole('table', { name: 'Selected datasets' })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit Maximum seed groups' })).toHaveTextContent('Up to 5'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^5$/))
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
     await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
     await setSeedGroupLimit(user, '1')
     await user.clear(screen.getByTestId('scenario-param-scope'))
     await user.type(screen.getByTestId('scenario-param-scope'), 'one')
     await screen.findByText('Select a permitted source: harmbench, ds_a')
-    expect(screen.getByRole('button', { name: 'Edit Maximum seed groups' })).toHaveTextContent('Up to 1')
+    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^1$/)
     expect(mockEstimateRun.mock.calls.some((call) =>
       call[1].scenario_params?.scope === 'one' && call[1].seeds === undefined,
     )).toBe(true)
@@ -2858,12 +2857,12 @@ describe('ScenarioDetail', () => {
 
     const problems = screen.getByTestId('launch-problems')
     expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      'Maximum seed groups must be a positive integer.Go to datasets',
+      'Maximum total seed groups must be a positive integer.Go to datasets',
     ])
     const goTo = within(problems).getByRole('button', { name: 'Go to datasets' })
     await waitFor(() => expect(goTo).toHaveFocus())
     await user.click(goTo)
-    expect(screen.getByRole('button', { name: 'Edit Maximum seed groups' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveFocus()
     expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toHaveFocus()
     expect(mockStartRun).not.toHaveBeenCalled()
   })
@@ -3777,20 +3776,6 @@ describe('ScenarioDetail', () => {
   describe('readiness', () => {
     const LAUNCH_PATH = '/scanner/launch/foundry.red_team_agent'
     const READY: ScenarioReadiness = { bindings: [], issues: [] }
-
-    it('should show what readiness drew, keeping its line breaks', async () => {
-      const seedGroupDraw: SeedGroupDrawReport = {
-        checked_count: 3, kept_count: 2, max_total: 'all', reached_check_limit: false, datasets: [],
-        skipped: [{ reason: 'no audio', count: 1 }], techniques_without_compatible_seed_groups: [], techniques_left_out_by_maximum: [],
-        text: 'Kept 2 of 3 seed groups.\nSkipped 1: no audio.',
-      }
-      mockGetReadiness.mockResolvedValue({ ...READY, seed_group_draw: seedGroupDraw })
-      renderDetail(LAUNCH_PATH)
-
-      const report = await screen.findByTestId('seed-group-draw-report')
-      expect(report.textContent).toBe(seedGroupDraw.text)
-      expect(screen.getByRole('region', { name: 'Datasets' })).toContainElement(report)
-    })
 
     it('should keep Confirm disabled until readiness answers for the request the estimate sizes', async () => {
       const user = userEvent.setup()

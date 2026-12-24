@@ -648,7 +648,7 @@ describe('ScenarioPresetEditor edit mode', () => {
 
     await user.click(await screen.findByRole('combobox', { name: 'Add dataset' }))
     await user.click(screen.getByRole('option', { name: 'xstest (Unknown)', exact: true }))
-    await editLimit(user, 'Maximum seed groups', '25')
+    await editLimit(user, 'Maximum total seed groups', '25')
     await user.click(screen.getByTestId('save-preset-btn'))
 
     await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
@@ -705,7 +705,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     const user = userEvent.setup()
     renderEdit()
 
-    await editLimit(user, 'Maximum seed groups', '0')
+    await editLimit(user, 'Maximum total seed groups', '0')
     await user.keyboard('{Escape}')
     await user.click(screen.getByTestId('save-preset-btn'))
 
@@ -728,7 +728,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     renderEdit()
 
     expect(await screen.findByRole('combobox', { name: 'Add dataset' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Edit Maximum seed groups' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit Maximum total seed groups' })).not.toBeInTheDocument()
   })
 
   it('leaves the editor without saving when cancelled', async () => {
@@ -1110,10 +1110,10 @@ describe('ScenarioPresetEditor leave guard', () => {
 
     // A reset drops max_total from the request, so typing it again appends the key after
     // the fields the API had returned ahead of it.
-    await editLimit(user, 'Maximum seed groups', '30')
+    await editLimit(user, 'Maximum total seed groups', '30')
     await user.click(screen.getByRole('button', { name: /^Reset to / }))
     await user.click(screen.getByRole('button', { name: 'Done' }))
-    await editLimit(user, 'Maximum seed groups', '20')
+    await editLimit(user, 'Maximum total seed groups', '20')
 
     await expectToLeaveWithoutPrompt(user)
   })
@@ -1127,7 +1127,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     renderEdit()
 
     // The API spells an unset total out as null, and the table writes nothing instead.
-    await editLimit(user, 'Maximum seed groups', '20')
+    await editLimit(user, 'Maximum total seed groups', '20')
     await user.click(screen.getByRole('button', { name: /^Reset to / }))
 
     await expectToLeaveWithoutPrompt(user)
@@ -1195,7 +1195,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
 
     expect(await screen.findByRole('row', { name: /xstest/ })).toBeInTheDocument()
     expect(screen.queryByRole('row', { name: /harmbench/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Edit Maximum seed groups' })).toHaveTextContent('Up to 2')
+    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^2$/)
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledWith(
       STORED_PRESET.scenario_name,
       expect.objectContaining({ techniques: ['crescendo'], seeds, include_baseline: false }),
@@ -1286,7 +1286,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
 
     await act(async () => { complete(projection(2)) })
 
-    expect(screen.getByRole('button', { name: 'Edit Maximum seed groups' })).toHaveTextContent('Up to 5')
+    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^5$/)
   })
 
   it('stops the preview spinner when an invalid edit cancels the pending request', async () => {

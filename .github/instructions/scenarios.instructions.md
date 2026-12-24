@@ -223,7 +223,7 @@ never a reason to refuse the run. The result has an entry for every chosen datas
   runs `_check_dataset_population` once on what it drew. A `_validate_dataset_assessment_population`
   override therefore sees the drawn sample, not the whole population, so it must not refuse a sample
   for something the user can't change.
-- **The report.** Readiness and launch run the same draw and show the same `SeedGroupDrawReport`: what was
+- **The report.** Readiness and launch run the same draw and return the same `SeedGroupDrawReport`: what was
   checked and kept, a line for each chosen dataset, and why groups were skipped. Launch saves its
   sample with the run under `SEED_GROUP_DRAW_METADATA_KEY`; readiness discards its own. They are two random
   samples, so they can keep different numbers.

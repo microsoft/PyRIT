@@ -225,7 +225,7 @@ await output_scenario_async(demo_result)  # type: ignore
 # ### CoPyRIT
 #
 # In the scenario form, select `technique.sweep`, the objective target, and one or more datasets.
-# You can also set filters and **Maximum seed groups**, which is 5 by default. All registered
+# You can also set filters and **Maximum total seed groups**, which is 5 by default. All registered
 # techniques are selectable; the `light` techniques run when you select none. Readiness reports a missing dataset selection
 # before launch.
 #

@@ -26,7 +26,7 @@ export default function DatasetLimitControl({
   const control = <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
     <PopoverTrigger disableButtonEnhancement>
       <Button appearance="transparent" className={styles.limitButton} disabled={disabled}
-        aria-label={`Edit ${label}`} data-dataset-limit>{limit === 'all' ? 'All available' : `Up to ${limit.toLocaleString()}`}</Button>
+        aria-label={`Edit ${label}`} data-dataset-limit>{limit === 'all' ? 'All available' : limit.toLocaleString()}</Button>
     </PopoverTrigger>
     <PopoverSurface aria-label={`Edit ${label}`}>
       <div className={styles.limitEditor}>

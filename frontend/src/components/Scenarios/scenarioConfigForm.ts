@@ -53,7 +53,7 @@ interface TechniqueOptions {
  * Whether a query carries nothing the scenario would not already do. A preset that says
  * nothing about seed groups should stay silent about them.
  */
-function seedQueryIsEmpty(query: SeedGroupQuery): boolean {
+function seedGroupQueryIsEmpty(query: SeedGroupQuery): boolean {
   return (
     (query.dataset_names ?? []).length === 0 &&
     query.harm_categories == null &&
@@ -136,7 +136,7 @@ export function buildScenarioConfig({
   }
 
   const config: ScenarioConfigFields = { techniques, include_baseline: includeBaseline }
-  if (!seedQueryIsEmpty(seeds)) {
+  if (!seedGroupQueryIsEmpty(seeds)) {
     config.seeds = seeds
   }
   if (scenarioParams) {

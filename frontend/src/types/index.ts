@@ -2037,8 +2037,6 @@ export interface SeedGroupDrawReport {
   skip_reasons: { reason: string; count: number }[]
   techniques_without_compatible_seed_groups: string[]
   techniques_left_out_by_maximum: string[]
-  /** The whole report, shown as is. */
-  text: string
 }
 
 export interface ScenarioDatasetOptions {

@@ -272,7 +272,7 @@ class AttackSeedGroupDrawer:
             if self._checked_count_by_dataset[name]:
                 return None
             if has_unchecked or _normalize_dataset_name(name) in datasets_with_objectives:
-                return f"none among the {checked_count:,} checked"
+                return f"has no seed groups among the {checked_count:,} checked"
             filtered = self._query.harm_categories or self._query.data_types
             return "has no objectives that match the filters" if filtered else "has no objectives"
 

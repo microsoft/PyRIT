@@ -16,7 +16,6 @@ from pydantic import (
     Discriminator,
     Field,
     Tag,
-    computed_field,
     field_validator,
     model_validator,
 )
@@ -376,10 +375,9 @@ class SeedGroupDrawReport(BaseModel):
         default_factory=list, description="Techniques that can use only seed groups the maximum left out"
     )
 
-    @computed_field  # type: ignore[prop-decorator]
     @property
     def text(self) -> str:
-        """The report as every surface shows it."""
+        """The report as lines of text, for the command line, logs, and errors."""
         lines = [f"Checked {self.checked_count:,} seed groups and kept {self.kept_count:,}."]
         width = max((len(dataset.name) for dataset in self.datasets), default=0)
         for dataset in self.datasets:
@@ -402,6 +400,29 @@ class SeedGroupDrawReport(BaseModel):
                 "Try again, choose other datasets, or loosen the filters."
             )
         return "\n".join(lines)
+
+    @property
+    def nothing_kept_message(self) -> str:
+        """Why a draw that kept nothing can't start a run, in sentences that read well on one line."""
+        names_by_reason: dict[str, list[str]] = {}
+        for dataset in self.datasets:
+            if dataset.nothing_checked_reason:
+                names_by_reason.setdefault(dataset.nothing_checked_reason, []).append(dataset.name)
+        sentences = ["No seed group in the selected datasets can run."]
+        for reason, names in names_by_reason.items():
+            if len(names) > 1:
+                sentences.append(f"{', '.join(names[:-1])} and {names[-1]} {reason.replace('has', 'have', 1)}.")
+            else:
+                sentences.append(f"{names[0]} {reason}.")
+        for skip in self.skip_reasons:
+            noun = "seed group" if skip.count == 1 else "seed groups"
+            sentences.append(f"Skipped {skip.count:,} {noun}: {skip.reason.rstrip('.')}.")
+        if self.reached_check_limit:
+            sentences.append(
+                f"Stopped after checking {self.checked_count:,} seed groups. "
+                "Try again, choose other datasets, or loosen the filters."
+            )
+        return " ".join(sentences)
 
 
 class ScenarioDatasetSettings(BaseModel):

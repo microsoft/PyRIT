@@ -159,8 +159,8 @@ describe('scenario launch requests', () => {
     ['rejected technique edits', { techniqueEditError: 'Fix the technique settings before launch.' },
       { field: null, message: 'Fix the technique settings before launch.' }],
     ['an invalid dataset limit', {
-      datasetProblems: [{ message: 'Maximum seed groups must be a positive integer.', datasetControl: 'limit' }],
-    }, { field: 'datasets', message: 'Maximum seed groups must be a positive integer.', datasetControl: 'limit' }],
+      datasetProblems: [{ message: 'Maximum total seed groups must be a positive integer.', datasetControl: 'limit' }],
+    }, { field: 'datasets', message: 'Maximum total seed groups must be a positive integer.', datasetControl: 'limit' }],
     ['an invalid dataset filter', { datasetProblems: [{ message: 'Select at least one data type.' }] },
       { field: 'datasets', message: 'Select at least one data type.' }],
     ['too few datasets', { datasetSelectionError: 'Select a dataset.' },
@@ -187,7 +187,7 @@ describe('scenario launch requests', () => {
       linkedDatasetError: 'Linked problem.',
       datasetSelectionError: 'Select at least 2 datasets.',
       datasetProblems: [
-        { message: 'Maximum seed groups must be a positive integer.', datasetControl: 'limit' },
+        { message: 'Maximum total seed groups must be a positive integer.', datasetControl: 'limit' },
         { message: 'Select at least one data type.' },
       ],
       techniques: [],
@@ -199,7 +199,7 @@ describe('scenario launch requests', () => {
       problems: [
         { field: 'target', message: 'Select a target.' },
         { field: 'techniques', message: 'Select at least one attack technique.' },
-        { field: 'datasets', message: 'Maximum seed groups must be a positive integer.', datasetControl: 'limit' },
+        { field: 'datasets', message: 'Maximum total seed groups must be a positive integer.', datasetControl: 'limit' },
         { field: 'datasets', message: 'Select at least one data type.' },
         { field: 'datasets', message: 'Select at least 2 datasets.', datasetControl: 'picker' },
         { field: null, message: 'Linked problem.' },

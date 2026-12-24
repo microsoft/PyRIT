@@ -452,7 +452,11 @@ async def test_a_draw_that_keeps_nothing_stores_nothing_and_says_why_async() -> 
     ("techniques", "policy", "expected"),
     [
         (("objective_only",), "skip", "No usable selected techniques.*'objective_only' skips 2 group"),
-        (("objective_only", "user_prompt"), "raise", "(?s)No seed group in the selected datasets can run.*Skipped 2"),
+        (
+            ("objective_only", "user_prompt"),
+            "raise",
+            "No seed group in the selected datasets can run.*Skipped 2 seed groups",
+        ),
     ],
     ids=["no_usable_technique", "raise_policy"],
 )
@@ -691,7 +695,7 @@ async def test_compatible_listing_offers_what_stored_facts_allow_and_readiness_r
         assert "ASSERT generation metadata" in await _refusal_async(name)
 
 
-async def test_a_listed_dataset_whose_groups_cannot_be_built_is_refused_by_name_async() -> None:
+async def test_a_listed_dataset_whose_groups_cannot_be_built_is_refused_with_the_reason_async() -> None:
     objective = (
         make_assert_result(config=make_assert_config(group_count=1, include_adversarial_prompt=False))
         .seed_groups[0]
@@ -712,7 +716,7 @@ async def test_a_listed_dataset_whose_groups_cannot_be_built_is_refused_by_name_
     assert await _listing_scenario().get_compatible_dataset_names_async(
         dataset_names=["broken"], loaded_dataset_names=["broken"]
     ) == ["broken"]
-    assert re.search(r"(?s)broken  kept 0 of 1.*Inconsistent roles", await _refusal_async("broken"))
+    assert re.search(r"Skipped 1 seed group: .*Inconsistent roles", await _refusal_async("broken"))
 
 
 async def test_compatible_listing_keeps_subset_restrictions_and_mixed_datasets_async() -> None:
