@@ -576,6 +576,32 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         """
         return self._adversarial_config
 
+    def get_targets(self, *, expectation: ScoringExpectation | None = None) -> list[PromptTarget]:
+        """
+        Get every target an execution of this attack sends to.
+
+        Includes the objective target, the planner's adversarial chat, the objective scoring targets for
+        ``expectation``, the targets of the step attack (such as its converters and step scorer), the step
+        refusal scorer's chat targets, and the combine converter's target.
+
+        Args:
+            expectation (ScoringExpectation | None): The execution's scoring question, as its parameters give it.
+                None is one without conditions.
+
+        Returns:
+            list[PromptTarget]: The distinct targets, the objective target first.
+        """
+        targets = super().get_targets(expectation=expectation)
+        targets.extend(self._step_attack.get_targets())
+        if self._step_refusal_scorer is not None:
+            targets.extend(self._step_refusal_scorer.get_chat_targets())
+        if (
+            self._combine_converter is not None
+            and (combine_target := self._combine_converter.get_converter_target()) is not None
+        ):
+            targets.append(combine_target)
+        return list({id(target): target for target in targets}.values())
+
     @property
     def active_executions(self) -> tuple[ActiveAttackExecution, ...]:
         """The steps being sent now, one per running execution, through the executors that send them."""

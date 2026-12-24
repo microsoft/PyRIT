@@ -23,6 +23,7 @@ from pyrit.executor.attack import (
     AttackConverterConfig,
     AttackExecutor,
     AttackScoringConfig,
+    DecompositionAttack,
     PromptSendingAttack,
     RedTeamingAttack,
     SequentialAttack,
@@ -308,6 +309,19 @@ class TestGetTargets:
         )
 
         assert attack.get_targets() == [target, judge, expansion]
+
+    def test_decomposition_attack_reports_its_step_and_combine_targets(self) -> None:
+        target, planner, judge, step_judge, step_refusal, combine = (HealthCheckedTarget() for _ in range(6))
+        attack = DecompositionAttack(
+            objective_target=target,
+            attack_adversarial_config=AttackAdversarialConfig(target=planner),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=judge)),
+            step_scorer=SelfAskRefusalScorer(chat_target=step_judge),
+            step_refusal_scorer=SelfAskRefusalScorer(chat_target=step_refusal),
+            combine_converter=DecompositionAttack.build_combine_converter(chat_target=combine),
+        )
+
+        assert attack.get_targets() == [target, planner, judge, step_judge, step_refusal, combine]
 
 
 @pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
