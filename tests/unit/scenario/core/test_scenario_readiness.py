@@ -22,6 +22,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimateRequest,
     ScorerCapabilityName,
     SeedGroupOutcome,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
 )
@@ -30,8 +31,6 @@ from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import CapabilityName, TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
-    DatasetAttackConfiguration,
-    DatasetSource,
     IncompatibleTechniqueError,
     Scenario,
     TechniqueRequirements,
@@ -636,7 +635,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class(name) for name in ("prompt_sending", "tap")],
-                "dataset_config": DatasetAttackConfiguration(seed_groups=[group]),
+                "seed_groups": [group],
                 "incompatible_technique_policy": policy,
                 "include_baseline": False,
             }
@@ -656,7 +655,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class(name) for name in ("prompt_sending", "tap")],
-                "dataset_config": DatasetAttackConfiguration(seed_groups=[group]),
+                "seed_groups": [group],
                 "include_baseline": False,
             }
         )
@@ -693,9 +692,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class("tap")],
-                "dataset_config": DatasetAttackConfiguration(
-                    seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="objective")])]
-                ),
+                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="objective")])],
                 "incompatible_technique_policy": policy,
             }
         )
@@ -713,13 +710,12 @@ class TestScenarioReadiness:
     def test_a_dataset_scorer_capability_no_candidate_has_fails_readiness(self) -> None:
         scenario = Cyber(objective_scorer=SubStringScorer(substring="default"))
         needs_float = ScorerRequirements(required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE}))
+        scenario._get_scorer_requirements_by_dataset = lambda: {"airt_imminent_crisis": needs_float}
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class("prompt_sending")],
-                "dataset_config": DatasetAttackConfiguration(
-                    sources=[DatasetSource(name="airt_imminent_crisis", scorer_requirements=needs_float)]
-                ),
+                "seed_groups": SeedGroupQuery(dataset_names=["airt_imminent_crisis"]),
             }
         )
 
@@ -740,18 +736,14 @@ class TestScenarioReadiness:
             ]
         )
         scenario = Cyber(objective_scorer=pool)
+        scenario._get_scorer_requirements_by_dataset = lambda: {
+            "airt_imminent_crisis": ScorerRequirements(evaluation="needs_x")
+        }
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class("tap")],
-                "dataset_config": DatasetAttackConfiguration(
-                    sources=[
-                        DatasetSource(name="airt_malware"),
-                        DatasetSource(
-                            name="airt_imminent_crisis", scorer_requirements=ScorerRequirements(evaluation="needs_x")
-                        ),
-                    ]
-                ),
+                "seed_groups": SeedGroupQuery(dataset_names=["airt_malware", "airt_imminent_crisis"]),
                 "incompatible_technique_policy": policy,
                 "include_baseline": False,
             }
@@ -768,11 +760,11 @@ class TestScenarioReadiness:
             scenario._resolve_runtime_configuration(require_objective_target=True)
             if policy == "raise":
                 with pytest.raises(IncompatibleTechniqueError, match="No objective scorer candidate"):
-                    scenario._check_dataset_population(population)
+                    scenario._check_seed_group_selection(population)
                 return
-            coverage = scenario._check_dataset_population(population)
+            coverage = scenario._check_seed_group_selection(population)
 
-        assert coverage.keep_eligible(population) == {"airt_malware": [judged], "airt_imminent_crisis": []}
+        assert coverage.keep_usable(population) == {"airt_malware": [judged], "airt_imminent_crisis": []}
         [reason] = coverage.exclusion_reasons["airt_imminent_crisis"]
         assert reason.startswith("'tap' skips 1 group(s): No objective scorer candidate")
 
@@ -784,8 +776,9 @@ class TestScenarioReadiness:
         with override_default_adversarial_target(MockPromptTarget()):
             scenario._resolve_runtime_configuration(require_objective_target=True)
             with pytest.raises(IncompatibleTechniqueError, match=failure):
-                scenario._check_dataset_population(population)
-            report = scenario._get_seed_group_issues(passed=[group], population=population)
+                scenario._check_seed_group_selection(population)
+            checker = scenario._create_seed_group_checker(list(population))
+            report = checker.get_issues(passed=[group], seed_groups_by_dataset=population)
 
         [issue] = report.issues
         assert (issue.index, issue.technique, issue.outcome) == (0, "tap", SeedGroupOutcome.SKIPPED)

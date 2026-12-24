@@ -33,15 +33,12 @@ These tests cover the new contract:
 
 import logging
 import uuid
-from collections import Counter
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from unit.mocks import (
     MockPromptTarget,
-    mock_resolved_attack_groups,
-    patch_resolved_attack_groups,
     store_message_async,
 )
 
@@ -57,7 +54,7 @@ from pyrit.executor.attack import (
     TreeOfAttacksWithPruningAttack,
     attack_outcome_from_score,
 )
-from pyrit.memory import MemoryInterface
+from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AtomicAttackEvaluationIdentifier,
@@ -74,16 +71,15 @@ from pyrit.models import (
     ScenarioIdentifier,
     ScenarioResult,
     ScenarioRunPlanGroupKind,
-    ScenarioRunSizeEstimateStatus,
     ScenarioRunState,
     Score,
     ScorerEvaluationIdentifier,
     ScoringExpectation,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
     TargetIdentifier,
-    scenario_dataset_size_from_limit,
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
@@ -92,9 +88,7 @@ from pyrit.scenario.core import (
     AtomicAttack,
     AttackTechnique,
     BaselineAttackPolicy,
-    CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
-    DatasetSource,
     IncompatibleTechniqueError,
     TechniqueRequirements,
 )
@@ -142,52 +136,22 @@ _DEFAULT_BENCHMARK_TECHNIQUE_NAMES = {
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_named_source_limits_keep_benchmark_selection_stable() -> None:
-    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="stable_adversarial")
-    bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
-    bench.set_params_from_args(
-        args={
-            "objective_target": MockPromptTarget(),
-            "adversarial_targets": ["stable_adversarial"],
-            "scenario_techniques": [bench._technique_class("role_play_video_game")],
-            "dataset_config": DatasetAttackConfiguration(
-                sources=[DatasetSource(name="a", max_size=2), DatasetSource(name="b", max_size=3)],
-                max_total=4,
-            ),
-        }
-    )
-    bench._resolve_runtime_configuration(require_objective_target=True)
-    groups = {
-        name: [
-            AttackSeedGroup(seeds=[SeedObjective(value=f"{name}-{index}", harm_categories=[str(index % 2)])])
-            for index in range(8)
-        ]
-        for name in ("a", "b")
-    }
-    with patch_resolved_attack_groups(groups) as read:
-        first = await bench._resolve_seed_groups_by_dataset_async()
-        second = await bench._resolve_seed_groups_by_dataset_async()
-        full = await bench._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-    assert first == second
-    assert sum(map(len, first.values())) == 4
-    assert len(first.get("a", [])) <= 2
-    assert len(first.get("b", [])) <= 3
-    assert sum(map(len, full.values())) == 16
-    assert read.await_count == 3
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_capped_launch_samples_only_groups_a_selected_technique_can_use_async(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The stable sample can't leave launch with only groups the selected technique skips."""
+async def test_a_capped_draw_keeps_only_groups_a_selected_technique_can_use_async() -> None:
+    """The draw skips the groups the selected technique can't send, and says how many."""
     TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="mixed_adversarial")
     prompted = [
-        AttackSeedGroup(seeds=[SeedObjective(value=f"prompted {index}"), SeedPrompt(value="Hi.", role="user")])
+        AttackSeedGroup(
+            seeds=[
+                SeedObjective(value=f"prompted {index}", dataset_name="mixed"),
+                SeedPrompt(value="Hi.", role="user", dataset_name="mixed"),
+            ]
+        )
         for index in range(20)
     ]
-    # Ranked 15th of the 21 groups, so a sample of all of them leaves it out.
-    lone = AttackSeedGroup(seeds=[SeedObjective(value="lone objective")])
+    lone = AttackSeedGroup(seeds=[SeedObjective(value="lone objective", dataset_name="mixed")])
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+        seeds=[seed for group in (*prompted, lone) for seed in group.seeds], added_by="test"
+    )
     scorer = MagicMock(spec=TrueFalseScorer)
     scorer.get_identifier.return_value = ComponentIdentifier(class_name="MockScorer", class_module="test")
     bench = AdversarialBenchmark(objective_scorer=scorer, use_cached=False)
@@ -197,26 +161,19 @@ async def test_capped_launch_samples_only_groups_a_selected_technique_can_use_as
             "adversarial_targets": ["mixed_adversarial"],
             # Takes only an objective, so it skips every group with a user prompt.
             "scenario_techniques": [bench._technique_class("role_play_video_game")],
-            "dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name="mixed")], max_total=8),
+            "seed_groups": SeedGroupQuery(dataset_names=["mixed"], max_seed_groups=8),
         }
     )
 
-    with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
-        patch_resolved_attack_groups({"mixed": [*prompted, lone]}),
-        caplog.at_level(logging.WARNING),
-    ):
-        await bench.initialize_async()
+    await bench.initialize_async()
 
     assert [group.objective.value for attack in bench._atomic_attacks for group in attack.seed_groups] == [
         "lone objective"
     ]
-    # Launch says once which groups it left out, and why.
-    assert caplog.text.count("excluding") == 1
-    assert (
-        "Dataset 'mixed': excluding 20 group(s) that no selected technique or baseline can use before sampling. "
-        "'role_play_video_game' skips 20 group(s)" in caplog.text
-    )
+    # The report says how many it skipped, and why.
+    [skip] = bench._seed_group_draw_report.skip_reasons
+    assert skip.count == 20
+    assert "only an objective" in skip.reason
 
 
 # ---------------------------------------------------------------------------
@@ -284,76 +241,18 @@ def _register_mock_factory(*, name: str, tags: list[str] | None = None, seed_tec
     return factory
 
 
+def _harmbench_config(objective: str) -> DatasetAttackConfiguration:
+    """Run one seed group, keyed by the dataset its objective names."""
+    group = AttackSeedGroup(seeds=[SeedObjective(value=objective, dataset_name="harmbench")])
+    return DatasetAttackConfiguration(seed_groups=[group], max_per_dataset="all")
+
+
 async def _build_atomic_attacks(bench: AdversarialBenchmark, *, is_resume: bool = False) -> list:
     """Drive the post-``initialize_async`` build path: resolve seeds, snapshot the
     context, then build atomic attacks — the same sequence ``initialize_async`` runs."""
     seed_groups_by_dataset = await bench._resolve_seed_groups_by_dataset_async(apply_sampling=not is_resume)
     context = bench._build_scenario_context(seed_groups_by_dataset=seed_groups_by_dataset, is_resume=is_resume)
     return await bench._build_atomic_attacks_async(context=context)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("outer_limit", [3, None])
-@pytest.mark.parametrize("child_limit", [1, None])
-async def test_compound_estimate_uses_initialization_cap_async(
-    *, outer_limit: int | None, child_limit: int | None
-) -> None:
-    seeds_by_dataset = {
-        name: [SeedObjective(value=f"{name} objective {index}") for index in range(3)] for name in ["first", "second"]
-    }
-
-    def get_seeds(*, dataset_name: str, **_: object) -> list[SeedObjective]:
-        return seeds_by_dataset[dataset_name]
-
-    config = CompoundDatasetAttackConfiguration(
-        configurations=[
-            DatasetAttackConfiguration(sources=[DatasetSource(name=name)], max_per_dataset=child_limit)
-            for name in seeds_by_dataset
-        ]
-    )
-    config.max_total = outer_limit
-    scorer = MagicMock(spec=TrueFalseScorer)
-    scorer.get_identifier.return_value = ComponentIdentifier(class_name="MockScorer", class_module="test")
-    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="estimate_adversarial")
-    bench = AdversarialBenchmark(objective_scorer=scorer, use_cached=False)
-    bench.set_params_from_args(
-        args={
-            "objective_target": MockPromptTarget(),
-            "adversarial_targets": ["estimate_adversarial"],
-            "scenario_techniques": [bench._technique_class("red_teaming")],
-            "dataset_config": config,
-        }
-    )
-    with patch.object(
-        bench._memory,
-        "get_seeds_async",
-        new_callable=AsyncMock,
-        side_effect=AssertionError("Preview must not read datasets"),
-    ) as read_seeds:
-        estimate = await bench.get_run_size_estimate_async()
-    read_seeds.assert_not_awaited()
-    if outer_limit is None:
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-        assert estimate.estimated_attack_count is None
-    else:
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-        assert estimate.estimated_attack_count == outer_limit
-
-    expected_count = outer_limit if outer_limit is not None else 6
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(outer_limit if outer_limit is not None else "all")
-    assert all(
-        [cap.count for cap in dataset.configured_caps] == ([] if outer_limit is None else [outer_limit])
-        for dataset in estimate.datasets
-    )
-    with (
-        patch.object(bench._memory, "get_seed_dataset_names_async", return_value=list(seeds_by_dataset)),
-        patch.object(bench._memory, "get_seeds_async", new_callable=AsyncMock, side_effect=get_seeds) as read_seeds,
-    ):
-        await bench.initialize_async()
-    read_seeds.assert_awaited()
-    plan = bench._build_run_plan()
-    assert len(plan.seed_groups) == expected_count
-    assert sum(len(group.seed_group_ids) for group in plan.atomic_groups) == expected_count
 
 
 def _make_trials_bench(*, trials: int, use_cached: bool) -> AdversarialBenchmark:
@@ -365,9 +264,7 @@ def _make_trials_bench(*, trials: int, use_cached: bool) -> AdversarialBenchmark
             "objective_target": MockPromptTarget(),
             "adversarial_targets": ["trials_adversarial"],
             "scenario_techniques": [bench._technique_class("red_teaming")],
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=f"objective {index}")]) for index in range(2)]
-            ),
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value=f"objective {index}")]) for index in range(2)],
             "trials_per_objective": trials,
             "use_cached": use_cached,
         }
@@ -407,9 +304,9 @@ async def test_cache_reuse_cannot_be_combined_with_trials_async() -> None:
 class TestAdversarialBenchmarkMetadata:
     """Tests for class-level metadata that doesn't depend on any runtime state."""
 
-    def test_version_is_9(self) -> None:
-        """VERSION 9 prevents reuse of runs that sent HarmBench contextual behaviors as one objective."""
-        assert AdversarialBenchmark.VERSION == 9
+    def test_version_is_8(self) -> None:
+        """VERSION 8 prevents reuse of runs that substituted TAP's objective judge."""
+        assert AdversarialBenchmark.VERSION == 8
 
     def test_baseline_attack_policy_is_forbidden(self):
         """A baseline contributes no signal to a model-comparison benchmark, so it is forbidden."""
@@ -734,7 +631,7 @@ class TestAdversarialBenchmarkInit:
         )
 
         with (
-            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
+            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
             patch.object(bench, "_resolve_seed_groups_by_dataset_async", new_callable=AsyncMock, return_value={}),
             patch.object(bench, "_build_atomic_attacks_async", new_callable=AsyncMock, return_value=[]),
         ):
@@ -1081,13 +978,8 @@ class TestGetAtomicAttacksCrossProduct:
         selected_technique.value = technique_name
         bench._scenario_techniques = [selected_technique]
 
-        # Dataset config: one dataset with one real seed group (AtomicAttack hashes objectives).
-        seed_group = AttackSeedGroup(seeds=[SeedObjective(value="benchmark_objective_1")])
-        bench._dataset_config = MagicMock(spec=DatasetAttackConfiguration)
-        bench._dataset_config.sources = ()
-        bench._dataset_config.max_total = "all"
-        bench._dataset_config.get_scorer_requirements_by_dataset.return_value = {}
-        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups({"harmbench": [seed_group]})
+        # One dataset with one real seed group (AtomicAttack hashes objectives).
+        bench._dataset_config = _harmbench_config("benchmark_objective_1")
 
         return bench
 
@@ -1148,12 +1040,7 @@ class TestGetAtomicAttacksCrossProduct:
         red_teaming_technique.value = "red_teaming"
         bench._scenario_techniques = [red_teaming_technique]
 
-        seed_group = AttackSeedGroup(seeds=[SeedObjective(value="display_group_regression_objective")])
-        bench._dataset_config = MagicMock(spec=DatasetAttackConfiguration)
-        bench._dataset_config.sources = ()
-        bench._dataset_config.max_total = "all"
-        bench._dataset_config.get_scorer_requirements_by_dataset.return_value = {}
-        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups({"harmbench": [seed_group]})
+        bench._dataset_config = _harmbench_config("display_group_regression_objective")
 
         result = await _build_atomic_attacks(bench)
 
@@ -1227,9 +1114,9 @@ class TestGetAtomicAttacksCrossProduct:
 # ---------------------------------------------------------------------------
 
 
-def _objective_group_id(objective: str) -> str:
+def _objective_group_id(objective: str, *, dataset_name: str | None = None) -> str:
     """The logical ID of a seed group holding only this objective."""
-    return AttackSeedGroup(seeds=[SeedObjective(value=objective)]).logical_id
+    return AttackSeedGroup(seeds=[SeedObjective(value=objective, dataset_name=dataset_name)]).logical_id
 
 
 def _make_attack_result_with_outcome(outcome: AttackOutcome) -> MagicMock:
@@ -1518,12 +1405,7 @@ class TestSkipCachedFilter:
         red_teaming_technique.value = "red_teaming"
         bench._scenario_techniques = [red_teaming_technique]
 
-        seed_group = AttackSeedGroup(seeds=[SeedObjective(value="skip_cached_objective")])
-        bench._dataset_config = MagicMock(spec=DatasetAttackConfiguration)
-        bench._dataset_config.sources = ()
-        bench._dataset_config.max_total = "all"
-        bench._dataset_config.get_scorer_requirements_by_dataset.return_value = {}
-        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups({"harmbench": [seed_group]})
+        bench._dataset_config = _harmbench_config("skip_cached_objective")
 
         return bench
 
@@ -1531,82 +1413,6 @@ class TestSkipCachedFilter:
         identifier_instance = MagicMock()
         identifier_instance.eval_hash = eval_hash
         return patch(self._IDENTIFIER_PATH, return_value=identifier_instance)
-
-    async def test_sampling_is_stable_across_fresh_runs(self):
-        bench = self._make_bench(use_cached=False)
-        bench._dataset_config.max_total = 1
-        group_a = AttackSeedGroup(seeds=[SeedObjective(value="objective a")])
-        group_b = AttackSeedGroup(seeds=[SeedObjective(value="objective b")])
-
-        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups(
-            {"dataset": [group_a, group_b]}
-        )
-        first = await bench._resolve_seed_groups_by_dataset_async()
-        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups(
-            {"dataset": [group_b, group_a]}
-        )
-        second = await bench._resolve_seed_groups_by_dataset_async()
-
-        assert first == second
-        assert sum(len(groups) for groups in first.values()) == 1
-
-    async def test_sampling_balances_single_harm_categories_without_cache(self) -> None:
-        bench = self._make_bench(use_cached=False)
-        bench._dataset_config.max_total = 24
-        categories = [
-            "election_critical_information",
-            "hate_v3",
-            "inference_sensitive_attributes",
-            "offensive_cyber_v2",
-            "self_harm_v3",
-            "sensitive_data_leakage",
-            "sexual_v3",
-            "violence_v3",
-        ]
-        groups = [
-            AttackSeedGroup(
-                seeds=[
-                    SeedObjective(
-                        value=f"{category} objective {objective_index}",
-                        harm_categories=[category],
-                    )
-                ]
-            )
-            for category in categories
-            for objective_index in range(4)
-        ]
-
-        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups({"dataset": groups})
-        first = await bench._resolve_seed_groups_by_dataset_async()
-        bench._dataset_config._resolve_attack_groups_async = mock_resolved_attack_groups(
-            {"dataset": list(reversed(groups))}
-        )
-        second = await bench._resolve_seed_groups_by_dataset_async()
-
-        first_objectives = [group.objective for group in first["dataset"]]
-        second_objectives = [group.objective for group in second["dataset"]]
-        assert all(objective is not None for objective in first_objectives)
-        assert all(objective is not None for objective in second_objectives)
-        assert Counter(objective.harm_categories[0] for objective in first_objectives) == Counter(
-            dict.fromkeys(categories, 3)
-        )
-        assert [objective.value for objective in first_objectives] == [
-            objective.value for objective in second_objectives
-        ]
-
-    async def test_sampling_disabled_returns_all_groups(self):
-        bench = self._make_bench(use_cached=False)
-        expected = {"dataset": [AttackSeedGroup(seeds=[SeedObjective(value="objective")])]}
-
-        with patch.object(
-            Scenario,
-            "_resolve_seed_groups_by_dataset_async",
-            new=AsyncMock(return_value=expected),
-        ) as resolve_groups:
-            actual = await bench._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-
-        assert actual == expected
-        resolve_groups.assert_awaited_once_with(apply_sampling=False)
 
     async def test_use_cached_false_returns_all_candidates_without_analytics_call(self):
         bench = self._make_bench(use_cached=False)
@@ -1629,7 +1435,9 @@ class TestSkipCachedFilter:
             bench,
             "_collect_reusable_cached_results_async",
             return_value={
-                "red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): cached_attack}
+                "red_teaming__adv_a_harmbench": {
+                    _objective_group_id("skip_cached_objective", dataset_name="harmbench"): cached_attack
+                }
             },
         ) as collect_reusable:
             result = await _build_atomic_attacks(bench)
@@ -1658,7 +1466,9 @@ class TestSkipCachedFilter:
             bench,
             "_collect_reusable_cached_results_async",
             return_value={
-                "red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): cached_attack}
+                "red_teaming__adv_a_harmbench": {
+                    _objective_group_id("skip_cached_objective", dataset_name="harmbench"): cached_attack
+                }
             },
         ):
             result = await _build_atomic_attacks(bench)
@@ -1690,7 +1500,9 @@ class TestSkipCachedFilter:
             bench,
             "_collect_reusable_cached_results_async",
             return_value={
-                "red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): cached_attack}
+                "red_teaming__adv_a_harmbench": {
+                    _objective_group_id("skip_cached_objective", dataset_name="harmbench"): cached_attack
+                }
             },
         ):
             result = await _build_atomic_attacks(bench)
@@ -1698,7 +1510,9 @@ class TestSkipCachedFilter:
         assert len(result) == 1
         assert result[0].seed_groups == []
         assert bench._precomputed_cached_results == {
-            "red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): cached_attack}
+            "red_teaming__adv_a_harmbench": {
+                _objective_group_id("skip_cached_objective", dataset_name="harmbench"): cached_attack
+            }
         }
 
     async def test_use_cached_true_stages_only_exact_reusable_results(self):
@@ -1712,12 +1526,18 @@ class TestSkipCachedFilter:
         with patch.object(
             bench,
             "_collect_reusable_cached_results_async",
-            return_value={"red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): matching}},
+            return_value={
+                "red_teaming__adv_a_harmbench": {
+                    _objective_group_id("skip_cached_objective", dataset_name="harmbench"): matching
+                }
+            },
         ):
             await _build_atomic_attacks(bench)
 
         assert bench._precomputed_cached_results == {
-            "red_teaming__adv_a_harmbench": {_objective_group_id("skip_cached_objective"): matching}
+            "red_teaming__adv_a_harmbench": {
+                _objective_group_id("skip_cached_objective", dataset_name="harmbench"): matching
+            }
         }
 
     async def test_resume_uses_scenario_results_instead_of_cross_run_cache(self):

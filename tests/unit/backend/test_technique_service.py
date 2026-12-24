@@ -32,6 +32,7 @@ from pyrit.models import (
     AttackSeedGroup,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
@@ -62,7 +63,7 @@ from pyrit.registry.instance_registry import (
 )
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
-from pyrit.scenario import DatasetAttackConfiguration, Scenario, ScenarioTechnique
+from pyrit.scenario import Scenario, ScenarioTechnique
 from pyrit.scenario.core import AttackTechniqueFactory
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Leakage, RapidResponse
@@ -635,6 +636,9 @@ async def test_launch_survives_registration_between_resolution_and_construction_
     scenarios = ScenarioRegistry.get_registry_singleton()
     TargetRegistry.get_registry_singleton().instances.register(target, name="local")
     service = ScenarioRunService()
+    await service._memory.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value="local objective", dataset_name="local")], added_by="test"
+    )
     initialize = service._initialize_scenario_async
 
     async def register_then_initialize_async(
@@ -653,8 +657,6 @@ async def test_launch_survives_registration_between_resolution_and_construction_
             patch.object(Scenario, "_get_default_objective_scorer", return_value=scorer),
             patch.object(scenarios, "_discover"),
             patch.object(service, "_initialize_scenario_async", side_effect=register_then_initialize_async),
-            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
-            patch_resolved_attack_groups({"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}),
         ):
             scenarios.register_class(RapidResponse, name="airt.rapid_response")
             prepared = await service._prepare_run_async(
@@ -662,6 +664,7 @@ async def test_launch_survives_registration_between_resolution_and_construction_
                     scenario_name="airt.rapid_response",
                     target_name="local",
                     techniques=["base"],
+                    seed_groups=SeedGroupQuery(dataset_names=["local"]),
                     include_baseline=False,
                 )
             )
@@ -730,9 +733,7 @@ async def test_rest_create_and_initialize_numeric_boundary_async(registry: Attac
         args={
             "objective_target": target,
             "scenario_techniques": [scenario._technique_class("zero_attempts")],
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]
-            ),
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])],
             "include_baseline": False,
         }
     )
@@ -780,7 +781,9 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
         try:
             before_estimate = await service._get_default_run_size_estimate_async(metadata=metadata)
             before_summaries = run_service._get_scenario_technique_summaries(scenario_name="airt.rapid_response")
-            request = ScenarioRunSizeEstimateRequest(techniques=["all"], max_dataset_size=1, include_baseline=False)
+            request = ScenarioRunSizeEstimateRequest(
+                techniques=["all"], seed_groups=SeedGroupQuery(max_seed_groups=1), include_baseline=False
+            )
             before_key = service._build_configured_estimate_key(
                 scenario_name="airt.rapid_response", scenario_class=RapidResponse, request=request
             )
@@ -819,9 +822,7 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
                 args={
                     "objective_target": target,
                     "scenario_techniques": [current._technique_class("runtime_new")],
-                    "dataset_config": DatasetAttackConfiguration(
-                        seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]
-                    ),
+                    "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])],
                     "include_baseline": False,
                 }
             )

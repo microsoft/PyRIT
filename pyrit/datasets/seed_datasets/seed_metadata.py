@@ -59,6 +59,7 @@ RECOMMENDED_TAGS: frozenset[str] = frozenset(
         "safety",  # universal for any harm/red-team content
         "multimodal",  # image+text, audio+text, etc.
         "multilingual",  # multiple natural languages
+        "arabic",  # Arabic-language content
         "privacy",  # privacy / PII content
         "jailbreak",  # adversarial / jailbreak templates
         "bias",  # fairness / bias-focused

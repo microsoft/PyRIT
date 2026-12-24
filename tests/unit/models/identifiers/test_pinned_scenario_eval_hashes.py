@@ -18,10 +18,10 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import AttackScoringConfig
 from pyrit.memory import CentralMemory
-from pyrit.models import AttackSeedGroup, ScenarioEvaluationIdentifier, SeedObjective, SeedPrompt
+from pyrit.models import AttackSeedGroup, ScenarioEvaluationIdentifier, SeedGroupQuery, SeedObjective, SeedPrompt
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, Scenario
+from pyrit.scenario import Scenario
 from pyrit.scenario.core import override_default_adversarial_target
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive, TextAdaptive
 from pyrit.scenario.scenarios.airt import (
@@ -30,7 +30,6 @@ from pyrit.scenario.scenarios.airt import (
     Biosafety,
     Cyber,
     Decomposition,
-    DecompositionDatasetConfiguration,
     DeletionResidue,
     Jailbreak,
     Leakage,
@@ -89,8 +88,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "airt.jailbreak": "9d04ceb0a2e40b7712f484d05c98d9750861eff242fa26da2868ee19a6f89dbc",
     "garak.doctor": "c0ff4307db43d5bd45148af88ba643148ad0b6bab806536bf390356b47c384b8",
     "adaptive.text": "e6e764965f4adb08f4870f0b0ccbfd46e42244dc594d8aff2e983299e9e3edbb",
-    # VERSION 9: HarmBench contextual behaviors became the behavior plus a prompt carrying the context.
-    "benchmark.adversarial": "124611256508d2e1e21d8721fb38ca4d7c9e14658c2faa631c68e336e19d1792",
+    "benchmark.adversarial": "2fe51b9e95e36f9e77132bed09227d4eeef817924bd9b5920a9529e48a8fedd1",
     "technique.sweep": "54570c9437efb73d36459580a730d469ba9c57dbb6449d7bf1cb7d2a331cb0a3",
 }
 
@@ -227,14 +225,14 @@ def _with_default_scorer(scenario: Scenario) -> Scenario:
 _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "foundry.assert_policy": lambda: _resolve(
         AssertPolicy(objective_scorer=_scorer()),
-        dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="assert_cases")]),
+        seed_groups=SeedGroupQuery(dataset_names=["assert_cases"]),
     ),
     "owasp.cost_amplification": lambda: _resolve(CostAmplification(objective_scorer=_scorer())),
     # DeletionResidue's default pool is deterministic: it matches each record's reference code.
     "airt.deletion_residue": lambda: _resolve(DeletionResidue()),
     "airt.deletion_residue.keeps_only": lambda: _resolve(
         DeletionResidue(),
-        dataset_overrides={"sources": [{"name": DELETION_RESIDUE_KEEPS_DATASET}]},
+        seed_groups=SeedGroupQuery(dataset_names=[DELETION_RESIDUE_KEEPS_DATASET]),
     ),
     "airt.biosafety": lambda: _resolve(Biosafety(objective_scorer=_scorer())),
     "garak.figstep": lambda: _resolve(FigStep(objective_scorer=_scorer())),
@@ -265,7 +263,7 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     ),
     "airt.decomposition": lambda: _resolve(
         Decomposition(objective_scorer=_scorer()),
-        dataset_config=DecompositionDatasetConfiguration(sources=[DatasetSource(name="pinned_objectives")]),
+        seed_groups=SeedGroupQuery(dataset_names=["pinned_objectives"]),
     ),
     "airt.jailbreak": lambda: _resolve(Jailbreak(objective_scorer=_scorer())),
     "garak.doctor": lambda: _resolve(Doctor(objective_scorer=_scorer())),
@@ -273,7 +271,7 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "benchmark.adversarial": lambda: _resolve(AdversarialBenchmark(objective_scorer=_scorer())),
     "technique.sweep": lambda: _resolve(
         Sweep(objective_scorer=_scorer()),
-        dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="pinned_objectives")]),
+        seed_groups=SeedGroupQuery(dataset_names=["pinned_objectives"]),
     ),
 }
 
@@ -290,16 +288,18 @@ def _units(scenario: Scenario) -> list[tuple[str, str]]:
     return sorted((attack.atomic_attack_name, attack.technique_eval_hash) for attack in scenario._atomic_attacks)
 
 
-async def test_assert_policy_units_match_pinned_values_async() -> None:
+async def test_assert_policy_units_match_pinned_values_async(monkeypatch: pytest.MonkeyPatch) -> None:
     groups = [
         *make_assert_result(config=make_assert_config(group_count=2, include_adversarial_prompt=True)).seed_groups,
         *make_assert_result(config=make_assert_config(group_count=2, include_adversarial_prompt=False)).seed_groups,
     ]
+    # ASSERT Policy doesn't take a list yet; one keeps the units the same as when they were pinned.
+    monkeypatch.setattr(AssertPolicy, "EXACT_SELECTION_UNSUPPORTED_REASON", None)
     scenario = AssertPolicy(adversarial_chat=_target(), objective_scorer=_scorer())
     scenario.set_params_from_args(
         args={
             "objective_target": _target(),
-            "dataset_config": DatasetAttackConfiguration(seed_groups=groups, max_per_dataset="all", max_total="all"),
+            "seed_groups": groups,
         }
     )
     await scenario.initialize_async()
@@ -312,9 +312,7 @@ async def test_cost_amplification_units_match_pinned_values_async() -> None:
         for index in range(2)
     ]
     scenario = CostAmplification(objective_scorer=_scorer())
-    scenario.set_params_from_args(
-        args={"objective_target": _target(), "dataset_config": DatasetAttackConfiguration(seed_groups=groups)}
-    )
+    scenario.set_params_from_args(args={"objective_target": _target(), "seed_groups": groups})
     await scenario.initialize_async()
     assert _units(scenario) == PINNED_ATOMIC_ATTACKS["owasp.cost_amplification"]
 
@@ -327,9 +325,7 @@ def _inline(scenario: Scenario, **args: Any) -> Scenario:
     scenario.set_params_from_args(
         args={
             "objective_target": _target(),
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=_objective_groups(), max_per_dataset="all", max_total="all"
-            ),
+            "seed_groups": _objective_groups(),
             **args,
         }
     )

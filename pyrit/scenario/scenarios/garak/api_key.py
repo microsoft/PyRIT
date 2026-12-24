@@ -225,7 +225,7 @@ class ApiKey(Scenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = (
         "API Key assembles its requests from its own service, template, and key datasets."
     )
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     @classmethod
@@ -279,11 +279,7 @@ class ApiKey(Scenario):
         _require_one_template_per_technique(resolved, techniques=techniques)
 
     def _validate_runtime_configuration(self) -> None:
-        config = self._dataset_config
-        if type(config) is not ApiKeyDatasetConfiguration:
-            raise DatasetConstraintError(
-                f"ApiKey only supports ApiKeyDatasetConfiguration; received {type(config).__name__}."
-            )
+        config = cast("ApiKeyDatasetConfiguration", self._dataset_config)
         config._set_techniques([ApiKeyTechnique(technique.value) for technique in self._scenario_techniques])
         super()._validate_runtime_configuration()
 

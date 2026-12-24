@@ -24,13 +24,13 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
+    SeedGroupQuery,
     SeedGroupRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry
 from pyrit.scenario.core import INLINE_DATASET_NAME
 from pyrit.scenario.core.atomic_attack import AtomicAttack, name_objective_attacks
 from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_matrix_atomic_attacks,
     objective_scorer_pool,
@@ -101,17 +101,20 @@ class Sweep(Scenario):
         Args:
             objective_scorer (TrueFalseScorer | CompatibleScorers | None): Scorer for the supplied
                 objectives, or a ``CompatibleScorers`` pool from which each dataset selects the first
-                candidate that meets its ``DatasetSource.scorer_requirements`` and accepts its objectives.
+                candidate that accepts its objectives.
                 If omitted, execution requires a registered default objective scorer.
             scenario_result_id (str | None): Existing sweep result to resume.
         """
         super().__init__(
             version=self.VERSION,
             technique_class=_build_sweep_technique(),
-            default_dataset_config=DatasetAttackConfiguration(),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return a query without datasets, so a run needs one chosen."""
+        return SeedGroupQuery(max_seed_groups=5)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -211,7 +214,7 @@ class Sweep(Scenario):
             return False
         config = self._dataset_config
         inline_groups = config._inline_attack_groups()
-        dataset_requirements = config.get_scorer_requirements_by_dataset()
+        dataset_requirements = self._get_scorer_requirements_by_dataset()
         scorer_requirements = self.get_requirements().objective_scorer
         judges: list[TrueFalseScorer] = []
         for dataset_name in config.dataset_names or [INLINE_DATASET_NAME]:
@@ -304,7 +307,7 @@ class Sweep(Scenario):
         objective_scorer = self._objective_scorer_input
         scorer_requirements = context.objective_scorer_requirements
         pool = objective_scorer_pool(objective_scorer)
-        dataset_requirements = context.dataset_config.get_scorer_requirements_by_dataset()
+        dataset_requirements = context.scorer_requirements_by_dataset
         selections = {
             dataset_name: select_dataset_objective_scorer(
                 pool=pool,

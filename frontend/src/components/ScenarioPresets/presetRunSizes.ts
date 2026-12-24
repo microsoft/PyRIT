@@ -31,7 +31,7 @@ export function retainPresetRunSizes(
 function presetRequest(item: ScenarioPresetResponse): ScenarioRunSizeEstimateRequest {
   return {
     ...(item.preset.techniques !== undefined ? { techniques: item.preset.techniques } : {}),
-    ...(item.preset.datasets != null ? { datasets: item.preset.datasets } : {}),
+    ...(item.preset.seed_groups != null ? { seed_groups: item.preset.seed_groups } : {}),
     ...(item.preset.include_baseline !== undefined ? { include_baseline: item.preset.include_baseline } : {}),
     ...(item.preset.scenario_params !== undefined ? { scenario_params: item.preset.scenario_params } : {}),
     ...(item.objective_scorer ? { objective_scorer: item.objective_scorer } : {}),

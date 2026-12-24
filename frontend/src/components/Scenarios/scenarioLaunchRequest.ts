@@ -5,13 +5,14 @@ import type {
   RegisteredScenario,
   RunScenarioRequest,
   ScenarioDatasetOptions,
-  ScenarioDatasetRequest,
   ScenarioDatasetSettings,
   ScenarioRunSizeEstimateRequest,
+  SeedGroupSelectionEntry,
+  SeedGroupQuery,
   TechniqueOverride,
 } from '@/types'
 
-import type { DatasetLimitKey, DatasetSettingProblem } from './datasetPresentation'
+import type { DatasetSettingProblem } from './datasetPresentation'
 
 /**
  * Common/opaque parameters the base scenario declares via
@@ -30,8 +31,7 @@ const COMMON_SCENARIO_PARAMETER_NAMES: ReadonlySet<string> = new Set([
   'scenario_techniques',
   'technique_converters',
   'local_technique_factory',
-  'dataset_config',
-  'dataset_overrides',
+  'seed_groups',
   'memory_labels',
   'operation_id',
   'max_concurrency',
@@ -54,7 +54,7 @@ export function supportsParameter(scenario: RegisteredScenario, name: string): b
 
 /** Whether a newly generated dataset can be selected: the scenario takes datasets and accepts any dataset name. */
 export function acceptsAnyNamedDataset(scenario: RegisteredScenario, options: ScenarioDatasetOptions): boolean {
-  return supportsParameter(scenario, 'dataset_config') && options.supports_overrides && options.mode === 'any'
+  return supportsParameter(scenario, 'seed_groups') && options.supports_overrides && options.mode === 'any'
 }
 
 /** A scenario that checks stored contents offers only the server's compatible choices, without general dataset actions. */
@@ -116,8 +116,8 @@ export function scenarioDynamicParameters(scenario: RegisteredScenario): Paramet
  * A scan with neither, such as one using only inline seeds, keeps its eager launch.
  */
 export function usesScenarioDatasets(scenario: RegisteredScenario, defaults: ScenarioDatasetSettings): boolean {
-  return supportsParameter(scenario, 'dataset_config') || scenario.default_datasets.length > 0
-    || defaults.sources.length > 0
+  return supportsParameter(scenario, 'seed_groups') || scenario.default_datasets.length > 0
+    || defaults.required_datasets.length > 0 || defaults.dataset_names.length > 0
 }
 
 /**
@@ -137,7 +137,9 @@ export interface ScenarioLaunchInput {
    * control for, and rendered ones whose field is untouched.
    */
   presetScenarioParams?: Record<string, unknown>
-  datasetEdits: ScenarioDatasetRequest
+  seedGroupEdits: SeedGroupQuery
+  /** A saved run's exact list, sent as is in place of the query; null otherwise. */
+  seedGroupList?: SeedGroupSelectionEntry[] | null
   /** Every dataset setting the table reports it can't use. */
   datasetProblems: readonly DatasetSettingProblem[]
   /**
@@ -173,7 +175,7 @@ export interface LaunchProblem {
    * The datasets control that owns the problem: the picker for too few datasets, or the limit with an invalid
    * value. Without one, Go to datasets moves to the Datasets section.
    */
-  datasetControl?: 'picker' | DatasetLimitKey
+  datasetControl?: 'picker' | 'limit'
 }
 
 export type BuildEstimateRequestResult =
@@ -216,7 +218,8 @@ export function buildEstimateRequest({
   dynamicParameters,
   scenarioParamValues,
   presetScenarioParams = {},
-  datasetEdits,
+  seedGroupEdits,
+  seedGroupList = null,
   datasetProblems,
   includeBaseline,
   techniqueOverride,
@@ -231,12 +234,10 @@ export function buildEstimateRequest({
   const addProblem = (field: LaunchProblemField | null, message: string | null | undefined): void => {
     if (message) problems.push({ field, message })
   }
-  const supportsDatasets = supportsParameter(scenario, 'dataset_config')
+  const supportsSeedGroups = supportsParameter(scenario, 'seed_groups')
   addProblem('techniques', techniqueSelectionProblem(scenario, techniques))
-  if (supportsDatasets) {
-    for (const { message, limitKey } of datasetProblems) {
-      problems.push(limitKey ? { field: 'datasets', message, datasetControl: limitKey } : { field: 'datasets', message })
-    }
+  if (supportsSeedGroups) {
+    for (const problem of datasetProblems) problems.push({ field: 'datasets', ...problem })
   }
   addProblem(null, linkedDatasetError)
   addProblem(null, techniqueEditError)
@@ -281,8 +282,8 @@ export function buildEstimateRequest({
   if (scenario.uses_default_adversarial_target && adversarialTargetName) {
     request.adversarial_target_name = adversarialTargetName
   }
-  if (supportsDatasets && Object.keys(datasetEdits).length > 0) {
-    request.datasets = datasetEdits
+  if (supportsSeedGroups && (seedGroupList !== null || Object.keys(seedGroupEdits).length > 0)) {
+    request.seed_groups = seedGroupList ?? seedGroupEdits
   }
   const sentPresetParams = Object.fromEntries(Object.entries(presetScenarioParams).filter(
     ([name]) => supportsPrependedConversation || !CONVERSATION_PARAMETER_NAMES.has(name),

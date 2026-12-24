@@ -86,6 +86,14 @@ class DatasetListResponse(BaseModel):
     items: list[DatasetInfo] = Field(..., description="List of available datasets")
 
 
+class CompatibleDatasetListResponse(DatasetListResponse):
+    """The datasets to offer for a scenario."""
+
+    incompatible_dataset_names: list[str] = Field(
+        default_factory=list, description="Stored datasets left out because the scenario can't run them"
+    )
+
+
 class DatasetLoadRequest(BaseModel):
     """A dataset to load from its registered provider."""
 

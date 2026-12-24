@@ -526,15 +526,14 @@ async function installRegistryMocks(page: Page): Promise<void> {
 }
 
 async function submitDuplicateName(page: Page): Promise<() => void> {
-  let releaseCreate: (() => void) | undefined;
+  let releaseCreate: () => void = () => {};
+  const createHeld = new Promise<void>((resolve) => { releaseCreate = resolve; });
   await page.route(/\/api\/converters$/, async (route) => {
     if (route.request().method() !== "POST") {
       await route.fallback();
       return;
     }
-    await new Promise<void>((resolve) => {
-      releaseCreate = resolve;
-    });
+    await createHeld;
     await route.fulfill({
       status: 409,
       contentType: "application/json",
@@ -552,7 +551,7 @@ async function submitDuplicateName(page: Page): Promise<() => void> {
   await page.getByRole("button", { name: "Save Converter" }).click();
   await expect(page.getByRole("button", { name: "Adding..." })).toBeVisible();
 
-  return () => releaseCreate?.();
+  return releaseCreate;
 }
 
 async function createCaesarConverter(page: Page, name: string): Promise<void> {
@@ -572,15 +571,14 @@ async function createTemporaryConverter(page: Page, name: string): Promise<void>
 }
 
 async function submitSlowCreate(page: Page, name: string): Promise<() => void> {
-  let releaseCreate: (() => void) | undefined;
+  let releaseCreate: () => void = () => {};
+  const createHeld = new Promise<void>((resolve) => { releaseCreate = resolve; });
   await page.route(/\/api\/converters$/, async (route) => {
     if (route.request().method() !== "POST") {
       await route.fallback();
       return;
     }
-    await new Promise<void>((resolve) => {
-      releaseCreate = resolve;
-    });
+    await createHeld;
     // Hand the request to the registry mock so the refresh the response
     // triggers has the new converter to show.
     await route.fallback();
@@ -593,7 +591,7 @@ async function submitSlowCreate(page: Page, name: string): Promise<() => void> {
   // after it is disabled, so give it time to land before pressing Escape.
   await page.waitForTimeout(250);
 
-  return () => releaseCreate?.();
+  return releaseCreate;
 }
 
 test.describe("Converter Registry", () => {

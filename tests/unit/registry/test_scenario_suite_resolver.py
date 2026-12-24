@@ -3,8 +3,10 @@
 
 """Tests for registry-backed scenario preset and suite launch resolution."""
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
@@ -12,15 +14,14 @@ import pytest
 
 from pyrit.models import (
     SCENARIO_SUITE_EXECUTION_METADATA_KEY,
-    DatasetSourceInput,
     LaunchScenarioSuiteRequest,
     ResolveScenarioPresetRequest,
-    ScenarioDatasetRequest,
     ScenarioPreset,
     ScenarioPresetLaunchDefaults,
     ScenarioSuite,
     ScenarioSuiteEntry,
     ScenarioSuiteLaunchEntrySnapshot,
+    SeedGroupQuery,
 )
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.registry import (
@@ -84,19 +85,14 @@ class TestPresetRunRequestResolution:
         assert resolved.max_retries == 0
         assert resolved.operation_id is None
         assert resolved.techniques is None
-        assert resolved.datasets is None
-        assert resolved.dataset_request is None
+        assert resolved.seed_groups is None
         assert resolved.include_baseline is None
         assert resolved.scenario_params is None
 
     def test_preset_and_launch_fields_are_preserved(self) -> None:
         preset = _preset(
             techniques=["crescendo"],
-            datasets=ScenarioDatasetRequest(
-                sources=[DatasetSourceInput(name="harmbench", max_size=10)],
-                max_total=25,
-                filters={"harm_categories": ["violence"]},
-            ),
+            seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=25, harm_categories=["violence"]),
             include_baseline=False,
             scenario_params={"max_turns": 3},
         )
@@ -115,7 +111,7 @@ class TestPresetRunRequestResolution:
 
         assert resolved.scenario_name == preset.scenario_name
         assert resolved.techniques == preset.techniques
-        assert resolved.datasets == preset.datasets
+        assert resolved.seed_groups == preset.seed_groups
         assert resolved.include_baseline is False
         assert resolved.scenario_params == preset.scenario_params
         assert resolved.target_name == "gpt4"
@@ -176,6 +172,53 @@ def test_suite_resolver_returns_ordered_child_request_and_metadata(
         "preset_name": "nightly",
         "preset_version": preset.version,
     }
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("scenario_name", "limits", "max_seed_groups"),
+    [
+        # The limits add up to 5, but the scenario's own total of 4 applied too.
+        ("foundry.red_team_agent", {"max_per_dataset": 2, "max_total": "default"}, 4),
+        # The second dataset had the scenario's old limit of 4.
+        ("airt.rapid_response", {}, 7),
+    ],
+)
+def test_a_suite_runs_a_preset_saved_before_seed_groups(
+    *,
+    registries: tuple[ScenarioSuiteRegistry, ScenarioPresetRegistry],
+    tmp_path: Path,
+    scenario_name: str,
+    limits: dict[str, Any],
+    max_seed_groups: int,
+) -> None:
+    suite_registry, preset_registry = registries
+    document = {
+        "scenario_name": scenario_name,
+        "schema_version": 1,
+        "datasets": {
+            "fetch": "if_missing",
+            "sources": [{"name": "one", "max_size": 3}, {"name": "two", "max_size": "default"}],
+            **limits,
+        },
+    }
+    (tmp_path / "presets").mkdir()
+    (tmp_path / "presets" / "nightly.json").write_text(json.dumps(document), encoding="utf-8")
+    preset = preset_registry.get_preset(name="nightly")
+    assert preset is not None
+    suite = suite_registry.save_suite(suite=_suite(), expected_version=None)
+    resolver = ScenarioSuiteLaunchResolver(suite_registry=suite_registry, preset_registry=preset_registry)
+    snapshot = ScenarioSuiteLaunchEntrySnapshot(
+        entry_id=ENTRY_ID, preset_name="nightly", origin="stored", preset_version=preset.version
+    )
+    request = LaunchScenarioSuiteRequest(expected_version=suite.version, entries=[snapshot], target_name="gpt4")
+
+    with patch.object(preset_registry, "check_preset", return_value=[]):
+        resolved = resolver.resolve(name="weekly", request=request)
+
+    assert resolved.entries[0].request.seed_groups == SeedGroupQuery(
+        dataset_names=["one", "two"], max_seed_groups=max_seed_groups
+    )
 
 
 def test_suite_resolver_requires_a_reviewed_stored_version(

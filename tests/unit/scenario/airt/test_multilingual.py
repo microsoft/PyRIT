@@ -112,7 +112,6 @@ def mock_objective_scorer() -> MagicMock:
 @contextmanager
 def _patch_seed_groups(mock_memory_seed_groups: list[AttackSeedGroup]) -> Generator[None, None, None]:
     with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
         patch.object(
             Multilingual,
@@ -360,14 +359,14 @@ class TestMultilingual:
 
         with (
             _patch_seed_groups(mock_memory_seed_groups),
-            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
+            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock) as find_missing,
         ):
             with pytest.raises(ValueError, match=message):
                 await configured().get_readiness_async()
             with pytest.raises(ValueError, match=message):
                 await configured().initialize_async()
-        # Neither reads, prepares, or refreshes a dataset before it rejects the parameters.
-        prepare.assert_not_awaited()
+        # Neither checks or reads a dataset before it rejects the parameters.
+        find_missing.assert_not_awaited()
 
     def test_invalid_translation_strategy_raises(self, mock_adversarial_chat, mock_objective_scorer):
         scenario = Multilingual(
