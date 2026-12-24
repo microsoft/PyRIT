@@ -65,6 +65,10 @@ async def test_converts_sentence():
         ("\u0927\u0930\u094d\u092e", "dharm"),  # final conjunct not ending in r, y or v drops its vowel
         ("\u091c\u094d\u091e\u093e\u0928", "gyan"),  # ja plus nya conjunct is gy
         ("\u0917\u091c\u094d\u0928\u0940", "gajni"),  # ja plus na conjunct stays jn
+        # ja plus nya still counts as a conjunct for the schwa rules
+        ("\u092f\u091c\u094d\u091e\u0936\u093e\u0932\u093e", "yagyashala"),
+        ("\u0915\u0943\u0924\u091c\u094d\u091e\u0924\u093e", "kritagyata"),
+        ("\u0938\u0930\u094d\u0935\u091c\u094d\u091e", "sarvagya"),
         ("\u0915\u094d\u0937\u092e\u093e", "kshama"),  # ka plus ssa conjunct
         ("\u092a\u0922\u093c\u0928\u093e", "padhna"),  # precomposed nukta letter
         ("\u0921\u0949\u0915\u094d\u091f\u0930", "doktar"),  # candra o in a loanword

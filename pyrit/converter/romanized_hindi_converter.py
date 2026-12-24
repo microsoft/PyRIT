@@ -172,8 +172,10 @@ def _parse_syllables(word: str) -> list[_Syllable]:
         char = word[i]
         if char in _CONSONANTS:
             if char == chr(0x091C) and word[i + 1 : i + 3] == _VIRAMA + chr(0x091E):
-                # The JA + NYA conjunct is pronounced and typed "gy" ("gyan").
-                latin = "gy"
+                # The JA + NYA conjunct is pronounced and typed "gy" ("gyan"). It stays two consonants,
+                # so the schwa rules still see a conjunct ("yagyashala", not "yagyshala").
+                cluster.append("g")
+                latin = "y"
                 i += 2
             else:
                 latin = _CONSONANTS[char]
