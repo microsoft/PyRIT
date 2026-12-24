@@ -119,3 +119,34 @@ class TestProjectBehavioralIdentity:
         result = project_behavioral_identity(technique, identifier_type=AttackTechniqueIdentifier)
 
         assert "endpoint" not in result.get_child_list("some_future_target")[0].params
+
+    def test_scorer_expansion_target_projects_and_unwraps_even_when_rehydrated_as_plain_identifier(self) -> None:
+        """ScorerIdentifier declares expansion_target as a target constructor reference."""
+        from pyrit.models import ScorerIdentifier
+
+        inner = ComponentIdentifier(
+            class_name="OpenAIChatTarget",
+            class_module="pyrit.prompt_target",
+            params={
+                "endpoint": "https://expander.example.com",
+                "model_name": "gpt-4o-deployment",
+                "max_requests_per_minute": 60,
+                "temperature": 0.0,
+            },
+        )
+        wrapped = ComponentIdentifier(
+            class_name="RoundRobinTarget",
+            class_module="pyrit.prompt_target",
+            children={"targets": [inner]},
+        )
+        scorer = ComponentIdentifier(
+            class_name="CyberSecEvalMitreScorer",
+            class_module="pyrit.score.true_false.cyberseceval_mitre_scorer",
+            children={"expansion_target": wrapped},
+        )
+
+        result = project_behavioral_identity(scorer, identifier_type=ScorerIdentifier)
+
+        projected = result.get_child_list("expansion_target")[0]
+        assert projected.class_name == "OpenAIChatTarget"
+        assert projected.params == {"underlying_model_name": "gpt-4o-deployment", "temperature": 0.0}

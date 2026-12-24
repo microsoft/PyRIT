@@ -518,11 +518,17 @@ def compute_scorer_stability(
     )
 
 
+def _target_eval_hashes(*, identifier: ComponentIdentifier, child_name: str) -> list[str]:
+    return [ObjectiveTargetEvaluationIdentifier(target).eval_hash for target in identifier.get_child_list(child_name)]
+
+
 def _judge_settings(identifier: ComponentIdentifier) -> list[str]:
     """
     Return the behavioral settings of every judge model a scorer calls, wrapped scorers included.
 
     Each is the judge target's evaluation hash, which covers its model, temperature and top_p.
+    A separate ``expansion_target`` is included under its slot name unless it matches the
+    single ``prompt_target`` behaviorally, matching ``CyberSecEvalMitreScorer``'s default.
 
     Args:
         identifier (ComponentIdentifier): The scorer's identifier.
@@ -530,13 +536,20 @@ def _judge_settings(identifier: ComponentIdentifier) -> list[str]:
     Returns:
         list[str]: The settings, sorted.
     """
-    settings = [
-        ObjectiveTargetEvaluationIdentifier(target).eval_hash for target in identifier.get_child_list("prompt_target")
-    ]
+    prompt_targets = _target_eval_hashes(identifier=identifier, child_name="prompt_target")
+    settings = list(prompt_targets)
     for name in identifier.children:
-        if name != "prompt_target":
-            for child in identifier.get_child_list(name):
-                settings.extend(_judge_settings(child))
+        if name == "prompt_target":
+            continue
+        if name == "expansion_target":
+            settings.extend(
+                f"{name}:{target_hash}"
+                for target_hash in _target_eval_hashes(identifier=identifier, child_name=name)
+                if prompt_targets != [target_hash]
+            )
+            continue
+        for child in identifier.get_child_list(name):
+            settings.extend(_judge_settings(child))
     return sorted(settings)
 
 

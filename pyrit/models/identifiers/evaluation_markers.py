@@ -35,6 +35,9 @@ Semantics:
     named params (propagating downward). ``unordered_when`` names a parent param
     that must be exactly ``True`` to sort the projected child hashes. Duplicates
     are retained; stored child order and the content hash are not changed.
+    ``omit_when_equal_to`` names a sibling child slot whose projected hash
+    causes this child to be dropped from the eval hash when equal (e.g. a
+    secondary target that defaults to ``prompt_target``).
   * ``Evaluate.Exclude()`` — drop the child entirely from the eval hash.
   * ``Evaluate.Unwrap()`` — mark a wrapper passthrough slot. When an identifier of
     the owning type is projected as a behavioral child, the eval hash "looks
@@ -69,11 +72,15 @@ class Include(EvalMarker):
         unordered_when (str | None): For a child field, the parent boolean param
             that opts this list into order-independent evaluation identity.
             Missing or non-true values keep the list ordered.
+        omit_when_equal_to (str | None): For a child field, a sibling child slot
+            name. When both are present in the eval dict with the same projected
+            hash, this child is omitted from the eval hash.
     """
 
     fallback: str | None = None
     only_params: frozenset[str] | None = None
     unordered_when: str | None = None
+    omit_when_equal_to: str | None = None
 
 
 @dataclass(frozen=True)

@@ -40,11 +40,13 @@ class TestEvaluateNamespace:
         assert plain.fallback is None
         assert plain.only_params is None
         assert plain.unordered_when is None
+        assert plain.omit_when_equal_to is None
 
         configured = Include(fallback="model_name", only_params=frozenset({"temperature"}))
         assert configured.fallback == "model_name"
         assert configured.only_params == frozenset({"temperature"})
         assert Include(unordered_when="commutative").unordered_when == "commutative"
+        assert Include(omit_when_equal_to="prompt_target").omit_when_equal_to == "prompt_target"
 
     def test_markers_are_frozen(self):
         marker = Include()
@@ -87,6 +89,12 @@ class TestMarkersAttachedToFields:
         marker = self._marker(ScorerIdentifier, "sub_scorers")
         assert isinstance(marker, Include)
         assert marker.unordered_when == "sub_scorers_order_independent"
+
+    def test_scorer_expansion_target_marker(self) -> None:
+        assert "expansion_target" not in ScorerIdentifier.promoted_child_field_names()
+        marker = ScorerIdentifier.constructor_reference_eval_markers["expansion_target"]
+        assert isinstance(marker, Include)
+        assert marker.omit_when_equal_to == "prompt_target"
 
 
 def _field_marker(model_cls, field_name):

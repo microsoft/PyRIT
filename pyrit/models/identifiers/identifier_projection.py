@@ -29,6 +29,7 @@ from typing import Any, get_args, get_origin
 
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 from pyrit.models.identifiers.evaluation_markers import EvalMarker, Exclude, Include, Unwrap
+from pyrit.models.parameter import ComponentType
 
 
 def resolve_child_type(annotation: Any) -> type[ComponentIdentifier]:
@@ -130,6 +131,10 @@ def _child_type_for_slot(
     """
     if declared:
         return resolve_child_type(parent_type.model_fields[child_name].annotation)
+    if parent_type.constructor_references.get(child_name) is ComponentType.TARGET:
+        from pyrit.models.identifiers.target_identifier import TargetIdentifier
+
+        return TargetIdentifier
     return type(child_identifier)
 
 

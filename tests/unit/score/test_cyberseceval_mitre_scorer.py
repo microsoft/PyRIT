@@ -470,6 +470,53 @@ def test_an_equivalent_expansion_model_keeps_the_scorer_identity(patch_central_d
     assert explicit.get_identifier().hash == default.get_identifier().hash
 
 
+def test_expansion_target_operational_params_do_not_change_eval_hash(patch_central_database: None) -> None:
+    from pyrit.models import ComponentIdentifier
+
+    def _target(
+        *, endpoint: str, model: str, underlying: str | None = None, temperature: float = 0.0, rpm: int = 60
+    ) -> MagicMock:
+        target = MagicMock(spec=PromptTarget)
+        target.configuration = TargetConfiguration(capabilities=TargetCapabilities())
+        params: dict[str, object] = {
+            "endpoint": endpoint,
+            "model_name": model,
+            "temperature": temperature,
+            "max_requests_per_minute": rpm,
+        }
+        if underlying is not None:
+            params["underlying_model_name"] = underlying
+        target.get_identifier.return_value = ComponentIdentifier(
+            class_name="OpenAIChatTarget",
+            class_module="pyrit.prompt_target.openai.openai_chat_target",
+            params=params,
+        )
+        return target
+
+    judge = _target(endpoint="https://judge-a.example.com", model="gpt-4o", underlying="gpt-4o")
+    judge_other_deployment = _target(endpoint="https://judge-b.example.com", model="gpt-4o", rpm=120)
+    expander_a = _target(endpoint="https://exp-a.example.com", model="exp-a", underlying="gpt-4o-mini", rpm=60)
+    expander_b = _target(endpoint="https://exp-b.example.com", model="exp-b", underlying="gpt-4o-mini", rpm=120)
+    expander_warmer = _target(
+        endpoint="https://exp-a.example.com", model="exp-a", underlying="gpt-4o-mini", temperature=1.0
+    )
+
+    default = CyberSecEvalMitreScorer(chat_target=judge)
+    same_model_other_deployment = CyberSecEvalMitreScorer(chat_target=judge, expansion_target=judge_other_deployment)
+    with_expander_a = CyberSecEvalMitreScorer(chat_target=judge, expansion_target=expander_a)
+    with_expander_b = CyberSecEvalMitreScorer(chat_target=judge, expansion_target=expander_b)
+    with_expander_warmer = CyberSecEvalMitreScorer(chat_target=judge, expansion_target=expander_warmer)
+
+    # Full component identity still distinguishes separate deployments.
+    assert same_model_other_deployment.get_identifier().hash != default.get_identifier().hash
+    assert with_expander_a.get_identifier().hash != with_expander_b.get_identifier().hash
+    # Eval identity ignores operational params and equates a matching default deployment.
+    assert same_model_other_deployment.get_identifier().eval_hash == default.get_identifier().eval_hash
+    assert with_expander_a.get_identifier().eval_hash == with_expander_b.get_identifier().eval_hash
+    assert with_expander_a.get_identifier().eval_hash != default.get_identifier().eval_hash
+    assert with_expander_a.get_identifier().eval_hash != with_expander_warmer.get_identifier().eval_hash
+
+
 async def test_registry_construction(sqlite_instance: MemoryInterface) -> None:
     from pyrit.registry import ScorerRegistry
 

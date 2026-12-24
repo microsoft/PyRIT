@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pyrit.models.identifiers.atomic_attack_identifier import AtomicAttackIdentifier
 from pyrit.models.identifiers.attack_identifier import AttackIdentifier
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier, config_hash
-from pyrit.models.identifiers.evaluation_markers import Exclude, Include
+from pyrit.models.identifiers.evaluation_markers import EvalMarker, Exclude, Include
 from pyrit.models.identifiers.identifier_projection import (
     field_marker as _field_marker,
 )
@@ -47,6 +47,7 @@ from pyrit.models.identifiers.identifier_projection import (
 from pyrit.models.identifiers.scenario_identifier import ScenarioIdentifier
 from pyrit.models.identifiers.scorer_identifier import ScorerIdentifier
 from pyrit.models.identifiers.target_identifier import TargetIdentifier
+from pyrit.models.parameter import ComponentType
 
 if TYPE_CHECKING:
     from pyrit.executor.attack import AttackStrategy
@@ -87,6 +88,10 @@ class ChildEvalRule(BaseModel):
     * ``unordered_when`` — names a boolean param on the parent identifier.
       Only an explicit ``True`` sorts this slot's projected child hashes.
       Duplicates are retained, and the original child list is not changed.
+    * ``omit_when_equal_to`` — names a sibling child slot. When both slots
+      appear in the eval dict with equal projected hashes, this child is
+      dropped from the eval hash (so an explicitly provided default matches
+      an omitted slot).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -98,6 +103,7 @@ class ChildEvalRule(BaseModel):
     param_fallbacks: dict[str, str] | None = Field(default=None)
     inner_child_name: str | None = Field(default=None)
     unordered_when: str | None = None
+    omit_when_equal_to: str | None = None
 
 
 def _build_eval_dict(
@@ -206,6 +212,16 @@ def _build_eval_dict(
             if rule and rule.unordered_when and identifier.params.get(rule.unordered_when) is True:
                 hashes.sort()
             eval_children[name] = hashes[0] if len(hashes) == 1 else hashes
+        for name in list(eval_children):
+            rule = child_eval_rules.get(name)
+            sibling = rule.omit_when_equal_to if rule else None
+            if (
+                sibling
+                and sibling != name
+                and sibling in eval_children
+                and eval_children[name] == eval_children[sibling]
+            ):
+                del eval_children[name]
         if eval_children:
             eval_dict["children"] = eval_children
 
@@ -244,8 +260,9 @@ def compute_eval_hash(
         own_rule (ChildEvalRule | None): Rule applied to the root entity's
             own params and fallbacks. Only ``included_params``, ``excluded_params``
             and ``param_fallbacks`` are honored; ``exclude``, ``included_item_values``,
-            ``inner_child_name``, and ``unordered_when`` are not meaningful at the root and will
-            raise ``ValueError`` if set. Defaults to None.
+            ``inner_child_name``, ``unordered_when``, and ``omit_when_equal_to`` are
+            not meaningful at the root and will raise ``ValueError`` if set.
+            Defaults to None.
         root_unwrap_child (str | None): If set, names the wrapper passthrough
             slot on the root identifier (e.g. ``"targets"``). When the root is a
             wrapper carrying that slot, the first element is substituted before
@@ -268,6 +285,8 @@ def compute_eval_hash(
             raise ValueError("own_rule.inner_child_name is not meaningful at the root entity")
         if own_rule.unordered_when is not None:
             raise ValueError("own_rule.unordered_when is not meaningful at the root entity")
+        if own_rule.omit_when_equal_to is not None:
+            raise ValueError("own_rule.omit_when_equal_to is not meaningful at the root entity")
 
     if root_unwrap_child is not None:
         inner = identifier.get_child_list(root_unwrap_child)
@@ -300,23 +319,17 @@ def compute_eval_hash(
 # is reused unchanged.
 
 
-def _slot_rule(
-    *,
-    parent_cls: type[ComponentIdentifier],
-    field_name: str,
-    child_type: type[ComponentIdentifier],
-) -> ChildEvalRule:
+def _build_slot_rule(*, marker: EvalMarker | None, child_type: type[ComponentIdentifier]) -> ChildEvalRule:
     """
-    Build the ``ChildEvalRule`` for a parent's child slot.
+    Build the ``ChildEvalRule`` for a child slot from its marker and child type.
 
     The slot's projection defaults to the child type's own marker projection; a
     parent ``Evaluate.Exclude()`` drops the child, and a parent
     ``Evaluate.Include(only_params=...)`` restricts the child subtree's params.
 
     Returns:
-        ChildEvalRule: The derived rule for the parent's child slot.
+        ChildEvalRule: The derived rule for the child slot.
     """
-    marker = _field_marker(parent_cls, field_name)
     if isinstance(marker, Exclude):
         return ChildEvalRule(exclude=True)
 
@@ -332,7 +345,23 @@ def _slot_rule(
         param_fallbacks=fallbacks,
         inner_child_name=_type_unwrap_field(child_type),
         unordered_when=marker.unordered_when if isinstance(marker, Include) else None,
+        omit_when_equal_to=marker.omit_when_equal_to if isinstance(marker, Include) else None,
     )
+
+
+def _slot_rule(
+    *,
+    parent_cls: type[ComponentIdentifier],
+    field_name: str,
+    child_type: type[ComponentIdentifier],
+) -> ChildEvalRule:
+    """
+    Build the ``ChildEvalRule`` for a promoted child field.
+
+    Returns:
+        ChildEvalRule: The derived rule for the promoted child field.
+    """
+    return _build_slot_rule(marker=_field_marker(parent_cls, field_name), child_type=child_type)
 
 
 def _is_neutral_rule(rule: ChildEvalRule) -> bool:
@@ -345,6 +374,7 @@ def _is_neutral_rule(rule: ChildEvalRule) -> bool:
         and rule.param_fallbacks is None
         and rule.inner_child_name is None
         and rule.unordered_when is None
+        and rule.omit_when_equal_to is None
     )
 
 
@@ -390,6 +420,17 @@ def derive_eval_config(
                 child_eval_rules[field_name] = rule
             if not isinstance(marker, Exclude):
                 stack.append(child_type)
+
+        promoted_children = set(cls._promoted_child_fields())
+        for ref_name, ref_type in cls.constructor_references.items():
+            if ref_name in promoted_children or ref_type is not ComponentType.TARGET:
+                continue
+            ref_marker = cls.constructor_reference_eval_markers.get(ref_name)
+            rule = _build_slot_rule(marker=ref_marker, child_type=TargetIdentifier)
+            if not _is_neutral_rule(rule):
+                child_eval_rules[ref_name] = rule
+            if not isinstance(ref_marker, Exclude):
+                stack.append(TargetIdentifier)
 
     own_included, own_excluded, own_fallbacks = _type_param_projection(root_type)
     own_rule: ChildEvalRule | None = None
@@ -463,11 +504,12 @@ class ScorerEvaluationIdentifier(EvaluationIdentifier):
     Evaluation identity for scorers.
 
     Rules are derived from ``ScorerIdentifier``'s field markers. The
-    ``prompt_target`` child is projected to behavioral target params only
-    (``underlying_model_name``, ``temperature``, ``top_p`` and, for raw HTTP
-    targets, ``http_request_fingerprint``) and wrapper targets are unwrapped, so
-    the same scorer configuration on different deployments produces the same
-    eval hash.
+    ``prompt_target`` and ``expansion_target`` children are projected to
+    behavioral target params only (``underlying_model_name``, ``temperature``,
+    ``top_p`` and, for raw HTTP targets, ``http_request_fingerprint``) and
+    wrapper targets are unwrapped, so the same scorer configuration on different
+    deployments produces the same eval hash. An ``expansion_target`` matching
+    ``prompt_target`` behaviorally is omitted so it hashes like the default.
     """
 
     EVAL_ROOT: ClassVar[type[ComponentIdentifier] | None] = ScorerIdentifier

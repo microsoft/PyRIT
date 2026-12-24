@@ -21,6 +21,8 @@ from pyrit.models.parameter import ComponentType
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from pyrit.models.identifiers.evaluation_markers import EvalMarker
+
 
 class ScorerIdentifier(ComponentIdentifier):
     """
@@ -51,7 +53,11 @@ class ScorerIdentifier(ComponentIdentifier):
     ``audio_scorer`` arguments are references resolved by name from the scorer
     registry. Their identities already sit in ``children`` (a wrapper's are its
     ``sub_scorers``), so they are declared in ``constructor_references`` rather than
-    promoted to typed fields. The registry does not check what kind of scorer a
+    promoted to typed fields. Target references in ``constructor_references`` still
+    use ``TargetIdentifier``'s eval projection and any marker declared in
+    ``constructor_reference_eval_markers`` (so ``expansion_target`` ignores
+    operational params and matches the default when behaviorally equal to
+    ``prompt_target``). The registry does not check what kind of scorer a
     name resolves to; each wrapper is responsible for rejecting the wrong kind.
     """
 
@@ -67,6 +73,9 @@ class ScorerIdentifier(ComponentIdentifier):
             "image_capable_scorer": ComponentType.SCORER,
             "audio_scorer": ComponentType.SCORER,
         }
+    )
+    constructor_reference_eval_markers: ClassVar[Mapping[str, EvalMarker]] = MappingProxyType(
+        {"expansion_target": Evaluate.Include(omit_when_equal_to="prompt_target")}
     )
     eval_keeps_undeclared_params: ClassVar[bool] = True
 
