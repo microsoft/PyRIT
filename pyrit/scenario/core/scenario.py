@@ -8,42 +8,23 @@ This module provides the Scenario class that orchestrates the execution of multi
 AtomicAttack instances sequentially, enabling comprehensive security testing campaigns.
 """
 
-import ast
 import asyncio
 import inspect
 import logging
-import threading
 import uuid
 from abc import ABC, abstractmethod
-from collections import Counter
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, cast, final
+from typing import TYPE_CHECKING, Any, ClassVar, final
 
-from tqdm.auto import tqdm
-
-from pyrit.common import default_values, get_global_default_values, print_deprecation_message
-from pyrit.common.utils import to_sha256
+from pyrit.common import get_global_default_values, print_deprecation_message
 from pyrit.datasets import find_missing_datasets_async, load_datasets_async
-from pyrit.exceptions import ScenarioPartialFailureException, ScenarioRunInProgressException, TargetUnhealthyError
-from pyrit.exceptions.exceptions_helpers import summarize_exception
-from pyrit.executor.attack import AttackContext, AttackExecutor, AttackExecutorResult
-from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution, _observe_interrupted_executions
-from pyrit.executor.attack.core.attack_preparation import is_measured_result
 from pyrit.memory import CentralMemory
 from pyrit.models import (
-    SCENARIO_CONVERSATIONS_METADATA_KEY,
-    SCENARIO_RUN_PLAN_METADATA_KEY,
-    SEED_GROUP_DRAW_METADATA_KEY,
     AllAvailableDatasetSize,
-    AttackOutcome,
-    AttackResult,
-    AttackResultMetadata,
-    AttackResultSelection,
     AttackSeedGroup,
     BoundedDatasetSize,
     ComponentIdentifier,
@@ -55,7 +36,6 @@ from pyrit.models import (
     Parameter,
     RegistryReference,
     ScenarioDatasetOptions,
-    ScenarioDatasetPreparation,
     ScenarioDatasetSettings,
     ScenarioDatasetSizeCap,
     ScenarioDatasetSizeEstimate,
@@ -64,27 +44,17 @@ from pyrit.models import (
     ScenarioIdentifier,
     ScenarioResult,
     ScenarioRunPlan,
-    ScenarioRunPlanAtomicGroup,
-    ScenarioRunPlanGroupKind,
-    ScenarioRunPlanScorerBinding,
-    ScenarioRunPlanSeedGroup,
-    ScenarioRunPlanSeedPrompt,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
-    ScenarioRunState,
-    ScorerEvaluationIdentifier,
-    ScorerSelectionReport,
     SeedDatasetGroupProfile,
     SeedGroupDrawReport,
     SeedGroupQuery,
     SeedGroupRequirements,
     SeedGroupSelectionError,
-    config_hash,
 )
 from pyrit.models.scenario_readiness import (
-    SCENARIO_ROLE_REFERENCES_METADATA_KEY,
     ScenarioConfigurationError,
     ScenarioConfigurationIssue,
     ScenarioReadiness,
@@ -93,14 +63,11 @@ from pyrit.models.scenario_readiness import (
 from pyrit.prompt_target import (
     PromptTarget,
     TargetRequirements,
-    ensure_targets_healthy_async,
-    health_checkpoint,
-    target_health_checks_enabled,
 )
 from pyrit.registry import ScorerRegistry
 from pyrit.registry.resolution import resolve_declared_params, resolve_reference_value
 from pyrit.scenario.core._technique_resolution import TechniqueResolutionError, merge_technique_factories
-from pyrit.scenario.core.atomic_attack import AtomicAttack, compute_atomic_group_id
+from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.dataset_compatibility import (
     AttackSeedGroupChecker,
     PopulationCoverage,
@@ -137,7 +104,6 @@ from pyrit.scenario.core.scenario_target_defaults import (
     TargetRoleConfigurationError,
     get_default_adversarial_target,
     get_default_scorer_target,
-    override_default_adversarial_target,
     validate_default_adversarial_target,
 )
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -165,6 +131,7 @@ if TYPE_CHECKING:
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
+    from pyrit.scenario.core.scenario_runner import ScenarioRunner
     from pyrit.scenario.core.technique_requirements import TechniqueRequirements
 
 logger = logging.getLogger(__name__)
@@ -292,16 +259,6 @@ class Scenario(ABC):
     #: Maximum number of resolved concrete techniques; None leaves the selection unrestricted.
     MAX_CONCRETE_TECHNIQUES: ClassVar[int | None] = None
 
-    #: Active scenario result IDs currently executing in this process.
-    _active_runs: ClassVar[set[str]] = set()
-    _active_runs_lock: ClassVar[threading.Lock] = threading.Lock()
-
-    @classmethod
-    def _clear_active_runs(cls) -> None:
-        """Clear active scenario runs. Intended for test isolation."""
-        with cls._active_runs_lock:
-            cls._active_runs.clear()
-
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """
         Enforce the keyword-only constructor contract on subclasses, and move a deprecated target declaration.
@@ -426,11 +383,8 @@ class Scenario(ABC):
         self._objective_target: PromptTarget | None = None
         self._objective_target_identifier: ComponentIdentifier | None = None
         self._memory_labels: dict[str, str] = {}
-        self._operation_id: uuid.UUID | None = None
         self._max_concurrency: int | None = None
         self._max_retries: int = 0
-        # Unplanned failures the current run_async call has absorbed; compared with max_retries.
-        self._unplanned_failures: int = 0
 
         # Effective dataset configuration for the current run. initialize_async reassigns
         # this to the caller-supplied config (or the default); defaulting it here means the
@@ -451,24 +405,18 @@ class Scenario(ABC):
 
         self._name = name if name else type(self).__name__
         self._memory = CentralMemory.get_memory_instance()
-        self._atomic_attacks: list[AtomicAttack] = []
         self._trials_per_objective = type(self).TRIALS_PER_OBJECTIVE
-        self._seed_metadata_snapshots: dict[str, list[dict[str, Any]] | None] = {}
-        self._scenario_result_id: str | None = str(scenario_result_id) if scenario_result_id else None
-        self._scenario_registry_name: str | None = None
-        self._initial_metadata: dict[str, Any] = {}
-        self._pending_initialization: ScenarioResult | None = None
-        self._active_atomic_groups: dict[str, str] = {}
-        self._active_executor: AttackExecutor | None = None
+        # Deprecated with initialize_async and run_async.
+        self._scenario_result_id_to_resume = scenario_result_id
+        self._runner: ScenarioRunner | None = None
+        # Set by the runner, for a list of seed groups that is empty because the saved run has its own.
+        self._is_resume = False
 
         # Store prepared techniques for use in _build_atomic_attacks_async
         self._scenario_techniques: list[ScenarioTechnique] = []
 
         # Maps concrete technique name → extra request converters to append for that technique.
         self._technique_converters: dict[str, list[Converter]] = {}
-
-        # Maps atomic_attack_name → display_group for user-facing aggregation
-        self._display_group_map: dict[str, str] = {}
 
         # Declared via supported_parameters(); resolved/populated by the registry
         # helper (pyrit.registry.resolution). Subclasses read it in _build_atomic_attacks_async.
@@ -540,11 +488,6 @@ class Scenario(ABC):
         return self._name
 
     @property
-    def atomic_attack_count(self) -> int:
-        """The number of atomic attacks in this scenario."""
-        return len(self._atomic_attacks)
-
-    @property
     def uses_default_adversarial_target(self) -> bool:
         """Whether any available technique uses the shared adversarial target."""
         if self._uses_default_adversarial_target is not None:
@@ -558,29 +501,6 @@ class Scenario(ABC):
             for technique in self._technique_class.get_all_techniques()
             if (factory := factories.get(technique.value)) is not None
         )
-
-    @property
-    def active_atomic_group_ids(self) -> frozenset[str]:
-        """The stable IDs of atomic groups currently executing."""
-        return frozenset(self._active_atomic_groups)
-
-    @property
-    def active_atomic_group_names(self) -> tuple[str, ...]:
-        """The names of atomic groups currently executing."""
-        return tuple(self._active_atomic_groups.values())
-
-    @property
-    def active_executions(self) -> tuple[ActiveAttackExecution, ...]:
-        """Read the shared executor's in-flight attempts without treating them as results."""
-        return self._active_executor.active_executions if self._active_executor is not None else ()
-
-    def set_scenario_registry_name(self, *, scenario_registry_name: str) -> None:
-        """Record the requested registry name for durable run-plan attribution."""
-        self._scenario_registry_name = scenario_registry_name
-
-    def set_initial_metadata(self, *, metadata: Mapping[str, Any]) -> None:
-        """Set caller-owned metadata to persist when a new scenario result is created."""
-        self._initial_metadata = dict(metadata)
 
     @classmethod
     def _common_scenario_parameters(cls) -> list[Parameter]:
@@ -1284,9 +1204,7 @@ class Scenario(ABC):
         Raises:
             ValueError: If a parameter can't be resolved or is out of range.
         """
-        if not self._params_resolved:
-            self.set_params_from_args(args=self.params)
-        params = self.params
+        params = self.get_resolved_params()
         declared_names = {parameter.name for parameter in self.supported_parameters()}
 
         if "objective_target" in declared_names:
@@ -1382,7 +1300,7 @@ class Scenario(ABC):
         ):
             raise ValueError("seed_groups must be a SeedGroupQuery or a list of AttackSeedGroup.")
         # A resumed run sends the seed groups saved with it, so its list is empty.
-        if not seed_groups and self._scenario_result_id is None:
+        if not seed_groups and not self._is_resume:
             raise ValueError("seed_groups needs at least one seed group.")
         unsupported_reason = self.get_exact_selection_unsupported_reason()
         if unsupported_reason is not None:
@@ -1776,10 +1694,9 @@ class Scenario(ABC):
             IncompatibleTechniqueError: If the objective target or scorer can't work with a selected technique.
             DatasetFetchError: If a dataset can't be fetched.
         """
-        if self._pending_initialization is None:
-            self._resolve_runtime_configuration(require_objective_target=False)
-            if self._objective_target is not None:
-                self._prepare_runtime_components()
+        self._resolve_runtime_configuration(require_objective_target=False)
+        if self._objective_target is not None:
+            self._prepare_runtime_components()
         await self._prepare_datasets_async()
         return project_dataset_settings(self._dataset_config, required_data=self._required_data)
 
@@ -2122,36 +2039,6 @@ class Scenario(ABC):
                 )
             )
 
-    def get_scorer_selection_report(self) -> ScorerSelectionReport:
-        """
-        Report which objective scorer each planned atomic group will use, and why earlier candidates were passed over.
-
-        The report is built from the planned atomic groups, so it covers every scenario that selects
-        from a ``CompatibleScorers`` pool, and after a resume only the groups still planned. Call it
-        after ``initialize_async`` and before ``run_async``: building it sends no prompt and calls no
-        judge model. Groups whose scorer was not selected from a pool have no entry.
-
-        Returns:
-            ScorerSelectionReport: One entry per pool-selected group, in plan order.
-
-        Raises:
-            ValueError: If the scenario has not been initialized.
-        """
-        if not self._atomic_attacks:
-            raise ValueError("The scorer selection report reads the planned groups. Call initialize_async first.")
-        return ScorerSelectionReport(
-            entries=[
-                atomic.objective_scorer_selection.to_report_entry(
-                    atomic_attack_name=atomic.atomic_attack_name,
-                    display_group=atomic.display_group,
-                    technique=atomic.technique_name,
-                    group_kind=atomic.group_kind,
-                )
-                for atomic in self._atomic_attacks
-                if atomic.objective_scorer_selection is not None
-            ]
-        )
-
     async def get_readiness_async(self) -> ScenarioReadiness:
         """
         Check whether the configured run can start, without fetching, storing, prompt generation, or model traffic.
@@ -2458,457 +2345,7 @@ class Scenario(ABC):
             raise error
         return readiness
 
-    @staticmethod
-    def _scorer_role_reference(identifier: "ComponentIdentifier") -> str:
-        target = identifier.get_child("prompt_target")
-        children = identifier.get_child_list("sub_scorers")
-        return config_hash(
-            {
-                "evaluation": ScorerEvaluationIdentifier(identifier).eval_hash,
-                "target": target.hash if target is not None else None,
-                "sub_scorers": sorted(Scenario._scorer_role_reference(child) for child in children),
-            }
-        )
-
-    @final
-    async def initialize_async(self) -> None:
-        """
-        Initialize the scenario by populating self._atomic_attacks and creating the ScenarioResult.
-
-        All run inputs are read from the parameter bag (``self.params``), which is populated by
-        ``set_params_from_args`` from the merged CLI / config / programmatic arguments. Callers
-        fill the bag then initialize:
-
-        .. code-block:: python
-
-            scenario.set_params_from_args(args={"objective_target": target, "max_concurrency": 8})
-            await scenario.initialize_async()
-
-        This method allows scenarios to be initialized with atomic attacks after construction,
-        which is useful when atomic attacks require async operations to be built.
-
-        A new run runs readiness's checks (``get_readiness_async``) as it goes: the configuration
-        first, then that its datasets are stored, then the selection. It never loads a dataset: call
-        ``load_datasets_async`` first. Nothing is stored until every check passes.
-
-        If a scenario_result_id was provided in __init__, this method will check if it exists
-        in memory and validate that the stored scenario matches the current configuration.
-        If it matches, the scenario will resume from prior progress without preparation.
-        If it does not match or does not exist, initialization raises an error.
-
-        The common run inputs read from the bag are ``objective_target`` (a ``PromptTarget``
-        instance or a registered target name resolved against ``TargetRegistry``),
-        ``scenario_techniques``, ``technique_converters``, ``seed_groups``,
-        ``max_concurrency``, ``max_retries``, ``memory_labels``, ``include_baseline``,
-        and ``incompatible_technique_policy``
-        (see ``_common_scenario_parameters``). A subclass that removes a common input via
-        ``supported_parameters`` falls back to that input's default here.
-
-        Raises:
-            MissingDatasetError: If a dataset the run needs isn't stored.
-            DatasetConstraintError: If the configured datasets can't be resolved for a reason other
-                than a resumed run's missing dataset.
-            IncompatibleTechniqueError: If techniques were selected but none can run.
-            ValueError: If ``objective_target`` is declared but not resolvable (neither supplied
-                nor registered as a default), if a supplied target name is not registered in
-                ``TargetRegistry``, if ``include_baseline=True`` is set for a scenario whose
-                ``BASELINE_ATTACK_POLICY`` is ``Forbidden``, or if a resumed run can't be rebuilt
-                (it was created by an older PyRIT, or a dataset its scenario reads was deleted).
-        """
-        if self._pending_initialization is not None:
-            await self._initialize_attacks_async(stored_result=None)
-            return
-        stored_result = await self._initialize_runtime_async()
-        await self._initialize_attacks_async(stored_result=stored_result)
-
-    async def create_pending_run_async(self) -> None:
-        """
-        Validate a new run and persist its identity before dataset preparation.
-
-        Sources that preparation could never load are rejected before the run is stored, without fetching.
-
-        Raises:
-            ValueError: If this scenario already refers to a run.
-        """
-        if self._scenario_result_id is not None:
-            raise ValueError("Only a new run can defer dataset preparation.")
-        await self._initialize_runtime_async()
-        await self._check_dataset_preparation_async()
-        result = ScenarioResult(
-            scenario_identifier=self._build_scenario_identifier(),
-            scenario_description=self._description,
-            labels=self._memory_labels,
-            operation_id=self._operation_id,
-            attack_results={},
-            metadata={**self._initial_metadata, **ScenarioDatasetPreparation(pending=True).to_metadata()},
-        )
-        await self._memory.add_scenario_results_to_memory_async(scenario_results=[result])
-        self._scenario_result_id = str(result.id)
-        self._pending_initialization = result
-
-    async def _initialize_runtime_async(self) -> ScenarioResult | None:
-        if not self._params_resolved:
-            self.set_params_from_args(args=self.params)
-        raw_operation_id = self.params.get("operation_id")
-        operation_id = (
-            raw_operation_id
-            if isinstance(raw_operation_id, uuid.UUID)
-            else uuid.UUID(str(raw_operation_id))
-            if raw_operation_id is not None
-            else None
-        )
-        supplied_labels = dict(self.params.get("memory_labels") or {})
-        operation_name = supplied_labels.pop("operation", None)
-        stored_result: ScenarioResult | None = None
-        if self._scenario_result_id:
-            stored = await self._memory.get_scenario_results_async(scenario_result_ids=[self._scenario_result_id])
-            if not stored:
-                raise ValueError(f"Scenario result id '{self._scenario_result_id}' not found in memory")
-            stored_result = stored[0]
-            if ScenarioDatasetPreparation.is_pending(metadata=stored_result.metadata):
-                raise ValueError(
-                    "This run never finished dataset preparation and can't be resumed. "
-                    "Start a new run with the same configuration instead."
-                )
-            stored_id = stored_result.operation_id
-            # A run may be resumed with the name it was started with, or a name of its saved Operation.
-            if operation_name is not None and operation_name != stored_result.labels.get("operation"):
-                resolved = await self._memory.resolve_operation_id_async(
-                    operation_id=None, operation_name=operation_name
-                )
-                if resolved is None or resolved != stored_id:
-                    raise ValueError("Operation attribution is immutable on resume")
-            if operation_id is not None and operation_id != stored_id:
-                raise ValueError("Operation attribution is immutable on resume")
-            self._operation_id = stored_id
-            operation_name = stored_result.labels.get("operation")
-        else:
-            if operation_name is None and operation_id is None:
-                operation_name = ast.literal_eval(
-                    default_values.get_non_required_value(env_var_name="GLOBAL_MEMORY_LABELS") or "{}"
-                ).get("operation")
-            self._operation_id = await self._memory.resolve_operation_id_async(
-                operation_id=operation_id, operation_name=operation_name
-            )
-            if operation_id is not None:
-                operation_name = None
-        # TODO(PyRIT 1.4): Remove with Operation name attribution, which keeps the name on the run and its attacks.
-        if operation_name is not None:
-            supplied_labels["operation"] = operation_name
-        self.params["memory_labels"] = supplied_labels
-        readiness = await asyncio.to_thread(self._prepare_runtime_components)
-        references = {
-            f"{binding.role}_hash": self._scorer_role_reference(binding.identifier)
-            if binding.role.startswith("objective_scorer")
-            else binding.identifier.hash
-            for binding in readiness.bindings
-        }
-        if stored_result is not None:
-            stored_references = stored_result.metadata.get(SCENARIO_ROLE_REFERENCES_METADATA_KEY)
-            if stored_references is not None and stored_references != references:
-                raise ValueError(
-                    "The saved scenario dependencies changed and the run does not match the current configuration. "
-                    "Restore the original roles or start a new configuration."
-                )
-        else:
-            self._initial_metadata[SCENARIO_ROLE_REFERENCES_METADATA_KEY] = references
-        return stored_result
-
-    async def _initialize_attacks_async(self, *, stored_result: ScenarioResult | None) -> None:
-        pending = self._pending_initialization
-        stored_plan = self._get_stored_run_plan(stored_result=stored_result) if stored_result is not None else None
-
-        # Build atomic attacks: resolve the seed groups once, snapshot the resolved inputs
-        # into a ScenarioContext, and hand it to the subclass extension point. Baseline emission
-        # is the scenario's own responsibility — matrix scenarios get it for free (the matrix
-        # builder reads ``context.include_baseline``); other scenarios prepend one via
-        # ``build_baseline_atomic_attack``. The base only resolves the policy into
-        # ``self._include_baseline`` above, which the ScenarioContext carries as
-        # ``include_baseline``.
-        #
-        # A new run resolves and samples its population, then stores it with the result. Resume
-        # rebuilds from that stored population and never reads the population datasets, so
-        # dataset edits, refreshes, and deletes after planning don't affect it. A pending run
-        # persisted before dataset preparation is new, not a resume.
-        is_resume = stored_result is not None
-        if stored_result is not None:
-            seed_groups_by_dataset = await self._load_planned_population_async(
-                stored_result=stored_result, stored_plan=stored_plan
-            )
-            # Resume checks the stored population against the scenario's current input contract.
-            try:
-                self._validate_seed_group_requirements(seed_groups_by_dataset)
-            except DatasetConstraintError as error:
-                raise DatasetConstraintError(
-                    f"This scenario's requirements changed since the run was planned; start a new run. {error}"
-                ) from error
-        else:
-            await self._require_stored_datasets_async()
-            seed_groups_by_dataset = await self._resolve_run_population_async(apply_sampling=True)
-            await self._prepare_run_state_async(seed_groups_by_dataset=seed_groups_by_dataset)
-        # A fresh run's result id is chosen now, so attacks built below can already refer to the run.
-        new_result_id = pending.id if pending is not None else uuid.uuid4()
-        context = self._build_scenario_context(
-            seed_groups_by_dataset=seed_groups_by_dataset,
-            scenario_result_id=self._scenario_result_id or str(new_result_id),
-            stored_run_plan=stored_plan,
-            is_resume=is_resume,
-        )
-        with override_default_adversarial_target(self._resolved_adversarial_target):
-            atomic_attacks = await self._build_atomic_attacks_async(context=context)
-        # Every atomic attack runs once per trial. Each trial is its own atomic group, so trials resume
-        # independently, and analytics group them back into one objective by technique and scorer.
-        trials = self._trials_per_objective
-        self._atomic_attacks = (
-            [atomic.for_trial(trial_index=index) for atomic in atomic_attacks for index in range(1, trials + 1)]
-            if trials > 1
-            else atomic_attacks
-        )
-        if context.scenario_techniques and not any(
-            atomic.group_kind is not ScenarioRunPlanGroupKind.BASELINE for atomic in self._atomic_attacks
-        ):
-            raise IncompatibleTechniqueError(
-                f"{type(self).__name__}: no usable selected techniques for the objective target and dataset. "
-                f"Selected techniques: {[technique.value for technique in context.scenario_techniques]}."
-            )
-
-        # Build the canonical scenario identifier once params/techniques/datasets
-        # are resolved, so both the resume check and the new-result branch share the
-        # same identity (and its eval hash).
-        scenario_identifier = self._build_scenario_identifier()
-
-        # Check if we're resuming an existing scenario. Any divergence is a hard error
-        # rather than a silent restart, so the original progress isn't orphaned without
-        # the user knowing.
-        if self._scenario_result_id and stored_result is not None:
-            self._validate_stored_scenario(
-                stored_result=stored_result,
-                current_identifier=scenario_identifier,
-            )
-            self._apply_persisted_run_plan(stored_plan=cast("ScenarioRunPlan", stored_plan))
-            return  # Valid resume - skip creating new scenario result
-
-        # Build display group mapping from atomic attacks
-        self._display_group_map = {aa.atomic_attack_name: aa.display_group for aa in self._atomic_attacks}
-
-        # Create new scenario result
-        attack_results: dict[str, list[AttackResult]] = {
-            atomic_attack.atomic_attack_name: [] for atomic_attack in self._atomic_attacks
-        }
-
-        result = ScenarioResult(
-            id=new_result_id,
-            scenario_identifier=scenario_identifier,
-            scenario_description=self._description,
-            labels=self._memory_labels,
-            operation_id=self._operation_id,
-            attack_results=attack_results,
-            scenario_run_state=ScenarioRunState.CREATED,
-            display_group_map=self._display_group_map,
-            metadata={
-                **self._build_initial_scenario_metadata(),
-                **self._initial_metadata,
-            },
-        )
-
-        if pending is not None:
-            header = await self._memory.get_scenario_result_header_async(scenario_result_id=str(pending.id))
-            if header is None:
-                raise RuntimeError("The preparing scenario run no longer exists.")
-            result.creation_time = header.creation_time
-            result.completion_time = header.completion_time
-            result.scenario_run_state = header.scenario_run_state
-            result.metadata = {
-                **header.metadata,
-                **result.metadata,
-                **ScenarioDatasetPreparation(pending=False).to_metadata(),
-            }
-            # Resume rebuilds from the planned population, so it is stored with the completed header.
-            await self._memory.complete_pending_scenario_result_async(
-                scenario_result=result, seed_groups_by_dataset=seed_groups_by_dataset
-            )
-            self._pending_initialization = None
-        else:
-            await self._memory.add_planned_scenario_result_async(
-                scenario_result=result, seed_groups_by_dataset=seed_groups_by_dataset
-            )
-        self._scenario_result_id = str(result.id)
-        logger.info(f"Created new scenario result with ID: {self._scenario_result_id}")
-
-    def _build_initial_scenario_metadata(self) -> dict[str, Any]:
-        """
-        Build the metadata dict persisted with a freshly-created ``ScenarioResult``.
-
-        The normalized run plan is always stored. The sampled population itself is stored
-        alongside the result (see ``add_planned_scenario_result_async``), so resume never
-        resamples.
-
-        Returns:
-            dict[str, Any]: Metadata payload for the new ScenarioResult.
-        """
-        metadata: dict[str, Any] = {
-            SCENARIO_RUN_PLAN_METADATA_KEY: self._build_run_plan().model_dump(mode="json", exclude_none=True),
-        }
-        if self._seed_group_draw_report is not None:
-            metadata[SEED_GROUP_DRAW_METADATA_KEY] = self._seed_group_draw_report.model_dump(mode="json")
-        metadata["incompatible_technique_policy"] = self._incompatible_technique_policy.value
-        adaptations = {
-            atomic.logical_group_id: atomic.seed_group_adaptations
-            for atomic in self._atomic_attacks
-            if atomic.seed_group_adaptations
-        }
-        if adaptations:
-            metadata["seed_group_adaptations"] = adaptations
-        return metadata
-
-    def _build_run_plan(self) -> ScenarioRunPlan:
-        """
-        Build the normalized persistent plan for the initialized atomic attacks.
-
-        Returns:
-            ScenarioRunPlan: The versioned run plan.
-        """
-        if not self._seed_metadata_snapshots:
-            for atomic_attack in self._atomic_attacks:
-                for seed_group in self._get_planned_seed_groups(atomic_attack=atomic_attack):
-                    snapshots = self._seed_metadata_snapshots.setdefault(seed_group.logical_id, [])
-                    if snapshots is not None:
-                        for seed in seed_group.seeds:
-                            snapshot = seed.model_dump(mode="json", exclude={"value"})
-                            if snapshot not in snapshots:
-                                snapshots.append(snapshot)
-        seed_groups: dict[str, ScenarioRunPlanSeedGroup] = {}
-        atomic_groups: list[ScenarioRunPlanAtomicGroup] = []
-        for atomic_attack in self._atomic_attacks:
-            technique_name = atomic_attack.technique_name
-            baseline = atomic_attack.group_kind is ScenarioRunPlanGroupKind.BASELINE
-            # A baseline runs no technique, even when its display group shares a technique's name.
-            if not isinstance(technique_name, str) and not baseline:
-                technique_name = atomic_attack.display_group
-            technique = next(
-                (candidate for candidate in self._technique_class if candidate.value == technique_name),
-                None,
-            )
-            seed_group_ids: list[str] = []
-            seen_seed_group_ids: set[str] = set()
-            for seed_group in self._get_planned_seed_groups(atomic_attack=atomic_attack):
-                seed_group_id = seed_group.logical_id
-                if seed_group_id in seen_seed_group_ids:
-                    continue
-                seen_seed_group_ids.add(seed_group_id)
-                seed_group_ids.append(seed_group_id)
-                seed_groups.setdefault(
-                    seed_group_id,
-                    ScenarioRunPlanSeedGroup(
-                        id=seed_group_id,
-                        objective_sha256=to_sha256(seed_group.objective.value),
-                        objective=seed_group.objective.value,
-                        seed_metadata=self._seed_metadata_snapshots[seed_group_id],
-                        prompts=[
-                            ScenarioRunPlanSeedPrompt(
-                                value=prompt.value,
-                                data_type=prompt.data_type,
-                                role=prompt.role,
-                                sequence=prompt.sequence,
-                                parameters=list(prompt.parameters or []),
-                            )
-                            for prompt in seed_group.prompts
-                        ],
-                    ),
-                )
-            technique_eval_hash = str(atomic_attack.technique_eval_hash)
-            atomic_group_id = self._get_atomic_group_id(atomic_attack=atomic_attack)
-            atomic_groups.append(
-                ScenarioRunPlanAtomicGroup(
-                    id=atomic_group_id,
-                    atomic_attack_name=atomic_attack.atomic_attack_name,
-                    display_group=atomic_attack.display_group,
-                    technique_name=technique_name if technique else None,
-                    technique_eval_hash=technique_eval_hash,
-                    seed_group_ids=seed_group_ids,
-                    description=technique.description if technique else None,
-                    tags=sorted(technique.tags) if technique else [],
-                    kind=atomic_attack.group_kind,
-                    is_compound=atomic_attack.attack_technique.attack.IS_COMPOUND,
-                    objective_scorer_binding=self._get_scorer_binding(atomic_attack=atomic_attack),
-                    trial_index=atomic_attack.trial_index,
-                )
-            )
-        return ScenarioRunPlan(
-            scenario_registry_name=self._scenario_registry_name,
-            atomic_groups=atomic_groups,
-            seed_groups=list(seed_groups.values()),
-            stores_seed_groups=True,
-        )
-
-    def _get_planned_seed_groups(self, *, atomic_attack: AtomicAttack) -> Sequence[AttackSeedGroup]:
-        """
-        Return the seed groups the run plan lists for an atomic attack.
-
-        Args:
-            atomic_attack (AtomicAttack): The initialized atomic attack.
-
-        Returns:
-            Sequence[AttackSeedGroup]: The attack's seed groups. Subclasses that satisfy some
-                objectives without executing them (like cached benchmark results) add those back.
-        """
-        return atomic_attack.seed_groups
-
-    @staticmethod
-    def _get_scorer_binding(*, atomic_attack: AtomicAttack) -> ScenarioRunPlanScorerBinding | None:
-        """
-        Return an atomic attack's pool selection, if it has one.
-
-        Returns:
-            ScenarioRunPlanScorerBinding | None: The binding, or None for single-scorer groups.
-        """
-        binding = getattr(atomic_attack, "objective_scorer_binding", None)
-        return binding if isinstance(binding, ScenarioRunPlanScorerBinding) else None
-
-    @staticmethod
-    def _get_atomic_group_id(*, atomic_attack: AtomicAttack) -> str:
-        """
-        Compute the stable ID of an atomic group, the same value as ``AtomicAttack.logical_group_id``.
-
-        Returns:
-            str: The atomic-group ID.
-        """
-        return compute_atomic_group_id(
-            atomic_attack_name=atomic_attack.atomic_attack_name,
-            technique_eval_hash=atomic_attack.technique_eval_hash,
-            objective_scorer_binding=Scenario._get_scorer_binding(atomic_attack=atomic_attack),
-        )
-
-    @staticmethod
-    def _get_stored_run_plan(*, stored_result: ScenarioResult) -> ScenarioRunPlan | None:
-        """
-        Load and validate a stored run plan.
-
-        Returns:
-            ScenarioRunPlan | None: The plan, or None for a legacy row.
-        """
-        raw_plan = (stored_result.metadata or {}).get(SCENARIO_RUN_PLAN_METADATA_KEY)
-        if raw_plan is None:
-            return None
-        return ScenarioRunPlan.model_validate(raw_plan)
-
-    def _resume_error_message(self, *, reason: str) -> str:
-        """
-        Build the error for a resume refused because a dataset its scenario reads is gone or changed.
-
-        Args:
-            reason (str): What is missing, without a trailing period.
-
-        Returns:
-            str: The message, ending with the two ways to recover.
-        """
-        return (
-            f"Scenario result id '{self._scenario_result_id}' cannot resume: {reason}. "
-            "To resume, re-import the dataset content this run used; "
-            "otherwise drop scenario_result_id to start a new run."
-        )
-
-    def _configuration_mismatch_message(self) -> str:
+    def _configuration_mismatch_message(self, scenario_result_id: uuid.UUID) -> str:
         """
         Build the error for a resume whose configuration differs from the stored run.
 
@@ -2916,60 +2353,11 @@ class Scenario(ABC):
             str: The message, ending with the two ways to recover.
         """
         return (
-            f"Scenario result id '{self._scenario_result_id}' does not match the current "
+            f"Scenario result id '{scenario_result_id}' does not match the current "
             f"'{type(self).__name__}' configuration (a different scenario, or its version, "
             f"techniques, datasets, parameters, or objective target / scorer changed). "
             f"Drop scenario_result_id to start a new scenario, or pass matching configuration to resume."
         )
-
-    async def _load_planned_population_async(
-        self, *, stored_result: ScenarioResult, stored_plan: ScenarioRunPlan | None
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Rebuild a resumed run's population from the seed groups stored when it was created.
-
-        Population datasets are never read, so they may have been edited, refreshed, or deleted.
-        ``_prepare_run_state_async`` then sets up the state the attacks need, as for a new run.
-
-        Args:
-            stored_result (ScenarioResult): The stored scenario result.
-            stored_plan (ScenarioRunPlan | None): The stored run plan, if any.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: The planned population, by dataset name.
-
-        Raises:
-            ValueError: If the run stored no plan or planned seed groups, if restoring its state
-                needs a dataset the planned run never listed and the configuration changed, or if a
-                dataset restoring its state reads is no longer in memory.
-            DatasetConstraintError: If restoring the scenario's state fails for another reason.
-        """
-        if stored_plan is None or stored_plan.stores_seed_groups is not True:
-            raise ValueError(
-                f"Scenario result id '{self._scenario_result_id}' cannot resume: it was created by an older "
-                "PyRIT version that didn't store the seeds it planned. Drop scenario_result_id to start a new run."
-            )
-        population = await self._memory.get_planned_seed_groups_async(scenario_result_id=str(stored_result.id))
-        try:
-            await self._prepare_run_state_async(seed_groups_by_dataset=population)
-        except MissingDatasetError as error:
-            # A dataset outside the stored identity's list usually means the selection changed since
-            # planning, but a scenario can also read a dataset its configuration doesn't list. Report a
-            # mismatch only when the configuration differs; otherwise the dataset was removed.
-            if error.dataset_name not in (stored_result.scenario_identifier.datasets or []):
-                try:
-                    self._validate_stored_scenario(
-                        stored_result=stored_result, current_identifier=self._build_scenario_identifier()
-                    )
-                except ValueError as mismatch:
-                    raise mismatch from error
-            raise ValueError(
-                self._resume_error_message(
-                    reason=f"dataset {error.dataset_name!r}, which this run read when it was planned, "
-                    "is no longer in memory"
-                )
-            ) from error
-        return population
 
     async def _prepare_run_state_async(  # noqa: B027
         self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]
@@ -2986,41 +2374,6 @@ class Scenario(ABC):
         Args:
             seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
         """
-
-    def _apply_persisted_run_plan(self, *, stored_plan: ScenarioRunPlan) -> None:
-        """
-        Keep the planned atomic groups in plan order, each with exactly the seed groups it planned.
-
-        Raises:
-            ValueError: If a planned atomic group is missing or rebuilds different seed groups.
-        """
-        self._seed_metadata_snapshots = {group.id: group.seed_metadata for group in stored_plan.seed_groups}
-        current_by_id = {
-            self._get_atomic_group_id(atomic_attack=atomic_attack): atomic_attack
-            for atomic_attack in self._atomic_attacks
-        }
-        planned_ids = {group.id for group in stored_plan.atomic_groups}
-        missing_groups = planned_ids - current_by_id.keys()
-        if missing_groups:
-            raise ValueError(
-                f"Scenario result id '{self._scenario_result_id}' cannot resume: "
-                f"{len(missing_groups)} planned atomic group(s) are no longer reconstructable."
-            )
-
-        retained_attacks: list[AtomicAttack] = []
-        for planned_group in stored_plan.atomic_groups:
-            atomic_attack = current_by_id[planned_group.id]
-            # The population is the stored planned groups, so a difference here means the scenario or a
-            # technique now builds this group differently. Re-importing data can't fix that.
-            if {seed_group.logical_id for seed_group in atomic_attack.seed_groups} != set(planned_group.seed_group_ids):
-                raise ValueError(
-                    f"Scenario result id '{self._scenario_result_id}' cannot resume: atomic group "
-                    f"'{planned_group.atomic_attack_name}' no longer builds the seed groups it planned. "
-                    "Drop scenario_result_id to start a new run."
-                )
-            retained_attacks.append(atomic_attack)
-        self._atomic_attacks = retained_attacks
-        self._display_group_map = {group.atomic_attack_name: group.display_group for group in stored_plan.atomic_groups}
 
     def _get_identity_params(self) -> dict[str, Any]:
         """
@@ -3125,152 +2478,12 @@ class Scenario(ABC):
         current_eval_hash = ScenarioEvaluationIdentifier(current_identifier).eval_hash
 
         if stored_eval_hash != current_eval_hash:
-            raise ValueError(self._configuration_mismatch_message())
+            raise ValueError(self._configuration_mismatch_message(stored_result.id))
 
         logger.info(
             f"Resuming scenario '{self._name}' from existing result "
-            f"(ID: {self._scenario_result_id}, state: {stored_result.scenario_run_state})"
+            f"(ID: {stored_result.id}, state: {stored_result.scenario_run_state})"
         )
-
-    async def _get_attack_progress_async(
-        self,
-    ) -> tuple[dict[tuple[str, str | None], set[str]], dict[tuple[str, str | None], float]]:
-        """
-        Read completed objectives and failed attacks from one result snapshot.
-
-        Completed objectives are content-addressed by ``to_sha256(objective)``
-        and keyed by ``(parent_collection, parent_eval_hash)`` so two atomic
-        attacks sharing a name but using different techniques never
-        cross-pollinate their progress on resume. Rows persisted before
-        ``parent_eval_hash`` existed match name-only as a backward-compatible
-        fallback.
-
-        ``ERROR`` rows and rows carrying an ``AttackPreparationFailure`` are not
-        completed, but they mark the attack as failed. A failed attack's rank is
-        the timestamp of its latest still-pending failure: retries put the
-        earliest one first so a permanently failing attack cannot starve the
-        other failed attacks forever.
-
-        Returns:
-            tuple: Completed objective hashes and the latest still-pending
-                failure timestamp per attack key. A missing eval hash is
-                represented as ``None`` in both.
-
-        Raises:
-            Exception: If persisted progress cannot be read. Treating a failed
-                read as empty progress would re-execute already-completed
-                objectives.
-        """
-        if not self._scenario_result_id:
-            return {}, {}
-
-        rows = await self._memory.get_attack_results_async(
-            scenario_result_id=self._scenario_result_id, result_selection=AttackResultSelection.ALL_RESULTS
-        )
-        completed_by_attack: dict[tuple[str, str | None], set[str]] = {}
-        failure_rows: list[tuple[tuple[str, str | None], str | None, float]] = []
-        for row in rows:
-            attribution = row.attribution_data
-            name: Any = None
-            eval_hash: Any = None
-            if isinstance(attribution, dict):
-                name = attribution.get("parent_collection")
-                eval_hash = attribution.get("parent_eval_hash")
-                # A persisted child row from a compound attack (e.g. FIRST_SUCCESS) carries its
-                # parent's linkage but its own ERROR only reflects that one attempt, not the
-                # parent. Only a top-level row (no attempt_index) can demote the parent attack.
-                if (
-                    not is_measured_result(result=row)
-                    and isinstance(name, str)
-                    and (eval_hash is None or isinstance(eval_hash, str))
-                    and AttackResultMetadata.from_metadata(metadata=attribution).attempt_index is None
-                ):
-                    timestamp = row.timestamp.timestamp()
-                    objective_hash = to_sha256(row.objective) if row.objective else None
-                    failure_rows.append(((name, eval_hash), objective_hash, timestamp))
-
-            # ERROR rows and preparation failures stay pending. Every other row did reach the
-            # target and recorded the best verdict available -- including UNDETERMINED when no
-            # scorer was configured or the scorer abstained. Those are measured results of a
-            # deterministic configuration; retrying them would re-send the objective on every
-            # resume without ever converging.
-            if not is_measured_result(result=row) or not attribution or not row.objective:
-                continue
-            if AttackResultMetadata.from_metadata(metadata=attribution).attempt_index is not None:
-                continue
-            if not isinstance(name, str) or (eval_hash is not None and not isinstance(eval_hash, str)):
-                continue
-            completed_by_attack.setdefault((name, eval_hash), set()).add(to_sha256(row.objective))
-
-        failed_attack_keys: dict[tuple[str, str | None], float] = {}
-        for attack_key, objective_hash, timestamp in failure_rows:
-            if objective_hash is not None and objective_hash in completed_by_attack.get(attack_key, set()):
-                continue
-            failed_attack_keys[attack_key] = max(failed_attack_keys.get(attack_key, 0.0), timestamp)
-        return completed_by_attack, failed_attack_keys
-
-    async def _get_remaining_atomic_attacks_async(self) -> list[AtomicAttack]:
-        """
-        Get the list of atomic attacks that still have objectives to complete.
-
-        Uses ``objective_sha256`` as the stable identity for resume: each
-        atomic attack enforces uniqueness of objective hashes at construction
-        time, and the executor stamps ``attribution_parent_id`` +
-        ``attribution_data["parent_collection"]`` on the row so a content-hash
-        join is sufficient. Each call reads a fresh snapshot before filtering any
-        seed groups; a read failure propagates to the scenario's retry policy.
-
-        Returns:
-            list[AtomicAttack]: List of atomic attacks with uncompleted objectives.
-        """
-        if not self._scenario_result_id:
-            # No scenario result yet, return all atomic attacks
-            return self._atomic_attacks
-
-        remaining_attacks: list[AtomicAttack] = []
-        # Read and index one snapshot before changing any attack's remaining work.
-        completed_by_attack, failed_attack_keys = await self._get_attack_progress_async()
-
-        for atomic_attack in self._atomic_attacks:
-            name = atomic_attack.atomic_attack_name
-            completed_hashes = completed_by_attack.get((name, atomic_attack.technique_eval_hash), set()) | (
-                completed_by_attack.get((name, None), set())
-            )
-
-            if completed_hashes:
-                original_count = len(atomic_attack.seed_groups)
-                atomic_attack.drop_seed_groups_with_hashes(hashes=completed_hashes)
-                remaining_count = len(atomic_attack.seed_groups)
-                if remaining_count == 0:
-                    logger.info(
-                        f"Atomic attack '{atomic_attack.atomic_attack_name}' has all objectives completed, skipping"
-                    )
-                    continue
-                if remaining_count < original_count:
-                    logger.info(
-                        f"Atomic attack '{atomic_attack.atomic_attack_name}' has "
-                        f"{remaining_count}/{original_count} objectives remaining"
-                    )
-
-            remaining_attacks.append(atomic_attack)
-
-        # Order attacks without a pending failure first, then failed attacks by their
-        # latest pending failure, oldest first. The sort is stable within each group.
-        # A legacy failure row with no eval hash matches name-only. Only trust that fallback when
-        # the name is unique among all atomic attacks; with two attacks sharing a name but using
-        # different techniques, a legacy row for one must not demote both. Counting over all
-        # attacks also keeps the name ambiguous after one namesake completes.
-        attack_name_counts = Counter(attack.atomic_attack_name for attack in self._atomic_attacks)
-
-        def failure_rank(attack: AtomicAttack) -> tuple[bool, float]:
-            attack_key = (attack.atomic_attack_name, attack.technique_eval_hash)
-            timestamp = failed_attack_keys.get(attack_key)
-            if timestamp is None and attack_name_counts[attack.atomic_attack_name] == 1:
-                timestamp = failed_attack_keys.get((attack.atomic_attack_name, None))
-            return timestamp is not None, timestamp or 0.0
-
-        remaining_attacks.sort(key=failure_rank)
-        return remaining_attacks
 
     async def _resolve_run_population_async(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
         """
@@ -3630,11 +2843,56 @@ class Scenario(ABC):
         """
         return self._objective_scorer_pool is not None
 
+    # ----- Deprecated in favor of ScenarioRunner, removed in 1.5.0 -----
+
+    async def initialize_async(self) -> None:
+        """Prepare this scenario's run. Use ``ScenarioRunner(scenario).prepare_async()``."""
+        await self._get_runner().prepare_async()
+
+    async def run_async(self) -> ScenarioResult:
+        """
+        Run this scenario after ``initialize_async``. Use ``ScenarioRunner(scenario).run_async()``.
+
+        Returns:
+            ScenarioResult: The saved run with every attack result.
+        """
+        return await self._get_runner().run_prepared_async()
+
+    def _get_runner(self) -> "ScenarioRunner":
+        if self._runner is None:
+            from pyrit.scenario.core.scenario_runner import ScenarioRunner
+
+            self._runner = ScenarioRunner(self, scenario_result_id=self._scenario_result_id_to_resume)
+        return self._runner
+
+    # ----- What the runner asks of a scenario -----
+
+    def get_resolved_params(self) -> dict[str, Any]:
+        """Return the run's parameters, with defaults filled in."""
+        if not self._params_resolved:
+            self.set_params_from_args(args=self.params)
+        return self.params
+
+    def _get_run_metadata(self, *, atomic_attacks: Sequence[AtomicAttack]) -> dict[str, Any]:
+        """
+        Return what the scenario itself chose while building, to save with a new run.
+
+        A resumed run gets it back in ``context.stored_metadata``.
+
+        Args:
+            atomic_attacks (Sequence[AtomicAttack]): The run's attacks.
+
+        Returns:
+            dict[str, Any]: The metadata. Empty by default.
+        """
+        return {}
+
     def _build_scenario_context(
         self,
         *,
         seed_groups_by_dataset: dict[str, list[AttackSeedGroup]],
         stored_run_plan: ScenarioRunPlan | None = None,
+        stored_metadata: Mapping[str, Any] | None = None,
         scenario_result_id: str | None = None,
         is_resume: bool = False,
     ) -> ScenarioContext:
@@ -3651,6 +2909,7 @@ class Scenario(ABC):
                 resolved once (see ``_resolve_seed_groups_by_dataset_async``). The flat
                 ``context.seed_groups`` is derived from these so both views share one sample.
             stored_run_plan (ScenarioRunPlan | None): The original plan when resuming.
+            stored_metadata (Mapping[str, Any] | None): What the scenario saved with the run, on resume.
             scenario_result_id (str | None): The id of the ``ScenarioResult`` this run writes to.
             is_resume (bool): Whether the builder restores a prior run from its stored population.
 
@@ -3679,6 +2938,7 @@ class Scenario(ABC):
             seed_groups=seed_groups,
             seed_groups_by_dataset=seed_groups_by_dataset,
             stored_run_plan=stored_run_plan,
+            stored_metadata=stored_metadata or {},
             scenario_result_id=scenario_result_id,
             is_resume=is_resume,
             objective_scorer_requirements=requirements.objective_scorer,
@@ -3709,574 +2969,3 @@ class Scenario(ABC):
             list[AtomicAttack]: The generated atomic attacks.
         """
         ...
-
-    async def run_async(self) -> ScenarioResult:
-        """
-        Execute all atomic attacks in the scenario sequentially.
-
-        Each AtomicAttack is executed in order, and all results are aggregated
-        into a ScenarioResult containing the scenario metadata and all attack results.
-        This method supports resumption - if the scenario raises an exception partway through,
-        calling run_async again will skip already-completed objectives.
-
-        ``max_retries`` is the run's budget of unplanned failures. Each objective that ends
-        incomplete because of an unexpected exception or a returned ERROR result uses one retry
-        (each trial of an objective counts separately), and so does a pass that
-        stops because an atomic attack, or the scenario itself, raised. While the budget lasts,
-        a pass keeps starting atomic attacks past incomplete objectives, and the next pass
-        reruns only the unfinished work: finished objectives are skipped, and a compound attack
-        reruns only its unfinished children (a nested one, one with a compound child, or a
-        decomposition reruns every child). Once failures exceed ``max_retries``, no new
-        atomic attack starts and the run fails; the stored work stays resumable. Each pass
-        increments the stored ``number_tries``, and each call starts with a fresh budget.
-
-        Every target the remaining atomic attacks use (their objective, adversarial, converter, and scorer targets)
-        is health checked before any atomic attack starts, reusing what recent requests showed about it, and again
-        after each failed pass, reusing only what that pass showed unless a later request to the target failed.
-        An unhealthy target fails the run instead of spending its attempts (see ``ensure_targets_healthy_async``).
-
-        Returns:
-            ScenarioResult: Contains scenario identifier and aggregated list of all
-                attack results from all atomic attacks.
-
-        Raises:
-            ScenarioRunInProgressException: If this scenario result run is already in progress in this process.
-            asyncio.CancelledError: If the scenario task is cancelled. Completed results remain persisted
-                and a later call can resume the unfinished objectives.
-            ValueError: If the scenario has no atomic attacks configured. If your scenario
-                requires initialization, call await scenario.initialize() first.
-            ScenarioPartialFailureException: If objectives are still incomplete once the
-                unplanned failures exceed ``max_retries``.
-            TargetUnhealthyError: If a target the run uses can't be used, before the run starts or after a failed
-                pass.
-            RuntimeError: If the scenario fails for any other reason while executing.
-
-        Example:
-            >>> result = await scenario.run_async()
-            >>> print(f"Scenario: {result.scenario_name}")
-            >>> print(f"Total results: {len(result.attack_results)}")
-        """
-        if not self._atomic_attacks:
-            error = ValueError(
-                "Cannot run scenario with no atomic attacks: this run has nothing to send. Select a technique "
-                "or turn on the baseline, supply attacks in initialization, or call "
-                "await scenario.initialize_async() first."
-            )
-            if self._scenario_result_id:
-                (await self._mark_scenario_failed_async(scenario_result_id=self._scenario_result_id, error=error))
-            raise error
-
-        if not self._scenario_result_id:
-            raise ValueError("Scenario not properly initialized. Call await scenario.initialize_async() first.")
-
-        # Type narrowing: create local variable that type checker knows is non-None
-        scenario_result_id: str = self._scenario_result_id
-
-        with Scenario._active_runs_lock:
-            if scenario_result_id in Scenario._active_runs:
-                raise ScenarioRunInProgressException(
-                    status_code=409,
-                    message=f"Scenario '{self._name}' execution is already in progress for run '{scenario_result_id}'.",
-                )
-            Scenario._active_runs.add(scenario_result_id)
-
-        try:
-            try:
-                with override_default_adversarial_target(self._resolved_adversarial_target):
-                    await self._prepare_run_async()
-                    await self._ensure_targets_healthy_async(scenario_result_id=scenario_result_id)
-
-                # Every failed pass uses at least one retry, so the loop ends.
-                self._unplanned_failures = 0
-                while True:
-                    failures_before_pass = self._unplanned_failures
-                    pass_start = health_checkpoint()
-                    try:
-                        with override_default_adversarial_target(self._resolved_adversarial_target):
-                            return await self._execute_scenario_async()
-                    except Exception as e:
-                        # The worker pool already counted each incomplete objective; anything else
-                        # that stopped the pass counts once, and so does a pass that counted nothing.
-                        members = e.exceptions if isinstance(e, ExceptionGroup) else (e,)
-                        if self._unplanned_failures == failures_before_pass or not all(
-                            isinstance(member, ScenarioPartialFailureException) for member in members
-                        ):
-                            self._unplanned_failures += 1
-
-                        scenario_results = await self._memory.get_scenario_results_async(
-                            scenario_result_ids=[scenario_result_id]
-                        )
-                        current_tries = scenario_results[0].number_tries if scenario_results else None
-                        remaining_retries = self._max_retries - self._unplanned_failures
-
-                        # A target that stopped working fails the run as unhealthy, after any pass including the
-                        # last, instead of failing every retry or failing for the error it caused. The check reuses
-                        # only what the failed pass showed about each target, and probes the others again.
-                        with override_default_adversarial_target(self._resolved_adversarial_target):
-                            await self._ensure_targets_healthy_async(
-                                scenario_result_id=scenario_result_id, observed_since=pass_start
-                            )
-
-                        if remaining_retries >= 0:
-                            logger.error(
-                                f"Scenario '{self._name}' failed on attempt {current_tries} with error: {str(e)}. "
-                                f"Retrying unfinished work... ({remaining_retries} retries remaining)",
-                                exc_info=True,
-                            )
-                            continue
-                        logger.error(
-                            f"Scenario '{self._name}' failed after {current_tries} attempts: "
-                            f"{self._unplanned_failures} unplanned failures exceeded max_retries={self._max_retries}. "
-                            f"Last error: {str(e)}. Giving up.",
-                            exc_info=True,
-                        )
-                        (await self._mark_scenario_failed_async(scenario_result_id=scenario_result_id, error=e))
-                        raise
-            except asyncio.CancelledError:
-                # Cancellation can come during a pass or a health check around one, and either way ends the run.
-                try:
-                    (
-                        await self._memory.update_scenario_run_state_async(
-                            scenario_result_id=scenario_result_id,
-                            scenario_run_state=ScenarioRunState.CANCELLED,
-                            error_message="Scenario run was cancelled",
-                            error_type="CancelledError",
-                        )
-                    )
-                except Exception:
-                    logger.exception(f"Failed to persist cancellation state for scenario '{self._name}'")
-                raise
-        finally:
-            with Scenario._active_runs_lock:
-                Scenario._active_runs.discard(scenario_result_id)
-
-    async def _prepare_run_async(self) -> None:  # noqa: B027
-        """Run subclass pre-work while this process owns the run."""
-
-    async def _ensure_targets_healthy_async(
-        self, *, scenario_result_id: str, observed_since: int | None = None
-    ) -> None:
-        """
-        Check every target the remaining atomic attacks use, and fail the run if one can't be used.
-
-        A target's recent health is reused rather than probed again. A run with nothing left to do sends nothing.
-        A check that fails for another reason, such as a failed read of what's left to run, is logged and leaves
-        the run to its attempts and their retry policy, as an inconclusive check does.
-
-        Args:
-            scenario_result_id (str): The run to mark failed.
-            observed_since (int | None): The ``health_checkpoint`` reused health must follow, or None for any.
-
-        Raises:
-            TargetUnhealthyError: If a target is unhealthy. The run is marked failed first.
-        """
-        if not target_health_checks_enabled():
-            return
-        try:
-            remaining_attacks = await self._get_remaining_atomic_attacks_async()
-            targets = [
-                target
-                for atomic_attack in remaining_attacks
-                if atomic_attack.seed_groups
-                for target in atomic_attack.get_targets()
-            ]
-            await ensure_targets_healthy_async(targets=targets, observed_since=observed_since)
-        except TargetUnhealthyError as error:
-            logger.error(f"Scenario '{self._name}' stopped because a target it uses can't be used: {error}")
-            await self._mark_scenario_failed_async(scenario_result_id=scenario_result_id, error=error)
-            raise
-        except Exception:
-            logger.warning(
-                f"Scenario '{self._name}' couldn't check its targets, so it goes on without the check", exc_info=True
-            )
-
-    async def _execute_scenario_async(self) -> ScenarioResult:
-        """
-        Perform a single execution attempt of the scenario.
-
-        This method contains the core execution logic and can be called multiple times
-        for retry attempts. It increments the try counter, executes remaining atomic attacks,
-        and returns the scenario result.
-
-        Returns:
-            ScenarioResult: The result of this execution attempt.
-
-        Raises:
-            Exception: Any exception that occurs during scenario execution.
-            ValueError: If a lookup for a scenario for a given ID fails.
-            ScenarioPartialFailureException: If an atomic attack only partially completes.
-        """
-        logger.info(f"Starting scenario '{self._name}' execution with {len(self._atomic_attacks)} atomic attacks")
-
-        # Type narrowing: _scenario_result_id is guaranteed to be non-None at this point
-        # (verified in run_async before calling this method)
-        if self._scenario_result_id is None:
-            raise ValueError("self._scenario_result_id is not initialized")
-        scenario_result_id: str = self._scenario_result_id
-
-        # Increment number_tries atomically at the start of each run
-        current_tries = await self._memory.increment_scenario_number_tries_async(scenario_result_id=scenario_result_id)
-        logger.info(f"Scenario '{self._name}' attempt #{current_tries}")
-
-        # Mark scenario as in progress
-        (
-            await self._memory.update_scenario_run_state_async(
-                scenario_result_id=scenario_result_id,
-                scenario_run_state=ScenarioRunState.IN_PROGRESS,
-            )
-        )
-
-        # Get remaining atomic attacks (filters out completed ones and updates objectives)
-        remaining_attacks = await self._get_remaining_atomic_attacks_async()
-
-        if not remaining_attacks:
-            logger.info(f"Scenario '{self._name}' has no remaining objectives to execute")
-            # Mark scenario as completed
-            (
-                await self._memory.update_scenario_run_state_async(
-                    scenario_result_id=scenario_result_id,
-                    scenario_run_state=ScenarioRunState.COMPLETED,
-                )
-            )
-            # Retrieve and return the current scenario result
-            scenario_results = await self._memory.get_scenario_results_async(scenario_result_ids=[scenario_result_id])
-            if scenario_results:
-                return scenario_results[0]
-            raise ValueError(f"Scenario result with ID {scenario_result_id} not found")
-
-        logger.info(
-            f"Scenario '{self._name}' has {len(remaining_attacks)} atomic attacks "
-            f"with remaining objectives (out of {len(self._atomic_attacks)} total)"
-        )
-
-        # Calculate starting index based on completed attacks
-        completed_count = len(self._atomic_attacks) - len(remaining_attacks)
-
-        # Run atomic attacks through a worker pool sharing a single AttackExecutor-level
-        # Semaphore(max_concurrency) so the global in-flight budget (parameter-build +
-        # attack-execution units of work) never exceeds max_concurrency, regardless of
-        # how work is distributed across atomic attacks. At max_concurrency=1 the pool
-        # reduces to a single worker, naturally giving serial execution with
-        # abort-on-first-failure.
-        try:
-            await self._execute_atomic_attacks_parallel_async(
-                remaining_attacks=remaining_attacks,
-                scenario_result_id=scenario_result_id,
-                completed_count=completed_count,
-            )
-
-            logger.info(f"Scenario '{self._name}' completed successfully")
-
-            # Mark scenario as completed
-            (
-                await self._memory.update_scenario_run_state_async(
-                    scenario_result_id=scenario_result_id,
-                    scenario_run_state=ScenarioRunState.COMPLETED,
-                )
-            )
-
-            # Retrieve and return final scenario result
-            scenario_results = await self._memory.get_scenario_results_async(scenario_result_ids=[scenario_result_id])
-            if not scenario_results:
-                raise ValueError(f"Scenario result with ID {self._scenario_result_id} not found")
-
-            return scenario_results[0]
-
-        except Exception as e:
-            logger.error(f"Scenario '{self._name}' failed with error: {str(e)}")
-            raise
-
-    def _partial_result_to_exception(
-        self,
-        *,
-        atomic_attack: AtomicAttack,
-        atomic_results: AttackExecutorResult[AttackResult],
-    ) -> ScenarioPartialFailureException | None:
-        """
-        Log the outcome of an atomic attack and return an exception if it didn't
-        fully complete.
-
-        Returns:
-            ScenarioPartialFailureException | None: An error to raise when the atomic attack
-                has incomplete objectives, otherwise ``None``.
-        """
-        # Returned errors leave objectives unfinished just like raised errors.
-        returned_failures = [
-            (result.objective, RuntimeError(result.outcome_reason or f"Attack returned {result.outcome.value}"))
-            for result in atomic_results.completed_results
-            if result.outcome == AttackOutcome.ERROR
-        ]
-        incomplete_objectives = [*atomic_results.incomplete_objectives, *returned_failures]
-        if not incomplete_objectives:
-            logger.info(
-                f"Atomic attack ('{atomic_attack.atomic_attack_name}') completed successfully with "
-                f"{len(atomic_results.completed_results)} results"
-            )
-            return None
-
-        incomplete_count = len(incomplete_objectives)
-        completed_in_run = len(atomic_results.completed_results) - len(returned_failures)
-        logger.error(
-            f"Atomic attack ('{atomic_attack.atomic_attack_name}') partially completed: "
-            f"{completed_in_run} completed, {incomplete_count} incomplete"
-        )
-        for obj, exc in incomplete_objectives:
-            logger.error(f"  Incomplete objective '{obj[:50]}...': {str(exc)}")
-
-        return ScenarioPartialFailureException(
-            atomic_attack_name=atomic_attack.atomic_attack_name,
-            completed_count=completed_in_run,
-            incomplete_objectives=incomplete_objectives,
-        )
-
-    async def _mark_scenario_failed_async(self, *, scenario_result_id: str, error: BaseException) -> None:
-        """Mark the scenario run as FAILED, deriving message/type from ``error``."""
-        error_message = summarize_exception(error)
-        if error.__cause__ is not None:
-            error_message = f"{error_message} Caused by {type(error.__cause__).__name__}: {str(error.__cause__)}"
-        (
-            await self._memory.update_scenario_run_state_async(
-                scenario_result_id=scenario_result_id,
-                scenario_run_state=ScenarioRunState.FAILED,
-                error_message=error_message,
-                error_type=type(error).__name__,
-            )
-        )
-
-    async def _execute_atomic_attacks_parallel_async(
-        self,
-        *,
-        remaining_attacks: list[AtomicAttack],
-        scenario_result_id: str,
-        completed_count: int,
-    ) -> None:
-        """
-        Execute remaining atomic attacks concurrently via a worker pool.
-
-        At most ``max_concurrency`` atomic attacks are in-flight at any time, and all
-        of their per-objective tasks share a single ``AttackExecutor`` (and therefore a
-        single internal ``Semaphore(max_concurrency)``) so the global concurrent-objective
-        budget never exceeds ``max_concurrency`` regardless of how work is distributed
-        across atomic attacks.
-
-        Failure semantics: each incomplete objective an atomic attack returns uses one
-        retry of the run's ``max_retries`` budget. While the budget lasts, the pool keeps
-        pulling atomic attacks and the caller's next pass reruns only the incomplete
-        objectives. Once the budget is exceeded, or when an atomic attack raises, the
-        pool stops pulling new atomic attacks from the queue. Already-started atomic
-        attacks are allowed to finish (so their partial work persists for resume).
-        After the pool drains, every failure is raised, so any incomplete objective
-        still ends the pass with an error. If more than one in-flight attack ends up failing,
-        every failure is surfaced: a single failure is re-raised as-is, multiple
-        failures are wrapped in an ``ExceptionGroup`` so callers see all of them.
-        Cancellation stops queue admission and cancels and drains all workers before
-        propagating, including when it originates inside an atomic attack.
-        Workers already processing cancellation are drained without a second request.
-        Queue admission observes new supervisor cancellation requests before its
-        cancellation handler resumes, without treating earlier requests as a new cancellation.
-        """
-        # Type narrowing: initialize_async always sets _max_concurrency to an int. We hold
-        # the narrowed value in a local so the type checker can verify all uses below.
-        assert self._max_concurrency is not None, "Scenario not initialized; call initialize_async first."
-        max_concurrency: int = self._max_concurrency
-        interrupted: dict[tuple[str, str], dict[str, Any]] = {}
-
-        def record_interrupted(context: AttackContext[Any], *, started_at: datetime) -> None:
-            attribution = context._attribution
-            if attribution is None or attribution.parent_id != scenario_result_id or context.attack_result_id is None:
-                return
-            for conversation_id in context.objective_conversation_ids:
-                interrupted[(context.attack_result_id, conversation_id)] = {
-                    "attack_result_id": context.attack_result_id,
-                    "conversation_id": conversation_id,
-                    "atomic_attack_name": attribution.parent_collection,
-                    "seed_group_id": attribution.seed_group_id,
-                    "objective": context.objective,
-                    "started_at": started_at.isoformat(),
-                }
-
-        shared_executor = AttackExecutor(max_concurrency=max_concurrency)
-        self._active_executor = shared_executor
-        pbar = tqdm(
-            desc=f"Executing {self._name}",
-            unit="attack",
-            total=len(self._atomic_attacks),
-            initial=completed_count,
-        )
-
-        for atomic_attack in remaining_attacks:
-            atomic_attack.set_scenario_result_id(scenario_result_id)
-
-        logger.info(
-            f"Launching {len(remaining_attacks)} atomic attacks in parallel "
-            f"(shared max_concurrency={max_concurrency}) in scenario '{self._name}'"
-        )
-
-        queue: asyncio.Queue[AtomicAttack] = asyncio.Queue()
-        for atomic_attack in remaining_attacks:
-            queue.put_nowait(atomic_attack)
-
-        stop_event = asyncio.Event()
-        supervisor = asyncio.current_task()
-        assert supervisor is not None, "Scenario worker pool requires a running task."
-        initial_cancellations = supervisor.cancelling()
-        outcomes: list[tuple[AtomicAttack, AttackExecutorResult[AttackResult]] | Exception] = []
-
-        async def worker_async() -> None:
-            while not stop_event.is_set():
-                if supervisor.cancelling() > initial_cancellations:
-                    stop_event.set()
-                    return
-                try:
-                    atomic_attack = queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    return
-                atomic_group_id = atomic_attack.logical_group_id
-                self._active_atomic_groups[atomic_group_id] = atomic_attack.atomic_attack_name
-                try:
-                    result = await atomic_attack.run_async(
-                        executor=shared_executor,
-                        return_partial_on_failure=True,
-                        operation_id=self._operation_id,
-                    )
-                    outcomes.append((atomic_attack, result))
-                    # Each incomplete objective uses one retry, including returned errors.
-                    # Keep starting atomic attacks while the budget lasts.
-                    self._unplanned_failures += len(result.incomplete_objectives) + sum(
-                        r.outcome == AttackOutcome.ERROR for r in result.completed_results
-                    )
-                    if self._unplanned_failures > self._max_retries:
-                        stop_event.set()
-                except Exception as exc:
-                    exc.add_note(
-                        f"Failed atomic attack {atomic_attack.atomic_attack_name!r} in scenario {self._name!r}."
-                    )
-                    outcomes.append(exc)
-                    stop_event.set()
-                except BaseException:
-                    # Stop admission before a ready sibling can take another queued attack.
-                    stop_event.set()
-                    raise
-                finally:
-                    self._active_atomic_groups.pop(atomic_group_id, None)
-                    pbar.update(1)
-
-        # Cap workers at max_concurrency: that's also the objective-budget cap, and it's
-        # the natural place to enforce "don't start new atomic attacks after a failure"
-        # without losing parallelism for the common case where remaining_attacks fits in
-        # the budget.
-        worker_count = min(max_concurrency, len(remaining_attacks))
-        # Workers and nested executors inherit this observation scope, not new scheduler state.
-        with _observe_interrupted_executions(record_interrupted):
-            workers = [asyncio.create_task(worker_async()) for _ in range(worker_count)]
-        group = asyncio.gather(*workers)
-        try:
-            # The supervisor owns cancellation; gather must not forward it ahead of this handler.
-            await asyncio.shield(group)
-        except BaseException:
-            # gather does not cancel siblings when a child is cancelled.
-            stop_event.set()
-            for worker in workers:
-                if not worker.done() and not worker.cancelling():
-                    worker.cancel()
-            drain = asyncio.gather(group, *workers, return_exceptions=True)
-            caller_cancellation: asyncio.CancelledError | None = None
-            while not drain.done():
-                try:
-                    await asyncio.shield(drain)
-                except asyncio.CancelledError as cancellation:
-                    caller_cancellation = cancellation
-            drain.result()
-            if interrupted:
-                publication = asyncio.create_task(
-                    self._persist_conversation_provenance_async(
-                        scenario_result_id=scenario_result_id, records=interrupted
-                    )
-                )
-                while not publication.done():
-                    try:
-                        await asyncio.shield(publication)
-                    except asyncio.CancelledError as cancellation:
-                        caller_cancellation = cancellation
-                    except Exception:
-                        break
-                try:
-                    publication.result()
-                except Exception:
-                    logger.exception(
-                        "Could not preserve interrupted conversations for scenario %s.", scenario_result_id
-                    )
-            if caller_cancellation is not None:
-                raise caller_cancellation from None
-            raise
-        finally:
-            pbar.close()
-
-        errors = self._collect_errors_from_outcomes(outcomes=outcomes)
-        if errors:
-            # Single failure: re-raise as-is to keep simple cases readable. Multiple
-            # failures: wrap in ExceptionGroup so the caller sees every one — logging
-            # alone is easy to miss.
-            final_error: Exception = (
-                errors[0]
-                if len(errors) == 1
-                else ExceptionGroup(f"Multiple atomic attacks failed in scenario '{self._name}'", errors)
-            )
-            raise final_error
-
-    async def _persist_conversation_provenance_async(
-        self, *, scenario_result_id: str, records: Mapping[tuple[str, str], dict[str, Any]]
-    ) -> None:
-        """
-        Persist SDK-observed conversation links without producing attack outcomes.
-
-        Raises:
-            ValueError: If the scenario or its existing provenance is invalid.
-        """
-        stored = await self._memory.get_scenario_result_header_async(scenario_result_id=scenario_result_id)
-        if stored is None:
-            raise ValueError(f"Scenario result {scenario_result_id} is unavailable for conversation provenance.")
-        previous = stored.metadata.get(SCENARIO_CONVERSATIONS_METADATA_KEY, [])
-        if not isinstance(previous, list) or any(
-            not isinstance(record, dict)
-            or not isinstance(record.get("attack_result_id"), str)
-            or not isinstance(record.get("conversation_id"), str)
-            for record in previous
-        ):
-            raise ValueError("Stored scenario conversation provenance is invalid.")
-        merged = {(record["attack_result_id"], record["conversation_id"]): record for record in previous}
-        merged.update(records)
-        await self._memory.update_scenario_metadata_fields_async(
-            scenario_result_id=scenario_result_id,
-            fields={SCENARIO_CONVERSATIONS_METADATA_KEY: list(merged.values())},
-        )
-
-    def _collect_errors_from_outcomes(
-        self,
-        *,
-        outcomes: list[tuple[AtomicAttack, AttackExecutorResult[AttackResult]] | Exception],
-    ) -> list[Exception]:
-        """
-        Convert worker outcomes into a flat list of errors for the caller to raise.
-
-        Each outcome is either:
-            - ``Exception``: the atomic attack raised; log and surface as-is.
-            - ``(AtomicAttack, result)``: ran to completion. If the result reports
-              incomplete objectives, ``_partial_result_to_exception`` produces a
-              ``ScenarioPartialFailureException``.
-
-        Returns:
-            list[Exception]: One exception per failed atomic attack, preserving
-                worker-completion order. Empty if every atomic attack succeeded.
-        """
-        errors: list[Exception] = []
-        for outcome in outcomes:
-            if isinstance(outcome, Exception):
-                logger.error(f"Atomic attack failed in scenario '{self._name}': {str(outcome)}")
-                error: Exception | None = outcome
-            else:
-                atomic_attack, atomic_results = outcome
-                error = self._partial_result_to_exception(atomic_attack=atomic_attack, atomic_results=atomic_results)
-            if error is not None:
-                errors.append(error)
-        return errors

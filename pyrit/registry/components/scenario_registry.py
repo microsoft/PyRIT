@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from pyrit.models import ComponentIdentifier, Parameter
     from pyrit.scenario import ScenarioTechnique
     from pyrit.scenario.core import Scenario
+    from pyrit.scenario.core.scenario_runner import ScenarioRunner
 
 
 @dataclass(frozen=True)
@@ -362,7 +363,6 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             params={**(scenario_params or {}), **estimate_kwargs},
             constructor_kwargs=constructor_kwargs,
         )
-        scenario.set_scenario_registry_name(scenario_registry_name=name)
         return await scenario.get_run_size_estimate_async(target_is_configured=target_is_configured)
 
     async def create_and_initialize_async(
@@ -376,7 +376,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         configuration_metadata: Callable[[Scenario], Mapping[str, Any]] | None = None,
         defer_dataset_preparation: bool = False,
         **initialize_kwargs: Any,
-    ) -> Scenario:
+    ) -> ScenarioRunner:
         """
         Build, parameterize, and initialize a scenario in one call.
 
@@ -420,36 +420,33 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         Returns:
             Scenario: The initialized scenario, or a pending one when preparation was deferred.
         """
-        constructor_kwargs = dict(constructor_kwargs or {})
-        if scenario_result_id:
-            constructor_kwargs["scenario_result_id"] = scenario_result_id
-
         merged_args = {**(scenario_params or {}), **initialize_kwargs}
         scenario = await run_legacy_sync_async(
             self._create_and_configure, name, params=merged_args, constructor_kwargs=constructor_kwargs
         )
-        scenario.set_scenario_registry_name(scenario_registry_name=name)
-        if initial_metadata:
-            scenario.set_initial_metadata(metadata=initial_metadata)
+        from pyrit.scenario.core.scenario_runner import ScenarioRunner
+
+        runner = ScenarioRunner(
+            scenario, scenario_result_id=scenario_result_id, registry_name=name, metadata=initial_metadata
+        )
         if configuration_metadata is not None:
-            metadata = await run_legacy_sync_async(configuration_metadata, scenario)
-            scenario.set_initial_metadata(metadata={**(initial_metadata or {}), **metadata})
+            runner.metadata.update(await run_legacy_sync_async(configuration_metadata, scenario))
         if defer_dataset_preparation:
-            await scenario.create_pending_run_async()
+            await runner.save_pending_async()
         else:
             # Without a target, initialization fails before it needs any dataset.
             if not scenario_result_id and scenario.has_objective_target():
                 await self.load_missing_datasets_async(scenario)
-            await scenario.initialize_async()
-        return scenario
+            await runner.prepare_async()
+        return runner
 
     @staticmethod
-    async def load_missing_datasets_async(scenario: Scenario) -> None:
+    async def load_missing_datasets_async(scenario: Scenario | ScenarioRunner) -> None:
         """
         Load the datasets a new run needs that memory doesn't store, before ``initialize_async()``.
 
         Args:
-            scenario (Scenario): The configured scenario.
+            scenario (Scenario | ScenarioRunner): The configured scenario, or a pending run of it.
 
         Raises:
             DatasetFetchError: If a dataset can't be fetched, naming it and how to load it.

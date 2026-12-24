@@ -41,6 +41,7 @@ from pyrit.scenario.core.dataset_configuration import (
 )
 from pyrit.scenario.core.required_data import ScenarioRequiredData
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_runner import describe_changed_dataset
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import CredentialLeakScorer
 
@@ -335,9 +336,10 @@ class ApiKey(Scenario):
         ):
             names = ", ".join(repr(name) for name in _SCORER_EXCLUSION_DATASETS)
             raise ValueError(
-                self._resume_error_message(
+                describe_changed_dataset(
+                    scenario_result_id=str(stored_result.id),
                     reason=f"the values the default scorer excludes, read from {names}, changed since the run "
-                    "was planned"
+                    "was planned",
                 )
             )
         super()._validate_stored_scenario(stored_result=stored_result, current_identifier=current_identifier)

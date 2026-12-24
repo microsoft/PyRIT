@@ -211,6 +211,12 @@ class AtomicAttack:
         self._technique_name = technique_name
         self._group_kind = group_kind
         self._trial_index: int | None = None
+        #: The ordered techniques an adaptive attack chose, saved in the run plan.
+        self.selected_technique_eval_hashes: list[str] | None = None
+        #: Seed groups this attack planned but an earlier run's result already answers, so it doesn't send them.
+        self.cached_seed_groups: list[AttackSeedGroup] = []
+        #: Those results, by the seed group's logical ID. A new run saves copies of them as its own.
+        self.cached_results: dict[str, AttackResult] = {}
 
         self._attack_technique = attack_technique
 

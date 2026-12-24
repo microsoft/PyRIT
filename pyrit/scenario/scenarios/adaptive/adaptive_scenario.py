@@ -43,7 +43,9 @@ from pyrit.scenario.scenarios.adaptive.dispatcher import AdaptiveTechniqueDispat
 from pyrit.scenario.scenarios.adaptive.selectors import EpsilonGreedyTechniqueSelector, TechniqueSelector
 
 if TYPE_CHECKING:
-    from pyrit.models import AttackSeedGroup, ScenarioRunPlan, ScenarioRunPlanAtomicGroup
+    from collections.abc import Sequence
+
+    from pyrit.models import AttackSeedGroup, ScenarioRunPlanAtomicGroup
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -121,7 +123,6 @@ class AdaptiveScenario(Scenario):
             )
         self._selector: TechniqueSelector = selector if selector is not None else EpsilonGreedyTechniqueSelector()
         self._selected_seed_group_adaptations: list[dict[str, str]] = []
-        self._selected_technique_hashes: dict[str, list[str]] = {}
 
         super().__init__(
             version=self.VERSION,
@@ -219,7 +220,7 @@ class AdaptiveScenario(Scenario):
             for group in stored_groups.values():
                 if group.selected_technique_eval_hashes is None:
                     raise ValueError(
-                        f"Scenario result id '{self._scenario_result_id}' cannot resume: "
+                        f"Scenario result id '{context.scenario_result_id}' cannot resume: "
                         f"atomic group '{group.atomic_attack_name}' has no saved adaptive technique choices."
                     )
 
@@ -227,7 +228,6 @@ class AdaptiveScenario(Scenario):
         # synchronous builder off the event loop.
         techniques = await asyncio.to_thread(self._build_techniques_dict, context=context)
         self._selected_seed_group_adaptations = []
-        self._selected_technique_hashes = {}
 
         # Resume receives the stored planned population, so it builds and names atomics exactly
         # as the original run did; only the technique choices come from the stored plan.
@@ -470,7 +470,7 @@ class AdaptiveScenario(Scenario):
                 group_kind=ScenarioRunPlanGroupKind.ADAPTIVE,
             )
             atomics.append(atomic)
-            self._selected_technique_hashes[atomic_attack_name] = dispatcher.selected_technique_eval_hashes
+            atomic.selected_technique_eval_hashes = list(dispatcher.selected_technique_eval_hashes)
             self._selected_seed_group_adaptations.extend(
                 {
                     "atomic_attack_group_id": atomic.logical_group_id,
@@ -483,33 +483,15 @@ class AdaptiveScenario(Scenario):
 
         return atomics
 
-    def _build_run_plan(self) -> ScenarioRunPlan:
+    def _get_run_metadata(self, *, atomic_attacks: Sequence[AtomicAttack]) -> dict[str, Any]:
         """
-        Include the ordered adaptive choices in each planned source group.
+        Save how the chosen techniques reduced their seed groups.
 
         Returns:
-            ScenarioRunPlan: The plan with committed child technique hashes.
+            dict[str, Any]: The reductions of the run's attacks, if any.
         """
-        plan = super()._build_run_plan()
-        for group in plan.atomic_groups:
-            if group.kind is ScenarioRunPlanGroupKind.ADAPTIVE:
-                group.selected_technique_eval_hashes = list(self._selected_technique_hashes[group.atomic_attack_name])
-        return plan
-
-    def _build_initial_scenario_metadata(self) -> dict[str, Any]:
-        """
-        Build run metadata including input reductions for selected adaptive children.
-
-        Returns:
-            dict[str, Any]: Run metadata for retained atomic groups.
-        """
-        metadata = super()._build_initial_scenario_metadata()
-        retained_group_ids = {atomic.logical_group_id for atomic in self._atomic_attacks}
+        group_ids = {atomic.logical_group_id for atomic in atomic_attacks}
         adaptations = [
-            record
-            for record in self._selected_seed_group_adaptations
-            if record["atomic_attack_group_id"] in retained_group_ids
+            record for record in self._selected_seed_group_adaptations if record["atomic_attack_group_id"] in group_ids
         ]
-        if adaptations:
-            metadata["adaptive_seed_group_adaptations"] = adaptations
-        return metadata
+        return {"adaptive_seed_group_adaptations": adaptations} if adaptations else {}

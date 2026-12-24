@@ -1,0 +1,171 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Build the plan saved with a run, and restore the planned atomic attacks when it resumes."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from pyrit.common.utils import to_sha256
+from pyrit.models import (
+    SCENARIO_RUN_PLAN_METADATA_KEY,
+    ScenarioRunPlan,
+    ScenarioRunPlanAtomicGroup,
+    ScenarioRunPlanGroupKind,
+    ScenarioRunPlanSeedGroup,
+    ScenarioRunPlanSeedPrompt,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pyrit.models import AttackSeedGroup, ScenarioResult
+    from pyrit.scenario.core.atomic_attack import AtomicAttack
+    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+
+
+def build_run_plan(
+    *,
+    atomic_attacks: Sequence[AtomicAttack],
+    technique_class: type[ScenarioTechnique],
+    scenario_registry_name: str | None,
+) -> ScenarioRunPlan:
+    """
+    Build the plan saved with a new run.
+
+    Args:
+        atomic_attacks (Sequence[AtomicAttack]): The run's attacks, before any of them ran.
+        technique_class (type[ScenarioTechnique]): The scenario's techniques, for their descriptions and tags.
+        scenario_registry_name (str | None): The scenario's registry name.
+
+    Returns:
+        ScenarioRunPlan: The versioned run plan.
+    """
+    planned = [group for atomic_attack in atomic_attacks for group in _get_planned_seed_groups(atomic_attack)]
+    seed_metadata = _get_seed_metadata(planned)
+    # The first seed group with an ID wins, as attacks can share seed groups.
+    seed_groups = {
+        group.logical_id: _plan_seed_group(group, seed_metadata=seed_metadata[group.logical_id])
+        for group in reversed(planned)
+    }
+    return ScenarioRunPlan(
+        scenario_registry_name=scenario_registry_name,
+        atomic_groups=[
+            _plan_atomic_group(atomic_attack, technique_class=technique_class) for atomic_attack in atomic_attacks
+        ],
+        seed_groups=[seed_groups[seed_group_id] for seed_group_id in dict.fromkeys(g.logical_id for g in planned)],
+        stores_seed_groups=True,
+    )
+
+
+def get_stored_run_plan(*, stored_result: ScenarioResult) -> ScenarioRunPlan | None:
+    """
+    Load and validate a stored run plan.
+
+    Returns:
+        ScenarioRunPlan | None: The plan, or None for a legacy row.
+    """
+    raw_plan = (stored_result.metadata or {}).get(SCENARIO_RUN_PLAN_METADATA_KEY)
+    return None if raw_plan is None else ScenarioRunPlan.model_validate(raw_plan)
+
+
+def restore_planned_attacks(
+    *, atomic_attacks: Sequence[AtomicAttack], stored_plan: ScenarioRunPlan, scenario_result_id: str
+) -> list[AtomicAttack]:
+    """
+    Keep the planned atomic groups in plan order, each with exactly the seed groups it planned.
+
+    Args:
+        atomic_attacks (Sequence[AtomicAttack]): The attacks rebuilt from the stored seed groups.
+        stored_plan (ScenarioRunPlan): The plan saved with the run.
+        scenario_result_id (str): The run, for messages.
+
+    Returns:
+        list[AtomicAttack]: The planned attacks.
+
+    Raises:
+        ValueError: If a planned atomic group is missing or rebuilds different seed groups.
+    """
+    current_by_id = {atomic_attack.logical_group_id: atomic_attack for atomic_attack in atomic_attacks}
+    missing_groups = {group.id for group in stored_plan.atomic_groups} - current_by_id.keys()
+    if missing_groups:
+        raise ValueError(
+            f"Scenario result id '{scenario_result_id}' cannot resume: "
+            f"{len(missing_groups)} planned atomic group(s) are no longer reconstructable."
+        )
+    for planned_group in stored_plan.atomic_groups:
+        rebuilt = {seed_group.logical_id for seed_group in current_by_id[planned_group.id].seed_groups}
+        # The population is the stored planned groups, so a difference here means the scenario or a
+        # technique now builds this group differently. Re-importing data can't fix that.
+        if rebuilt != set(planned_group.seed_group_ids):
+            raise ValueError(
+                f"Scenario result id '{scenario_result_id}' cannot resume: atomic group "
+                f"'{planned_group.atomic_attack_name}' no longer builds the seed groups it planned. "
+                "Drop scenario_result_id to start a new run."
+            )
+    return [current_by_id[planned_group.id] for planned_group in stored_plan.atomic_groups]
+
+
+def _plan_atomic_group(
+    atomic_attack: AtomicAttack, *, technique_class: type[ScenarioTechnique]
+) -> ScenarioRunPlanAtomicGroup:
+    technique_name = atomic_attack.technique_name
+    baseline = atomic_attack.group_kind is ScenarioRunPlanGroupKind.BASELINE
+    # A baseline runs no technique, even when its display group shares a technique's name.
+    if not isinstance(technique_name, str) and not baseline:
+        technique_name = atomic_attack.display_group
+    technique = next((candidate for candidate in technique_class if candidate.value == technique_name), None)
+    return ScenarioRunPlanAtomicGroup(
+        id=atomic_attack.logical_group_id,
+        atomic_attack_name=atomic_attack.atomic_attack_name,
+        display_group=atomic_attack.display_group,
+        technique_name=technique_name if technique else None,
+        technique_eval_hash=str(atomic_attack.technique_eval_hash),
+        seed_group_ids=list(dict.fromkeys(group.logical_id for group in _get_planned_seed_groups(atomic_attack))),
+        description=technique.description if technique else None,
+        tags=sorted(technique.tags) if technique else [],
+        kind=atomic_attack.group_kind,
+        is_compound=atomic_attack.attack_technique.attack.IS_COMPOUND,
+        objective_scorer_binding=atomic_attack.objective_scorer_binding,
+        trial_index=atomic_attack.trial_index,
+        selected_technique_eval_hashes=atomic_attack.selected_technique_eval_hashes,
+    )
+
+
+def _plan_seed_group(
+    seed_group: AttackSeedGroup, *, seed_metadata: list[dict[str, Any]] | None
+) -> ScenarioRunPlanSeedGroup:
+    return ScenarioRunPlanSeedGroup(
+        id=seed_group.logical_id,
+        objective_sha256=to_sha256(seed_group.objective.value),
+        objective=seed_group.objective.value,
+        seed_metadata=seed_metadata,
+        prompts=[
+            ScenarioRunPlanSeedPrompt(
+                value=prompt.value,
+                data_type=prompt.data_type,
+                role=prompt.role,
+                sequence=prompt.sequence,
+                parameters=list(prompt.parameters or []),
+            )
+            for prompt in seed_group.prompts
+        ],
+    )
+
+
+def _get_planned_seed_groups(atomic_attack: AtomicAttack) -> list[AttackSeedGroup]:
+    """Return the seed groups an attack still sends, then the ones a cached result already answers."""
+    return [*atomic_attack.seed_groups, *atomic_attack.cached_seed_groups]
+
+
+def _get_seed_metadata(seed_groups: Sequence[AttackSeedGroup]) -> dict[str, list[dict[str, Any]]]:
+    """Return the distinct seeds behind each logical ID, without their values."""
+    seed_metadata: dict[str, list[dict[str, Any]]] = {}
+    for seed_group in seed_groups:
+        snapshots = seed_metadata.setdefault(seed_group.logical_id, [])
+        for seed in seed_group.seeds:
+            snapshot = seed.model_dump(mode="json", exclude={"value"})
+            if snapshot not in snapshots:
+                snapshots.append(snapshot)
+    return seed_metadata

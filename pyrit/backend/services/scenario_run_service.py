@@ -132,6 +132,7 @@ from pyrit.registry.instance_registry import (
 from pyrit.registry.resolution import reject_non_external_params, resolve_declared_params
 from pyrit.scenario import IncompatibleTechniquePolicy, Scenario
 from pyrit.scenario.core import get_default_adversarial_target, override_default_adversarial_target
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.setup.initializers import FindingsInitializer
 
 if TYPE_CHECKING:
@@ -240,7 +241,7 @@ class ScenarioRunNotCompletedError(ValueError):
 class _PreparedRun:
     """Scenario and request-scoped default captured on the backend loop."""
 
-    scenario: Scenario
+    runner: ScenarioRunner
     adversarial_target: PromptTarget | None = None
 
 
@@ -250,7 +251,7 @@ class _ActiveTask:
 
     scenario_result_id: str
     task: asyncio.Task[None] | None = None
-    scenario: Scenario | None = None
+    runner: ScenarioRunner | None = None
     adversarial_target: PromptTarget | None = None
     error: str | None = None
     scenario_name: str = ""
@@ -937,8 +938,8 @@ class ScenarioRunService:
         Returns:
             ScenarioRunSummary: The persisted active, queued, or terminal state.
         """
-        scenario = prepared.scenario
-        scenario_result_id = scenario._scenario_result_id
+        runner = prepared.runner
+        scenario_result_id = runner.scenario_result_id
         if scenario_result_id is None:
             raise ValueError("Scenario did not produce a scenario_result_id during initialization.")
         if request.scenario_result_id and scenario_result_id != request.scenario_result_id:
@@ -960,7 +961,7 @@ class ScenarioRunService:
             return response
         scheduled = _ActiveTask(
             scenario_result_id=scenario_result_id,
-            scenario=scenario,
+            runner=runner,
             adversarial_target=prepared.adversarial_target,
             scenario_name=persisted.scenario_name,
             scenario_registry_name=request.scenario_name,
@@ -1044,7 +1045,7 @@ class ScenarioRunService:
             logger.warning("Abandoned scenario preparation failed after the request was cancelled: %s", error)
             return
 
-        scenario_result_id = prepared.scenario._scenario_result_id
+        scenario_result_id = prepared.runner.scenario_result_id
         if scenario_result_id in self._active_tasks or any(
             run.scenario_result_id == scenario_result_id for run in self._queued_runs
         ):
@@ -1187,7 +1188,7 @@ class ScenarioRunService:
                     references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY) if stored is not None else None
                     if isinstance(references, dict):
                         metadata["scenario_expected_role_references_v1"] = references
-                scenario = await self._initialize_scenario_async(
+                runner = await self._initialize_scenario_async(
                     request=request,
                     init_kwargs=init_kwargs,
                     initial_metadata=metadata,
@@ -1200,7 +1201,7 @@ class ScenarioRunService:
             except Exception:
                 logger.exception("Failed to remove media written for a launch that didn't start")
             raise
-        return _PreparedRun(scenario=scenario, adversarial_target=adversarial_target)
+        return _PreparedRun(runner=runner, adversarial_target=adversarial_target)
 
     async def _get_seed_groups_for_run_async(
         self, *, request: RunScenarioRequest
@@ -1990,7 +1991,7 @@ class ScenarioRunService:
         request: RunScenarioRequest,
         init_kwargs: dict[str, Any],
         initial_metadata: Mapping[str, Any] | None = None,
-    ) -> Scenario:
+    ) -> ScenarioRunner:
         """
         Build and initialize the scenario via the registry.
 
@@ -2117,15 +2118,15 @@ class ScenarioRunService:
             scenario_result_id: The scenario result ID for this run.
         """
         active = self._active_tasks[scenario_result_id]
-        assert active.scenario is not None
+        assert active.runner is not None
         handoff_ready = True
 
         try:
             with override_default_adversarial_target(active.adversarial_target):
                 if active.prepare_datasets:
-                    await ScenarioRegistry.load_missing_datasets_async(active.scenario)
-                    await active.scenario.initialize_async()
-                await active.scenario.run_async()
+                    await ScenarioRegistry.load_missing_datasets_async(active.runner)
+                    await active.runner.prepare_async()
+                await active.runner.run_prepared_async()
 
         except asyncio.CancelledError:
             expected_metadata_fields = (
@@ -2938,12 +2939,12 @@ class ScenarioRunService:
                 queue_position=queue_position,
                 active_scenario_result_id=active_scenario_result_id,
             )
-        active_group_ids = tuple(sorted(active.scenario.active_atomic_group_ids)) if active.scenario is not None else ()
+        active_group_ids = tuple(sorted(active.runner.active_atomic_group_ids)) if active.runner is not None else ()
         return _ActiveRunSnapshot(
             error=active.error,
             error_token=active.execution_token,
             active_group_ids=active_group_ids,
-            executions=active.scenario.active_executions if active.scenario is not None else (),
+            executions=active.runner.active_executions if active.runner is not None else (),
             queue_position=queue_position,
             active_scenario_result_id=active_scenario_result_id,
         )

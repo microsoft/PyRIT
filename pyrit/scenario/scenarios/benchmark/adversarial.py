@@ -8,7 +8,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import logging
-import uuid
 from functools import cache
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -42,10 +41,8 @@ from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
     from pathlib import Path
 
-    from pyrit.models import AttackSeedGroup
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
@@ -252,11 +249,6 @@ class AdversarialBenchmark(Scenario):
                 to resume.
         """
         self._constructor_use_cached: bool = use_cached
-        # Per atomic attack, the cached result that stands in for each seed group, keyed by logical seed-group ID.
-        self._precomputed_cached_results: dict[str, dict[str, AttackResult]] = {}
-        # Per atomic attack, those same seed groups. The run plan lists exactly these and the cached copies
-        # are attributed to them, so every planned cached unit has a result.
-        self._cached_seed_groups: dict[str, list[AttackSeedGroup]] = {}
         self._cached_results_by_name: dict[str, list[AttackResult]] = {}
 
         technique_class = _build_benchmark_technique()
@@ -615,22 +607,6 @@ class AdversarialBenchmark(Scenario):
 
         return resolved
 
-    async def _prepare_run_async(self) -> None:
-        """
-        Persist compatible cached results into this run before executing uncached objectives.
-
-        Cached results are copied with new result IDs and attributed to the new
-        scenario result. This keeps database-backed status, API responses, and
-        later artifact exports complete without moving results away from their
-        original runs.
-        """
-        try:
-            await self._persist_precomputed_cached_results_async()
-        except Exception as error:
-            if self._scenario_result_id:
-                await self._mark_scenario_failed_async(scenario_result_id=self._scenario_result_id, error=error)
-            raise
-
     async def _apply_reusable_cached_results_async(self, *, atomic_attacks: list[AtomicAttack]) -> None:
         """
         Remove only seed groups having an exact reusable result.
@@ -638,19 +614,18 @@ class AdversarialBenchmark(Scenario):
         Args:
             atomic_attacks: Candidate attacks whose seed groups may be pruned.
         """
-        self._precomputed_cached_results = {}
-        self._cached_seed_groups = {}
         reusable = await self._collect_reusable_cached_results_async(atomic_attacks=atomic_attacks)
         for attack in atomic_attacks:
             prior_results = reusable.get(attack.atomic_attack_name)
             if not prior_results:
                 continue
             cached_seed_groups = [group for group in attack.seed_groups if group.logical_id in prior_results]
-            self._cached_seed_groups[attack.atomic_attack_name] = cached_seed_groups
             attack.drop_seed_groups_with_hashes(
                 hashes={to_sha256(group.objective.value) for group in cached_seed_groups}
             )
-            self._precomputed_cached_results[attack.atomic_attack_name] = prior_results
+            # The run saves these results as its own, and its plan keeps their seed groups.
+            attack.cached_seed_groups = cached_seed_groups
+            attack.cached_results = prior_results
 
         cached_count = sum(len(results) for results in reusable.values())
         if cached_count:
@@ -781,66 +756,6 @@ class AdversarialBenchmark(Scenario):
             attack_identifier = technique_identifier.get_child("attack") if technique_identifier else None
             scorer_identifier = attack_identifier.get_child("objective_scorer") if attack_identifier else None
         return ScorerEvaluationIdentifier(scorer_identifier).eval_hash if scorer_identifier else None
-
-    def _get_planned_seed_groups(self, *, atomic_attack: AtomicAttack) -> Sequence[AttackSeedGroup]:
-        """
-        Keep cached objectives in the run plan, so their copied results count as planned units.
-
-        Args:
-            atomic_attack (AtomicAttack): The initialized atomic attack.
-
-        Returns:
-            Sequence[AttackSeedGroup]: The seed groups still to execute, then one seed group per cached result.
-        """
-        cached = self._cached_seed_groups.get(atomic_attack.atomic_attack_name, [])
-        return [*atomic_attack.seed_groups, *cached]
-
-    async def _persist_precomputed_cached_results_async(self) -> None:
-        """
-        Copy reusable results into the current scenario result.
-
-        Raises:
-            ValueError: If the scenario result has not been initialized.
-        """
-        if not self._precomputed_cached_results:
-            return
-        if not self._scenario_result_id:
-            raise ValueError("Cannot persist cached results before the scenario result is initialized.")
-
-        attacks_by_name = {attack.atomic_attack_name: attack for attack in self._atomic_attacks}
-        copies: list[AttackResult] = []
-        for attack_name, results in self._precomputed_cached_results.items():
-            # Attribute each copy to the planned unit it satisfies, so every reader counts it
-            # the same way no matter how the original row was attributed.
-            attack = attacks_by_name.get(attack_name)
-            for seed_group_id, result in results.items():
-                attribution_data = dict(result.attribution_data or {})
-                attribution_data["parent_collection"] = attack_name
-                attribution_data["seed_group_id"] = seed_group_id
-                if attack is not None:
-                    attribution_data["parent_eval_hash"] = attack.technique_eval_hash
-                metadata = dict(result.metadata)
-                metadata.setdefault("cached_from_attack_result_id", result.attack_result_id)
-                copies.append(
-                    result.model_copy(
-                        deep=True,
-                        update={
-                            "attack_result_id": str(uuid.uuid4()),
-                            "attribution_parent_id": self._scenario_result_id,
-                            "attribution_data": attribution_data,
-                            "operation_id": self._operation_id,
-                            "operation": None,
-                            "labels": {
-                                key: value
-                                for key, value in {**result.labels, **self._memory_labels}.items()
-                                if key != "operation"
-                            },
-                            "metadata": metadata,
-                        },
-                    )
-                )
-        (await self._memory.add_attack_results_to_memory_async(attack_results=copies))
-        self._precomputed_cached_results = {}
 
     async def _collect_cached_completion_pairs_async(self, *, atomic_attacks: list[AtomicAttack]) -> set[str]:
         """

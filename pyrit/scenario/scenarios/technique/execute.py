@@ -47,7 +47,7 @@ from pyrit.scenario.core.technique_requirements import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from pyrit.models import ScenarioIdentifier, ScenarioResult
     from pyrit.prompt_target import PromptTarget
@@ -278,11 +278,9 @@ class Execute(Scenario):
             raise ValueError(f"Prepended conversation '{conversation_id}' contains blocked or error pieces")
         return SeedPrompt.from_messages(list(messages))
 
-    def _build_initial_scenario_metadata(self) -> dict[str, Any]:
-        metadata = super()._build_initial_scenario_metadata()
-        if self._local_technique_hash is not None:
-            metadata[self.LOCAL_TECHNIQUE_HASH_KEY] = self._local_technique_hash
-        return metadata
+    def _get_run_metadata(self, *, atomic_attacks: Sequence[AtomicAttack]) -> dict[str, Any]:
+        local_hash = self._local_technique_hash
+        return {self.LOCAL_TECHNIQUE_HASH_KEY: local_hash} if local_hash is not None else {}
 
     def _validate_stored_scenario(
         self, *, stored_result: ScenarioResult, current_identifier: ScenarioIdentifier

@@ -13,7 +13,7 @@ scenario builds its attacks from the context it is given.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pyrit.models import SeedGroupRequirements
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniquePolicy
@@ -62,6 +62,7 @@ class ScenarioContext:
             onto separate attacks or display groups.
         stored_run_plan (ScenarioRunPlan | None): The original plan on resume. Builders
             with per-input choices restore them from this plan instead of selecting again.
+        stored_metadata (Mapping[str, Any]): What the scenario saved with the run (``_get_run_metadata``), on resume.
         scenario_result_id (str | None): The ``ScenarioResult`` id of this run: the stored id
             on resume, or the id the new result will be created with on a fresh run.
         is_resume (bool): Whether initialization restores a prior run rather than a newly persisted pending run.
@@ -82,6 +83,7 @@ class ScenarioContext:
     seed_groups: Sequence[AttackSeedGroup] = field(default_factory=tuple)
     seed_groups_by_dataset: Mapping[str, list[AttackSeedGroup]] = field(default_factory=dict)
     stored_run_plan: ScenarioRunPlan | None = None
+    stored_metadata: Mapping[str, Any] = field(default_factory=dict)
     scenario_result_id: str | None = None
     is_resume: bool = False
     technique_converters: dict[str, list[Converter]] = field(default_factory=dict)
