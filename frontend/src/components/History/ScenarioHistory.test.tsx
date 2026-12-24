@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { notifyOperationExecuted } from '@/hooks/useOperationExecuted'
+import { OperationExecutedProvider, useNotifyOperationExecuted } from '@/hooks/useOperationExecuted'
 import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { labelsApi, operationsApi, scenariosApi } from '@/services/api'
 import { proposedCall, scanProposal } from '@/test-utils/agentFixtures'
@@ -192,12 +192,19 @@ describe('ScenarioHistory', () => {
     const empty = { items: [], pagination: { limit: 25, has_more: false } }
     mockedScenariosApi.listRuns.mockResolvedValueOnce(empty)
       .mockResolvedValueOnce({ items: [RUN], pagination: { limit: 25, has_more: false } })
-    renderHistory()
+    const { result: notify } = renderHook(useNotifyOperationExecuted, {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <OperationExecutedProvider>
+          <FluentProvider theme={webLightTheme}><main><ScenarioHistory {...defaultProps} /></main></FluentProvider>
+          {children}
+        </OperationExecutedProvider>
+      ),
+    })
     expect(await screen.findByText('No scenario runs found')).toBeInTheDocument()
 
-    act(() => { notifyOperationExecuted(proposedCall({ status: 'succeeded' })) })
+    act(() => { notify.current(proposedCall({ operation: 'create_operation_finding', status: 'succeeded' })) })
     expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(1)
-    act(() => { notifyOperationExecuted(scanProposal({ status: 'succeeded', result: { scenario_result_id: 'run-1' } })) })
+    act(() => { notify.current(scanProposal({ status: 'succeeded', result: { scenario_result_id: 'run-1' } })) })
 
     expect(await screen.findByTestId('scenario-history-row-run-1')).toBeInTheDocument()
     expect(screen.queryByText('Loading scanner history...')).not.toBeInTheDocument()

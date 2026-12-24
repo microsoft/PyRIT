@@ -19,7 +19,7 @@ from pyrit.backend.models.agent import AgentCallView, AgentConversationResponse
 from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.routes import scenarios
 from pyrit.backend.services import ScenarioRunService, ScenarioService
-from pyrit.backend.services.agent_approval import AgentProposalConflictError, AgentProposalError
+from pyrit.backend.services.agent_approval import AgentDecisionNotRecordedError, AgentProposalConflictError
 from pyrit.backend.services.agent_service import (
     AgentService,
     AgentTurnActiveError,
@@ -468,10 +468,11 @@ async def test_a_reply_its_tool_loop_stops_ends_as_failed_with_why_and_the_next_
 async def test_reading_during_a_turn_lists_its_lookups_by_the_rule_its_saved_messages_follow(
     agent_target: MockAgentTarget, lookup_tools: MockRestToolset, sqlite_instance: MemoryInterface
 ) -> None:
+    scan = {"body": {"scenario_name": "airt.jailbreak", "target_name": "chat"}}
     lookup_tools.failing.add("get_target")
-    lookup_tools.results["save_note"] = {}
-    lookup_tools.writes.add("save_note")
-    agent_target.calls = [("list_targets", {}), ("get_target", {"name": "chat"}), ("save_note", {})]
+    lookup_tools.results.update({"start_scenario_run": {}, "estimate_scenario_run_size": {}})
+    lookup_tools.writes.add("start_scenario_run")
+    agent_target.calls = [("list_targets", {}), ("get_target", {"name": "chat"}), ("start_scenario_run", scan)]
     agent_target.hold = asyncio.Event()
     service = AgentService()
     conversation, _ = await _send_async(service, toolset=lookup_tools, wait=False)
@@ -486,9 +487,9 @@ async def test_reading_during_a_turn_lists_its_lookups_by_the_rule_its_saved_mes
     assert running.active_turn.lookups == [
         CoPyRITAgentLookup(name="list_targets", arguments={}, failed=False),
         CoPyRITAgentLookup(name="get_target", arguments={"name": "chat"}, failed=True),
-        CoPyRITAgentLookup(name="save_note", arguments={}, failed=False, proposed_write=True),
+        CoPyRITAgentLookup(name="start_scenario_run", arguments=scan, failed=False),
     ]
-    assert [name for name, _, _ in lookup_tools.calls] == ["list_targets", "get_target"]
+    assert [name for name, _, _ in lookup_tools.calls] == ["list_targets", "get_target", "estimate_scenario_run_size"]
     assert [lookup for detail in saved.message_details for lookup in detail.lookups] == running.active_turn.lookups
 
 
@@ -814,7 +815,7 @@ async def test_a_read_shows_another_workers_turn_that_started_while_its_messages
 
     # The other worker saved its question and took the lease after the first lease read.
     with patch.object(
-        sqlite_instance, "get_copyrit_agent_turn_id_async", new_callable=AsyncMock, side_effect=[None, remote_turn]
+        sqlite_instance, "get_copyrit_agent_lease_holder_async", new_callable=AsyncMock, side_effect=[None, remote_turn]
     ):
         read = await _read_async(AgentService(), conversation.id)
 
@@ -850,47 +851,51 @@ async def test_a_running_turn_renews_its_lease_until_it_ends(
     with short_lease, recorded:
         conversation, turn_id = await _send_async(service, wait=False)
         await asyncio.wait_for(renewed.wait(), timeout=TEST_WATCHDOG_SECONDS)
-        assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation.id) == turn_id
+        assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation.id) == turn_id
         agent_target.hold.set()
         await _finish_turn_async(service, conversation.id)
 
     assert set(holders) == {turn_id}
-    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation.id) is None
+    assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation.id) is None
+
+
+async def test_a_turn_that_loses_its_lease_stops_and_saves_nothing_more(
+    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    agent_target.hold = asyncio.Event()
+    service = AgentService()
+
+    with (
+        patch.object(MemoryInterface, "COPYRIT_AGENT_LEASE", timedelta(seconds=3)),
+        patch.object(sqlite_instance, "renew_copyrit_agent_lease_async", new_callable=AsyncMock, return_value=False),
+    ):
+        conversation, _ = await _send_async(service, wait=False)
+        await _finish_turn_async(service, conversation.id)
+
+    assert _roles_and_text(await _saved_async(sqlite_instance, conversation.id)) == [("user", "Hello")]
+    assert (await _read_async(service, conversation.id)).interrupted
 
 
 async def test_an_approved_call_renews_its_lease_and_reads_as_a_decision_not_a_turn(
-    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
 ) -> None:
-    toolset = MockRestToolset(results={"save_note": {}}, writes={"save_note"})
-    agent_target.calls = [("save_note", {})]
     service = AgentService()
-    conversation, _ = await _send_async(service, toolset=toolset)
-    (call,) = (await _read_async(service, conversation.id)).pending_calls
+    conversation, call_id, start = await _propose_scan_async(service, agent_target, scan_tools)
     holders, renewed, (short_lease, recorded) = _recording_renewals(sqlite_instance)
-    toolset.hold = asyncio.Event()
+    scan_tools.hold = asyncio.Event()
 
     with short_lease, recorded:
-        decision = asyncio.create_task(
-            service.decide_call_async(
-                conversation_id=conversation.id,
-                call_id=call.id,
-                owner_principal=None,
-                dismiss=False,
-                toolset=toolset,
-                authorization=None,
-            )
-        )
+        decision = asyncio.create_task(start())
         await asyncio.wait_for(renewed.wait(), timeout=TEST_WATCHDOG_SECONDS)
         running = await _read_async(service, conversation.id)
-        toolset.hold.set()
+        scan_tools.hold.set()
         decided = await asyncio.wait_for(decision, timeout=TEST_WATCHDOG_SECONDS)
 
-    assert [item.status for item in running.pending_calls] == ["executing"]
-    assert running.active_decision is not None and running.active_decision.proposal_id == call.id
+    assert [(item.id, item.status) for item in running.calls] == [(call_id, "executing")]
     assert running.active_turn is None and not running.interrupted
     assert decided.status == "succeeded"
-    assert set(holders) == {call.id}
-    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation.id) is None
+    assert set(holders) == {call_id}
+    assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation.id) is None
 
 
 async def test_a_turn_still_starting_lists_as_responding_reads_as_neither_active_nor_interrupted_and_refuses_another(
@@ -996,7 +1001,7 @@ async def _propose_scan_async(
     )
     agent_target.calls = []
     read = await _read_async(service, conversation.id)
-    (proposal,) = read.pending_calls
+    (proposal,) = read.calls
     start = partial(
         service.decide_call_async,
         conversation_id=conversation.id,
@@ -1034,14 +1039,14 @@ async def test_a_start_scenario_run_call_without_approval_starts_no_scan(
 
     assert [call[0] for call in scan_tools.calls] == ["estimate_scenario_run_size"]
     read = await _read_async(service, conversation.id)
-    assert [proposal.arguments["body"] for proposal in read.pending_calls] == [
+    assert [proposal.arguments["body"] for proposal in read.calls] == [
         {**_PROPOSED_SCAN, "labels": {"operator": "alice", "team": "red"}, "prepare_in_background": True}
     ]
     assert [lookup.failed for detail in read.message_details for lookup in detail.lookups] == [False]
     saved = await _saved_async(sqlite_instance, conversation.id)
     told = json.loads(json.loads(json.loads(saved[2].get_value())["output"])["content"][0]["text"])
     assert told == {"status": "awaiting_approval", "call_id": str(proposal_id)}
-    assert read.pending_calls[0].sequence == saved[2].sequence
+    assert read.calls[0].sequence == saved[2].sequence
 
 
 async def test_a_scan_proposal_reviews_an_estimate_too_large_for_a_lookup_and_the_routes_concurrency(
@@ -1057,17 +1062,31 @@ async def test_a_scan_proposal_reviews_an_estimate_too_large_for_a_lookup_and_th
     with patch.object(scenarios, "get_scenario_service", return_value=scenario_service):
         conversation, _, _ = await _propose_scan_async(service, agent_target, AgentRestToolset(app=app))
 
-    (proposal,) = (await _read_async(service, conversation.id)).pending_calls
-    assert proposal.review == {
-        "estimate": {
-            "status": "exact",
-            "estimated_attack_count": 300,
-            "minimum_attack_count": 300,
-            "maximum_attack_count": 300,
-            "note": None,
-        },
-        "max_concurrency": 10,
+    (proposal,) = (await _read_async(service, conversation.id)).calls
+    estimate = proposal.review["estimate"]
+    assert (estimate["status"], estimate["estimated_attack_count"]) == ("exact", 300)
+    assert [component["label"] for component in estimate["components"]] == [item.label for item in components]
+    assert proposal.review["max_concurrency"] == 10
+
+
+async def test_a_scan_that_names_no_target_reviews_the_default_target_readiness_binds(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    default = {"class_name": "OpenAIChatTarget", "hash": "grok-hash", "model_name": "grok-4"}
+    scan_tools.results["get_scenario_readiness"] = {
+        "bindings": [
+            {"role": "objective_scorer", "component": "airt.jailbreak", "identifier": {"class_name": "J", "hash": "j"}},
+            {"role": "objective_target", "component": "airt.jailbreak", "identifier": default},
+        ]
     }
+    request = {key: value for key, value in _PROPOSED_SCAN.items() if key != "target_name"}
+
+    conversation, _, _ = await _propose_scan_async(service, agent_target, scan_tools, request=request)
+
+    (proposal,) = (await _read_async(service, conversation.id)).calls
+    assert proposal.review["default_target"] == default
+    assert [call[0] for call in scan_tools.calls] == ["estimate_scenario_run_size", "get_scenario_readiness"]
 
 
 async def test_a_scan_the_estimate_refuses_is_saved_as_a_call_that_never_ran_and_proposes_nothing(
@@ -1081,7 +1100,7 @@ async def test_a_scan_the_estimate_refuses_is_saved_as_a_call_that_never_ran_and
     conversation, _ = await _send_async(service, "Start a jailbreak scan on chat now", toolset=scan_tools)
 
     read = await _read_async(service, conversation.id)
-    assert read.pending_calls == []
+    assert read.calls == []
     assert [lookup.failed for detail in read.message_details for lookup in detail.lookups] == [True]
     saved = await _saved_async(sqlite_instance, conversation.id)
     assert ToolExecutionMetadata.from_metadata(metadata=saved[2].get_piece().prompt_metadata) == ToolExecutionMetadata(
@@ -1122,7 +1141,7 @@ async def test_owner_approval_uses_the_saved_request_and_conversation_operator_o
     sent = {"body": {**_PROPOSED_SCAN, **expected}, "client_request_id": str(proposal_id)}
     assert _scan_starts(scan_tools) == [("start_scenario_run", sent, "Bearer later")]
     read = await _read_async(service, conversation.id)
-    assert read.pending_calls == [started]
+    assert read.calls == [started]
     assert read.message_details[-1].lookups == []
     assert [item.last_state for item in (await service.list_conversations_async()).items] == [None]
 
@@ -1136,13 +1155,10 @@ async def test_start_preserves_the_scan_routes_dataset_fetch_error_async(
     runs = MagicMock(spec=ScenarioRunService)
     runs.start_run_async.side_effect = DatasetFetchError(reason, dataset_name="example")
 
-    with (
-        patch.object(scenarios, "get_scenario_run_service", return_value=runs),
-        pytest.raises(AgentProposalError) as not_recorded,
-    ):
-        await start(toolset=AgentRestToolset(app=app))
+    with patch.object(scenarios, "get_scenario_run_service", return_value=runs):
+        refused = await start(toolset=AgentRestToolset(app=app))
 
-    assert reason in str(not_recorded.value)
+    assert refused.detail is not None and reason in refused.detail
 
 
 async def test_start_is_refused_while_a_turn_runs(
@@ -1169,18 +1185,17 @@ async def test_a_start_the_backend_refuses_is_recorded_as_refused_and_can_be_ret
     started = scan_tools.results["start_scenario_run"]
     _refuse_scan_starts(scan_tools)
 
-    with pytest.raises(AgentProposalError) as refused:
-        await start()
+    refused = await start()
     await _send_async(service, "Why didn't it start?", conversation_id=conversation.id)
     scan_tools.results["start_scenario_run"], scan_tools.failing = started, set()
     retried = await start()
 
-    assert (refused.value.status_code, refused.value.detail) == (400, "Target 'chat' isn't registered.")
+    assert (refused.status, refused.detail) == ("failed", "Target 'chat' isn't registered.")
     assert retried.result == {"scenario_result_id": "s1"}
     told = agent_target.received[-1][-2].get_value()
     assert "Target 'chat' isn't registered." in told
     read = await _read_async(service, conversation.id)
-    assert read.pending_calls == [retried]
+    assert read.calls == [retried]
     assert retried.detail is None
 
 
@@ -1196,16 +1211,15 @@ async def test_a_read_after_a_sequence_sends_each_proposal_again_with_its_latest
     conversation, proposal_id, start = await _propose_scan_async(service, agent_target, scan_tools)
     last = (await _read_async(service, conversation.id)).message_details[-1].sequence
     _refuse_scan_starts(scan_tools)
-    with pytest.raises(AgentProposalError):
-        await start()
+    await start()
 
     own = await _read_async(service, conversation.id, after_sequence=last)
     others = await _read_async(service, conversation.id, caller_principal="someone-else", after_sequence=last)
 
-    (refused,) = own.pending_calls
+    (refused,) = own.calls
     assert refused.id == proposal_id and refused.status == "failed"
     assert refused.detail == "Target 'chat' isn't registered."
-    assert others.pending_calls == [refused.model_copy(update={"detail": None})]
+    assert others.calls == [refused.model_copy(update={"detail": None})]
     assert own.messages == own.message_details == []
 
 
@@ -1217,7 +1231,7 @@ async def test_a_refused_start_whose_record_cant_be_saved_is_not_repeatable(
     _refuse_scan_starts(scan_tools)
 
     with patch.object(sqlite_instance, "finish_copyrit_agent_call_async", return_value=False):
-        with pytest.raises(AgentProposalError, match="could not be recorded"):
+        with pytest.raises(AgentDecisionNotRecordedError, match="could not be recorded"):
             await start()
         with pytest.raises(AgentProposalConflictError):
             await start()
@@ -1260,8 +1274,8 @@ async def test_while_a_scan_starts_another_start_and_a_new_turn_are_refused(
 
     second_worker = AgentService()
     page = await second_worker.get_conversation_async(conversation_id=conversation.id, caller_principal=None)
-    assert page is not None and page.active_turn is None and page.active_decision is not None
-    assert (page.active_decision.proposal_id, page.active_decision.action) == (proposal_id, "start")
+    assert page is not None and page.active_turn is None
+    assert [(item.id, item.status) for item in page.calls] == [(proposal_id, "executing")]
     with pytest.raises(AgentProposalConflictError):
         await second_worker.decide_call_async(
             conversation_id=conversation.id,
@@ -1277,7 +1291,7 @@ async def test_while_a_scan_starts_another_start_and_a_new_turn_are_refused(
     started = await asyncio.wait_for(first, timeout=TEST_WATCHDOG_SECONDS)
 
     assert started.status == "succeeded"
-    assert (await _read_async(service, conversation.id)).active_decision is None
+    assert "executing" not in {item.status for item in (await _read_async(service, conversation.id)).calls}
     assert len(_scan_starts(scan_tools)) == 1
 
 
@@ -1299,17 +1313,16 @@ async def test_a_scan_that_may_have_started_without_a_recorded_start_is_not_star
         }
         scan_tools.failing.add("start_scenario_run")
 
-    with pytest.raises(AgentProposalError):
-        await start()
+    assert (await start()).status == "unknown"
     with pytest.raises(AgentProposalConflictError):
         await start()
     await _send_async(service, "Is it running?", conversation_id=conversation.id)
 
     assert len(_scan_starts(scan_tools)) == 1
     read = await _read_async(service, conversation.id)
-    (unfinished,) = read.pending_calls
+    (unfinished,) = read.calls
     assert unfinished.id == proposal_id and unfinished.status == "unknown"
-    assert read.active_decision is None
+    assert "executing" not in {item.status for item in read.calls}
     assert "unknown" in agent_target.received[-1][-2].get_value()
 
 

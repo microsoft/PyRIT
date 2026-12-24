@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from pyrit.backend.rest_tools import RestOperation, RestToolset
 from pyrit.backend.services.agent_findings import FINDING_OPERATIONS, finding_tool_parameters, prepare_finding_async
 from pyrit.models import CoPyRITAgentMessageDetails, CoPyRITFindingProposal, Message, ScenarioRunSizeEstimateRequest
-from pyrit.models.agent_approval import CoPyRITPendingCall
+from pyrit.models.agent_approval import CoPyRITAgentCall
 from pyrit.models.agent_conversation import CoPyRITScanEstimate
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.prompt_target import Tool, ToolInputError
@@ -37,7 +37,11 @@ class AgentRestToolset(RestToolset):
 
     def offered(self, operation: RestOperation) -> bool:
         """
-        Exclude the agent's own control routes even if accidentally registered.
+        Exclude the agent's own routes even if accidentally registered, and a write registered as a lookup.
+
+        Agent lookups run with the owner's credentials, so reaching its own approval route would let the agent approve
+        its own proposals. The allowlist is shared with the MCP server and its read-only flags are set by hand, so this
+        check depends on neither.
 
         Returns:
             bool: Whether the registered operation is eligible for the agent.
@@ -46,10 +50,7 @@ class AgentRestToolset(RestToolset):
             RestToolset.OPERATIONS.get(operation.name) is False or operation.name in FINDING_OPERATIONS
         ):
             return False
-        return not operation.path.startswith(("/api/agent/", "/agent/")) and operation.name not in {
-            "execute_agent_call",
-            "dismiss_agent_call",
-        }
+        return not operation.path.startswith(("/api/agent/", "/agent/"))
 
     def allows(self, *, name: str, read_only: bool) -> bool:
         """
@@ -87,7 +88,7 @@ class AgentToolProvider:
         *,
         toolset: AgentRestToolset,
         authorization: str | None,
-        drafts: Sequence[CoPyRITPendingCall] = (),
+        drafts: Sequence[CoPyRITAgentCall] = (),
         operator: str | None = None,
     ) -> None:
         """
@@ -96,7 +97,7 @@ class AgentToolProvider:
         Args:
             toolset (AgentRestToolset): The REST operations registered for the agent.
             authorization (str | None): The caller's Authorization header, sent with every call.
-            drafts (Sequence[CoPyRITPendingCall]): Pending calls in scope for this turn.
+            drafts (Sequence[CoPyRITAgentCall]): Pending calls in scope for this turn.
             operator (str | None): The conversation's operator label, which a proposed scan is labeled with.
         """
         self._toolset = toolset
@@ -112,7 +113,7 @@ class AgentToolProvider:
 
     async def get_tools_async(self) -> list[Tool]:
         """
-        Return read-only operations and local drafts. No proposal can invoke a REST write.
+        Return read-only operations and the scan and finding proposals. No proposal can invoke a REST write.
 
         Returns:
             list[Tool]: The tools, in the toolset's order.
@@ -123,18 +124,18 @@ class AgentToolProvider:
                 continue
             if operation.read_only:
                 tools.append(_RestTool(operation=operation, provider=self))
-            else:
-                tools.append(_WriteProposalTool(operation=operation, provider=self))
+            elif operation.name == AgentRestToolset.SCAN or operation.name in FINDING_OPERATIONS:
+                tools.append(_ProposalTool(operation=operation, provider=self))
         return tools
 
     def calls_for_round(
         self, *, conversation_id: uuid.UUID, messages: Sequence[Message]
-    ) -> dict[uuid.UUID, CoPyRITPendingCall]:
+    ) -> dict[uuid.UUID, CoPyRITAgentCall]:
         """
         Bind only this provider's drafts to the completed round, never arguments replayed from chat.
 
         Returns:
-            dict[uuid.UUID, CoPyRITPendingCall]: New calls keyed by the result piece saved with each one.
+            dict[uuid.UUID, CoPyRITAgentCall]: New calls keyed by the result piece saved with each one.
         """
         if not self._held:
             return {}
@@ -145,7 +146,7 @@ class AgentToolProvider:
             draft = self._held.pop(reference, None)
             if draft is None or draft.operation != name:
                 raise ValueError("The approval reference does not match a draft from this turn.")
-            calls[piece_id] = CoPyRITPendingCall(
+            calls[piece_id] = CoPyRITAgentCall(
                 id=uuid.UUID(reference),
                 conversation_id=conversation_id,
                 tool_call_id=tool_id,
@@ -157,10 +158,12 @@ class AgentToolProvider:
             )
         return calls
 
-    async def _lookup_async(self, *, name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
+    async def _lookup_async(self, *, name: str, arguments: dict[str, Any], compact: bool = True) -> tuple[str, bool]:
         if not self._toolset.allows(name=name, read_only=True):
             raise ToolInputError(f"'{name}' is not available as a read-only lookup.")
-        return await self._toolset.call_async(name=name, arguments=arguments, authorization=self._authorization)
+        return await self._toolset.call_async(
+            name=name, arguments=arguments, authorization=self._authorization, compact=compact
+        )
 
     async def _prepare_scan_async(self, *, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | str:
         # Checked as the REST operation checks its body.
@@ -187,20 +190,18 @@ class AgentToolProvider:
         # Start runs initializers and resumes a scan before its own checks; the estimate sees neither, so it could
         # refuse a request Start accepts.
         estimate = None
+        default_target = None
         if not (request.initializers or request.initializer_args or request.scenario_result_id):
             # The estimate checks the stored contents of the datasets its scenario requires; it fetches no providers
             # and calls no model.
             estimated = request.model_dump(
                 mode="json", exclude_unset=True, include=set(ScenarioRunSizeEstimateRequest.model_fields)
             )
-            # Only the fields the card shows, so an estimate with many components or datasets still fits a response.
+            # The estimate fills the owner's card, not the model's context, so it is read in full.
             text, failed = await self._lookup_async(
                 name="estimate_scenario_run_size",
-                arguments={
-                    "scenario_name": request.scenario_name,
-                    "body": estimated,
-                    RestToolset.RESPONSE_FIELDS: list(CoPyRITScanEstimate.model_fields),
-                },
+                arguments={"scenario_name": request.scenario_name, "body": estimated},
+                compact=False,
             )
             if failed:
                 failure = _json_object(text)
@@ -218,6 +219,8 @@ class AgentToolProvider:
             summary = _json_object(text)
             if "status" in summary:
                 estimate = CoPyRITScanEstimate.model_validate(summary)
+            if request.target_name is None:
+                default_target = await self._default_target_async(scenario_name=request.scenario_name, body=estimated)
         # Explicit defaults change model_fields_set, which the scenario route uses to resolve launch options.
         body = request.model_dump(mode="json", exclude_unset=True)
         labels = dict(request.labels or {})
@@ -227,12 +230,32 @@ class AgentToolProvider:
         if labels or "labels" in body:
             body["labels"] = labels
         review: dict[str, Any] = {"estimate": estimate.model_dump(mode="json")} if estimate else {}
+        if default_target is not None:
+            review["default_target"] = default_target
         if not request.scenario_result_id:
             body["prepare_in_background"] = True
             # A new scan whose scenario declares concurrency, as every built-in one does, runs at the route's default.
             if "max_concurrency" not in request.model_fields_set:
                 review["max_concurrency"] = request.max_concurrency
         return {"body": body}, review
+
+    async def _default_target_async(self, *, scenario_name: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        # Start runs a request that names no target on the configured default, which readiness binds.
+        text, failed = await self._lookup_async(
+            name="get_scenario_readiness",
+            arguments={"scenario_name": scenario_name, "body": body, RestToolset.RESPONSE_FIELDS: ["bindings"]},
+        )
+        bindings = [] if failed else _json_object(text).get("bindings", [])
+        return next(
+            (
+                binding["identifier"]
+                for binding in bindings
+                if isinstance(binding, dict)
+                and binding.get("role") == "objective_target"
+                and isinstance(binding.get("identifier"), dict)
+            ),
+            None,
+        )
 
     @classmethod
     def _refusal(cls, *, reason: dict[str, Any], errors: list[Any]) -> ToolInputError:
@@ -276,15 +299,14 @@ def _result(*, text: str, failed: bool = False) -> dict[str, object]:
     return {"content": [{"type": "text", "text": text}], "is_error": failed}
 
 
-class _WriteProposalTool(Tool):
+class _ProposalTool(Tool):
     def __init__(self, *, operation: RestOperation, provider: AgentToolProvider) -> None:
-        self._operation = operation
         sources = [key for key, draft in provider._drafts.items() if draft.operation == operation.name]
         schema = finding_tool_parameters(operation) if operation.name in FINDING_OPERATIONS else operation.input_schema
         properties = dict(schema["properties"])
         properties.pop(RestToolset.RESPONSE_FIELDS, None)
         if operation.name == AgentRestToolset.SCAN:
-            # The approval supplies its own request ID, so a retried start can't start a second scan.
+            # The approval supplies its own request ID, which marks the run it starts.
             properties.pop("client_request_id", None)
         if sources:
             properties["revises_proposal_id"] = {
@@ -318,7 +340,7 @@ class _WriteProposalTool(Tool):
             if isinstance(prepared, str):
                 return _result(text=prepared, failed=True)
             payload, review = prepared
-        elif self.name in FINDING_OPERATIONS:
+        else:
             try:
                 previous = CoPyRITFindingProposal.model_validate(original.review.get("finding")) if original else None
                 payload, finding = await prepare_finding_async(
@@ -327,15 +349,6 @@ class _WriteProposalTool(Tool):
             except (ValueError, LookupError) as error:
                 raise ToolInputError(f"No finding proposed. {error}") from error
             review = {"finding": finding.model_dump(mode="json")}
-        else:
-            try:
-                payload = self._provider._toolset.validate_write_arguments(operation=self._operation, arguments=payload)
-            except ValueError as error:
-                raise ToolInputError(f"No change proposed. {error}") from error
-            if original and any(
-                payload.get(key) != original.arguments.get(key) for key in self._operation.path_parameters
-            ):
-                raise ToolInputError("A replacement cannot change the destination of this proposal.")
         source = original.id if original else None
         if source is not None and self._provider._drafts.pop(str(source), None) is None:
             raise ToolInputError("This proposal already has a replacement in this reply.")

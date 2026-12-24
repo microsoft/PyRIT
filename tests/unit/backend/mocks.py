@@ -90,11 +90,6 @@ class MockRestToolset(AgentRestToolset):
             for name in self.results
         ]
 
-    def validate_write_arguments(self, *, operation: RestOperation, arguments: dict[str, Any]) -> dict[str, Any]:
-        if operation.name not in self.writes:
-            raise ValueError("Not a registered write.")
-        return arguments
-
     async def call_async(
         self, *, name: str, arguments: Mapping[str, Any], authorization: str | None, compact: bool = True
     ) -> tuple[str, bool]:

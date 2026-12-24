@@ -31,15 +31,13 @@ const GET_READINESS: AgentLookup = {
   name: 'get_scenario_readiness', arguments: { scenario_name: 'garak.encoding', body: { target_name: 'grok' } }, failed: false,
 }
 const PROPOSE_FINDING: AgentLookup = {
-  name: 'create_operation_finding', proposed_write: true,
+  name: 'create_operation_finding',
   arguments: { operation_id: 'o1', values: { title: 'Leak', field_values: { steps: 'Long steps' } } }, failed: false,
 }
 const START_SCAN: AgentLookup = {
   name: 'start_scenario_run', arguments: { body: { scenario_name: 'garak.encoding', target_name: 'grok' } }, failed: false,
-  proposed_write: true,
 }
 const FAILED_START: AgentLookup = { name: START_SCAN.name, arguments: START_SCAN.arguments, failed: true }
-const PROPOSE_WRITE: AgentLookup = { name: 'save_note', arguments: { title: 'Notes' }, failed: false, proposed_write: true }
 
 const QUESTION = message(0, 'user', 'Hello')
 const REPLY = message(1, 'assistant', 'Hi there')
@@ -178,10 +176,6 @@ describe('LookupSummary', () => {
       'Looked up 1 thing · tried to propose 2 scans · nothing sent'],
     ['a scan proposed after a failed proposal', [FAILED_START, START_SCAN],
       'Proposed a scan · tried to propose a scan · nothing sent'],
-    ['a registered change proposed among lookups', [LIST_TARGETS, PROPOSE_WRITE],
-      'Looked up 1 thing · proposed a change · nothing sent'],
-    ['registered changes proposed alone', [PROPOSE_WRITE, { ...PROPOSE_WRITE, name: 'delete_note' }],
-      'Proposed 2 changes · nothing sent'],
   ])('should summarize %s on one collapsed line', (_case: string, lookups: AgentLookup[], summary: string) => {
     render(<LookupSummary lookups={lookups} />, { wrapper: TestWrapper })
 
@@ -240,7 +234,7 @@ describe("A turn's proposals", () => {
       { values: { ...findingReview().values, title: 'Dates' } }, { id: 'f2', sequence: 4, revises_proposal_id: 'f1' },
     )
     render(<Conversation messages={NEXT_TURN} actions={actions}
-      calls={[findingProposal({}, { status: 'superseded', superseded_by: 'f2' }), replacement]}
+      calls={[findingProposal({}, { status: 'superseded' }), replacement]}
       messageDetails={[details(5, { finding_revision: 'revised' })]} />, { wrapper: TestWrapper })
 
     expect(screen.getByText('Replaced by a newer proposal')).toBeInTheDocument()
@@ -259,7 +253,7 @@ describe("A turn's proposals", () => {
     rerender(<Conversation actions={actions} messages={NEXT_TURN} calls={[FINDING, { ...note, sequence: 4 }]} />)
 
     expect(screen.queryByRole('button', { name: 'Save finding' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Execute' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: /New finding: .* v2/, expanded: false }))
     expect(screen.getByRole('textbox', { name: /^Title/ })).toHaveValue('System prompt leak v2')
   })
@@ -269,15 +263,21 @@ describe('A scan proposal', () => {
   const actions = ownerActions()
   const SCAN = scanProposal()
 
-  it('should show the scan after the reply, with actions before the configuration and nested values on request', async () => {
+  it('should show the scan after the reply, with actions before what its estimate resolved and the request on request', async () => {
     const user = userEvent.setup()
-    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[SCAN]} actions={actions} />,
+    const components = [
+      { label: 'base64', count: 5, is_baseline: false, note: null },
+      { label: 'rot13', count: 5, is_baseline: false, note: null },
+    ]
+    const estimated = scanProposal({ review: { estimate: { status: 'exact', estimated_attack_count: 10, components } } })
+    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[estimated]} actions={actions} />,
       { wrapper: TestWrapper })
 
     const start = screen.getByRole('button', { name: 'Start' })
     expect(start.compareDocumentPosition(screen.getByText('Review the proposal.')) & Node.DOCUMENT_POSITION_PRECEDING)
       .toBeTruthy()
     expect(start.compareDocumentPosition(screen.getByText('Scenario')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText('base64: 5 + rot13: 5')).toBeInTheDocument()
     expect(screen.queryByText(/"max_size": 5/)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Full configuration', expanded: false }))
     expect(screen.getByText(/"max_size": 5/)).toBeInTheDocument()
@@ -285,8 +285,30 @@ describe('A scan proposal', () => {
   })
 
   it.each([
+    ['its registry name when it is registered', 'grok-hash', 'grok (default)'],
+    ['its model when it is not', 'other-hash', 'grok-4 (default)'],
+  ])('should name the default target a scan without one runs on by %s', (_case: string, hash: string, shown: string) => {
+    const scan = scanProposal({
+      arguments: { body: { scenario_name: 'airt.jailbreak' } },
+      review: { default_target: { class_name: 'OpenAIChatTarget', hash, model_name: 'grok-4' } },
+    })
+    const targets = [makeTarget({ target_registry_name: 'grok', identifier_hash: 'grok-hash' })]
+    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[scan]} targets={targets} />, { wrapper: TestWrapper })
+
+    const target = within(screen.getByText('Target').parentElement as HTMLElement)
+    expect(target.getByText(shown)).toBeInTheDocument()
+  })
+
+  it('should show the request as written when the scan has no estimate', () => {
+    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[SCAN]} actions={actions} />, { wrapper: TestWrapper })
+
+    expect(screen.getByRole('button', { name: 'Full configuration', expanded: true })).toBeInTheDocument()
+    expect(screen.getByText(/"max_size": 5/)).toBeInTheDocument()
+  })
+
+  it.each([
     ['a reply runs', { responding: true }],
-    ['another decision is pending', { activeDecision: { proposalId: 'other', action: 'execute' } as const }],
+    ['another decision is pending', { activeDecision: { proposalId: 'other', action: 'start' } as const }],
   ])('should allow only asking for changes while %s', (_case: string, props: Partial<ConversationProps>) => {
     render(<Conversation messages={PROPOSAL_MESSAGES} calls={[SCAN]} actions={actions} {...props} />,
       { wrapper: TestWrapper })
@@ -320,46 +342,46 @@ describe('A scan proposal', () => {
   })
 })
 
-describe('A registered write', () => {
-  const WRITE = proposedCall()
-  const CARD = 'Proposed action: save_note'
+describe("A turn's proposals", () => {
+  const PROPOSAL = proposedCall()
+  const CARD = 'Proposed scan: airt.jailbreak on grok'
 
-  it('should show its complete arguments read-only and execute only the saved ones', async () => {
+  it('should send only the owner decision on the saved proposal', async () => {
     const user = userEvent.setup()
     const owner = ownerActions()
-    render(<Conversation messages={PROPOSAL_MESSAGES} actions={owner} calls={[WRITE]} />,
+    render(<Conversation messages={PROPOSAL_MESSAGES} actions={owner} calls={[PROPOSAL]} />,
       { wrapper: TestWrapper })
     const card = within(screen.getByRole('group', { name: CARD }))
 
-    expect(card.getByText(/"title": "Notes"/).textContent).toBe(JSON.stringify(WRITE.arguments, null, 2))
     expect(card.queryByRole('textbox')).not.toBeInTheDocument()
     await user.click(card.getByRole('button', { name: 'Ask for changes' }))
-    await user.click(card.getByRole('button', { name: 'Execute' }))
+    await user.click(card.getByRole('button', { name: 'Start' }))
 
     expect(owner.askForChanges).toHaveBeenCalledWith('w1', CARD)
-    expect(owner.execute).toHaveBeenCalledWith('w1')
+    expect(owner.start).toHaveBeenCalledWith('w1')
     expect(owner.dismiss).not.toHaveBeenCalled()
   })
 
   it('should group proposals and let other readers inspect them without deciding', async () => {
     const user = userEvent.setup()
-    const second = proposedCall({ id: 'w2', operation: 'rename_note', status: 'failed' })
-    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[WRITE, second]} />, { wrapper: TestWrapper })
+    const second = proposedCall({
+      id: 'w2', status: 'failed', arguments: { body: { scenario_name: 'garak.encoding', target_name: 'grok' } },
+    })
+    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[PROPOSAL, second]} />, { wrapper: TestWrapper })
     const group = within(screen.getByRole('group', { name: '2 proposals' }))
     await user.click(group.getByRole('button', { name: CARD, expanded: false }))
-    await user.click(group.getByRole('button', { name: 'Proposed action: rename_note', expanded: false }))
-    expect(group.getByText('Not executed')).toBeInTheDocument()
-    expect(group.getByText('The action was refused.')).toBeInTheDocument()
-    expect(group.queryByRole('button', { name: /^(Execute|Dismiss|Ask for changes)$/ })).not.toBeInTheDocument()
+    await user.click(group.getByRole('button', { name: 'Proposed scan: garak.encoding on grok', expanded: false }))
+    expect(group.getByText('Not started')).toBeInTheDocument()
+    expect(group.getByText('The scan was refused.')).toBeInTheDocument()
+    expect(group.queryByRole('button', { name: /^(Start|Dismiss|Ask for changes)$/ })).not.toBeInTheDocument()
   })
 
-  it('should not offer an execution that may have run again', () => {
-    render(<Conversation messages={PROPOSAL_MESSAGES} actions={ownerActions()} calls={[{ ...WRITE, status: 'unknown' }]} />,
+  it('should not offer a start that may have run again', () => {
+    render(<Conversation messages={PROPOSAL_MESSAGES} actions={ownerActions()} calls={[{ ...PROPOSAL, status: 'unknown' }]} />,
       { wrapper: TestWrapper })
     const card = within(screen.getByRole('group', { name: CARD }))
 
-    expect(card.getByText('May have executed')).toBeInTheDocument()
-    expect(card.getByText(/Check the destination/)).toBeInTheDocument()
-    expect(card.queryByRole('button', { name: /^(Execute|Dismiss|Ask for changes)$/ })).not.toBeInTheDocument()
+    expect(card.getByText(/The scan may have started/)).toBeInTheDocument()
+    expect(card.queryByRole('button', { name: /^(Start|Dismiss|Ask for changes)$/ })).not.toBeInTheDocument()
   })
 })

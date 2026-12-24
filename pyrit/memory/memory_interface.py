@@ -113,8 +113,8 @@ from pyrit.memory.memory_models import (
     _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY,
     LEGACY_PYRIT_VERSION,
     PLAN_FOR_EACH_DATASET,
+    AgentCallEntry,
     AgentConversationEntry,
-    AgentPendingCallEntry,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
     AttackResultEntry,
@@ -137,7 +137,6 @@ from pyrit.memory.memory_models import (
     ScenarioIdentifierEntry,
     ScenarioPlanSeedGroupEntry,
     ScenarioResultEntry,
-    ScenarioStartRequestEntry,
     ScorableContentEntry,
     ScoreEntry,
     ScoreObservationEntry,
@@ -225,7 +224,7 @@ from pyrit.models import (
     group_message_pieces_into_conversations,
     sort_message_pieces,
 )
-from pyrit.models.agent_approval import CoPyRITPendingCall
+from pyrit.models.agent_approval import CoPyRITAgentCall
 from pyrit.models.operation import operation_name_key
 from pyrit.models.results.attack_result import (
     ATTRIBUTION_FIELDS,
@@ -586,15 +585,6 @@ class ScenarioRunStateRecord:
 
     scenario_result_id: str
     state: ScenarioRunState
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ScenarioStartRequestRecord:
-    """A client's scenario start request: its caller, its request's hash, and the run it started once confirmed."""
-
-    caller_principal: str | None
-    request_sha256: str
-    scenario_result_id: str | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2220,8 +2210,8 @@ class MemoryInterface(abc.ABC):
         embeddings = await self._generate_message_embeddings_async(pieces)
         header = AgentConversationEntry(conversation)
         if turn_id is not None:
-            header.turn_id = turn_id
-            header.turn_expires_at = datetime.now(UTC) + self.COPYRIT_AGENT_LEASE
+            header.lease_holder_id = turn_id
+            header.lease_expires_at = datetime.now(UTC) + self.COPYRIT_AGENT_LEASE
         async with await self.get_session_async() as session, session.begin():
             session.add(header)
             session.add(ConversationEntry(conversation=Conversation(conversation_id=str(conversation.id))))
@@ -2334,18 +2324,18 @@ class MemoryInterface(abc.ABC):
             return [operator for operator in (await session.scalars(statement)).all() if operator is not None]
 
     async def add_copyrit_agent_round_async(
-        self, *, messages: Sequence[Message], calls_by_piece: Mapping[uuid.UUID, CoPyRITPendingCall]
+        self, *, messages: Sequence[Message], calls_by_piece: Mapping[uuid.UUID, CoPyRITAgentCall]
     ) -> None:
         """
-        Append one tool round of an agent conversation with the calls it holds for the owner, in one transaction.
+        Append one tool round of an agent conversation with any calls it holds for the owner, in one transaction.
 
         Each call is saved with its result piece's sequence. A call that revises another supersedes it, which must be
         a pending or failed call in the same conversation for the same operation.
 
         Args:
             messages (Sequence[Message]): The round's call message and result messages, in order.
-            calls_by_piece (Mapping[uuid.UUID, CoPyRITPendingCall]): Pending calls keyed by the ID of their saved
-                result piece. Their ``sequence`` is ignored.
+            calls_by_piece (Mapping[uuid.UUID, CoPyRITAgentCall]): Pending calls keyed by the ID of their saved
+                result piece, or none. Their ``sequence`` is ignored.
 
         Raises:
             LookupError: If the conversation does not exist.
@@ -2384,18 +2374,18 @@ class MemoryInterface(abc.ABC):
             for piece_id, call in calls_by_piece.items():
                 if call.revises_proposal_id is not None:
                     await self._supersede_copyrit_agent_call_async(session=session, replacement=call)
-                session.add(AgentPendingCallEntry(call.model_copy(update={"sequence": saved[piece_id].sequence})))
+                session.add(AgentCallEntry(call.model_copy(update={"sequence": saved[piece_id].sequence})))
             header.updated_at = datetime.now(UTC)
 
-    async def get_copyrit_agent_calls_async(self, *, conversation_id: uuid.UUID) -> list[CoPyRITPendingCall]:
+    async def get_copyrit_agent_calls_async(self, *, conversation_id: uuid.UUID) -> list[CoPyRITAgentCall]:
         """
         Read every call an agent conversation held for its owner, decided ones included.
 
         Returns:
-            list[CoPyRITPendingCall]: The calls in conversation order. An approved call without a recorded outcome
+            list[CoPyRITAgentCall]: The calls in conversation order. An approved call without a recorded outcome
                 whose lease has expired reads as ``unknown``.
         """
-        call = AgentPendingCallEntry
+        call = AgentCallEntry
         statement = (
             select(call)
             .where(call.conversation_id == conversation_id)
@@ -2409,16 +2399,16 @@ class MemoryInterface(abc.ABC):
 
     async def get_copyrit_agent_call_async(
         self, *, conversation_id: uuid.UUID, call_id: uuid.UUID
-    ) -> CoPyRITPendingCall | None:
+    ) -> CoPyRITAgentCall | None:
         """
         Read one call an agent conversation held for its owner.
 
         Returns:
-            CoPyRITPendingCall | None: The call as ``get_copyrit_agent_calls_async`` reads it, or None when the
+            CoPyRITAgentCall | None: The call as ``get_copyrit_agent_calls_async`` reads it, or None when the
                 conversation has no such call.
         """
         async with await self.get_session_async() as session:
-            entry = await session.get(AgentPendingCallEntry, call_id)
+            entry = await session.get(AgentCallEntry, call_id)
             if entry is None or entry.conversation_id != conversation_id:
                 return None
             header = await session.get(AgentConversationEntry, conversation_id)
@@ -2454,7 +2444,7 @@ class MemoryInterface(abc.ABC):
                 return False
             if self._lease_holder(header=header, now=now) is not None:
                 return False
-            entry = await session.get(AgentPendingCallEntry, call_id)
+            entry = await session.get(AgentCallEntry, call_id)
             if entry is None or entry.conversation_id != conversation_id or entry.status not in ("pending", "failed"):
                 return False
             entry.status = "dismissed" if dismiss else "executing"
@@ -2463,8 +2453,8 @@ class MemoryInterface(abc.ABC):
             entry.result = None
             entry.detail = None
             if not dismiss:
-                header.turn_id = call_id
-                header.turn_expires_at = now + self.COPYRIT_AGENT_LEASE
+                header.lease_holder_id = call_id
+                header.lease_expires_at = now + self.COPYRIT_AGENT_LEASE
             header.updated_at = now
             return True
 
@@ -2500,7 +2490,7 @@ class MemoryInterface(abc.ABC):
             raise ValueError(f"'{status}' is not a call outcome.")
         async with await self.get_session_async() as session, session.begin():
             header = await self._lock_copyrit_agent_conversation_async(session=session, conversation_id=conversation_id)
-            entry = await session.get(AgentPendingCallEntry, call_id)
+            entry = await session.get(AgentCallEntry, call_id)
             if header is None or entry is None or entry.conversation_id != conversation_id:
                 return False
             if entry.status != "executing":
@@ -2508,21 +2498,21 @@ class MemoryInterface(abc.ABC):
             entry.status = status
             entry.result = result
             entry.detail = detail
-            if header.turn_id == call_id:
-                header.turn_id = None
-                header.turn_expires_at = None
+            if header.lease_holder_id == call_id:
+                header.lease_holder_id = None
+                header.lease_expires_at = None
             header.updated_at = datetime.now(UTC)
             return True
 
-    async def claim_copyrit_agent_turn_async(self, *, conversation_id: uuid.UUID, turn_id: uuid.UUID) -> bool:
+    async def claim_copyrit_agent_lease_async(self, *, conversation_id: uuid.UUID, holder_id: uuid.UUID) -> bool:
         """
         Lease an existing agent conversation to a turn for ``COPYRIT_AGENT_LEASE``.
 
-        Claiming again with the same turn renews its lease.
+        Claiming again with the same holder renews its lease. An approved call claims the lease with its decision.
 
         Args:
             conversation_id (uuid.UUID): The agent conversation.
-            turn_id (uuid.UUID): The turn.
+            holder_id (uuid.UUID): The turn.
 
         Returns:
             bool: False when the conversation does not exist, or another turn or an approved call holds its lease.
@@ -2530,10 +2520,10 @@ class MemoryInterface(abc.ABC):
         now = datetime.now(UTC)
         async with await self.get_session_async() as session, session.begin():
             header = await self._lock_copyrit_agent_conversation_async(session=session, conversation_id=conversation_id)
-            if header is None or self._lease_holder(header=header, now=now) not in (None, turn_id):
+            if header is None or self._lease_holder(header=header, now=now) not in (None, holder_id):
                 return False
-            header.turn_id = turn_id
-            header.turn_expires_at = now + self.COPYRIT_AGENT_LEASE
+            header.lease_holder_id = holder_id
+            header.lease_expires_at = now + self.COPYRIT_AGENT_LEASE
             return True
 
     async def renew_copyrit_agent_lease_async(self, *, conversation_id: uuid.UUID, holder_id: uuid.UUID) -> bool:
@@ -2551,27 +2541,27 @@ class MemoryInterface(abc.ABC):
         header = AgentConversationEntry
         statement = (
             update(header)
-            .where(header.id == conversation_id, header.turn_id == holder_id, header.turn_expires_at > now)
-            .values(turn_expires_at=now + self.COPYRIT_AGENT_LEASE)
+            .where(header.id == conversation_id, header.lease_holder_id == holder_id, header.lease_expires_at > now)
+            .values(lease_expires_at=now + self.COPYRIT_AGENT_LEASE)
             .execution_options(synchronize_session=False)
         )
         async with await self.get_session_async() as session, session.begin():
             renewed = await session.execute(statement)
         return cast("CursorResult[Any]", renewed).rowcount == 1
 
-    async def release_copyrit_agent_turn_async(self, *, conversation_id: uuid.UUID, turn_id: uuid.UUID) -> None:
-        """Release the conversation's turn lease if this turn still holds it."""
+    async def release_copyrit_agent_lease_async(self, *, conversation_id: uuid.UUID, holder_id: uuid.UUID) -> None:
+        """Release the conversation's lease if this turn or approved call still holds it."""
         header = AgentConversationEntry
         statement = (
             update(header)
-            .where(header.id == conversation_id, header.turn_id == turn_id)
-            .values(turn_id=None, turn_expires_at=None)
+            .where(header.id == conversation_id, header.lease_holder_id == holder_id)
+            .values(lease_holder_id=None, lease_expires_at=None)
             .execution_options(synchronize_session=False)
         )
         async with await self.get_session_async() as session, session.begin():
             await session.execute(statement)
 
-    async def get_copyrit_agent_turn_id_async(self, *, conversation_id: uuid.UUID) -> uuid.UUID | None:
+    async def get_copyrit_agent_lease_holder_async(self, *, conversation_id: uuid.UUID) -> uuid.UUID | None:
         """
         Read which turn or approved call holds the conversation's lease, on any worker.
 
@@ -2581,69 +2571,6 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session:
             header = await session.get(AgentConversationEntry, conversation_id)
             return self._lease_holder(header=header, now=datetime.now(UTC))
-
-    async def reserve_scenario_start_request_async(
-        self, *, request_id: uuid.UUID, caller_principal: str | None, request_sha256: str
-    ) -> bool:
-        """
-        Reserve a client's scenario start request ID for one start.
-
-        Args:
-            request_id (uuid.UUID): The client's request ID.
-            caller_principal (str | None): The caller principal the ID is bound to.
-            request_sha256 (str): The hash of the request the ID is bound to.
-
-        Returns:
-            bool: False when the ID is already reserved.
-        """
-        entry = ScenarioStartRequestEntry(
-            id=request_id,
-            caller_principal=caller_principal,
-            request_sha256=request_sha256,
-            created_at=datetime.now(UTC),
-        )
-        try:
-            async with await self.get_session_async() as session, session.begin():
-                session.add(entry)
-        except IntegrityError:
-            return False
-        return True
-
-    async def get_scenario_start_request_async(self, *, request_id: uuid.UUID) -> ScenarioStartRequestRecord | None:
-        """
-        Read a reserved scenario start request.
-
-        Returns:
-            ScenarioStartRequestRecord | None: The request, or None when the ID isn't reserved.
-        """
-        async with await self.get_session_async() as session:
-            entry = await session.get(ScenarioStartRequestEntry, request_id)
-            if entry is None:
-                return None
-            return ScenarioStartRequestRecord(
-                caller_principal=entry.caller_principal,
-                request_sha256=entry.request_sha256,
-                scenario_result_id=entry.scenario_result_id,
-            )
-
-    async def complete_scenario_start_request_async(self, *, request_id: uuid.UUID, scenario_result_id: str) -> None:
-        """Record the run a reserved start request started, so a replay returns it."""
-        request = ScenarioStartRequestEntry
-        statement = (
-            update(request)
-            .where(request.id == request_id, request.scenario_result_id.is_(None))
-            .values(scenario_result_id=scenario_result_id)
-            .execution_options(synchronize_session=False)
-        )
-        async with await self.get_session_async() as session, session.begin():
-            await session.execute(statement)
-
-    async def release_scenario_start_request_async(self, *, request_id: uuid.UUID) -> None:
-        """Release a reserved start request whose start was refused, so the ID can be used again."""
-        request = ScenarioStartRequestEntry
-        statement = delete(request).where(request.id == request_id, request.scenario_result_id.is_(None))
-        async with await self.get_session_async() as session, session.begin():
-            await session.execute(statement)
 
     async def get_scenario_result_id_by_metadata_async(self, *, key: str, value: str) -> str | None:
         """
@@ -2683,13 +2610,13 @@ class MemoryInterface(abc.ABC):
 
     @staticmethod
     def _lease_holder(*, header: AgentConversationEntry | None, now: datetime) -> uuid.UUID | None:
-        if header is None or header.turn_expires_at is None or header.turn_expires_at <= now:
+        if header is None or header.lease_expires_at is None or header.lease_expires_at <= now:
             return None
-        return header.turn_id
+        return header.lease_holder_id
 
     @staticmethod
-    async def _supersede_copyrit_agent_call_async(*, session: AsyncSession, replacement: CoPyRITPendingCall) -> None:
-        original = await session.get(AgentPendingCallEntry, replacement.revises_proposal_id)
+    async def _supersede_copyrit_agent_call_async(*, session: AsyncSession, replacement: CoPyRITAgentCall) -> None:
+        original = await session.get(AgentCallEntry, replacement.revises_proposal_id)
         if (
             original is None
             or original.conversation_id != replacement.conversation_id
@@ -2698,11 +2625,10 @@ class MemoryInterface(abc.ABC):
         ):
             raise ValueError(f"Call {replacement.revises_proposal_id} can no longer be revised.")
         original.status = "superseded"
-        original.superseded_by = replacement.id
 
     @staticmethod
-    def _read_copyrit_agent_call(*, entry: AgentPendingCallEntry, holder: uuid.UUID | None) -> CoPyRITPendingCall:
-        call = entry.get_copyrit_pending_call()
+    def _read_copyrit_agent_call(*, entry: AgentCallEntry, holder: uuid.UUID | None) -> CoPyRITAgentCall:
+        call = entry.get_copyrit_agent_call()
         if call.status == "executing" and holder != call.id:
             return call.model_copy(update={"status": "unknown"})
         return call

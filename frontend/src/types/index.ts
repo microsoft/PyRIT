@@ -525,8 +525,6 @@ export interface AgentLookup {
   readonly arguments: Record<string, unknown>
   /** Whether the call didn't run, or ran and reported an error. */
   readonly failed: boolean
-  /** Whether a registered operation returned a generic approval card rather than a lookup result. */
-  readonly proposed_write?: boolean
 }
 
 /** The owner reviews these fields, but cannot change the proposal's destination. */
@@ -561,6 +559,10 @@ export interface AgentScanEstimate {
   readonly minimum_attack_count?: number | null
   readonly maximum_attack_count?: number | null
   readonly note?: string | null
+  /** What runs: each technique's units and the baseline's, as the estimate counted them. */
+  readonly components?: readonly ScenarioRunSizeComponent[]
+  readonly effective_datasets?: ScenarioDatasetSettings | null
+  readonly effective_parameters?: Readonly<Record<string, unknown>>
 }
 
 /** A registered write the agent proposed, which runs only when the conversation's owner approves it. */
@@ -578,9 +580,10 @@ export interface AgentCall {
     readonly finding?: AgentFindingReview
     readonly estimate?: AgentScanEstimate | null
     readonly max_concurrency?: number
+    /** For a scan that names no target, the configured default it runs on, as readiness identified it. */
+    readonly default_target?: { readonly class_name: string, readonly hash: string, readonly model_name?: string }
   }
   readonly revises_proposal_id: string | null
-  readonly superseded_by: string | null
   readonly status: AgentCallStatus
   readonly result: {
     readonly finding_id?: string
@@ -588,6 +591,8 @@ export interface AgentCall {
     readonly values?: AgentFindingValues
     /** For a started scan, its scenario result ID. */
     readonly scenario_result_id?: string
+    /** For a finding save refused because the finding changed since the proposal, the stale-finding problem type. */
+    readonly problem_type?: string
   } | null
   /** Why it failed; null for readers other than the owner. */
   readonly detail: string | null
@@ -602,7 +607,7 @@ export interface AgentProposalActionFailure {
   readonly conflict: boolean
 }
 
-export type AgentProposalAction = 'start' | 'dismiss' | 'save' | 'execute'
+export type AgentProposalAction = 'start' | 'dismiss' | 'save'
 
 /** The decision being sent, or confirmed by reading the conversation again; no other can be made meanwhile. */
 export interface AgentActiveDecision {
@@ -613,7 +618,6 @@ export interface AgentActiveDecision {
 /** What the conversation's owner can do with the agent's proposals; each decision resolves to why it failed, or null. */
 export interface AgentProposalActions {
   readonly start: (proposalId: string) => Promise<AgentProposalActionFailure | null>
-  readonly execute: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   readonly dismiss: (proposalId: string) => Promise<AgentProposalActionFailure | null>
   /** Saves a proposed finding record with the reviewed values; an attach sends none. */
   readonly save: (proposalId: string, values: AgentFindingValues | null) => Promise<AgentProposalActionFailure | null>
@@ -674,11 +678,12 @@ export interface AgentConversationResponse {
   readonly messages: BackendMessage[]
   /** One per message in `messages`, in order. */
   readonly message_details: AgentMessageDetails[]
-  /** Every call the agent proposed in the conversation, on every read, however it ended. */
-  readonly pending_calls: AgentCall[]
+  /**
+   * Every call the agent proposed in the conversation, on every read, however it ended. One that is `executing` is
+   * the owner's action the backend is still processing, independently of a chat turn.
+   */
+  readonly calls: AgentCall[]
   readonly active_turn: ActiveAgentTurn | null
-  /** Present only while the backend is processing an owner action, independently of a chat turn. */
-  readonly active_decision?: { readonly proposal_id: string; readonly action: 'execute' | 'start' | 'save' } | null
   /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
   readonly interrupted: boolean
   /** Whether the caller owns the conversation, so can send and stop. */

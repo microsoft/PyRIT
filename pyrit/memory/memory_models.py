@@ -91,7 +91,7 @@ from pyrit.models import (
     TargetIdentifier,
     scorable_from_dict,
 )
-from pyrit.models.agent_approval import CoPyRITPendingCall
+from pyrit.models.agent_approval import CoPyRITAgentCall
 from pyrit.models.operation import operation_name_key
 from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 from pyrit.models.results.attack_result import normalize_legacy_attack_attribution
@@ -756,9 +756,9 @@ class AgentConversationEntry(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     pyrit_version: Mapped[str | None] = mapped_column(String, nullable=True)
-    # The running turn's lease. A worker that stops without releasing it loses it when it expires.
-    turn_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
-    turn_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    # The lease of the running turn or approved call. A worker that stops without releasing it loses it when it expires.
+    lease_holder_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
     def __init__(self, conversation: CoPyRITAgentConversation) -> None:
         """Store a validated conversation header."""
@@ -781,7 +781,7 @@ class AgentConversationEntry(Base):
         return CoPyRITAgentConversation.model_validate(self, from_attributes=True)
 
 
-class AgentPendingCallEntry(Base):
+class AgentCallEntry(Base):
     """A registered operation an agent conversation called, and the owner's decision about it."""
 
     __tablename__ = "AgentCallEntries"
@@ -800,40 +800,26 @@ class AgentPendingCallEntry(Base):
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     detail: Mapped[str | None] = mapped_column(Unicode, nullable=True)
     revises_proposal_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
-    superseded_by: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
     decided_by: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
-    def __init__(self, call: CoPyRITPendingCall) -> None:
+    def __init__(self, call: CoPyRITAgentCall) -> None:
         """Store a validated call."""
-        validated = CoPyRITPendingCall.model_validate(call.model_dump())
+        validated = CoPyRITAgentCall.model_validate(call.model_dump())
         super().__init__(
             **validated.model_dump(exclude={"arguments", "review", "result"}),
             **validated.model_dump(mode="json", include={"arguments", "review", "result"}),
         )
 
-    def get_copyrit_pending_call(self) -> CoPyRITPendingCall:
+    def get_copyrit_agent_call(self) -> CoPyRITAgentCall:
         """
         Rebuild the call as stored.
 
         Returns:
-            CoPyRITPendingCall: The stored call.
+            CoPyRITAgentCall: The stored call.
         """
-        return CoPyRITPendingCall.model_validate(self, from_attributes=True)
-
-
-class ScenarioStartRequestEntry(Base):
-    """A client's scenario start request ID, bound to its caller and request, and the run it started."""
-
-    __tablename__ = "ScenarioStartRequestEntries"
-
-    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
-    caller_principal: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
-    request_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    # None while the start is running, or when its outcome is unknown.
-    scenario_result_id: Mapped[str | None] = mapped_column(Unicode, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+        return CoPyRITAgentCall.model_validate(self, from_attributes=True)
 
 
 class PromptMemoryEntry(Base):

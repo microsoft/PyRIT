@@ -25,7 +25,6 @@ from typing import ClassVar
 from pyrit.backend.mappers import pyrit_messages_to_dto_async
 from pyrit.backend.models import PaginationInfo
 from pyrit.backend.models.agent import (
-    ActiveAgentDecisionView,
     ActiveAgentTurnView,
     AgentCallView,
     AgentConversationListItem,
@@ -34,12 +33,8 @@ from pyrit.backend.models.agent import (
     AgentConversationSummary,
 )
 from pyrit.backend.rest_tools import RestToolset
-from pyrit.backend.services.agent_approval import (
-    AgentApprovalService,
-    AgentProposalConflictError,
-    hold_agent_lease_async,
-)
-from pyrit.backend.services.agent_findings import FINDING_OPERATIONS
+from pyrit.backend.services.agent_approval import AgentApprovalService, AgentProposalConflictError
+from pyrit.backend.services.agent_lease import hold_agent_lease_async
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.backend.services.agent_tools import AgentRestToolset, AgentToolProvider
 from pyrit.backend.services.component_lifecycle import construct_component_async, release_component_async
@@ -61,7 +56,7 @@ from pyrit.models import (
     ToolLoopStop,
     ToolLoopStopReason,
 )
-from pyrit.models.agent_approval import CoPyRITPendingCall
+from pyrit.models.agent_approval import CoPyRITAgentCall
 from pyrit.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
 from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
@@ -140,10 +135,7 @@ async def _save_messages_async(
         else:
             batch = messages[start : index + 1]
             calls = tools.calls_for_round(conversation_id=conversation_id, messages=batch) if tools else {}
-            if calls:
-                await memory.add_copyrit_agent_round_async(messages=batch, calls_by_piece=calls)
-            else:
-                await memory.add_messages_to_memory_async(messages=batch)
+            await memory.add_copyrit_agent_round_async(messages=batch, calls_by_piece=calls)
         start = index + 1
 
 
@@ -153,23 +145,24 @@ def _page_notes(*, conversation_id: str, message: Message) -> list[Message]:
 
 
 def _decision_notes(
-    *, conversation_id: str, calls: Sequence[CoPyRITPendingCall]
+    *, conversation_id: str, calls: Sequence[CoPyRITAgentCall]
 ) -> list[tuple[datetime | None, Message]]:
     # Each decided call's current outcome, with when it was decided, oldest first. A replaced proposal dates from its
     # replacement.
-    proposed = {call.id: call.created_at for call in calls}
+    replacements = {call.revises_proposal_id: call for call in calls if call.revises_proposal_id is not None}
     notes: list[tuple[datetime | None, Message]] = []
     for call in calls:
         if call.status == "pending":
             continue
-        outcome = f"superseded by {call.superseded_by}" if call.superseded_by else call.status
+        replacement = replacements.get(call.id) if call.status == "superseded" else None
+        outcome = f"superseded by {replacement.id}" if replacement else call.status
         if call.result and call.result.get("finding_id"):
             outcome += f" {call.result['finding_id']}"
         if call.result and call.result.get("scenario_result_id"):
             outcome += f" scan {call.result['scenario_result_id']}"
         if call.status == "failed" and call.detail:
             outcome += f": {call.detail}"
-        decided = proposed.get(call.superseded_by) if call.superseded_by else call.decided_at
+        decided = replacement.created_at if replacement else call.decided_at
         note = MessagePiece(
             role="user",
             conversation_id=conversation_id,
@@ -212,6 +205,8 @@ class ActiveAgentTurn:
     task: "asyncio.Task[None]" = field(init=False)
     time_limit: asyncio.Timeout | None = None
     cancelled_as: CoPyRITAgentTurnOutcome | None = None
+    # Set when another holder took the conversation's lease, so the turn ends without saving anything more.
+    lease_lost: bool = False
 
 
 def _active_turn_view(turn: ActiveAgentTurn) -> ActiveAgentTurnView:
@@ -334,7 +329,9 @@ class AgentService:
         self._starting.add(conversation.id)
         try:
             if saved:
-                claimed = await memory.claim_copyrit_agent_turn_async(conversation_id=conversation.id, turn_id=turn_id)
+                claimed = await memory.claim_copyrit_agent_lease_async(
+                    conversation_id=conversation.id, holder_id=turn_id
+                )
                 if not claimed:
                     raise AgentTurnActiveError("This conversation has an active turn or is processing a proposal.")
             history = await _read_messages_async(conversation_id=conversation.id) if saved else []
@@ -371,7 +368,7 @@ class AgentService:
         finally:
             self._starting.discard(conversation.id)
             if claimed and conversation.id not in self._turns:
-                await memory.release_copyrit_agent_turn_async(conversation_id=conversation.id, turn_id=turn_id)
+                await memory.release_copyrit_agent_lease_async(conversation_id=conversation.id, holder_id=turn_id)
         return conversation, turn_id
 
     async def stop_turn_async(
@@ -413,7 +410,7 @@ class AgentService:
         Approve or dismiss a stored call as the conversation owner.
 
         Returns:
-            AgentCallView: The owner's updated approval card.
+            AgentCallView: The owner's updated approval card, with the decision's recorded status.
         """
         await self._get_owned_conversation_async(conversation_id=conversation_id, owner_principal=owner_principal)
         self._active_decisions += 1
@@ -473,27 +470,28 @@ class AgentService:
             await asyncio.wait([waiting.task], timeout=wait_ms / 1000)
         elif wait_ms:
             calls = await memory.get_copyrit_agent_calls_async(conversation_id=conversation_id)
-            if any(call.status == "executing" for call in calls) or await memory.get_copyrit_agent_turn_id_async(
+            if any(call.status == "executing" for call in calls) or await memory.get_copyrit_agent_lease_holder_async(
                 conversation_id=conversation_id
             ):
                 await asyncio.sleep(wait_ms / 1000)
         # Read before the messages so a turn finishing during the read gets a final poll.
         turn = self._turns.get(conversation_id)
-        remote_turn = None if turn else await memory.get_copyrit_agent_turn_id_async(conversation_id=conversation_id)
+        remote_turn = (
+            None if turn else await memory.get_copyrit_agent_lease_holder_async(conversation_id=conversation_id)
+        )
         # The whole conversation is read, so the messages before the requested sequence count too.
         messages = await _read_messages_async(conversation_id=conversation_id)
         # Checked again after: a start saves the operator's message before its turn is listed or holds the lease.
         turn = turn or self._turns.get(conversation_id)
         if turn is None and remote_turn is None:
-            remote_turn = await memory.get_copyrit_agent_turn_id_async(conversation_id=conversation_id)
+            remote_turn = await memory.get_copyrit_agent_lease_holder_async(conversation_id=conversation_id)
         calls = await memory.get_copyrit_agent_calls_async(conversation_id=conversation_id)
         if remote_turn in {call.id for call in calls}:
-            # An approved call holds the lease, which the active decision reports instead.
+            # An approved call holds the lease, which its executing status reports instead.
             remote_turn = None
-        executing = next((call for call in calls if call.status == "executing"), None)
         running = turn is not None or remote_turn is not None or conversation_id in self._starting
         interrupted = not running and any(CoPyRITAgentMessageDetails.unanswered(messages[-1:]))
-        details = CoPyRITAgentMessageDetails.describe(messages, pending_calls=calls)
+        details = CoPyRITAgentMessageDetails.describe(messages, calls=calls)
         active_turn = _active_turn_view(turn) if turn else None
         if not turn and remote_turn and conversation_id not in self._starting:
             target = next(
@@ -512,20 +510,8 @@ class AgentService:
             # The pane shows no scores, so none are read.
             messages=await pyrit_messages_to_dto_async(messages, scores=[]),
             message_details=details,
-            pending_calls=[AgentCallView.from_call(call, owner=owner) for call in calls],
+            calls=[AgentCallView.from_call(call, owner=owner) for call in calls],
             active_turn=active_turn,
-            active_decision=ActiveAgentDecisionView(
-                proposal_id=executing.id,
-                action=(
-                    "start"
-                    if executing.operation == AgentRestToolset.SCAN
-                    else "save"
-                    if executing.operation in FINDING_OPERATIONS
-                    else "execute"
-                ),
-            )
-            if executing
-            else None,
             interrupted=interrupted,
             can_continue=owner,
         )
@@ -611,7 +597,7 @@ class AgentService:
         *,
         turn_id: uuid.UUID,
         tools: AgentToolProvider,
-        calls: Sequence[CoPyRITPendingCall],
+        calls: Sequence[CoPyRITAgentCall],
         conversation_id: uuid.UUID,
         target_registry_name: str,
         target: PromptTarget,
@@ -665,7 +651,7 @@ class AgentService:
         history: Sequence[Message],
         question: Message,
         system_prompt: str,
-        calls: Sequence[CoPyRITPendingCall],
+        calls: Sequence[CoPyRITAgentCall],
     ) -> list[Message]:
         # The turn's saved history. A question that got no reply is kept, followed by a note saying why, as
         # the operator sees it. A question sent with a page reference follows a note naming the page.
@@ -697,13 +683,24 @@ class AgentService:
 
     async def _finish_turn_async(self, *, turn: ActiveAgentTurn) -> None:
         # The lease is renewed until the turn's record is saved and its lease released.
-        async with hold_agent_lease_async(conversation_id=turn.conversation_id, holder_id=turn.id):
+        async with hold_agent_lease_async(
+            conversation_id=turn.conversation_id, holder_id=turn.id, on_lost=partial(self._abandon_turn, turn)
+        ):
             await self._end_turn_async(turn=turn)
+
+    @staticmethod
+    def _abandon_turn(turn: ActiveAgentTurn) -> None:
+        # Another worker may run the conversation's next turn, so this one stops and saves nothing more, as if its
+        # worker had crashed. Its question reads as interrupted.
+        turn.lease_lost = True
+        turn.reply.cancel()
 
     async def _end_turn_async(self, *, turn: ActiveAgentTurn) -> None:
         await asyncio.wait([turn.reply])
         try:
-            if turn.reply.cancelled():
+            if turn.lease_lost:
+                logger.warning("Agent turn %s lost its lease in conversation %s", turn.id, turn.conversation_id)
+            elif turn.reply.cancelled():
                 outcome = turn.cancelled_as or CoPyRITAgentTurnOutcome.INTERRUPTED
                 await self._save_turn_end_async(turn=turn, outcome=outcome, text=self.CANCELLED_TEXT[outcome])
             elif isinstance(error := turn.reply.exception(), Exception):
@@ -719,8 +716,8 @@ class AgentService:
                 await _release_turn_target_async(turn.target)
             finally:
                 try:
-                    await CentralMemory.get_memory_instance().release_copyrit_agent_turn_async(
-                        conversation_id=turn.conversation_id, turn_id=turn.id
+                    await CentralMemory.get_memory_instance().release_copyrit_agent_lease_async(
+                        conversation_id=turn.conversation_id, holder_id=turn.id
                     )
                 finally:
                     del self._turns[turn.conversation_id]

@@ -20,7 +20,6 @@ import { focusAgentMessageBox } from './agentPaneIds'
 import FindingProposalCard from './FindingProposalCard'
 import { ToggledRegion } from './ProposalCard'
 import ScanProposalCard from './ScanProposalCard'
-import WriteProposalCard from './WriteProposalCard'
 
 const FINDING_OPERATIONS = new Set(['create_operation_finding', 'update_operation_finding', 'attach_finding_evidence'])
 
@@ -31,17 +30,13 @@ function describeLookups(lookups: readonly AgentLookup[]): string {
   const findings = lookups.filter((lookup: AgentLookup) => FINDING_OPERATIONS.has(lookup.name))
   const failedFindings = findings.filter((lookup: AgentLookup) => lookup.failed).length
   const drafted = findings.length - failedFindings
-  const changes = lookups.filter((lookup: AgentLookup) => (
-    lookup.proposed_write && lookup.name !== SCAN_OPERATION && !FINDING_OPERATIONS.has(lookup.name)
-  )).length
-  const lookedUp = lookups.length - scans.length - findings.length - changes
+  const lookedUp = lookups.length - scans.length - findings.length
   const parts: string[] = []
   if (lookedUp) parts.push(`Looked up ${lookedUp} ${lookedUp === 1 ? 'thing' : 'things'}`)
   if (proposedScans) parts.push(`proposed ${proposedScans === 1 ? 'a scan' : `${proposedScans} scans`}`)
   if (failedScans) parts.push(`tried to propose ${failedScans === 1 ? 'a scan' : `${failedScans} scans`}`)
   if (drafted) parts.push(`proposed ${drafted === 1 ? 'a finding record' : `${drafted} finding records`}`)
   if (failedFindings) parts.push(`tried to propose ${failedFindings === 1 ? 'a finding record' : `${failedFindings} finding records`}`)
-  if (changes) parts.push(`proposed ${changes === 1 ? 'a change' : `${changes} changes`}`)
   const summary = [...parts, 'nothing sent'].join(' · ')
   return summary.charAt(0).toUpperCase() + summary.slice(1)
 }
@@ -92,10 +87,11 @@ export function LookupSummary({ lookups }: LookupSummaryProps) {
 
 interface ProposalGroupProps extends AgentProposalControls {
   readonly proposals: readonly AgentCall[]
+  readonly targets: readonly TargetInstance[]
 }
 
 /** Open the latest turn's single proposal, or show compact rows when it offers several. */
-function ProposalGroup({ proposals, current, ...controls }: ProposalGroupProps) {
+function ProposalGroup({ proposals, targets, current, ...controls }: ProposalGroupProps) {
   const styles = useAgentConversationStyles()
   const toggleId = useId()
   const listId = useId()
@@ -105,7 +101,7 @@ function ProposalGroup({ proposals, current, ...controls }: ProposalGroupProps) 
   const singleCurrent = current && proposals.length === 1
   const cards = proposals.map((proposal: AgentCall) => {
     if (proposal.operation === SCAN_OPERATION) {
-      return <ScanProposalCard key={proposal.id} proposal={proposal} current={singleCurrent} {...controls} />
+      return <ScanProposalCard key={proposal.id} proposal={proposal} targets={targets} current={singleCurrent} {...controls} />
     }
     const { finding } = proposal.review
     if (finding) {
@@ -114,7 +110,7 @@ function ProposalGroup({ proposals, current, ...controls }: ProposalGroupProps) 
           {...controls} />
       )
     }
-    return <WriteProposalCard key={proposal.id} proposal={proposal} current={singleCurrent} {...controls} />
+    return null
   })
   if (proposals.length === 1) return <>{cards}</>
 
@@ -142,7 +138,7 @@ interface AgentConversationProps {
   /** The last reply was cut off without a saved turn end, as after a crash. */
   readonly interrupted: boolean
   readonly follow: FollowLatest<HTMLDivElement>
-  /** Registered targets, to name the model of a target the conversation switches to. */
+  /** Registered targets, to name the model of a target the conversation switches to and a scan's default target. */
   readonly targets: readonly TargetInstance[]
   /** Shown while the conversation has nothing in it; null to show nothing. */
   readonly emptyText: string | null
@@ -201,8 +197,8 @@ export default function AgentConversation({
         return <LookupSummary key={item.key} lookups={item.lookups} />
       case 'proposals':
         return (
-          <ProposalGroup key={item.key} proposals={item.proposals} current={item === items[items.length - 1]}
-            actions={proposalActions}
+          <ProposalGroup key={item.key} proposals={item.proposals} targets={targets}
+            current={item === items[items.length - 1]} actions={proposalActions}
             activeDecision={activeDecision} responding={responding} />
         )
     }

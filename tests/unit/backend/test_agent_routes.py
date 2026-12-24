@@ -101,7 +101,7 @@ def _finding_draft(*, operation_id: str, title: str) -> dict[str, Any]:
 
 
 def _finding_proposals(page: dict[str, Any]) -> list[dict[str, Any]]:
-    return [{**call["review"]["finding"], **call} for call in page["pending_calls"] if "finding" in call["review"]]
+    return [{**call["review"]["finding"], **call} for call in page["calls"] if "finding" in call["review"]]
 
 
 def _revise(proposal_id: str, **changes: Any) -> tuple[str, dict[str, object]]:
@@ -324,7 +324,7 @@ async def test_only_the_owner_starts_a_proposed_scan_and_only_once(agent_target:
             started = await _start_async(owner_client, "Plan a jailbreak scan on chat")
             conversation_path = f"/api/agent/conversations/{started['conversation_id']}"
             read = await _read_when_done_async(owner_client, started["conversation_id"])
-            (proposal,) = read["pending_calls"]
+            (proposal,) = read["calls"]
             start_path = f"{conversation_path}/calls/{proposal['id']}/execute"
             by_another = await other_client.post(start_path)
             refused = await owner_client.post(start_path)
@@ -341,7 +341,8 @@ async def test_only_the_owner_starts_a_proposed_scan_and_only_once(agent_target:
     }
     assert toolset.calls[-1][1]["body"] == proposal["arguments"]["body"]
     assert by_another.status_code == status.HTTP_403_FORBIDDEN
-    assert (refused.status_code, refused.json()["detail"]) == (400, "Target 'chat' isn't registered.")
+    assert refused.status_code == status.HTTP_200_OK
+    assert (refused.json()["status"], refused.json()["detail"]) == ("failed", "Target 'chat' isn't registered.")
     assert first.status_code == status.HTTP_200_OK
     assert first.json() == {**proposal, "status": "succeeded", "result": {"scenario_result_id": "s1"}}
     assert again.status_code == status.HTTP_409_CONFLICT
@@ -351,7 +352,7 @@ async def test_only_the_owner_starts_a_proposed_scan_and_only_once(agent_target:
         "start_scenario_run",
         "start_scenario_run",
     ]
-    assert others["pending_calls"] == [first.json()]
+    assert others["calls"] == [first.json()]
 
 
 async def test_only_owner_can_save_reviewed_finding_and_other_readers_see_the_result_async(
@@ -383,7 +384,7 @@ async def test_only_owner_can_save_reviewed_finding_and_other_readers_see_the_re
     assert not shared["interrupted"]
     (updated,) = _finding_proposals(shared)
     assert shared["messages"] == shared["message_details"] == []
-    assert shared["pending_calls"] == [saved.json()]
+    assert shared["calls"] == [saved.json()]
     assert updated["status"] == "succeeded"
     assert updated["result"] == {"values": reviewed, "finding_id": str(finding.id)}
     assert "decided_by" not in updated
@@ -423,8 +424,9 @@ async def test_findings_lookups_and_stale_edit_keep_the_current_record_and_the_d
         assert changed.status_code == 200, changed.text
         path = f"/api/agent/conversations/{conversation_id}/calls/{proposal['id']}"
         stale = await client.post(f"{path}/execute", json={"values": proposal["values"]})
-        assert stale.status_code == 409
-        assert stale.json()["type"] == "/errors/stale-finding"
+        assert stale.status_code == 200
+        assert stale.json()["status"] == "failed"
+        assert stale.json()["result"] == {"problem_type": "/errors/stale-finding"}
         after = await _read_when_done_async(client, conversation_id)
         (refused,) = _finding_proposals(after)
         assert refused["values"] == proposal["values"]
@@ -446,7 +448,7 @@ async def test_chat_revisions_chain_without_the_button_and_never_save_a_finding_
     first, second = _finding_proposals(revised)
     assert revised["message_details"][-1]["finding_revision"] == "revised"
     assert first["id"] == original["id"] == second["revises_proposal_id"]
-    assert first["superseded_by"] == second["id"]
+    assert first["status"] == "superseded"
     assert second["values"] == {**original["values"], "title": "Inconsistent export dates"}
 
     steps = {"steps": "Review dates."}
@@ -457,8 +459,8 @@ async def test_chat_revisions_chain_without_the_button_and_never_save_a_finding_
     assert revisions == ["revised", "revised"]
     assert old == first
     assert middle["id"] == second["id"] == current["revises_proposal_id"]
-    assert middle["superseded_by"] == current["id"]
-    assert current["superseded_by"] is None
+    assert middle["status"] == "superseded"
+    assert current["status"] == "pending"
     assert current["values"] == {**second["values"], "field_values": steps}
     for previous in (old, middle):
         path = f"/api/agent/conversations/{conversation_id}/calls/{previous['id']}/execute"
@@ -488,7 +490,7 @@ async def test_ambiguous_revision_and_wrong_selection_do_not_retire_a_draft_asyn
     final = await _reply_async(chat=finding_chat, message="Change Headings to Sev 1.")
     kept, old, new = _finding_proposals(final)
     assert kept == first
-    assert old["superseded_by"] == new["id"]
+    assert old["status"] == "superseded"
     assert new["values"]["severity"] == "sev1"
 
 
@@ -537,11 +539,11 @@ async def test_asking_for_changes_does_not_replace_a_finding_with_an_unrelated_d
         chat=finding_chat, message="Draft another finding and change this title", revises_proposal_id=original["id"]
     )
     old, unrelated, new = _finding_proposals(updated)
-    assert old["superseded_by"] == new["id"]
+    assert old["status"] == "superseded"
     assert new["revises_proposal_id"] == original["id"]
     assert (new["operation_id"], new["values"]["title"]) == (original["operation_id"], "Replacement")
     assert (unrelated["operation_id"], unrelated["values"]["title"]) == (operation_id, "Another")
-    assert unrelated["superseded_by"] is None
+    assert unrelated["status"] == "pending"
     assert unrelated["revises_proposal_id"] is None
     assert updated["message_details"][-1]["finding_revision"] == "revised"
 
@@ -558,24 +560,35 @@ async def test_invalid_reviewed_values_are_retryable_but_an_unknown_save_is_not(
     page = await _read_when_done_async(owner, conversation_id)
     assert _finding_proposals(page)[0]["status"] == "pending"
     with patch.object(AgentRestToolset, "call_async", side_effect=[response]):
-        assert (await owner.post(path, json={"values": proposal["values"]})).status_code == 500
+        unknown = await owner.post(path, json={"values": proposal["values"]})
+    assert (unknown.status_code, unknown.json()["status"]) == (200, "unknown")
     page = await _read_when_done_async(owner, conversation_id)
-    assert page["active_decision"] is None
     assert _finding_proposals(page)[0]["status"] == "unknown"
     assert (await owner.post(path, json={"values": proposal["values"]})).status_code == 409
 
 
-async def test_registered_write_requires_owner_approval_of_the_saved_arguments(agent_target: MockAgentTarget) -> None:
-    toolset = MockRestToolset(results={"save_note": {"private": "not for readers"}}, writes={"save_note"})
-    arguments = {"body": {"title": "Review"}}
-    agent_target.calls = [("save_note", arguments)]
+def _scan_tools(start: dict[str, object] | None = None, *, failing: bool = False) -> MockRestToolset:
+    return MockRestToolset(
+        results={"start_scenario_run": start or {"scenario_result_id": "s1"}, "estimate_scenario_run_size": {}},
+        failing={"start_scenario_run"} if failing else (),
+        writes={"start_scenario_run"},
+    )
+
+
+def _scan(target: str = "chat") -> dict[str, object]:
+    return {"body": {"scenario_name": "airt.jailbreak", "target_name": target}}
+
+
+async def test_approval_runs_only_the_saved_scan_request_and_readers_see_no_private_result(
+    agent_target: MockAgentTarget,
+) -> None:
+    toolset = _scan_tools({"scenario_result_id": "s1", "private": "not for readers"})
+    agent_target.calls = [("start_scenario_run", _scan())]
     with patch.object(agent, "AgentRestToolset", return_value=toolset):
         async with _client_async(_ALICE) as owner, _client_async(_ALICE_ELSEWHERE) as reader:
-            conversation_id = (await _start_async(owner, "Draft a note"))["conversation_id"]
+            conversation_id = (await _start_async(owner, "Plan a scan"))["conversation_id"]
             page = await _read_when_done_async(owner, conversation_id)
-            (proposal,) = page["pending_calls"]
-            assert proposal["operation"] == "save_note"
-            assert proposal["arguments"] == arguments
+            (proposal,) = page["calls"]
             assert [item["sequence"] for item in page["message_details"]] == [
                 message["turn_number"] for message in page["messages"]
             ]
@@ -587,77 +600,81 @@ async def test_registered_write_requires_owner_approval_of_the_saved_arguments(a
             assert (await owner.post(f"{path}/execute", json={"values": values})).status_code == 422
             toolset.writes.clear()
             assert (await owner.post(f"{path}/execute")).status_code == 409
-            assert not toolset.calls
-            toolset.writes.add("save_note")
+            toolset.writes.add("start_scenario_run")
             decision = await owner.post(f"{path}/execute", json={}, headers={"Authorization": "Bearer owner"})
             assert decision.json()["status"] == "succeeded"
             assert (await owner.post(f"{path}/execute")).status_code == 409
             assert (await owner.post(f"{path}/dismiss")).status_code == 409
-            assert toolset.calls == [("save_note", arguments, "Bearer owner")]
             after = page["messages"][-1]["turn_number"]
             updated = await _read_when_done_async(reader, conversation_id, after=after)
-            assert updated["messages"] == updated["message_details"] == []
-            assert updated["pending_calls"] == [decision.json()]
-            assert "not for readers" not in json.dumps(updated)
+
+    sent = {**proposal["arguments"], "client_request_id": proposal["id"]}
+    assert [call for call in toolset.calls if call[0] == "start_scenario_run"] == [
+        ("start_scenario_run", sent, "Bearer owner")
+    ]
+    assert updated["messages"] == updated["message_details"] == []
+    assert updated["calls"] == [decision.json()]
+    assert "not for readers" not in json.dumps(updated)
 
 
 async def test_explicit_revision_replaces_only_the_selected_call_and_dismissal_is_final(
     agent_target: MockAgentTarget,
 ) -> None:
-    toolset = MockRestToolset(results={"save_note": {}}, writes={"save_note"})
-    agent_target.calls = [("save_note", {"title": "First"}), ("save_note", {"title": "Second"})]
+    toolset = _scan_tools()
+    agent_target.calls = [("start_scenario_run", _scan("first")), ("start_scenario_run", _scan("second"))]
     with patch.object(agent, "AgentRestToolset", return_value=toolset):
         async with _client_async(_ALICE) as owner:
-            conversation_id = (await _start_async(owner, "Draft notes"))["conversation_id"]
+            conversation_id = (await _start_async(owner, "Plan scans"))["conversation_id"]
             path = f"/api/agent/conversations/{conversation_id}"
-            first, second = (await _read_when_done_async(owner, conversation_id))["pending_calls"]
+            first, second = (await _read_when_done_async(owner, conversation_id))["calls"]
             selected = _turn("Revise the second", revises_proposal_id=second["id"])
             agent_target.calls = [
-                ("save_note", {"title": "Wrong", "revises_proposal_id": first["id"]}),
-                ("save_note", {"title": "Independent"}),
-                ("save_note", {"title": "Revised", "revises_proposal_id": second["id"]}),
+                ("start_scenario_run", {**_scan("wrong"), "revises_proposal_id": first["id"]}),
+                ("start_scenario_run", _scan("independent")),
+                ("start_scenario_run", {**_scan("revised"), "revises_proposal_id": second["id"]}),
             ]
             assert (await owner.post(f"{path}/turns", json=selected)).status_code == 202
-            kept, old, independent, replacement = (await _read_when_done_async(owner, conversation_id))["pending_calls"]
+            kept, old, independent, replacement = (await _read_when_done_async(owner, conversation_id))["calls"]
             assert kept == first
             assert independent["revises_proposal_id"] is None
-            assert old["status"] == "superseded" and old["superseded_by"] == replacement["id"]
+            assert old["status"] == "superseded" and replacement["revises_proposal_id"] == old["id"]
             assert replacement["revises_proposal_id"] == second["id"]
-            assert replacement["arguments"] == {"title": "Revised"}
+            assert replacement["arguments"]["body"]["target_name"] == "revised"
             assert (await owner.post(f"{path}/turns", json=selected)).status_code == 409
             assert (await owner.post(f"{path}/calls/{old['id']}/execute")).status_code == 409
             current = f"{path}/calls/{replacement['id']}"
             assert (await owner.post(f"{current}/dismiss")).json()["status"] == "dismissed"
             assert (await owner.post(f"{current}/execute")).status_code == 409
-            assert not toolset.calls
+
+    assert "start_scenario_run" not in {call[0] for call in toolset.calls}
 
 
 @pytest.mark.parametrize("status_code", [422, 408, 500])
-async def test_registered_write_retry_requires_a_confirmed_refusal(
+async def test_a_start_is_retried_only_after_a_confirmed_refusal(
     *, agent_target: MockAgentTarget, status_code: int
 ) -> None:
-    toolset = MockRestToolset(
-        results={"save_note": {"status": status_code, "error": "Unavailable"}},
-        writes={"save_note"},
-        failing={"save_note"},
-    )
-    agent_target.calls = [("save_note", {})]
+    toolset = _scan_tools({"status": status_code, "error": "Unavailable"}, failing=True)
+    agent_target.calls = [("start_scenario_run", _scan())]
     with patch.object(agent, "AgentRestToolset", return_value=toolset):
         async with _client_async(_ALICE) as owner, _client_async(_ALICE_ELSEWHERE) as reader:
-            conversation_id = (await _start_async(owner, "Draft a note"))["conversation_id"]
+            conversation_id = (await _start_async(owner, "Plan a scan"))["conversation_id"]
             page = await _read_when_done_async(owner, conversation_id)
-            (proposal,) = page["pending_calls"]
+            (proposal,) = page["calls"]
             path = f"/api/agent/conversations/{conversation_id}/calls/{proposal['id']}/execute"
-            assert (await owner.post(path)).status_code == (422 if status_code == 422 else 500)
-            (saved,) = (await _read_when_done_async(owner, conversation_id))["pending_calls"]
+            decided = await owner.post(path)
+            assert decided.status_code == status.HTTP_200_OK
+            assert decided.json()["status"] == ("failed" if status_code == 422 else "unknown")
+            (saved,) = (await _read_when_done_async(owner, conversation_id))["calls"]
             assert saved["status"] == ("failed" if status_code == 422 else "unknown")
             assert saved["detail"]
-            (public,) = (await _read_when_done_async(reader, conversation_id))["pending_calls"]
+            (public,) = (await _read_when_done_async(reader, conversation_id))["calls"]
             assert public["detail"] is None
-            toolset.failing.clear()
+            toolset.results["start_scenario_run"], toolset.failing = {"scenario_result_id": "s1"}, set()
             retry = await owner.post(path)
             assert retry.status_code == (200 if status_code == 422 else 409)
-            assert len(toolset.calls) == (2 if status_code == 422 else 1)
+
+    starts = [call for call in toolset.calls if call[0] == "start_scenario_run"]
+    assert len(starts) == (2 if status_code == 422 else 1)
 
 
 @pytest.mark.parametrize(

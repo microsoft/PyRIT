@@ -69,6 +69,7 @@ import { PREFETCH_ORDER, screenLoaders } from './screenLoaders'
 import { scheduleIdlePrefetch } from './utils/idlePrefetch'
 import { ChatDraftProvider, useChatDraftHandoff } from './hooks/useChatDraftHandoff'
 import { AgentPaneProvider } from './hooks/useAgentPane'
+import { OperationExecutedProvider } from './hooks/useOperationExecuted'
 import { useAgentConversation } from './hooks/useAgentConversation'
 import { useAgentPageReference } from './hooks/useAgentPageReference'
 import { useAgentStatus } from './hooks/useAgentStatus'
@@ -1395,7 +1396,9 @@ function App() {
         <ThemeProvider>
           <ChatDraftProvider>
             <AgentPaneProvider>
-              <AppContent operatorAlias={operatorAlias} />
+              <OperationExecutedProvider>
+                <AppContent operatorAlias={operatorAlias} />
+              </OperationExecutedProvider>
             </AgentPaneProvider>
           </ChatDraftProvider>
         </ThemeProvider>

@@ -5,9 +5,9 @@ import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 import { Link } from 'react-router'
 
 import { useProposalExpansion } from '@/hooks/useProposalExpansion'
-import type { AgentCall, AgentProposalControls } from '@/types'
+import type { AgentCall, AgentProposalControls, TargetInstance } from '@/types'
 import { proposalCompleted, proposalPending } from '@/utils/agentConversationItems'
-import { describeScanEstimate, describeScanRequest, scanHeadline, scanRequest } from '@/utils/agentScanProposal'
+import { describeScanReview, scanHeadline, scanRequest } from '@/utils/agentScanProposal'
 import { scenarioRunRoutePath } from '@/utils/routeParams'
 
 import ProposalCard from './ProposalCard'
@@ -18,17 +18,21 @@ const KIND = 'Proposed scan'
 
 interface ScanProposalCardProps extends AgentProposalControls {
   readonly proposal: AgentCall
+  /** Registered targets, to name the default target a scan without one runs on. */
+  readonly targets?: readonly TargetInstance[]
 }
 
 /**
  * A scan the agent proposed: what it runs, Start, Dismiss, and Ask for changes, and how its start went, as the
  * backend reads it. It collapses once started, dismissed, or replaced.
  */
-export default function ScanProposalCard({ proposal, current, actions, activeDecision, responding }: ScanProposalCardProps) {
+export default function ScanProposalCard({
+  proposal, targets, current, actions, activeDecision, responding,
+}: ScanProposalCardProps) {
   const styles = useProposalCardStyles()
   const configurationId = useId()
-  const [showConfiguration, setShowConfiguration] = useState(false)
-  const { estimate } = proposal.review
+  // Without an estimate the card has no resolved values to show, so it opens on the request as written.
+  const [showConfiguration, setShowConfiguration] = useState(!proposal.review.estimate)
   const request = scanRequest(proposal)
   const scanId = proposal.result?.scenario_result_id
   const starting = proposal.status === 'executing'
@@ -80,20 +84,14 @@ export default function ScanProposalCard({ proposal, current, actions, activeDec
         approval: { action: 'start', label: 'Start', busyLabel: 'Starting…', approve: () => actions.start(proposal.id) },
       } : undefined}>
       <dl className={styles.details}>
-        {describeScanRequest(request, proposal.review).map(([label, value]: readonly [string, string]) => (
+        {describeScanReview(request, proposal.review, targets).map(([label, value]: readonly [string, string]) => (
           <div key={label} className={styles.row}>
             <dt className={styles.label}>{label}</dt>
             <dd className={styles.value}>{value}</dd>
           </div>
         ))}
-        {estimate && (
-          <div className={styles.row}>
-            <dt className={styles.label}>Estimate</dt>
-            <dd className={styles.value}>{describeScanEstimate(estimate)}</dd>
-          </div>
-        )}
       </dl>
-      {/* The rows above elide some nested values, so the request Start runs is one press away, as saved. */}
+      {/* The rows above show what the estimate resolved, so the request Start runs is one press away, as saved. */}
       <Button appearance="transparent" size="small" className={styles.disclosure}
         icon={showConfiguration ? <ChevronDownRegular /> : <ChevronRightRegular />}
         aria-expanded={showConfiguration} aria-controls={configurationId}

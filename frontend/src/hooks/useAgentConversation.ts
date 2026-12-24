@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { agentApi } from '@/services/api'
-import { apiErrorMessage, isStaleFindingError, toApiError } from '@/services/errors'
+import { apiErrorMessage, toApiError } from '@/services/errors'
 import type {
   ActiveAgentTurn,
   AgentActiveDecision,
@@ -18,10 +18,11 @@ import type {
   AgentTurnStarted,
   BackendMessage,
 } from '@/types'
+import { refusedAsStale } from '@/utils/agentFindingProposal'
 import { mergeBackendMessages } from '@/utils/messageMapper'
 
 import { useAgentPane } from './useAgentPane'
-import { notifyOperationExecuted } from './useOperationExecuted'
+import { useNotifyOperationExecuted } from './useOperationExecuted'
 
 const READ_RETRY_DELAY_MS = 2_000
 // Read failures that mean the backend itself is down or restarting, as opposed to refusing the read.
@@ -36,6 +37,7 @@ interface ReadFailure {
 const BLOCKED_DECISION: AgentProposalActionFailure = {
   detail: 'Wait for the last decision to finish.', uncertain: false, conflict: false,
 }
+const REFUSED_TEXT = 'The request was refused.'
 
 /** A call this tab ran whose outcome it hasn't read, with the conversation to read it from. */
 interface UnconfirmedCall {
@@ -115,6 +117,7 @@ function waitAsync(milliseconds: number, signal: AbortSignal): Promise<void> {
  * reads, Send, or Stop return later. After a refresh, the saved one is read the same way.
  */
 export function useAgentConversation(operator: string | null): AgentConversationRead {
+  const notifyOperationExecuted = useNotifyOperationExecuted()
   const { conversationId: savedConversationId, setPreferences, setFindingDraft } = useAgentPane()
   // Kept from the first render, so another tab opening a conversation doesn't switch this one's.
   const [restoredId] = useState(savedConversationId)
@@ -141,18 +144,17 @@ export function useAgentConversation(operator: string | null): AgentConversation
   const lifetime = useRef<AbortController | null>(null)
 
   const confirmCalls = useCallback((response: AgentConversationResponse): void => {
-    const active = response.active_decision
-    for (const call of response.pending_calls) {
+    for (const call of response.calls) {
       // Edits are kept until the record is saved or dismissed, wherever that was decided; a failed, stale, or
       // replaced record keeps them.
       if (call.status === 'succeeded' || call.status === 'dismissed') setFindingDraft(call.id, null)
-      if (call.status === 'executing' || (active?.proposal_id === call.id && call.status !== 'succeeded')) continue
+      if (call.status === 'executing') continue
       if (unconfirmedCalls.current.delete(call.id) && call.status === 'succeeded') notifyOperationExecuted(call)
     }
-  }, [setFindingDraft])
+  }, [notifyOperationExecuted, setFindingDraft])
 
-  // The open conversation's reads confirm its calls. One the owner left is read on its own, so pages that refresh
-  // after a confirmed call still learn of it.
+  // The open conversation's reads confirm its calls. One the owner left is read on its own, since pages that refresh
+  // after a confirmed call, such as an Operation's, don't poll.
   const confirmLeftConversation = useCallback((conversationId: string, after: number | null): void => {
     const signal = lifetime.current?.signal
     if (signal === undefined || confirming.current.has(conversationId)) return
@@ -231,9 +233,9 @@ export function useAgentConversation(operator: string | null): AgentConversation
       }
       if (isAborted()) return
       setReadError(null)
-      const active = response.active_decision
+      const executing = response.calls.find((call: AgentCall) => call.status === 'executing')
       if (deciding.current !== visit.current) {
-        setDecision(active ? { proposalId: active.proposal_id, action: active.action } : null)
+        setDecision(executing ? { proposalId: executing.id, action: executing.review.finding ? 'save' : 'start' } : null)
       }
       confirmCalls(response)
       firstRead = false
@@ -242,13 +244,12 @@ export function useAgentConversation(operator: string | null): AgentConversation
         conversation: response.conversation,
         messages,
         messageDetails,
-        calls: response.pending_calls,
+        calls: response.calls,
         activeTurn: response.active_turn,
         interrupted: response.interrupted,
         canContinue: response.can_continue,
       })
-      const executing = response.pending_calls.some((call: AgentCall) => call.status === 'executing')
-      if (response.active_turn === null && active == null && !executing) return
+      if (response.active_turn === null && executing === undefined) return
     }
   }, [confirmCalls, leave])
 
@@ -353,17 +354,21 @@ export function useAgentConversation(operator: string | null): AgentConversation
       if (action === 'dismiss') {
         await agentApi.dismissCall(conversationId, callId)
       } else {
-        // Announced even if the owner switched conversations meanwhile; one still running, by the read that shows it ran.
+        // Announced even if the owner switched conversations meanwhile.
         const call = await agentApi.executeCall(conversationId, callId, values)
         if (call.status === 'succeeded') notifyOperationExecuted(call)
-        else if (call.status === 'executing') unconfirmedCalls.current.set(callId, unconfirmed)
+        else if (call.status === 'failed' || call.status === 'unknown') {
+          failure = {
+            detail: call.detail ?? REFUSED_TEXT, uncertain: call.status === 'unknown', conflict: refusedAsStale(call),
+          }
+        }
       }
     } catch (cause: unknown) {
       const error = toApiError(cause)
       failure = {
         detail: apiErrorMessage(error),
         uncertain: error.status === null || error.status === 408 || error.status >= 500,
-        conflict: isStaleFindingError(error),
+        conflict: false,
       }
       if (action !== 'dismiss' && failure.uncertain) unconfirmedCalls.current.set(callId, unconfirmed)
     } finally {
@@ -395,7 +400,6 @@ export function useAgentConversation(operator: string | null): AgentConversation
     activeDecision: decision,
     proposalActions: {
       start: (id: string) => decide(id, 'start'),
-      execute: (id: string) => decide(id, 'execute'),
       dismiss: (id: string) => decide(id, 'dismiss'),
       save: (id: string, values: AgentFindingValues | null) => decide(id, 'save', values),
     },

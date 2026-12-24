@@ -1,11 +1,11 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router'
 
 import { attacksApi, operationsApi, scenariosApi } from '@/services/api'
-import { notifyOperationExecuted } from '@/hooks/useOperationExecuted'
+import { OperationExecutedProvider, useNotifyOperationExecuted } from '@/hooks/useOperationExecuted'
 import { useRuntime } from '@/hooks/useRuntime'
 import { ThemeProvider } from '@/hooks/useTheme'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
@@ -254,26 +254,31 @@ it('reads its findings, their evidence, and its usage again in place when they c
     objective: 'Agent evidence', outcome: 'success' as const, conversation_id: 'source',
   }
   jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [FINDING] })
-  render(
-    <FluentProvider theme={webLightTheme}>
-      <MemoryRouter initialEntries={['/operations/op-1?offset=20']}>
-        <Routes>
-          <Route path="/operations/:operationId" element={<OperationDetailPage />} />
-        </Routes>
-      </MemoryRouter>
-    </FluentProvider>,
-  )
+  const { result: notify } = renderHook(useNotifyOperationExecuted, {
+    wrapper: ({ children }: { readonly children: ReactNode }) => (
+      <OperationExecutedProvider>
+        <FluentProvider theme={webLightTheme}>
+          <MemoryRouter initialEntries={['/operations/op-1?offset=20']}>
+            <Routes>
+              <Route path="/operations/:operationId" element={<OperationDetailPage />} />
+            </Routes>
+          </MemoryRouter>
+        </FluentProvider>
+        {children}
+      </OperationExecutedProvider>
+    ),
+  })
   await user.click(await screen.findByRole('button', { name: 'Evidence (0)' }))
   expect(await screen.findByText('No evidence attached.')).toBeInTheDocument()
 
   act(() => {
-    notifyOperationExecuted(findingProposal({ operation_id: 'op-2' }))
-    notifyOperationExecuted(proposedCall())
+    notify.current(findingProposal({ operation_id: 'op-2' }))
+    notify.current(proposedCall())
   })
   expect(operationsApi.listFindings).toHaveBeenCalledTimes(1)
   jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [{ ...FINDING, evidence_count: 1 }] })
   jest.mocked(operationsApi.listFindingEvidence).mockResolvedValue({ ...EMPTY, items: [evidence] })
-  act(() => { notifyOperationExecuted(findingProposal({ kind: 'attach', operation_id: 'op-1' })) })
+  act(() => { notify.current(findingProposal({ kind: 'attach', operation_id: 'op-1' })) })
 
   expect(await screen.findByText('Agent evidence')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Evidence (1)' })).toHaveAttribute('aria-expanded', 'true')

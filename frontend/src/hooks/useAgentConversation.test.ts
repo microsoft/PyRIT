@@ -316,10 +316,7 @@ describe('useAgentConversation', () => {
     saveAgentPane({ conversationId: 'c1' })
     api.getConversation
       .mockResolvedValueOnce(read(PROPOSAL_MESSAGES, null, false, { calls: [earlier, call] }))
-      .mockResolvedValueOnce({
-        ...read([], null, false, { calls: [earlier, proposedCall({ status: 'executing' })] }),
-        active_decision: { proposal_id: call.id, action: 'execute' },
-      })
+      .mockResolvedValueOnce(read([], null, false, { calls: [earlier, proposedCall({ status: 'executing' })] }))
       .mockReturnValueOnce(final.promise)
     api.executeCall.mockRejectedValueOnce({ isAxiosError: true, code: 'ECONNABORTED' })
     const { result } = renderHook(() => {
@@ -328,8 +325,8 @@ describe('useAgentConversation', () => {
     }, { wrapper })
     await waitFor(() => expect(result.current.conversation?.id).toBe('c1'))
 
-    await act(async () => { await result.current.proposalActions.execute(call.id) })
-    expect(result.current.activeDecision).toEqual({ proposalId: call.id, action: 'execute' })
+    await act(async () => { await result.current.proposalActions.start(call.id) })
+    expect(result.current.activeDecision).toEqual({ proposalId: call.id, action: 'start' })
     expect(executed).not.toHaveBeenCalled()
     expect(api.getConversation).toHaveBeenLastCalledWith('c1', 2, expect.anything(), undefined)
 
@@ -373,8 +370,7 @@ describe('useAgentConversation', () => {
       const { result, executedIds } = await openDraft()
       const final = deferred<AgentConversationResponse>()
       api.executeCall.mockRejectedValueOnce(timedOut)
-      api.getConversation.mockResolvedValueOnce({ ...calls('executing'), active_decision: { proposal_id: 'f1', action: 'save' } })
-        .mockReturnValueOnce(final.promise)
+      api.getConversation.mockResolvedValueOnce(calls('executing')).mockReturnValueOnce(final.promise)
 
       await act(async () => { await result.current.proposalActions.save('f1', DRAFT.values) })
       expect(api.executeCall).toHaveBeenCalledWith('c1', 'f1', DRAFT.values)
@@ -443,18 +439,6 @@ describe('useAgentConversation', () => {
       expect(result.current.pane.findingDrafts).toEqual({ f1: DRAFT })
     })
 
-    it('should keep reading while a call executes, then announce it once it succeeds', async () => {
-      const { result, executedIds } = await openDraft()
-      api.executeCall.mockResolvedValueOnce(finding('executing'))
-      api.getConversation.mockResolvedValueOnce(calls('executing')).mockResolvedValueOnce(calls('succeeded'))
-
-      await act(async () => { await result.current.proposalActions.save('f1', DRAFT.values) })
-
-      await waitFor(() => expect(executedIds()).toEqual(['f1']))
-      expect(api.getConversation).toHaveBeenCalledTimes(3)
-      expect(result.current.calls.map((call: AgentCall) => call.status)).toEqual(['succeeded', 'succeeded'])
-      expect(result.current.activeDecision).toBeNull()
-    })
   })
 
   it('should still announce a call whose answer was lost after the owner opened another conversation', async () => {
@@ -475,7 +459,7 @@ describe('useAgentConversation', () => {
     }, { wrapper })
     await waitFor(() => expect(result.current.conversation?.id).toBe('c1'))
 
-    await act(async () => { await result.current.proposalActions.execute(call.id) })
+    await act(async () => { await result.current.proposalActions.start(call.id) })
     act(() => { result.current.open('c2') })
     await act(async () => { confirmed.resolve(read([], null, false, { calls: [proposedCall({ status: 'succeeded' })] })) })
 

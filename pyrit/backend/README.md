@@ -541,9 +541,9 @@ the dataset load endpoint, estimates, and resumed runs never generate. Requests 
 and per-source `sources[].fetch` from saved presets and older clients, without a server-side warning; both will be
 removed in 1.4.0. The GUI doesn't send them.
 
-`POST /api/scenarios/runs` accepts an optional UUID query parameter, `client_request_id`, to prevent duplicate
-starts. Reuse it only for the same request and caller. An in-progress or uncertain start cannot be repeated and
-returns **409** with `type: /errors/scenario-start-outcome-unknown`.
+`POST /api/scenarios/runs` accepts an optional UUID query parameter, `client_request_id`, which is saved with the
+run. A start refused after its run was saved returns **409** with `type: /errors/scenario-start-outcome-unknown`
+instead of the refusal, because the run may still go ahead.
 
 `POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
 Operation validation run first, and sources the run could never load, such as a missing `never` source or a missing
@@ -1355,9 +1355,9 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   in the same format as attack messages, plus the running turn (`active_turn`), `interrupted`,
   and `can_continue`. `interrupted` is true if the last turn is no longer running and has
   neither a final reply nor a saved turn end, even if it has completed lookups. `can_continue`
-  is true when the caller owns the conversation. `active_decision` identifies an owner action
-  in progress by `proposal_id` and `action`. `wait_ms` (0-1000) waits for a reply or decision
-  without cancelling it. Keep reading until both `active_turn` and `active_decision` are null.
+  is true when the caller owns the conversation. A call whose `status` is `executing` is an owner
+  action in progress. `wait_ms` (0-1000) waits for a reply or decision without cancelling it. Keep
+  reading until `active_turn` is null and no call is `executing`.
 - `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
   **204** once the turn has ended, or **404** if it already ended, for example because the
   reply just finished. Read the conversation again to see how it ended.
@@ -1365,20 +1365,23 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   its registered REST route as the owner. For a finding create or update, optionally send
   `values` with `title`, `severity`, `field_values`, and `demonstrated`. All other arguments,
   including the destination, evidence and version, are fixed. Other calls take no overrides.
+  Returns **200** with the recorded `status` once the decision is recorded: `succeeded`, `failed` with the
+  route's refusal in `detail`, or `unknown` when the outcome couldn't be confirmed. Returns **500** only when the
+  outcome couldn't be recorded. Don't repeat the decision then.
 - `POST /api/agent/conversations/{id}/calls/{call_id}/dismiss` - Keep the card in history but
   prevent further approvals. This does not execute the call.
 
 `message_details` has one entry per returned message, in order, with its sequence, agent target
 name, turn outcome, whether it follows an unanswered turn, and `lookups` as applicable. Each read also returns
-the full `pending_calls` list, including completed calls. Replace the previous list even when
+the full `calls` list, including completed calls. Replace the previous list even when
 `after` returns no new messages. Each call's `sequence` identifies its tool result. Only
 `pending` and `failed` calls can be approved, dismissed, or replaced. A call in `executing`
 awaits confirmation. Never repeat an `unknown` outcome. Check the destination first.
-The remaining states are `succeeded`, `dismissed`, and `superseded`.
+The remaining states are `succeeded`, `dismissed`, and `superseded`. A superseded call's replacement is the call
+whose `revises_proposal_id` names it.
 
 Each lookup contains the tool `name`, its `arguments`, and `failed`, which is true if the call didn't run, has no
-matching result, or returned an error. `proposed_write` marks a generic proposal, not a completed
-write. `active_turn.lookups` lists calls in completed rounds.
+matching result, or returned an error. `active_turn.lookups` lists calls in completed rounds.
 
 Anyone can list and read conversations, but only the owner can send a message, stop a reply, or
 act on a proposal (others get **403**). The owner is the signed-in user who started the conversation, or the local
@@ -1395,22 +1398,27 @@ or requesting tool calls the target can't read, ends the turn as failed. The mes
 the reason. The backend logs failures with their tracebacks, including failures to save a turn end.
 
 `AgentRestToolset.OPERATIONS` registers lookups and four writes the agent can only propose: `start_scenario_run`,
-`create_operation_finding`, `update_operation_finding`, and `attach_finding_evidence`. The agent cannot run writes or
-call its own approval endpoints.
+`create_operation_finding`, `update_operation_finding`, and `attach_finding_evidence`. It never offers another write
+or the agent's own routes, even if one is registered.
 A scan proposal is the validated request with the conversation's
 operator label and background preparation. A new scan without initializers is checked by its read-only size
-estimate first, and the card shows the estimate. A new scan that leaves `max_concurrency` out shows the route's
+estimate first. The card shows what the estimate resolved: the units each technique and the baseline run, the
+datasets with their limits, and the scenario parameters. A scan that names no target shows the configured default
+target it runs on, which the read-only readiness check reports. A scan with initializers or a resumed scan has no estimate,
+so its card shows the request as written. A new scan that leaves `max_concurrency` out shows the route's
 default instead. Validation and estimate failures produce no proposal. Approval
-starts the scan with the call ID as its `client_request_id`, so a repeated or lost start never starts a second scan.
+starts the scan with the call ID as its `client_request_id`, so a refusal after the run was saved reads as unknown.
+A call is claimed before the start is sent and never sent again unless its refusal was confirmed, so one approval
+starts at most one scan.
 Valid requests return `awaiting_approval` and a server-generated `call_id`. The owner can
-review the arguments, **Execute**, **Dismiss**, or **Ask for changes**. A revision uses the
+review the request, **Start**, **Dismiss**, or **Ask for changes**. A revision uses the
 same tool with `revises_proposal_id` outside `body`. Omit it for independent proposals.
 
 For findings, `review.finding` holds the draft and `finding_revision` on a reply reports whether
 a replacement was recorded. Only the owner sets `demonstrated`. Edits and evidence links check
-the reviewed finding version at write time. A **409** with type `/errors/stale-finding` means
-the owner must review a fresh proposal. A confirmed save returns `result.finding_id` and, for a
-create or update, `result.values`.
+the reviewed finding version at write time. A save refused as stale records `failed` with
+`result.problem_type` set to `/errors/stale-finding`, and the owner must review a fresh proposal.
+A confirmed save returns `result.finding_id` and, for a create or update, `result.values`.
 
 The database coordinates turns and owner decisions across workers. A running turn or approval
 holds the conversation with a 60-second lease that its worker renews, so after a crash the

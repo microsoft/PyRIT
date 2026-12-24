@@ -20,10 +20,12 @@ from pydantic import (
     ValidationError,
 )
 
-from pyrit.models.agent_approval import CoPyRITPendingCall
+from pyrit.models.agent_approval import CoPyRITAgentCall
+from pyrit.models.catalog.scenario import ScenarioRunSizeComponent
 from pyrit.models.messages.message import Message
 from pyrit.models.messages.message_piece import MessagePiece
 from pyrit.models.messages.tool_content import FunctionArguments, FunctionCallContent, FunctionOutputContent
+from pyrit.models.scenario_dataset import ScenarioDatasetSettings
 from pyrit.models.target.tool_execution_metadata import ToolExecutionMetadata
 
 
@@ -323,13 +325,16 @@ class CoPyRITAgentTurnEnd(BaseModel):
 
 
 class CoPyRITScanEstimate(BaseModel):
-    """The count and uncertainty of a proposed scan's attacks, shown to the owner at proposal time."""
+    """What a proposed scan runs, as its run size estimate resolved it, shown to the owner at proposal time."""
 
     status: str
     estimated_attack_count: int | None = None
     minimum_attack_count: int | None = None
     maximum_attack_count: int | None = None
     note: str | None = None
+    components: list[ScenarioRunSizeComponent] = Field(default_factory=list)
+    effective_datasets: ScenarioDatasetSettings | None = None
+    effective_parameters: dict[str, Any] = Field(default_factory=dict)
 
 
 class CoPyRITAgentLookup(BaseModel):
@@ -338,7 +343,6 @@ class CoPyRITAgentLookup(BaseModel):
     name: str = Field(..., description="The tool called")
     arguments: dict[str, Any] = Field(..., description="The arguments it was called with")
     failed: bool = Field(..., description="Whether the call didn't run, or ran and reported an error")
-    proposed_write: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class CoPyRITAgentMessageDetails(BaseModel):
@@ -367,7 +371,7 @@ class CoPyRITAgentMessageDetails(BaseModel):
 
     @classmethod
     def describe(
-        cls, messages: Sequence[Message], *, pending_calls: Sequence[CoPyRITPendingCall] = ()
+        cls, messages: Sequence[Message], *, calls: Sequence[CoPyRITAgentCall] = ()
     ) -> list["CoPyRITAgentMessageDetails"]:
         """
         Describe messages and completed tool rounds without deriving approval state from transcript text.
@@ -379,14 +383,14 @@ class CoPyRITAgentMessageDetails(BaseModel):
         Args:
             messages (Sequence[Message]): Consecutive saved messages, oldest first. Calls are matched to results
                 among these.
-            pending_calls (Sequence[CoPyRITPendingCall]): Recorded calls for identifying finding revisions.
+            calls (Sequence[CoPyRITAgentCall]): Recorded calls for identifying finding revisions.
 
         Returns:
             list[CoPyRITAgentMessageDetails]: One per message, in order.
         """
         succeeded = {result.call_piece.id: result for result in _tool_results(messages) if result.succeeded}
         unanswered = cls.unanswered(messages)
-        findings = {call.id: call for call in pending_calls if "finding" in call.review}
+        findings = {call.id: call for call in calls if "finding" in call.review}
         finding_operations = {call.operation for call in findings.values()}
         revisions = {call.sequence for call in findings.values() if call.revises_proposal_id is not None}
         revision: Literal["revised", "unchanged", "failed"] | None = None
@@ -399,7 +403,6 @@ class CoPyRITAgentMessageDetails(BaseModel):
                     name=function.name,
                     arguments=_arguments(function.arguments),
                     failed=piece.id not in succeeded,
-                    proposed_write=piece.id in succeeded and succeeded[piece.id].pending_id is not None,
                 )
                 for piece in message.message_pieces
                 if piece.converted_value_data_type == "function_call"

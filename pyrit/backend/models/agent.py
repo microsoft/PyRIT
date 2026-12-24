@@ -20,7 +20,7 @@ from pyrit.models import (
     CoPyRITFindingValues,
     CoPyRITPageReference,
 )
-from pyrit.models.agent_approval import CoPyRITPendingCall, CoPyRITPendingCallStatus
+from pyrit.models.agent_approval import CoPyRITAgentCall, CoPyRITAgentCallStatus
 from pyrit.models.agent_conversation import utf16_bound
 
 MAX_AGENT_MESSAGE_LENGTH = 8_000
@@ -72,14 +72,13 @@ class AgentCallView(BaseModel):
     operation: str
     arguments: dict[str, Any]
     review: dict[str, Any]
-    status: CoPyRITPendingCallStatus
+    status: CoPyRITAgentCallStatus
     result: dict[str, Any] | None
     detail: str | None
     revises_proposal_id: UUID | None
-    superseded_by: UUID | None
 
     @classmethod
-    def from_call(cls, call: CoPyRITPendingCall, *, owner: bool) -> "AgentCallView":
+    def from_call(cls, call: CoPyRITAgentCall, *, owner: bool) -> "AgentCallView":
         """
         Restrict refusal details to the caller who made the request.
 
@@ -134,13 +133,6 @@ class ActiveAgentTurnView(BaseModel):
     )
 
 
-class ActiveAgentDecisionView(BaseModel):
-    """An owner action still running on the backend, not a historical receipt."""
-
-    proposal_id: UUID
-    action: Literal["execute", "start", "save"] = "execute"
-
-
 class AgentConversationResponse(BaseModel):
     """A conversation's messages after a sequence number, and its running turn."""
 
@@ -149,9 +141,10 @@ class AgentConversationResponse(BaseModel):
     message_details: list[CoPyRITAgentMessageDetails] = Field(
         ..., description="One entry per returned message, in order"
     )
-    pending_calls: list[AgentCallView] = Field(..., description="All approval cards, including completed decisions")
+    calls: list[AgentCallView] = Field(
+        ..., description="Every proposal and its decision; one still ``executing`` is the owner's action in progress"
+    )
     active_turn: ActiveAgentTurnView | None = Field(None, description="The running turn, if any")
-    active_decision: ActiveAgentDecisionView | None = None
     interrupted: bool = Field(
         ..., description="Whether the last turn ended without a reply or a saved turn end, as after a crash"
     )

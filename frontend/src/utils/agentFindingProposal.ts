@@ -1,9 +1,11 @@
-import type { AgentFindingReview, AgentFindingValues, FindingFields } from '@/types'
+import type { AgentCall, AgentFindingReview, AgentFindingValues, FindingFields } from '@/types'
 import { choiceLevels, filled, findOption, levelOptions, ownValue, SEVERITY_KEY } from '@/utils/findingFields'
 
 // Title and Demonstrated aren't fields, so their keys can't match a configured one.
 const TITLE_KEY = ':title'
 const DEMONSTRATED_KEY = ':demonstrated'
+// Problem type the backend records on a finding save refused because the finding changed since the agent proposed it.
+const STALE_FINDING_PROBLEM_TYPE = '/errors/stale-finding'
 
 /** One labelled value of a finding. */
 export interface FindingValueLine {
@@ -62,4 +64,9 @@ export function findingChanges(
 /** What the owner reviews before saving: the agent's values, except that only a person marks a new finding demonstrated. */
 export function reviewValues(finding: AgentFindingReview): AgentFindingValues {
   return finding.kind === 'create' ? { ...finding.values, demonstrated: false } : finding.values
+}
+
+/** Whether the backend refused saving a proposed finding record because its finding changed since the proposal. */
+export function refusedAsStale(call: AgentCall): boolean {
+  return call.status === 'failed' && call.result?.problem_type === STALE_FINDING_PROBLEM_TYPE
 }

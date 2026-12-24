@@ -2,10 +2,10 @@
 # Licensed under the MIT license.
 
 """
-Add agent call approvals and turn leases.
+Add agent call approvals and conversation leases.
 
-Creates ``AgentCallEntries`` for proposed operations and adds a turn lease to
-``AgentConversationEntries``. Downgrading drops approvals and leases.
+Creates ``AgentCallEntries`` for proposed operations and adds a lease, held by a running turn or
+approved call, to ``AgentConversationEntries``. Downgrading drops approvals and leases.
 
 Revision ID: 3d5d59bf1fe0
 Revises: a3d5c7e9f1b2
@@ -26,10 +26,10 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Create the call table and add the turn lease columns."""
+    """Create the call table and add the lease columns."""
     with op.batch_alter_table("AgentConversationEntries") as batch_op:
-        batch_op.add_column(sa.Column("turn_id", CustomUUID(), nullable=True))
-        batch_op.add_column(sa.Column("turn_expires_at", UTCDateTime(), nullable=True))
+        batch_op.add_column(sa.Column("lease_holder_id", CustomUUID(), nullable=True))
+        batch_op.add_column(sa.Column("lease_expires_at", UTCDateTime(), nullable=True))
     op.create_table(
         "AgentCallEntries",
         sa.Column("id", CustomUUID(), primary_key=True),
@@ -43,7 +43,6 @@ def upgrade() -> None:
         sa.Column("result", sa.JSON(), nullable=True),
         sa.Column("detail", sa.Unicode(), nullable=True),
         sa.Column("revises_proposal_id", CustomUUID(), nullable=True),
-        sa.Column("superseded_by", CustomUUID(), nullable=True),
         sa.Column("decided_by", sa.Unicode(128), nullable=True),
         sa.Column("created_at", UTCDateTime(), nullable=False),
         sa.Column("decided_at", UTCDateTime(), nullable=True),
@@ -55,9 +54,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop the call table and the turn lease columns."""
+    """Drop the call table and the lease columns."""
     op.drop_index("ix_AgentCallEntries_conversation_id_sequence", table_name="AgentCallEntries")
     op.drop_table("AgentCallEntries")
     with op.batch_alter_table("AgentConversationEntries") as batch_op:
-        batch_op.drop_column("turn_expires_at")
-        batch_op.drop_column("turn_id")
+        batch_op.drop_column("lease_expires_at")
+        batch_op.drop_column("lease_holder_id")

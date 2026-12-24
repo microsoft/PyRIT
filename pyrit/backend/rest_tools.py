@@ -19,8 +19,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI
-from fastapi.encoders import jsonable_encoder
-from fastapi.routing import APIRoute, iter_route_contexts
+from fastapi.routing import iter_route_contexts
 from starlette.routing import compile_path
 
 from pyrit import _compatibility
@@ -147,47 +146,6 @@ How to work:
         if read_only or "start_scenario_run" not in cls.OPERATIONS:
             return cls._LOOKUP_GUIDE
         return cls._LOOKUP_GUIDE + cls._START_GUIDE
-
-    def validate_write_arguments(self, *, operation: RestOperation, arguments: dict[str, Any]) -> dict[str, Any]:
-        """
-        Validate a proposed write with the route's fields without calling its dependencies or handler.
-
-        Returns:
-            dict[str, Any]: Normalized arguments with omitted defaults still omitted.
-
-        Raises:
-            ValueError: If the arguments do not identify or fit the registered route.
-        """
-        if operation.read_only or self._operations_by_name().get(operation.name) != operation:
-            raise ValueError("Not a registered write.")
-        if (
-            any(arguments.get(key) is None for key in operation.path_parameters)
-            or self._request_path(operation=operation, arguments=arguments) is None
-        ):
-            raise ValueError(f"Invalid path parameters for {operation.name}.")
-        route = next(
-            context.route
-            for context in iter_route_contexts(self._app.router.routes)
-            if context.path_format == operation.path and operation.method in (context.methods or ())
-        )
-        if not isinstance(route, APIRoute):
-            raise ValueError("The registered operation is not a REST route.")
-        fields = {field.alias: field for field in (*route.dependant.path_params, *route.dependant.query_params)}
-        if route.body_field is not None:
-            fields["body"] = route.body_field
-        if extra := arguments.keys() - fields.keys():
-            raise ValueError(f"Unexpected arguments: {', '.join(sorted(extra))}.")
-        checked: dict[str, Any] = {}
-        for key, field in fields.items():
-            if key not in arguments:
-                if field.field_info.is_required():
-                    raise ValueError(f"{key} is required.")
-                continue
-            value, errors = field.validate(arguments[key], checked, loc=(key,))
-            if errors:
-                raise ValueError(f"{key}: {errors[0]['msg']}")
-            checked[key] = jsonable_encoder(value, exclude_unset=True)
-        return checked
 
     async def call_async(
         self, *, name: str, arguments: Mapping[str, Any], authorization: str | None, compact: bool = True

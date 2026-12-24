@@ -21,7 +21,7 @@ def test_migration_compiles_bounded_keys_for_sql_server() -> None:
     with Operations.context(context):
         MIGRATION.upgrade()
     sql = output.getvalue()
-    assert "ADD turn_id UNIQUEIDENTIFIER NULL" in sql
+    assert "ADD lease_holder_id UNIQUEIDENTIFIER NULL" in sql
     assert "conversation_id UNIQUEIDENTIFIER NOT NULL" in sql
     assert "decided_by NVARCHAR(128) NULL" in sql
     assert "CONSTRAINT fk_agent_calls_conversation FOREIGN KEY(conversation_id)" in sql
@@ -36,12 +36,12 @@ def test_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> None:
             command.upgrade(config, MIGRATION.revision)
             assert "AgentCallEntries" in inspect(connection).get_table_names()
             columns = {column["name"] for column in inspect(connection).get_columns("AgentConversationEntries")}
-            assert {"turn_id", "turn_expires_at"} <= columns
+            assert {"lease_holder_id", "lease_expires_at"} <= columns
 
             command.downgrade(config, MIGRATION.down_revision)
 
             assert "AgentCallEntries" not in inspect(connection).get_table_names()
             columns = {column["name"] for column in inspect(connection).get_columns("AgentConversationEntries")}
-            assert columns.isdisjoint({"turn_id", "turn_expires_at"})
+            assert columns.isdisjoint({"lease_holder_id", "lease_expires_at"})
     finally:
         engine.dispose()
