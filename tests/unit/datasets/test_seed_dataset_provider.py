@@ -13,7 +13,6 @@ import pytest
 import yaml
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
-import pyrit.datasets.seed_datasets.remote  # noqa: F401  triggers loader registration
 from pyrit.datasets import (
     SeedDatasetFilter,
     SeedDatasetLoadTime,
@@ -559,11 +558,12 @@ class TestMetadataParsingRemote:
 def _all_registered_remote_loaders() -> list[type]:
     """Return every concrete remote loader currently registered.
 
-    Imports the remote subpackage to trigger __init_subclass__ registration,
+    Imports every built-in loader to trigger __init_subclass__ registration,
     then filters _RemoteDatasetLoader subclasses out of SeedDatasetProvider's
     registry. Excludes test fixtures (defined under tests/) so the coverage
     contract only applies to shipped loaders.
     """
+    SeedDatasetProvider._materialize_builtin_providers()
     return [
         cls
         for cls in SeedDatasetProvider._registry.values()
