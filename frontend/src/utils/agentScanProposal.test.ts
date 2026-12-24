@@ -20,6 +20,20 @@ describe('describeScanReview', () => {
     ])
   })
 
+  it('should show the other roles and the Operation the request names', () => {
+    const request = {
+      ...BASE, adversarial_target_name: 'red', scoring_target_name: 'judge-chat', operation_id: 'op-1',
+      objective_scorer: { registry_name: 'refusal', identifier_hash: 'h' },
+    }
+
+    expect(describeScanReview(request).slice(2)).toEqual([
+      ['Adversarial target', 'red'],
+      ['Scoring target', 'judge-chat'],
+      ['Objective scorer', 'refusal'],
+      ['Operation', 'op-1'],
+    ])
+  })
+
   it('should show what the estimate resolved: each unit that runs, the objectives, and the count', () => {
     expect(describeScanReview(BASE, { estimate: ESTIMATE, max_concurrency: 10 })).toEqual([
       ['Scenario', 'airt.jailbreak'],

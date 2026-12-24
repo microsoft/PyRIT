@@ -159,6 +159,21 @@ def _estimate_failure(status: int) -> dict[str, object]:
     return {"status": status, "error": {"detail": f"The estimate failed with {status}."}}
 
 
+async def test_an_estimate_failure_too_long_for_a_lookup_is_shortened_before_the_agent_reads_it() -> None:
+    detail = "Unavailable. " + "x" * RestToolset.MAX_RESPONSE_CHARS
+    toolset = MockRestToolset(
+        results={"start_scenario_run": {}, _ESTIMATE: {"status": 503, "error": {"detail": detail}}},
+        failing={_ESTIMATE},
+        writes={"start_scenario_run"},
+    )
+
+    is_error, text = await _propose_async(toolset, {"body": _SCAN})
+
+    assert is_error
+    assert len(text) <= RestToolset.MAX_RESPONSE_CHARS
+    assert json.loads(text)["status"] == 503
+
+
 @pytest.mark.parametrize("suffix", ["\u540d\u524d" * 320, '"\\\n' * 325], ids=["unicode", "escapes"])
 async def test_a_long_estimate_detail_keeps_the_refusal_json_intact_async(suffix: str) -> None:
     detail = "Unknown dataset: " + suffix

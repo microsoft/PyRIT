@@ -95,7 +95,7 @@ class _ScanWrite:
     def approve(self, *, call: CoPyRITAgentCall, values: CoPyRITFindingValues | None) -> dict[str, Any]:
         if values is not None:
             raise FindingValuesError("Only a finding can accept edited values.")
-        # A repeated start with the call's ID returns its scan instead of starting another.
+        # The call ID marks the run, so a start refused after its run was saved reads as unknown.
         return {**call.arguments, "client_request_id": str(call.id)}
 
     def receipt(self, *, call: CoPyRITAgentCall, arguments: dict[str, Any], text: str) -> dict[str, Any]:
@@ -338,6 +338,9 @@ class AgentToolProvider:
                     raise self._refusal(
                         reason={"status": status, "detail": detail}, errors=errors if isinstance(errors, list) else []
                     )
+                # The estimate is read uncompacted for the card, so a failure gets the lookup limit before the model.
+                if len(text) > RestToolset.MAX_RESPONSE_CHARS:
+                    return _compact_json({"status": status, "detail": detail[: RestToolset.MAX_TEXT_CHARS]})
                 return text
             summary = _json_object(text)
             if "status" in summary:

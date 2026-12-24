@@ -70,10 +70,10 @@ function scanTarget(
 }
 
 /**
- * What a proposed scan runs, as label and value rows: its scenario and target, then what its run size estimate
- * resolved, so the card shows what the scan route will run rather than reading the request again. Without an
- * estimate, as for a scan with initializers or a resumed scan, only the scenario and target rows remain, and the
- * card shows the request as written.
+ * What a proposed scan runs, as label and value rows: its scenario, its targets, scorer, and Operation as the request
+ * names them, then what its run size estimate resolved, so the card shows what the scan route will run rather than
+ * reading the request again. Without an estimate, as for a scan with initializers or a resumed scan, the estimate
+ * rows are left out, and the card shows the request as written.
  */
 export function describeScanReview(
   request: Record<string, unknown>, review: AgentCall['review'] = {}, targets: readonly TargetInstance[] = [],
@@ -81,6 +81,10 @@ export function describeScanReview(
   const rows: Row[] = [
     ['Scenario', typeof request.scenario_name === 'string' ? request.scenario_name : 'Not set'],
     ['Target', scanTarget(request, review, targets)],
+    ...row('Adversarial target', request.adversarial_target_name),
+    ...row('Scoring target', request.scoring_target_name),
+    ...row('Objective scorer', asRecord(request.objective_scorer)?.registry_name),
+    ...row('Operation', request.operation_id),
   ]
   const { estimate } = review
   if (!estimate) return rows
