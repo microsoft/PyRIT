@@ -658,7 +658,7 @@ await output_scenario_async(scenario_result)
 #
 # ```bash
 # pyrit_scan run airt.violent_extremism --initializers target --target openai_chat --max-total 2 \
-#   --languages French Arabic
+#   --languages French
 # ```
 
 # %%
