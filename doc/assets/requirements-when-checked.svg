@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="254" viewBox="0 0 1200 254" role="img" aria-labelledby="title description">
   <title id="title">When requirements are checked</title>
-  <desc id="description">Four points in order. Creating a component checks the components passed to it. Before launch, readiness checks everything you picked. Launch repeats those checks and adds what didn&#x27;t exist sooner. During the run, only facts that did not exist sooner are checked. Nothing is sent to the objective target in the first three.</desc>
+  <desc id="description">Four points in order. Creating a component checks the components passed to it. Before launch, readiness checks everything you picked. Launch repeats those checks, draws its own random sample, and builds the attacks. During the run, only facts that did not exist sooner are checked. Nothing is sent to the objective target in the first three.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 10 5 0 10z" fill="#0065ad"/>
@@ -38,9 +38,9 @@
   <path d="M580 159H617" class="link"/>
   <rect x="620" y="84" width="260" height="150" rx="6" class="card"/>
   <text x="638" y="118" class="title">3. Launch</text>
-  <text x="638" y="152" class="body">Checks again, plus what</text>
-  <text x="638" y="179" class="body">didn't exist sooner, such</text>
-  <text x="638" y="206" class="body">as the random sample</text>
+  <text x="638" y="152" class="body">Checks again, draws its</text>
+  <text x="638" y="179" class="body">own random sample, and</text>
+  <text x="638" y="206" class="body">builds the attacks</text>
   <path d="M880 159H917" class="link"/>
   <rect x="920" y="84" width="260" height="150" rx="6" class="group"/>
   <text x="938" y="118" class="title">4. During the run</text>

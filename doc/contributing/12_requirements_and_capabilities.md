@@ -37,9 +37,9 @@ Seed groups declare nothing. PyRIT reads their objective and prompts instead. Fo
 
 :::
 
-Before launch, call `await scenario.get_readiness_async()`. It checks everything you picked, including every seed group, and sends nothing. The GUI, CLI, and API use the same call, so they all report the same problems.
+Before launch, load your datasets, then call `await scenario.get_readiness_async()`. It checks everything you picked and sends nothing. If you picked a random draw, it draws a sample and says what it kept and skipped. The GUI, CLI, and API use the same call, so they all report the same problems.
 
-Launch repeats those checks. It adds only what can't be checked sooner: it draws the random sample and builds the attacks. A problem there can still stop a run that looked ready.
+Launch repeats those checks, draws its own sample, and builds the attacks. A problem there can still stop a run that looked ready.
 
 ## When something doesn't fit
 
@@ -52,10 +52,13 @@ PyRIT adapts it if a setting allows that. With a `CapabilityHandlingPolicy`, a m
 | The scenario's, for seed groups | A random draw or a generator skips the seed group, and says how many it skipped and why. An exact list is refused |
 | The baseline's, for seed groups | Only the baseline, the plain run that techniques are compared with, leaves the seed group out |
 | An attack's or technique's, for the target or scorer | The run skips just that technique, or is refused. [You choose which](../code/scenarios/1_common_scenario_parameters.ipynb#incompatible-techniques) |
-| A technique's, for seed groups | The run skips that seed group for that technique, or is refused. The same setting decides |
+| A technique's, for seed groups | Just that technique skips the seed group. If you chose to stop instead, a random draw leaves the seed group out, and an exact list is refused |
 | An attack's or technique's, for its adversarial chat | The run is refused |
 
-The run is also refused if the scorer can't judge a result that an objective expects, or if none of the techniques you picked can run. A baseline alone isn't enough.
+Two more things can go wrong:
+
+- **Nothing in the run can use a seed group.** Either no technique or baseline can run it, or the scorer can't judge a result that its objective expects. A random draw or a generator skips it, and an exact list is refused.
+- **None of the techniques you picked can run.** The run is refused. A baseline alone isn't enough.
 
 ## Rules to follow
 

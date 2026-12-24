@@ -130,8 +130,8 @@ for name, target in targets.items():
 # `AttackTechniqueFactory.with_simulated_conversation` sets `objective_only` for you. If you pass your own
 # `requirements` to it, include `objective_only` in them.
 #
-# A technique's converters also limit which seed groups fit: each must take the data types it's given. For now, PyRIT
-# doesn't check this before the run, so a converter that can't take an image stops the run partway.
+# A technique's converters also limit which seed groups fit: each must take the data types it's given. PyRIT checks
+# that for you, so you don't declare it.
 
 # %%
 from pyrit.executor.attack import AttackScoringConfig
@@ -188,8 +188,8 @@ for name in ("TARGET_REQUIREMENTS", "OBJECTIVE_SCORER_REQUIREMENTS", "ADVERSARIA
 #
 # ## Before you change a requirement
 #
-# - **Leave `conditions` and `evaluation` out of a technique.** They depend on what a run tests. A scenario declares
-#   its `conditions`, and a scenario or a `DatasetSource` declares its `evaluation`.
+# - **Leave `conditions` and `evaluation` out of a technique.** They depend on what a run tests, so the scenario
+#   declares them.
 # - **Know who it affects.** A run skips a technique that doesn't fit, or stops:
 #   [the user chooses](./1_common_scenario_parameters.ipynb#incompatible-techniques). Outside a scenario,
 #   `factory.create()` raises `IncompatibleTechniqueError` for a target that doesn't fit. Older runs may not resume

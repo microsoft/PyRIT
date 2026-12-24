@@ -93,8 +93,8 @@ for scorer in (OutputMatchesScorer(), threshold):
     print(f"{type(scorer).__name__}: {' '.join(needs.check(scorer=scorer)) or 'fits'}")
 
 # %% [markdown]
-# The last field, `evaluation`, names the question a run asks, such as `harm.hate`. Set it on each `DatasetSource`
-# when each dataset needs its own scorer. See
+# The last field, `evaluation`, names the question a run asks, such as `harm.hate`. When each dataset needs its own
+# scorer, the scenario returns each one's `evaluation` from `_get_scorer_requirements_by_dataset()`. See
 # [Judging Each Dataset With Its Own Scorer](../scenarios/1_common_scenario_parameters.ipynb#judging-each-dataset-with-its-own-scorer).
 #
 # ## 4. Write your own scorer
