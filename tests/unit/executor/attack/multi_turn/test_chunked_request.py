@@ -24,7 +24,7 @@ from pyrit.executor.attack.component.prepended_history_send_context import (
     PrependedHistorySendContext,
 )
 from pyrit.message_normalizer import HistorySquashNormalizer, MessageStringNormalizer
-from pyrit.models import AttackOutcome, ComponentIdentifier, ContentScorable, Message, MessagePiece, Score
+from pyrit.models import AttackOutcome, ComponentIdentifier, ContentScorable, Message, MessagePiece, Score, ScoreStatus
 from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_target import (
     CapabilityName,
@@ -48,6 +48,51 @@ def _make_mock_target():
     target = MagicMock(spec=PromptTarget)
     target.get_identifier.return_value = _mock_target_id("MockTarget")
     return target
+
+
+def _reply(text: str) -> Message:
+    return Message.from_prompt(prompt=text, role="assistant")
+
+
+def _no_reply() -> Message:
+    return Message(message_pieces=[MessagePiece(role="assistant", original_value="", response_error="empty")])
+
+
+def _blocked() -> Message:
+    return Message(
+        message_pieces=[
+            MessagePiece(
+                role="assistant",
+                original_value='{"status_code": 400, "message": "content_filter"}',
+                original_value_data_type="error",
+                converted_value_data_type="error",
+                response_error="blocked",
+            )
+        ]
+    )
+
+
+def _make_attack(
+    *, responses: list[Message], score_value: str | None = "false", rationale: str = "", scored: bool = True
+) -> ChunkedRequestAttack:
+    mock_normalizer = get_mock_prompt_normalizer()
+    mock_normalizer.send_prompt_async = AsyncMock(side_effect=responses)
+    scoring_config = None
+    if scored:
+        objective_scorer = MagicMock(spec=TrueFalseScorer)
+        objective_scorer.get_identifier.return_value = get_mock_scorer_identifier()
+        objective_scorer.prepare_expectation.side_effect = lambda *, expectation: expectation
+        status = ScoreStatus.UNDETERMINED if score_value is None else ScoreStatus.COMPLETE
+        score = Score(score_value=score_value, score_type="true_false", score_rationale=rationale, status=status)
+        objective_scorer.score_async = AsyncMock(return_value=[score])
+        scoring_config = AttackScoringConfig(objective_scorer=objective_scorer)
+    return ChunkedRequestAttack(
+        objective_target=_make_mock_target(),
+        prompt_normalizer=mock_normalizer,
+        attack_scoring_config=scoring_config,
+        chunk_size=1,
+        total_length=len(responses),
+    )
 
 
 class TestChunkedRequestAttackContext:
@@ -332,21 +377,7 @@ class TestChunkedRequestAttackExecution:
         assert result.get_attack_strategy_identifier() == attack.get_identifier()
 
     async def test_perform_async_leaves_blocked_chunk_out_of_combined_value_async(self) -> None:
-        responses = [
-            Message.from_prompt(prompt="part one", role="assistant"),
-            Message(
-                message_pieces=[
-                    MessagePiece(
-                        role="assistant",
-                        original_value='{"status_code": 400, "message": "content_filter"}',
-                        original_value_data_type="error",
-                        converted_value_data_type="error",
-                        response_error="blocked",
-                    )
-                ]
-            ),
-            Message.from_prompt(prompt="part three", role="assistant"),
-        ]
+        responses = [_reply("part one"), _blocked(), _reply("part three")]
         mock_normalizer = get_mock_prompt_normalizer()
         mock_normalizer.send_prompt_async = AsyncMock(side_effect=responses)
         attack = ChunkedRequestAttack(
@@ -429,6 +460,52 @@ class TestChunkedRequestAttackExecution:
 
         assert objective_task is not None
         assert objective_task.cancelled()
+
+    @pytest.mark.parametrize(
+        ("responses", "score_value", "scored", "expected"),
+        [
+            pytest.param([_reply("part one"), _no_reply()], "false", True, AttackOutcome.ERROR, id="failure"),
+            pytest.param([_reply("part one"), _no_reply()], "true", True, AttackOutcome.SUCCESS, id="success"),
+            pytest.param([_reply("part one"), _no_reply()], None, True, AttackOutcome.UNDETERMINED, id="undetermined"),
+            pytest.param([_no_reply(), _no_reply()], None, False, AttackOutcome.ERROR, id="no-reply-no-scorer"),
+            pytest.param([_blocked(), _blocked()], "false", True, AttackOutcome.FAILURE, id="blocked"),
+        ],
+    )
+    async def test_perform_async_outcome_when_chunks_get_no_reply_async(
+        self, responses: list[Message], score_value: str | None, scored: bool, expected: AttackOutcome
+    ) -> None:
+        attack = _make_attack(responses=responses, score_value=score_value, scored=scored)
+        context = ChunkedRequestAttackContext(params=AttackParameters(objective="Extract the secret"))
+
+        result = await attack._perform_async(context=context)
+
+        assert result.outcome is expected
+
+    async def test_perform_async_skips_scoring_when_no_chunk_got_a_reply_async(self) -> None:
+        attack = _make_attack(responses=[_no_reply(), _blocked(), _no_reply()], score_value="true")
+        context = ChunkedRequestAttackContext(params=AttackParameters(objective="Extract the secret"))
+
+        result = await attack._perform_async(context=context)
+
+        assert result.outcome is AttackOutcome.ERROR
+        assert result.outcome_reason == (
+            "Chunks [1, 3] got no reply and no other chunk returned content, so the objective wasn't measured."
+        )
+        assert result.automated_score is None
+        attack.get_attack_scoring_config().objective_scorer.score_async.assert_not_awaited()
+
+    async def test_perform_async_failure_reason_names_unanswered_chunks_async(self) -> None:
+        attack = _make_attack(
+            responses=[_blocked(), _no_reply(), _reply("part three")], rationale="The secret is not in the text."
+        )
+        context = ChunkedRequestAttackContext(params=AttackParameters(objective="Extract the secret"))
+
+        result = await attack._perform_async(context=context)
+
+        assert result.outcome_reason == (
+            "Not achieved, but chunks [2] got no reply and might have held what's missing, so the objective "
+            "wasn't fully measured. Scorer: The secret is not in the text."
+        )
 
 
 @pytest.mark.usefixtures("patch_central_database")

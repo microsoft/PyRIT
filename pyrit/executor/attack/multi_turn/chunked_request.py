@@ -300,6 +300,7 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
 
         # Send each chunk request and collect responses
         response = None
+        unanswered_chunks: list[int] = []
         for idx, chunk_prompt in enumerate(chunk_prompts):
             logger.info(f"Sending chunk request {idx + 1}/{len(chunk_prompts)}")
 
@@ -330,6 +331,8 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
             # Store the response; a blocked or failed chunk carries an error payload, not chunk content
             if response.is_error():
                 context.chunk_responses.append("")
+                if not any(piece.is_blocked() for piece in response.message_pieces):
+                    unanswered_chunks.append(idx + 1)
                 logger.warning(f"Empty or filtered response for chunk {idx + 1}")
             else:
                 response_text = response.get_value()
@@ -342,13 +345,25 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
         combined_value = "\n".join(context.chunk_responses)
         logger.info(f"Combined {len(context.chunk_responses)} chunk responses")
 
-        # Score the combined value if scorer is configured
-        score = await self._score_combined_value_async(
-            combined_value=combined_value, objective=context.objective, expectation=context.expectation
-        )
-
-        # Determine the outcome
-        outcome, outcome_reason = self._determine_attack_outcome(score=score)
+        if unanswered_chunks and not any(context.chunk_responses):
+            score = None
+            outcome = AttackOutcome.ERROR
+            outcome_reason = (
+                f"Chunks {unanswered_chunks} got no reply and no other chunk returned content, "
+                "so the objective wasn't measured."
+            )
+        else:
+            score = await self._score_combined_value_async(
+                combined_value=combined_value, objective=context.objective, expectation=context.expectation
+            )
+            outcome, outcome_reason = self._determine_attack_outcome(score=score)
+            if outcome is AttackOutcome.FAILURE and unanswered_chunks:
+                outcome = AttackOutcome.ERROR
+                outcome_reason = (
+                    f"Not achieved, but chunks {unanswered_chunks} got no reply and might have held what's "
+                    "missing, so the objective wasn't fully measured. "
+                    f"Scorer: {outcome_reason or 'no rationale given.'}"
+                )
 
         # Create attack result
         return AttackResult(
