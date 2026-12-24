@@ -764,7 +764,7 @@ class TestScenarioReadiness:
                 return
             coverage = scenario._check_dataset_population(population)
 
-        assert coverage.keep_eligible(population) == {"airt_malware": [judged], "airt_imminent_crisis": []}
+        assert coverage.keep_usable(population) == {"airt_malware": [judged], "airt_imminent_crisis": []}
         [reason] = coverage.exclusion_reasons["airt_imminent_crisis"]
         assert reason.startswith("'tap' skips 1 group(s): No objective scorer candidate")
 
@@ -777,7 +777,8 @@ class TestScenarioReadiness:
             scenario._resolve_runtime_configuration(require_objective_target=True)
             with pytest.raises(IncompatibleTechniqueError, match=failure):
                 scenario._check_dataset_population(population)
-            report = scenario._get_seed_group_issues(passed=[group], population=population)
+            checker = scenario._create_seed_group_checker(list(population))
+            report = checker.get_issues(passed=[group], seed_groups_by_dataset=population)
 
         [issue] = report.issues
         assert (issue.index, issue.technique, issue.outcome) == (0, "tap", SeedGroupOutcome.SKIPPED)

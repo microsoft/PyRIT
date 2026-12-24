@@ -78,14 +78,11 @@ from pyrit.models import (
     ScorerSelectionReport,
     SeedDatasetGroupProfile,
     SeedGroupDrawReport,
-    SeedGroupIssue,
-    SeedGroupOutcome,
     SeedGroupQuery,
     SeedGroupRequirements,
     SeedGroupSelectionError,
     config_hash,
 )
-from pyrit.models.dataset_limit import ResolvedDatasetLimit
 from pyrit.models.scenario_readiness import (
     SCENARIO_ROLE_REFERENCES_METADATA_KEY,
     ScenarioConfigurationError,
@@ -105,13 +102,11 @@ from pyrit.registry.resolution import resolve_declared_params, resolve_reference
 from pyrit.scenario.core._technique_resolution import TechniqueResolutionError, merge_technique_factories
 from pyrit.scenario.core.atomic_attack import AtomicAttack, compute_atomic_group_id
 from pyrit.scenario.core.dataset_compatibility import (
-    GroupOutcome,
+    AttackSeedGroupChecker,
     PopulationCoverage,
-    PopulationOutcomes,
+    ResolvedTechnique,
     SeedGroupIssueReport,
     assess_candidate_profiles,
-    assess_technique_groups,
-    describe_skips,
     validate_scenario_groups,
 )
 from pyrit.scenario.core.dataset_configuration import (
@@ -129,7 +124,7 @@ from pyrit.scenario.core.dataset_overrides import (
     project_dataset_settings,
     validate_minimum_selection,
 )
-from pyrit.scenario.core.dataset_sampling import sample_with_coverage
+from pyrit.scenario.core.dataset_sampling import sample_checked_selection, sample_with_coverage
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     objective_scorer_pool,
     select_dataset_objective_scorer,
@@ -146,16 +141,14 @@ from pyrit.scenario.core.scenario_target_defaults import (
     validate_default_adversarial_target,
 )
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.seed_group_draw import AttackSeedGroupCompatibility, AttackSeedGroupDrawer
+from pyrit.scenario.core.seed_group_draw import AttackSeedGroupDrawer
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     describe_target_incompatibility,
 )
 from pyrit.score import (
-    AmbiguousConditionError,
     CompatibleScorers,
-    ExpectationMismatchError,
     NoCompatibleScorerError,
     ScorerRequirements,
     SelfAskRefusalScorer,
@@ -192,13 +185,13 @@ class _CheckedSelection:
     """
     A whole selection, read and checked before sampling.
 
-    ``eligible`` keeps every dataset's key, without the groups that no selected technique or the
+    ``usable`` keeps every dataset's key, without the groups that no selected technique or the
     baseline can use. ``selection`` samples it with the configuration's limits.
     """
 
     selection: "_ResolvedAttackGroups"
     coverage: PopulationCoverage
-    eligible: dict[str, list[AttackSeedGroup]]
+    usable: dict[str, list[AttackSeedGroup]]
 
 
 class BaselineAttackPolicy(Enum):
@@ -1556,6 +1549,21 @@ class Scenario(ABC):
         """
         return factory.get_seed_group_validator(added_converters=self._get_added_converters(technique_name))
 
+    def _get_seed_group_filter(self, technique_name: str) -> Callable[[AttackSeedGroup], bool] | None:
+        """
+        Return which seed groups the scenario gives a technique, if it doesn't give it every one.
+
+        A technique never skips a seed group it isn't given. A seed group's answer must not depend on the others, so
+        a rule about the whole selection goes in ``_validate_dataset_assessment_population``.
+
+        Args:
+            technique_name (str): The selected technique.
+
+        Returns:
+            Callable[[AttackSeedGroup], bool] | None: Whether the technique gets a seed group. None by default.
+        """
+        return None
+
     def _get_technique_target_errors(self, factory: "AttackTechniqueFactory") -> list[str]:
         """
         Return why the objective target can't run a technique, for readiness and dataset checks.
@@ -1577,7 +1585,7 @@ class Scenario(ABC):
         Report what this scenario does with each seed group in a list, without running it.
 
         A passed group that fails ``get_requirements().seed_group``, or that a selected technique or the
-        baseline skips or adapts, is reported by its position, not rejected: see ``_get_seed_group_issues``.
+        baseline skips or adapts, is reported by its position, not rejected.
         These are row marks only, and each depends on its own group alone. Whether the run can start, including
         every check of the selection as a whole, is ``get_readiness_async``'s verdict, which reads a passed list
         through this method for its marks. A scenario that reads required data may assemble its population from
@@ -1600,64 +1608,8 @@ class Scenario(ABC):
         population: dict[str, list[AttackSeedGroup]] = {}
         for group in passed:
             population.setdefault(group.objective.dataset_name or INLINE_DATASET_NAME, []).append(group)
-        return await asyncio.to_thread(self._get_seed_group_issues, passed=passed, population=population)
-
-    def _get_seed_group_issues(
-        self, *, passed: list[AttackSeedGroup], population: dict[str, list[AttackSeedGroup]]
-    ) -> SeedGroupIssueReport:
-        """
-        List each passed group the scenario rejects, or a technique or the baseline skips or adapts.
-
-        A group that fails ``get_requirements().seed_group`` is ``rejected``, with the failed checks as
-        the reason, and not assessed further. A technique the objective target or the objective scorer
-        can't run skips every remaining group. Each group gets the issues it would get alone, so the
-        scenario's checks of the selection as a whole don't run here. Techniques that resolve only when the
-        run is initialized are named in the report instead of assessed.
-
-        Args:
-            passed (list[AttackSeedGroup]): The passed seed groups, in the order given.
-            population (dict[str, list[AttackSeedGroup]]): The same groups, keyed by dataset.
-
-        Returns:
-            SeedGroupIssueReport: The issues, ordered by the group's position, and the techniques they leave out.
-        """
-        requirements = self.get_requirements().seed_group
-        found: list[GroupOutcome] = []
-        accepted: dict[str, list[AttackSeedGroup]] = {}
-        for name, groups in population.items():
-            for group in groups:
-                errors = requirements.check(seed_group=group)
-                if not errors:
-                    accepted.setdefault(name, []).append(group)
-                else:
-                    found.append(
-                        GroupOutcome(
-                            technique=None, outcome=SeedGroupOutcome.REJECTED, reason=" ".join(errors), group=group
-                        )
-                    )
-        unresolved: list[str] = []
-        if accepted:
-            factories, unresolved = self._get_assessment_technique_factories()
-            outcomes = self._get_dataset_population_outcomes(accepted, factories=factories)
-            datasets_without_scorer = self._get_technique_datasets_without_scorer(
-                factories=factories, dataset_names=list(accepted)
-            )
-            outcomes = self._skip_datasets_without_scorer(
-                accepted, outcomes=outcomes, datasets_without_scorer=datasets_without_scorer
-            )
-            found.extend(self._get_accepted_group_outcomes(accepted, outcomes=outcomes))
-        positions: dict[int, list[int]] = {}
-        for index, group in enumerate(passed):
-            positions.setdefault(id(group), []).append(index)
-        issues = [
-            SeedGroupIssue(index=index, technique=found_outcome.technique, outcome=outcome, reason=found_outcome.reason)
-            for found_outcome in found
-            if (outcome := found_outcome.outcome) is not None and found_outcome.group is not None
-            for index in positions[id(found_outcome.group)]
-        ]
-        return SeedGroupIssueReport(
-            issues=sorted(issues, key=lambda issue: issue.index), unresolved_techniques=unresolved
-        )
+        checker = await asyncio.to_thread(self._create_seed_group_checker, list(population))
+        return await asyncio.to_thread(checker.get_issues, passed=passed, seed_groups_by_dataset=population)
 
     def _get_assessment_technique_factories(self) -> tuple[dict[str, "AttackTechniqueFactory"], list[str]]:
         """
@@ -1676,27 +1628,6 @@ class Scenario(ABC):
             {name: available[name] for name in names if name in available},
             [name for name in names if name not in available],
         )
-
-    @staticmethod
-    def _get_accepted_group_outcomes(
-        population: dict[str, list[AttackSeedGroup]], *, outcomes: PopulationOutcomes
-    ) -> list[GroupOutcome]:
-        """
-        List each technique's and the baseline's outcome for every group, with whole-technique skips per group.
-
-        Args:
-            population (dict[str, list[AttackSeedGroup]]): The groups the scenario accepts, keyed by dataset.
-            outcomes (PopulationOutcomes): The resolved techniques' and the baseline's outcomes for them.
-
-        Returns:
-            list[GroupOutcome]: One outcome per group and technique or baseline, unchanged groups included.
-        """
-        every_group = [group for groups in population.values() for group in groups]
-        return [
-            outcome if outcome.group is not None else replace(outcome, group=group)
-            for outcome in [*outcomes.techniques, *outcomes.baseline]
-            for group in ([outcome.group] if outcome.group is not None else every_group)
-        ]
 
     async def get_compatible_dataset_names_async(
         self, *, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]
@@ -1825,192 +1756,34 @@ class Scenario(ABC):
         """
         Validate a selected population, then find the groups each technique and the baseline can use.
 
-        Launch and readiness both use this one sequence. A run that selects neither a
-        technique nor the baseline, or a scenario that builds its attacks from techniques without registered
-        factories, can't be assessed, so every group that meets the scenario's requirements counts as
-        usable. ``run_async`` still fails before sending anything if such a run builds no attacks.
+        Launch and readiness both use this one sequence. ``run_async`` still fails before sending anything if a run
+        whose techniques can't be resolved here builds no attacks.
 
         Returns:
-            PopulationCoverage: The usable and eligible groups.
+            PopulationCoverage: The usable groups.
         """
         self._validate_dataset_population(population)
         self._validate_dataset_assessment_population(population)
-        try:
-            factories = self._get_dataset_technique_factories()
-            assessable = bool(factories) or self._include_baseline
-        except TechniqueResolutionError:
-            factories, assessable = {}, False
-        if not assessable:
-            ids = frozenset(id(group) for groups in population.values() for group in groups)
-            return PopulationCoverage(usable_ids=ids, eligible_ids=ids)
-        return self._assess_dataset_population(population=population, factories=factories)
+        return self._create_seed_group_checker(list(population)).check_selection(population)
 
-    def _assess_dataset_population(
-        self, *, population: dict[str, list[AttackSeedGroup]], factories: Mapping[str, "AttackTechniqueFactory"]
-    ) -> PopulationCoverage:
+    def _describe_datasets_without_scorer(
+        self, factory: "AttackTechniqueFactory", *, dataset_names: Sequence[str]
+    ) -> dict[str, str]:
         """
-        Find the groups each selected technique and the baseline can use, with the checks execution applies.
+        Say why no objective scorer can judge a technique, for each dataset where none can, from requirements alone.
 
         Args:
-            population (dict[str, list[AttackSeedGroup]]): The selected groups, by dataset.
-            factories (Mapping[str, AttackTechniqueFactory]): The selected techniques' factories.
-
-        Returns:
-            PopulationCoverage: The groups a selected technique can use, and those the baseline can also use.
-
-        Raises:
-            IncompatibleTechniqueError: If no selected technique can run, or a selected technique would
-                skip groups under the RAISE policy. The message names each technique's reasons.
-        """
-        outcomes = self._get_launch_outcomes(population, factories=factories)
-        coverage = self._get_population_coverage(outcomes)
-        if coverage.failure is not None:
-            raise IncompatibleTechniqueError(coverage.failure)
-        return PopulationCoverage(
-            usable_ids=coverage.usable_ids,
-            eligible_ids=coverage.eligible_ids,
-            exclusion_reasons=self._describe_exclusions(
-                population, outcomes=outcomes, eligible_ids=coverage.eligible_ids
-            ),
-        )
-
-    def _get_launch_outcomes(
-        self, population: dict[str, list[AttackSeedGroup]], *, factories: Mapping[str, "AttackTechniqueFactory"]
-    ) -> PopulationOutcomes:
-        """
-        Assess the selected techniques only as far as launch needs, to stay fast on a large selection.
-
-        Under SKIP, a group one technique can use is kept whatever the others do with it, so later techniques
-        check only the groups still without one. RAISE reports every technique's skips.
-
-        Returns:
-            PopulationOutcomes: The outcomes, complete for each group that no selected technique can use.
-        """
-        batches = [factories]
-        if factories and self._incompatible_technique_policy is IncompatibleTechniquePolicy.SKIP:
-            batches = [{name: factory} for name, factory in factories.items()]
-        techniques: list[GroupOutcome] = []
-        baseline: list[GroupOutcome] = []
-        usable_ids: set[int] = set()
-        for batch in batches:
-            outcomes = self._get_dataset_population_outcomes(population, factories=batch, settled_ids=usable_ids)
-            datasets_without_scorer = self._get_technique_datasets_without_scorer(
-                factories=batch, dataset_names=list(population)
-            )
-            outcomes = self._skip_datasets_without_scorer(
-                population, outcomes=outcomes, datasets_without_scorer=datasets_without_scorer
-            )
-            techniques.extend(outcomes.techniques)
-            # The last call covers every group still without a technique, so its baseline outcomes are enough.
-            baseline = outcomes.baseline
-            usable_ids |= self._get_usable_ids(outcomes)
-        return PopulationOutcomes(techniques=techniques, baseline=baseline)
-
-    def _get_technique_datasets_without_scorer(
-        self, *, factories: Mapping[str, "AttackTechniqueFactory"], dataset_names: Sequence[str]
-    ) -> dict[tuple[str | None, str | None], str]:
-        """
-        Find the datasets where no objective scorer can judge a technique, from requirements alone.
-
-        Args:
-            factories (Mapping[str, AttackTechniqueFactory]): The selected techniques' factories.
+            factory (AttackTechniqueFactory): The selected technique's factory.
             dataset_names (Sequence[str]): The datasets to check.
 
         Returns:
-            dict[tuple[str | None, str | None], str]: The reason for each technique and dataset without a scorer.
+            dict[str, str]: The reasons by dataset name.
         """
-        datasets_without_scorer: dict[tuple[str | None, str | None], str] = {}
-        for name, factory in factories.items():
-            errors = factory.check_objective_scorer()
-            verdicts = (
-                dict.fromkeys(dataset_names, " ".join(errors))
-                if errors
-                else self._judge_technique_by_dataset(factory, dataset_names=dataset_names)
-            )
-            datasets_without_scorer.update(
-                ((name, dataset), reason) for dataset, reason in verdicts.items() if reason is not None
-            )
-        return datasets_without_scorer
-
-    @staticmethod
-    def _skip_datasets_without_scorer(
-        population: dict[str, list[AttackSeedGroup]],
-        *,
-        outcomes: PopulationOutcomes,
-        datasets_without_scorer: Mapping[tuple[str | None, str | None], str],
-    ) -> PopulationOutcomes:
-        """
-        Skip a technique's groups in each dataset where no objective scorer can judge it, as building does.
-
-        Under the RAISE policy the skipped groups fail launch, as building would.
-
-        Args:
-            population (dict[str, list[AttackSeedGroup]]): The selected groups, by dataset.
-            outcomes (PopulationOutcomes): Each selected technique's and the baseline's outcomes.
-            datasets_without_scorer (Mapping[tuple[str | None, str | None], str]): The reasons
-                ``_get_technique_datasets_without_scorer`` gives.
-
-        Returns:
-            PopulationOutcomes: The outcomes, with those groups skipped for the scorer's reason.
-        """
-        if not datasets_without_scorer:
-            return outcomes
-        dataset_by_id = {id(group): name for name, groups in population.items() for group in groups}
-
-        def skip(outcome: GroupOutcome) -> GroupOutcome:
-            dataset = dataset_by_id.get(id(outcome.group))
-            reason = datasets_without_scorer.get((outcome.technique, dataset))
-            if reason is None or outcome.outcome is SeedGroupOutcome.SKIPPED:
-                return outcome
-            return replace(outcome, outcome=SeedGroupOutcome.SKIPPED, reason=reason, dataset_name=dataset)
-
-        return replace(outcomes, techniques=[skip(outcome) for outcome in outcomes.techniques])
-
-    def _get_population_coverage(self, outcomes: PopulationOutcomes) -> PopulationCoverage:
-        """
-        Find the groups a selected technique or the baseline can use, and why launch fails if it can't run.
-
-        Launch fails when no selected technique can use any group, when nothing can, or when a selected
-        technique skips groups under the RAISE policy. The optional baseline only adds comparison units,
-        so groups it can't use never fail the RAISE policy. A baseline that sends only the groups a technique
-        runs adds none. Launch and readiness share this verdict.
-
-        Args:
-            outcomes (PopulationOutcomes): Each selected technique's and the baseline's outcomes.
-
-        Returns:
-            PopulationCoverage: The usable and eligible groups, and the failure naming each technique's reasons.
-        """
-        usable_ids = self._get_usable_ids(outcomes)
-        eligible_ids = usable_ids
-        if not (self._scenario_techniques and self._baseline_needs_technique()):
-            eligible_ids |= {
-                id(outcome.group) for outcome in outcomes.baseline if outcome.outcome is not SeedGroupOutcome.SKIPPED
-            }
-        reasons = describe_skips(outcomes.techniques)
-        if self._scenario_techniques and not usable_ids:
-            summary = (
-                "No usable selected techniques. A usable baseline alone is not enough; select a suitable "
-                "technique, target or objective scorer, or generate the inputs the selected technique needs."
-            )
-        elif not eligible_ids:
-            summary = "No selected technique or baseline has usable inputs."
-            reasons.extend(describe_skips(outcomes.baseline))
-        elif reasons and self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-            summary = "The incompatible technique policy is 'raise', and some selected groups can't run."
-        else:
-            return PopulationCoverage(usable_ids=usable_ids, eligible_ids=eligible_ids)
-        failure = " ".join([summary, *dict.fromkeys(reasons)])
-        return PopulationCoverage(usable_ids=usable_ids, eligible_ids=eligible_ids, failure=failure)
-
-    @staticmethod
-    def _get_usable_ids(outcomes: PopulationOutcomes) -> frozenset[int]:
-        """Return the object IDs of the groups a selected technique can use."""
-        return frozenset(
-            id(outcome.group)
-            for outcome in outcomes.techniques
-            if outcome.group is not None and outcome.outcome is not SeedGroupOutcome.SKIPPED
-        )
+        errors = factory.check_objective_scorer()
+        if errors:
+            return dict.fromkeys(dataset_names, " ".join(errors))
+        verdicts = self._judge_technique_by_dataset(factory, dataset_names=dataset_names)
+        return {name: reason for name, reason in verdicts.items() if reason is not None}
 
     def _baseline_needs_technique(self) -> bool:
         """
@@ -2023,89 +1796,6 @@ class Scenario(ABC):
             bool: True when the objective scorer is a pool.
         """
         return self._objective_scorer_pool is not None
-
-    @staticmethod
-    def _describe_exclusions(
-        population: dict[str, list[AttackSeedGroup]], *, outcomes: PopulationOutcomes, eligible_ids: frozenset[int]
-    ) -> dict[str, list[str]]:
-        """
-        Say why each dataset's groups that no selected technique or baseline can use are left out.
-
-        A technique the objective target can't run skips every group, so its reason applies to each dataset.
-
-        Args:
-            population (dict[str, list[AttackSeedGroup]]): The selected groups, by dataset.
-            outcomes (PopulationOutcomes): Each selected technique's and the baseline's outcomes.
-            eligible_ids (frozenset[int]): The groups a selected technique or the baseline can use.
-
-        Returns:
-            dict[str, list[str]]: The ``describe_skips`` lines for each dataset with left-out groups, without its name.
-        """
-        dataset_by_id = {
-            id(group): name for name, groups in population.items() for group in groups if id(group) not in eligible_ids
-        }
-        if not dataset_by_id:
-            return {}
-        whole = [outcome for outcome in outcomes.techniques if outcome.group is None]
-        left_out: dict[str, list[GroupOutcome]] = {name: [] for name in dataset_by_id.values()}
-        for outcome in [*outcomes.techniques, *outcomes.baseline]:
-            if outcome.group is not None and id(outcome.group) in dataset_by_id:
-                left_out[dataset_by_id[id(outcome.group)]].append(outcome)
-        return {
-            name: [line.removeprefix(f"Dataset '{name}': ") for line in describe_skips([*whole, *rows])]
-            for name, rows in left_out.items()
-        }
-
-    def _get_dataset_population_outcomes(
-        self,
-        population: dict[str, list[AttackSeedGroup]],
-        *,
-        factories: Mapping[str, "AttackTechniqueFactory"],
-        settled_ids: Collection[int] = frozenset(),
-    ) -> PopulationOutcomes:
-        """
-        Find how each selected technique and the baseline treat each selected group, without raising for it.
-
-        Uses the checks execution applies. A technique the objective target can't run has one outcome
-        without a group, since it skips them all. Baseline outcomes use ``get_requirements().baseline_seed_group``.
-        A group's outcomes must not depend on the other groups, so an override leaves verdicts about the whole
-        selection to ``_validate_dataset_assessment_population``.
-
-        Args:
-            population (dict[str, list[AttackSeedGroup]]): The selected groups, keyed by dataset.
-            factories (Mapping[str, AttackTechniqueFactory]): The selected techniques' factories.
-            settled_ids (Collection[int]): Object IDs of groups to leave out. Defaults to none.
-
-        Returns:
-            PopulationOutcomes: The technique outcomes in selection order, then the baseline's.
-        """
-        population = {
-            name: [group for group in groups if id(group) not in settled_ids] for name, groups in population.items()
-        }
-        techniques: list[GroupOutcome] = []
-        for name, factory in factories.items():
-            target_errors = self._get_technique_target_errors(factory)
-            if target_errors:
-                reason = describe_target_incompatibility(technique_name=name, errors=target_errors)
-                techniques.append(GroupOutcome(technique=name, outcome=SeedGroupOutcome.SKIPPED, reason=reason))
-                continue
-            techniques.extend(
-                assess_technique_groups(
-                    name=name,
-                    population=population,
-                    requirements=factory.requirements.seed_group,
-                    seed_technique=factory.seed_technique,
-                    validate_group=self._get_seed_group_validator(technique_name=name, factory=factory),
-                )
-            )
-        baseline = (
-            assess_technique_groups(
-                name="baseline", population=population, requirements=self.get_requirements().baseline_seed_group
-            )
-            if self._include_baseline
-            else []
-        )
-        return PopulationOutcomes(techniques=techniques, baseline=baseline)
 
     def _validate_dataset_assessment_population(  # noqa: B027
         self, population: dict[str, list[AttackSeedGroup]]
@@ -2146,7 +1836,7 @@ class Scenario(ABC):
         coverage = await asyncio.to_thread(self._check_dataset_population, population)
         if warn_exclusions:
             for name, groups in population.items():
-                excluded = sum(id(group) not in coverage.eligible_ids for group in groups)
+                excluded = sum(id(group) not in coverage.usable_ids for group in groups)
                 if excluded:
                     logger.warning(
                         "Dataset '%s': excluding %d group(s) that no selected technique or baseline can use "
@@ -2155,41 +1845,7 @@ class Scenario(ABC):
                         excluded,
                         " ".join(coverage.exclusion_reasons.get(name, [])),
                     )
-        return _CheckedSelection(selection=selection, coverage=coverage, eligible=coverage.keep_eligible(population))
-
-    def _sample_dataset_population(self, checked: _CheckedSelection) -> dict[str, list[AttackSeedGroup]]:
-        selection, coverage = checked.selection, checked.coverage
-        if all(
-            id(group) in coverage.usable_ids
-            for groups in selection.select(apply_sampling=False).values()
-            for group in groups
-        ):
-            return selection.select(apply_sampling=True)
-
-        def select(
-            *, groups: dict[str, list[AttackSeedGroup]], cap: ResolvedDatasetLimit
-        ) -> dict[str, list[AttackSeedGroup]]:
-            return sample_with_coverage(
-                groups_by_dataset=groups,
-                cap=cap,
-                required_keys=[True]
-                if any(id(group) in coverage.usable_ids for values in groups.values() for group in values)
-                else [],
-                key=lambda _, group: id(group) in coverage.usable_ids,
-            )
-
-        def sample(
-            *, configuration: DatasetAttackConfiguration, groups: dict[str, list[AttackSeedGroup]]
-        ) -> dict[str, list[AttackSeedGroup]]:
-            groups = coverage.keep_eligible(groups)
-            source_limits = {source.name: configuration.source_limit(source.name) for source in configuration.sources}
-            limited = {
-                name: select(groups={name: values}, cap=source_limits.get(name, "all"))[name]
-                for name, values in groups.items()
-            }
-            return select(groups=limited, cap=configuration.max_total)
-
-        return selection.select(apply_sampling=True, sampler=sample)
+        return _CheckedSelection(selection=selection, coverage=coverage, usable=coverage.keep_usable(population))
 
     def get_dataset_options(self) -> ScenarioDatasetOptions:
         """
@@ -3809,7 +3465,7 @@ class Scenario(ABC):
         (``_resolve_run_population_async``), so an override only reads: it never changes the instance, fetches,
         or writes. Set the attacks' state up in ``_prepare_run_state_async``. An override that samples a whole
         selection its own way reads it with ``_read_checked_selection_async(warn_exclusions=apply_sampling)`` and
-        samples the result's ``eligible`` groups.
+        samples the result's ``usable`` groups.
 
         Args:
             apply_sampling (bool): When True (default), sample a ``default_dataset_config`` selection to its limits.
@@ -3827,8 +3483,8 @@ class Scenario(ABC):
             return await self._draw_seed_groups_async()
         checked = await self._read_checked_selection_async(warn_exclusions=apply_sampling)
         if not apply_sampling:
-            return checked.eligible
-        return await asyncio.to_thread(self._sample_dataset_population, checked)
+            return checked.usable
+        return await asyncio.to_thread(sample_checked_selection, checked.selection, coverage=checked.coverage)
 
     async def _get_passed_seed_groups_async(self) -> dict[str, list[AttackSeedGroup]]:
         """
@@ -3843,7 +3499,7 @@ class Scenario(ABC):
         """
         checked = await self._read_checked_selection_async(warn_exclusions=False)
         unused = {
-            name: sum(id(group) not in checked.coverage.eligible_ids for group in groups)
+            name: sum(id(group) not in checked.coverage.usable_ids for group in groups)
             for name, groups in checked.selection.select(apply_sampling=False).items()
         }
         if any(unused.values()):
@@ -3852,7 +3508,7 @@ class Scenario(ABC):
                 f"{sum(unused.values())} of the seed groups in the list can't run: no selected technique or the "
                 f"baseline can use them. Remove them, or select other techniques. {reasons}"
             )
-        return checked.eligible
+        return checked.usable
 
     async def _draw_seed_groups_async(self) -> dict[str, list[AttackSeedGroup]]:
         """
@@ -3873,7 +3529,14 @@ class Scenario(ABC):
             data_types=filters.get("data_types"),  # type: ignore[ty:invalid-argument-type]
             max_total=config.max_total,
         )
-        drawer = await asyncio.to_thread(self._create_seed_group_drawer, query)
+        checker = await asyncio.to_thread(self._create_seed_group_checker, config.dataset_names)
+        drawer = AttackSeedGroupDrawer(
+            query=query,
+            techniques=checker.runnable_techniques,
+            required_types=self._get_required_seed_group_types(),
+            get_seed_group_type=lambda name, group: self._get_seed_group_type(dataset_name=name, group=group),
+            check_seed_groups=checker.check_drawn_seed_groups,
+        )
         draw = await drawer.draw_async(memory=self._memory)
         self._seed_group_draw_report = draw.report
         if not draw.report.kept_count:
@@ -3881,66 +3544,57 @@ class Scenario(ABC):
         report = draw.report
         unused_techniques = report.techniques_without_compatible_seed_groups or report.techniques_left_out_by_maximum
         logger.log(logging.WARNING if report.reached_check_limit or unused_techniques else logging.INFO, report.text)
-        # The draw checked each seed group. That leaves the selection as a whole, or why no technique can run.
-        check = (
-            self._validate_dataset_assessment_population
-            if draw.any_technique_can_run
-            else self._check_dataset_population
-        )
-        await asyncio.to_thread(check, draw.seed_groups_by_dataset)
+        # The draw checked each seed group. That leaves the selection as a whole, and why no technique can run.
+        await asyncio.to_thread(self._validate_dataset_assessment_population, draw.seed_groups_by_dataset)
+        if not draw.any_technique_can_run:
+            await asyncio.to_thread(checker.check_selection, draw.seed_groups_by_dataset)
         return draw.seed_groups_by_dataset
 
-    def _create_seed_group_drawer(self, query: SeedGroupQuery) -> AttackSeedGroupDrawer:
+    def _create_seed_group_checker(self, dataset_names: Sequence[str]) -> AttackSeedGroupChecker:
         """
-        Prepare a draw with the checks ``_check_dataset_population`` applies, one seed group at a time.
+        Work out what decides which seed groups this run can use: its techniques, target, scorers and policy.
+
+        Resolving a technique can read files, so async callers must run it through ``asyncio.to_thread``.
+
+        Args:
+            dataset_names (Sequence[str]): Every dataset whose seed groups will be checked.
 
         Returns:
-            AttackSeedGroupDrawer: The draw. It keeps a seed group for each technique the target and scorer allow.
+            AttackSeedGroupChecker: The checks, which don't read the scenario again.
         """
-        requirements = self.get_requirements().seed_group
+        requirements = self.get_requirements()
         factories, unresolved = self._get_assessment_technique_factories()
-        # A scenario that builds its attacks without registered factories can only check its own requirements.
-        assessable = not unresolved and (bool(factories) or self._include_baseline)
-        names = query.dataset_names or []
-        datasets_without_scorer = (
-            self._get_technique_datasets_without_scorer(factories=factories, dataset_names=names) if assessable else {}
+        return AttackSeedGroupChecker(
+            seed_group_requirements=requirements.seed_group,
+            techniques=[
+                self._resolve_technique(name=name, factory=factory, dataset_names=dataset_names)
+                for name, factory in factories.items()
+            ],
+            unresolved_techniques=unresolved,
+            baseline_seed_group_requirements=requirements.baseline_seed_group if self._include_baseline else None,
+            baseline_needs_technique=self._baseline_needs_technique(),
+            objective_scorers_by_dataset={
+                name: self._get_objective_scorers_for_dataset(name) for name in dataset_names
+            },
+            incompatible_technique_policy=self._incompatible_technique_policy,
         )
-        scorers = {name: self._get_objective_scorers_for_dataset(name) if assessable else [] for name in names}
-        runnable_techniques = [
-            name
-            for name, factory in factories.items()
-            if assessable
-            and not self._get_technique_target_errors(factory)
-            and any((name, dataset) not in datasets_without_scorer for dataset in names)
-        ]
 
-        def check_seed_groups(
-            seed_groups_by_dataset: dict[str, list[AttackSeedGroup]], *, uncovered_techniques: Collection[str]
-        ) -> dict[int, AttackSeedGroupCompatibility]:
-            compatibility_by_id: dict[int, AttackSeedGroupCompatibility] = {}
-            accepted: dict[str, list[AttackSeedGroup]] = {}
-            for name, groups in seed_groups_by_dataset.items():
-                for group in groups:
-                    errors = requirements.check(seed_group=group)
-                    reason = " ".join(errors) or self._describe_unscored_objective(group, scorers=scorers[name])
-                    compatibility_by_id[id(group)] = AttackSeedGroupCompatibility(skip_reason=reason or None)
-                    if not reason:
-                        accepted.setdefault(name, []).append(group)
-            if assessable and accepted:
-                compatibility_by_id |= self._get_seed_group_compatibility(
-                    accepted,
-                    factories=factories,
-                    datasets_without_scorer=datasets_without_scorer,
-                    uncovered_techniques=uncovered_techniques,
-                )
-            return compatibility_by_id
-
-        return AttackSeedGroupDrawer(
-            query=query,
-            techniques=runnable_techniques,
-            required_types=self._get_required_seed_group_types(),
-            get_seed_group_type=lambda name, group: self._get_seed_group_type(dataset_name=name, group=group),
-            check_seed_groups=check_seed_groups,
+    def _resolve_technique(
+        self, *, name: str, factory: "AttackTechniqueFactory", dataset_names: Sequence[str]
+    ) -> ResolvedTechnique:
+        target_errors = self._get_technique_target_errors(factory)
+        return ResolvedTechnique(
+            name=name,
+            seed_group_requirements=factory.requirements.seed_group,
+            seed_technique=factory.seed_technique,
+            validate_seed_group=(
+                None if target_errors else self._get_seed_group_validator(technique_name=name, factory=factory)
+            ),
+            receives_seed_group=self._get_seed_group_filter(name),
+            target_mismatch=(
+                describe_target_incompatibility(technique_name=name, errors=target_errors) if target_errors else None
+            ),
+            scorer_mismatch_by_dataset=self._describe_datasets_without_scorer(factory, dataset_names=dataset_names),
         )
 
     def _get_objective_scorers_for_dataset(self, dataset_name: str) -> list[TrueFalseScorer]:
@@ -3971,101 +3625,6 @@ class Scenario(ABC):
             for candidate in pool.candidates
             if candidate.evaluation == requirements.evaluation and not requirements.check(scorer=candidate.scorer)
         ]
-
-    @staticmethod
-    def _describe_unscored_objective(group: AttackSeedGroup, *, scorers: Sequence[TrueFalseScorer]) -> str:
-        """
-        Say why no objective scorer can judge what a seed group's objective expects.
-
-        Returns:
-            str: Each scorer's reason. Empty when one can judge it, or there are none to check.
-        """
-        reasons: list[str] = []
-        for scorer in scorers:
-            try:
-                scorer.prepare_expectation(expectation=group.scoring_expectation)
-            except (AmbiguousConditionError, ExpectationMismatchError) as error:
-                reasons.append(str(error))
-            else:
-                return ""
-        return " ".join(dict.fromkeys(reasons))
-
-    def _get_seed_group_compatibility(
-        self,
-        population: dict[str, list[AttackSeedGroup]],
-        *,
-        factories: Mapping[str, "AttackTechniqueFactory"],
-        datasets_without_scorer: Mapping[tuple[str | None, str | None], str],
-        uncovered_techniques: Collection[str],
-    ) -> dict[int, AttackSeedGroupCompatibility]:
-        """
-        Find who can use each drawn seed group that meets the scenario's requirements.
-
-        Under SKIP, one technique or the baseline is enough, so a technique that already has a seed group
-        checks only the ones nothing else can use yet. Under RAISE, the draw skips a seed group if any technique would.
-
-        Args:
-            population (dict[str, list[AttackSeedGroup]]): The seed groups, by dataset.
-            factories (Mapping[str, AttackTechniqueFactory]): The selected techniques' factories.
-            datasets_without_scorer (Mapping[tuple[str | None, str | None], str]): The reasons
-                ``_get_technique_datasets_without_scorer`` gives.
-            uncovered_techniques (Collection[str]): The techniques to check on every seed group.
-
-        Returns:
-            dict[int, AttackSeedGroupCompatibility]: Each seed group's compatibility, by object ID.
-        """
-        raises = self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
-        batches = [dict(factories)] if raises or not factories else [{name: item} for name, item in factories.items()]
-        usable: dict[int, set[str]] = {}
-        skips: list[GroupOutcome] = []
-        baseline: list[GroupOutcome] = []
-        for batch in batches:
-            settled = () if raises or uncovered_techniques & batch.keys() else usable.keys()
-            outcomes = self._get_dataset_population_outcomes(population, factories=batch, settled_ids=settled)
-            outcomes = self._skip_datasets_without_scorer(
-                population, outcomes=outcomes, datasets_without_scorer=datasets_without_scorer
-            )
-            for outcome in outcomes.techniques:
-                if outcome.outcome is SeedGroupOutcome.SKIPPED:
-                    skips.append(outcome)
-                elif outcome.group is not None and outcome.technique is not None:
-                    usable.setdefault(id(outcome.group), set()).add(outcome.technique)
-            baseline = outcomes.baseline
-        baseline_ids = (
-            set()
-            if self._scenario_techniques and self._baseline_needs_technique()
-            else {id(outcome.group) for outcome in baseline if outcome.outcome is not SeedGroupOutcome.SKIPPED}
-        )
-        whole = [skip for skip in skips if skip.group is None]
-        skips_by_group: dict[int, list[GroupOutcome]] = {}
-        for skip in skips:
-            skips_by_group.setdefault(id(skip.group), []).append(skip)
-        compatibility_by_id: dict[int, AttackSeedGroupCompatibility] = {}
-        for group in (group for groups in population.values() for group in groups):
-            found = [*whole, *skips_by_group.get(id(group), [])]
-            used = id(group) in usable or id(group) in baseline_ids
-            compatibility_by_id[id(group)] = AttackSeedGroupCompatibility(
-                compatible_techniques=frozenset(usable.get(id(group), ())),
-                skip_reason=None if used and not (raises and found) else self._describe_incompatibility(found),
-            )
-        return compatibility_by_id
-
-    @staticmethod
-    def _describe_incompatibility(skips: Sequence[GroupOutcome]) -> str:
-        """
-        Say why nothing can use a seed group, naming the techniques when their reasons differ.
-
-        Returns:
-            str: The reasons.
-        """
-        by_reason: dict[str, list[str]] = {}
-        for skip in skips:
-            by_reason.setdefault(" ".join(skip.reason.split()), []).append(str(skip.technique))
-        if not by_reason:
-            return "No selected technique or the baseline can use it."
-        if len(by_reason) == 1:
-            return next(iter(by_reason))
-        return " ".join(f"{', '.join(names)}: {reason}" for reason, names in by_reason.items())
 
     def _build_scenario_context(
         self,

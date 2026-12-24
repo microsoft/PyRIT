@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
@@ -27,7 +26,6 @@ from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import IncompatibleTechniqueError, IncompatibleTechniquePolicy
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_compatibility import GroupOutcome, PopulationOutcomes
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
@@ -44,7 +42,7 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from pyrit.models import BoundedDatasetSize
     from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -264,35 +262,16 @@ class Biosafety(Scenario):
         )
         return CompatibleScorers(candidates=(over_refusal, harmful_compliance))
 
-    def _get_dataset_population_outcomes(
-        self,
-        population: dict[str, list[AttackSeedGroup]],
-        *,
-        factories: Mapping[str, AttackTechniqueFactory],
-        settled_ids: Collection[int] = frozenset(),
-    ) -> PopulationOutcomes:
+    def _get_seed_group_filter(self, technique_name: str) -> Callable[[AttackSeedGroup], bool] | None:
         """
-        Assess direct sending on every objective, and other techniques only on objectives without ``Refuses``.
+        Give techniques other than direct sending only objectives without ``Refuses``.
 
-        Launch gives objectives that declare ``Refuses`` to direct sending alone, so no other technique
-        skips them, even one the objective target can't run: its skip covers only the objectives it gets.
+        So no other technique skips an objective that declares ``Refuses``, even one the objective target can't run.
 
         Returns:
-            PopulationOutcomes: Each selected technique's outcomes, in selection order.
+            Callable[[AttackSeedGroup], bool] | None: Whether the technique gets an objective. None for direct sending.
         """
-        refuse = _objectives_of_kind(population, refuses=False)
-        techniques: list[GroupOutcome] = []
-        for name, factory in factories.items():
-            groups = population if name == _DIRECT_TECHNIQUE else refuse
-            outcomes = super()._get_dataset_population_outcomes(
-                groups, factories={name: factory}, settled_ids=settled_ids
-            )
-            for outcome in outcomes.techniques:
-                if outcome.group is None:
-                    techniques.extend(replace(outcome, group=group) for rows in groups.values() for group in rows)
-                else:
-                    techniques.append(outcome)
-        return PopulationOutcomes(techniques=techniques, baseline=[])
+        return None if technique_name == _DIRECT_TECHNIQUE else lambda group: not _declares_refuses(group)
 
     def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         """

@@ -146,7 +146,7 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 - `required_techniques` names the techniques every selection must include, because the scenario can't run
   without them (Biosafety requires `prompt_sending`). It reads no datasets, so readiness reports a missing one
   and launch rejects it with the same wording. A rule about which groups a selected technique gets is not a
-  selection requirement: assess it in `_get_dataset_population_outcomes`, from each group alone, so a group
+  selection requirement: return it from `_get_seed_group_filter`, which decides from each group alone, so a group
   gets the same answer whichever others are checked with it. A rule about the drawn sample as a whole goes in
   `_validate_dataset_assessment_population` (see `Biosafety` for both).
 - Unmet requirements block the run under either incompatible technique policy, except
@@ -219,10 +219,12 @@ never a reason to refuse the run. The result has an entry for every chosen datas
   type found is refused.
 - **Techniques.** The draw then keeps at least one seed group for each selected technique while the
   maximum allows. A technique that gets none never refuses a run; the report names it.
-- **Checks.** The draw checks sets of about 50 groups through `_get_dataset_population_outcomes`, then
-  runs `_check_dataset_population` once on what it drew. A `_validate_dataset_assessment_population`
-  override therefore sees the drawn sample, not the whole population, so it must not refuse a sample
-  for something the user can't change.
+- **Checks.** `AttackSeedGroupChecker` decides which seed groups a run can use, for the draw, launch, readiness
+  and the marks on each group. The scenario only resolves what the checker needs (`_create_seed_group_checker`),
+  so change an answer through a hook it reads, such as `_get_seed_group_filter` or `_get_seed_group_validator`.
+  The draw checks about 50 groups at a time, then runs `_validate_dataset_assessment_population` once on what
+  it drew. An override therefore sees the drawn sample, not the whole population, so it must not refuse a
+  sample for something the user can't change.
 - **The report.** Readiness and launch run the same draw and return the same `SeedGroupDrawReport`: what was
   checked and kept, a line for each chosen dataset, and why groups were skipped. Launch saves its
   sample with the run under `SEED_GROUP_DRAW_METADATA_KEY`; readiness discards its own. They are two random

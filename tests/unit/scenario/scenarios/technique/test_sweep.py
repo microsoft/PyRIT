@@ -730,29 +730,6 @@ async def test_a_capped_pool_run_draws_only_groups_its_attacks_will_send_async(
 
 
 @pytest.mark.parametrize("policy", [IncompatibleTechniquePolicy.SKIP, IncompatibleTechniquePolicy.RAISE])
-def test_launch_checks_later_techniques_only_on_groups_still_without_one_under_skip(
-    policy: IncompatibleTechniquePolicy, catalog: AttackTechniqueRegistry
-) -> None:
-    _register_prompted_probe(catalog)
-    scenario = _stop_on_success_sweep(
-        target=MockPromptTarget(), objectives=["A"], include_baseline=True, techniques=("prompted_probe", "light_probe")
-    )
-    scenario._resolve_runtime_configuration(require_objective_target=True)
-    scenario._incompatible_technique_policy = policy
-    prompted, bare = _seed_group("P", with_prompt=True), _seed_group("O")
-    population = {"d": [prompted, bare]}
-    factories = scenario._get_dataset_technique_factories()
-
-    outcomes = scenario._get_launch_outcomes(population, factories=factories)
-
-    checked = [(outcome.technique, outcome.group.objective.value) for outcome in outcomes.techniques if outcome.group]
-    every = [("prompted_probe", "P"), ("prompted_probe", "O"), ("light_probe", "P"), ("light_probe", "O")]
-    assert checked == [pair for pair in every if policy is IncompatibleTechniquePolicy.RAISE or pair != every[2]]
-    full = scenario._get_dataset_population_outcomes(population, factories=factories)
-    assert scenario._get_population_coverage(outcomes) == scenario._get_population_coverage(full)
-
-
-@pytest.mark.parametrize("policy", [IncompatibleTechniquePolicy.SKIP, IncompatibleTechniquePolicy.RAISE])
 async def test_stop_on_success_handles_a_technique_the_datasets_judge_cannot_score_async(
     policy: IncompatibleTechniquePolicy, catalog: AttackTechniqueRegistry, caplog: pytest.LogCaptureFixture
 ) -> None:

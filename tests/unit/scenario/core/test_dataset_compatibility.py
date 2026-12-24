@@ -51,7 +51,7 @@ from pyrit.scenario.core import (
     ScenarioRequiredData,
     override_default_adversarial_target,
 )
-from pyrit.scenario.core.dataset_compatibility import assess_candidate_profiles
+from pyrit.scenario.core.dataset_compatibility import AttackSeedGroupChecker, assess_candidate_profiles
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.scenarios.airt import Multilingual, Scam
 from pyrit.scenario.scenarios.foundry import AssertPolicy
@@ -359,21 +359,39 @@ async def test_a_draw_gives_a_technique_the_only_seed_group_it_can_use_async() -
     assert _units_by_technique(scenario) == {"objective_only": 1}
 
 
-@pytest.mark.parametrize("method", ["_create_seed_group_drawer", "_get_seed_group_compatibility"])
-async def test_launch_checks_drawn_seed_groups_off_the_event_loop_async(method: str) -> None:
-    await _store_async(_groups(), dataset_name="cases")
-    scenario = _scenario(seeds=SeedGroupQuery(dataset_names=["cases"], max_total=1))
-    original = getattr(AssertPolicy, method)
-    threads: list[int] = []
+@pytest.mark.parametrize("use", ["launch a draw", "launch a selection", "readiness", "row marks"])
+async def test_seed_groups_are_checked_off_the_event_loop_async(use: str) -> None:
+    groups = _groups()
+    await _store_async(groups, dataset_name="cases")
+    query = SeedGroupQuery(dataset_names=["cases"], max_total=1)
+    scenario = _scenario(seeds=query if use == "launch a draw" else groups)
+    threads: dict[str, set[int]] = {}
 
-    def record_thread(self: AssertPolicy, *args: Any, **kwargs: Any) -> Any:
-        threads.append(threading.get_ident())
-        return original(self, *args, **kwargs)
+    def record_thread(owner: type, method: str) -> Any:
+        original = getattr(owner, method)
 
-    with patch.object(AssertPolicy, method, record_thread):
-        await scenario.initialize_async()
-    assert threads
-    assert threading.get_ident() not in threads
+        def call(*args: Any, **kwargs: Any) -> Any:
+            threads.setdefault(method, set()).add(threading.get_ident())
+            return original(*args, **kwargs)
+
+        return patch.object(owner, method, call)
+
+    with (
+        record_thread(Scenario, "_create_seed_group_checker"),
+        record_thread(AttackSeedGroupChecker, "check_selection"),
+        record_thread(AttackSeedGroupChecker, "check_drawn_seed_groups"),
+        record_thread(AttackSeedGroupChecker, "get_issues"),
+    ):
+        if use == "readiness":
+            await scenario.get_readiness_async()
+        elif use == "row marks":
+            scenario._resolve_runtime_configuration(require_objective_target=True)
+            await scenario.assess_seed_groups_async(seed_groups=groups)
+        else:
+            await scenario.initialize_async()
+    check = {"launch a draw": "check_drawn_seed_groups", "row marks": "get_issues"}.get(use, "check_selection")
+    assert {"_create_seed_group_checker", check} <= threads.keys()
+    assert threading.get_ident() not in set().union(*threads.values())
 
 
 async def test_a_draw_fills_its_maximum_with_seed_groups_that_fit_async() -> None:
