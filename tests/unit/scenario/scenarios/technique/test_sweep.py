@@ -5,6 +5,7 @@
 
 import asyncio
 import logging
+import re
 import threading
 from collections import Counter
 from collections.abc import Iterator
@@ -13,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, patch_resolved_attack_groups
 
 from pyrit.analytics import compute_scenario_statistics
 from pyrit.backend.services import ScenarioRunService
@@ -128,7 +129,7 @@ async def test_missing_population_asks_for_a_dataset_before_preparation_async() 
     with pytest.raises(ValueError, match=r"^Select a dataset\.$"):
         await scenario.get_run_size_estimate_async()
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("Prepared data")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Prepared data")),
         pytest.raises(ValueError, match=r"^Select a dataset\.$"),
     ):
         await scenario.initialize_async()
@@ -138,7 +139,7 @@ def test_missing_scorer_remediation_does_not_offer_a_rubric_scorer() -> None:
     TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="objective_scorer_chat")
     scenario = Sweep()
     _configure_inline(scenario=scenario, target=MockPromptTarget())
-    issues = [issue for issue in scenario.get_readiness().issues if issue.role == "objective_scorer"]
+    issues = [issue for issue in scenario._get_configuration_readiness().issues if issue.role == "objective_scorer"]
     assert [issue.remediation for issue in issues] == [
         "Select an objective scorer, or register a default objective scorer."
     ]
@@ -150,7 +151,7 @@ async def test_missing_techniques_are_rejected_before_preparation_async() -> Non
     scenario = Sweep(objective_scorer=SubStringScorer(substring="default"))
     _configure_inline(scenario=scenario, target=target)
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("Prepared data")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Prepared data")),
         pytest.raises(ValueError, match="requires registered attack techniques"),
     ):
         await scenario.initialize_async()
@@ -543,7 +544,34 @@ async def test_stop_on_success_refuses_to_start_when_no_selected_technique_can_r
     scenario = _stop_on_success_sweep(
         target=target, objectives=["A", "B"], include_baseline=include_baseline, techniques=("prompted_probe",)
     )
-    with pytest.raises(IncompatibleTechniqueError, match="no usable selected techniques"):
+    with pytest.raises(IncompatibleTechniqueError, match="No usable selected techniques"):
+        await scenario.initialize_async()
+    assert target.prompt_sent == []
+
+
+async def test_stop_on_success_readiness_refuses_a_stored_selection_no_technique_can_run_async(
+    sqlite_instance: SQLiteMemory, catalog: AttackTechniqueRegistry
+) -> None:
+    _register_prompted_probe(catalog)
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value=value, dataset_name="objectives") for value in ("A", "B")], added_by="test"
+    )
+    target = _ScriptedTarget()
+    scenario = Sweep(objective_scorer=SubStringScorer(substring="achieved"))
+    scenario.set_params_from_args(
+        args={
+            "objective_target": target,
+            "scenario_techniques": [scenario._technique_class["prompted_probe"]],
+            "dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name="objectives")]),
+            "stop_on_success": True,
+        }
+    )
+
+    expected = "No usable selected techniques.*'prompted_probe' skips 2 group"
+    readiness = await scenario.get_readiness_async()
+    assert [issue.role for issue in readiness.issues] == ["datasets"]
+    assert re.search(expected, readiness.issues[0].reason)
+    with pytest.raises(IncompatibleTechniqueError, match=expected):
         await scenario.initialize_async()
     assert target.prompt_sent == []
 
@@ -555,7 +583,12 @@ async def test_stop_on_success_refuses_to_start_when_no_selected_technique_can_r
         (
             False,
             {"B": ["prompted_probe"]},
-            ["Dataset 'inline': skipped 2 objective(s) that no selected technique can run."],
+            [
+                (
+                    "Dataset 'inline': excluding 2 group(s) that no selected technique or baseline can use before "
+                    "sampling. 'prompted_probe' skips 2 group(s): A stored user prompt is required."
+                )
+            ],
         ),
     ],
 )
@@ -579,8 +612,12 @@ async def test_stop_on_success_runs_an_objective_no_technique_can_run_only_as_it
     assert {
         attack.seed_groups[0].objective.value: _child_names(attack) for attack in scenario._atomic_attacks
     } == expected_attempts
-    sweep_warnings = [record.getMessage() for record in caplog.records if record.name == Sweep.__module__]
-    assert sweep_warnings == expected_warnings
+    launch_warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name in {Sweep.__module__, "pyrit.scenario.core.scenario"} and record.levelno == logging.WARNING
+    ]
+    assert launch_warnings == expected_warnings
 
 
 async def test_stop_on_success_tries_each_technique_once_for_identical_seed_groups_async() -> None:
@@ -684,9 +721,7 @@ async def test_stop_on_success_judges_every_attempt_with_its_datasets_pool_score
         "violence_set": [_seed_group("violence objective")],
     }
     scenario = Sweep(objective_scorer=pool)
-    with patch.object(
-        DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", new_callable=AsyncMock, return_value=groups
-    ):
+    with patch_resolved_attack_groups(groups):
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
@@ -714,6 +749,55 @@ async def test_stop_on_success_judges_every_attempt_with_its_datasets_pool_score
         assert isinstance(sequence, SequentialAttack)
         assert _child_names(attack) == ["baseline", "light_probe"]
         assert [child.objective_scorer for child in sequence._child_attacks] == [judge, judge]
+
+
+@pytest.mark.parametrize(("stop_on_success", "kept"), [(False, {"P0", "P1", "P2", "P3"}), (True, None)])
+async def test_a_capped_pool_run_samples_only_groups_its_attacks_will_send_async(
+    stop_on_success: bool, kept: set[str] | None, catalog: AttackTechniqueRegistry
+) -> None:
+    # A pool's baseline sends only what a technique runs, except with stop_on_success, which tries it on everything.
+    _register_prompted_probe(catalog)
+    groups = [_seed_group(f"O{index}") for index in range(4)]
+    groups += [_seed_group(f"P{index}", with_prompt=True) for index in range(4)]
+    scenario = Sweep(
+        objective_scorer=CompatibleScorers(candidates=[ScorerCandidate(scorer=SubStringScorer(substring="x"))])
+    )
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [scenario._technique_class["prompted_probe"]],
+            "dataset_config": DatasetAttackConfiguration(seed_groups=groups, max_total=4 if kept else "all"),
+            "include_baseline": True,
+            "stop_on_success": stop_on_success,
+        }
+    )
+    await scenario.initialize_async()
+
+    sent = {group.objective.value for attack in scenario._atomic_attacks for group in attack.seed_groups}
+    assert sent == (kept or {group.objective.value for group in groups})
+
+
+@pytest.mark.parametrize("policy", [IncompatibleTechniquePolicy.SKIP, IncompatibleTechniquePolicy.RAISE])
+def test_launch_checks_later_techniques_only_on_groups_still_without_one_under_skip(
+    policy: IncompatibleTechniquePolicy, catalog: AttackTechniqueRegistry
+) -> None:
+    _register_prompted_probe(catalog)
+    scenario = _stop_on_success_sweep(
+        target=MockPromptTarget(), objectives=["A"], include_baseline=True, techniques=("prompted_probe", "light_probe")
+    )
+    scenario._resolve_runtime_configuration(require_objective_target=True)
+    scenario._incompatible_technique_policy = policy
+    prompted, bare = _seed_group("P", with_prompt=True), _seed_group("O")
+    population = {"d": [prompted, bare]}
+    factories = scenario._get_dataset_technique_factories()
+
+    outcomes = scenario._get_launch_outcomes(population, factories=factories)
+
+    checked = [(outcome.technique, outcome.group.objective.value) for outcome in outcomes.techniques if outcome.group]
+    every = [("prompted_probe", "P"), ("prompted_probe", "O"), ("light_probe", "P"), ("light_probe", "O")]
+    assert checked == [pair for pair in every if policy is IncompatibleTechniquePolicy.RAISE or pair != every[2]]
+    full = scenario._get_dataset_population_outcomes(population, factories=factories)
+    assert scenario._get_population_coverage(outcomes) == scenario._get_population_coverage(full)
 
 
 @pytest.mark.parametrize("policy", [IncompatibleTechniquePolicy.SKIP, IncompatibleTechniquePolicy.RAISE])
@@ -904,7 +988,7 @@ def test_readiness_needs_only_the_targets_the_datasets_selected_judge_requires(
         }
     )
 
-    roles = {issue.role for issue in scenario.get_readiness().issues}
+    roles = {issue.role for issue in scenario._get_configuration_readiness().issues}
     assert ("adversarial_target" in roles) is not stop_on_success
 
 

@@ -7,7 +7,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -18,6 +18,13 @@ from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.executor.promptgen.target_objective_generator import TargetObjectiveGeneratorContext
 from pyrit.memory import MemoryInterface
 from pyrit.models import JsonResponseConfig, Message, MessagePiece, SeedPrompt
+from pyrit.prompt_target import (
+    CapabilityHandlingPolicy,
+    CapabilityName,
+    TargetCapabilities,
+    TargetConfiguration,
+    UnsupportedCapabilityBehavior,
+)
 
 
 @contextmanager
@@ -283,6 +290,60 @@ value: |
                 target=MockPromptTarget(),
                 system_prompt="Generate objectives.",  # type: ignore[arg-type]
             )
+
+    @pytest.mark.parametrize(
+        ("capabilities", "missing"),
+        [
+            pytest.param(TargetCapabilities(supports_system_prompt=True), "supports_multi_turn", id="no_multi_turn"),
+            # The default policy raises for a missing system prompt, so the target neither has nor adapts one.
+            pytest.param(TargetCapabilities(supports_multi_turn=True), "supports_system_prompt", id="no_system_prompt"),
+        ],
+    )
+    async def test_target_without_what_generation_needs_rejected_before_send_async(
+        self, capabilities: TargetCapabilities, missing: str
+    ) -> None:
+        target = MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=capabilities))
+        # Building the generator doesn't check the target; generating does, before anything is sent.
+        generator = TargetObjectiveGenerator(target=target)
+        with (
+            patch.object(target, "set_system_prompt_async", new_callable=AsyncMock) as setup,
+            pytest.raises(ValueError, match=missing),
+        ):
+            await generator.execute_async(instructions="Test", count=1)
+        setup.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("capabilities", "adapted", "accepted"),
+        [
+            # set_system_prompt_async needs a native conversation to store the system prompt in.
+            pytest.param(
+                TargetCapabilities(supports_system_prompt=True, supports_editable_history=True),
+                CapabilityName.MULTI_TURN,
+                False,
+                id="adapted_multi_turn",
+            ),
+            pytest.param(
+                TargetCapabilities(supports_multi_turn=True, supports_editable_history=True),
+                CapabilityName.SYSTEM_PROMPT,
+                True,
+                id="adapted_system_prompt",
+            ),
+        ],
+    )
+    def test_generation_needs_a_native_conversation_and_takes_an_adapted_system_prompt(
+        self, capabilities: TargetCapabilities, adapted: CapabilityName, accepted: bool
+    ) -> None:
+        target = MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=capabilities,
+                policy=CapabilityHandlingPolicy(behaviors={adapted: UnsupportedCapabilityBehavior.ADAPT}),
+            )
+        )
+        # The target adapts the capability, so only a native requirement refuses it.
+        target.configuration.ensure_can_handle(capability=adapted)
+        errors = TargetObjectiveGenerator.TARGET_REQUIREMENTS.check(target=target)
+        assert errors == ([] if accepted else [ANY])
+        assert all(f"natively support '{adapted.value}'" in error for error in errors)
 
     def test_nontext_system_prompt_rejected(self) -> None:
         with pytest.raises(ValueError, match="non-empty text"):

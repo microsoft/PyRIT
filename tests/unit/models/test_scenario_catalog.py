@@ -17,12 +17,15 @@ from pyrit.models import (
     ScenarioDatasetSizeEstimate,
     ScenarioDatasetSummary,
     ScenarioDefaultRunSizeEstimate,
+    ScenarioExactSelection,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateCondition,
     ScenarioRunSizeEstimateRequest,
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
+    SeedGroupIssue,
+    SeedGroupOutcome,
 )
 from pyrit.models.catalog import RunScenarioRequest
 
@@ -440,3 +443,27 @@ def test_estimate_request_reuses_dataset_filter_validation() -> None:
     """Configured estimates reject the same unsupported dataset filters as launches."""
     with pytest.raises(ValidationError, match="Unknown dataset filter 'unknown'"):
         ScenarioRunSizeEstimateRequest(dataset_filters={"unknown": ["value"]})
+
+
+def test_exact_selection_support_follows_the_reason() -> None:
+    """A scenario supports exact selection exactly when it gives no reason it can't."""
+    assert ScenarioExactSelection().model_dump() == {
+        "unsupported_reason": None,
+        "max_seed_groups": 100,
+        "supported": True,
+    }
+    refused = ScenarioExactSelection(unsupported_reason="Encoding builds its prompts from its own fixed datasets.")
+    assert refused.supported is False
+
+
+def test_seed_group_issue_names_its_position_and_outcome() -> None:
+    """A seed-group issue round-trips by position, technique, and outcome."""
+    issue = SeedGroupIssue(index=2, technique="crescendo", outcome=SeedGroupOutcome.SKIPPED, reason="Needs text.")
+    assert issue.model_dump(mode="json") == {
+        "index": 2,
+        "technique": "crescendo",
+        "outcome": "skipped",
+        "reason": "Needs text.",
+    }
+    with pytest.raises(ValidationError):
+        SeedGroupIssue(index=-1, technique=None, outcome=SeedGroupOutcome.REJECTED, reason="Bad.")

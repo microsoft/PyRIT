@@ -3,9 +3,10 @@
 
 """RapidResponse with an objective scorer pool: selection, readiness, identity, run plan, and resume."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.mocks import patch_resolved_attack_groups
 
 from pyrit.models import (
     AttackSeedGroup,
@@ -19,7 +20,12 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import CompoundDatasetAttackConfiguration, DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import (
+    CompoundDatasetAttackConfiguration,
+    DatasetAttackConfiguration,
+    DatasetSource,
+    ScenarioRequirements,
+)
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.atomic_attack import compute_atomic_group_id
 from pyrit.scenario.scenarios.airt import Cyber, Jailbreak, Leakage, RapidResponse
@@ -104,12 +110,7 @@ GROUPS = {
 async def _initialize(scenario: RapidResponse, *, target, dataset_config, groups=None) -> RapidResponse:
     from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 
-    with patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value=groups or GROUPS,
-    ):
+    with patch_resolved_attack_groups(groups or GROUPS):
         scenario.set_params_from_args(
             args={
                 "objective_target": target,
@@ -140,9 +141,7 @@ async def test_scenarios_that_do_not_check_dataset_scorer_requirements_reject_th
 async def test_opted_in_scenarios_judge_each_dataset_with_its_bound_scorer(scenario_class, objective_target, judges):
     hate, violence = judges
     scenario = scenario_class(objective_scorer=_pool(hate, violence))
-    with patch.object(
-        DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", new_callable=AsyncMock, return_value=GROUPS
-    ):
+    with patch_resolved_attack_groups(GROUPS):
         scenario.set_params_from_args(
             args={"objective_target": objective_target, "dataset_config": _dataset_config(), "include_baseline": True}
         )
@@ -316,7 +315,7 @@ class TestRapidResponseScorerPool:
         scenario = RapidResponse(objective_scorer=_pool(hate, violence))
         scenario.set_params_from_args(args={"objective_target": objective_target, "dataset_config": _dataset_config()})
 
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
 
         candidates = {
             binding.role: (binding.component, binding.identifier.hash)
@@ -455,8 +454,8 @@ class TestRapidResponseScorerPool:
         with (
             patch.object(
                 RapidResponse,
-                "_get_objective_scorer_requirements",
-                return_value=ScorerRequirements(evaluation="harm.self_harm"),
+                "REQUIREMENTS",
+                ScenarioRequirements(objective_scorer=ScorerRequirements(evaluation="harm.self_harm")),
             ),
             pytest.raises(ValueError, match=r"'harm\.self_harm' \(required by the scenario\)"),
         ):

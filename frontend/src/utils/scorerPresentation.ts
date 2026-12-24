@@ -22,6 +22,14 @@ export function scorerNameReference(
   return { registry_name: name, identifier_hash: scorer?.identifier.hash ?? '' }
 }
 
+/** A preset's scorer name as a reference readiness can check, or null when no scorer here has the name. */
+export function registeredScorerReference(
+  name: string | null | undefined, scorers: ScorerInstance[],
+): RegisteredComponentReference | null {
+  const reference = scorerNameReference(name, scorers)
+  return reference?.identifier_hash ? reference : null
+}
+
 export function isEligibleChatScorer(scorer: ScorerInstance): boolean {
   return scorer.identifier.scorer_type === 'true_false' && !scorer.chat_scoring_disabled_reason
 }

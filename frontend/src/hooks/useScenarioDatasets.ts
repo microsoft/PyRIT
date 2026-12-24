@@ -111,7 +111,7 @@ export function useScenarioDatasets(scenarioName: string, enabled = true) {
           key,
           generation: runtime.generation,
           scenarioName,
-          items: data.items.filter((item) => item.selection_key !== 'dataset:unnamed'),
+          items: data.items.filter((item) => item.dataset_name !== null),
           error: null,
         })
       } catch (err: unknown) {

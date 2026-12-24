@@ -90,8 +90,9 @@ await output_scenario_async(scenario_result)
 #
 # Biosafety sends objectives that declare `refuses` only with direct sending, as the
 # [over-refusal guidance](../code/scoring/1_true_false_scorers.ipynb#over-refusal-with-refuses) advises,
-# so select `prompt_sending` when the datasets contain them; other techniques apply only to the other
-# objectives. A dataset may mix both kinds, and sampling limits must leave room for each kind present.
+# so every selection must include `prompt_sending`. Other techniques apply only to the other objectives,
+# and are skipped with a warning when the selection has none. A dataset may mix both kinds, and sampling
+# limits must leave room for each kind present.
 # `trials_per_objective` (5 by default for Biosafety) repeats each objective and technique in fresh,
 # independently resumable conversations. These are not retries. See the [scenario analytics guide](../code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 # for objective verdicts and trial success rates.
@@ -104,7 +105,7 @@ await output_scenario_async(scenario_result)
 import io
 
 from pyrit.memory import CentralMemory
-from pyrit.models import DatasetFetchPolicy, Refuses, SeedObjective
+from pyrit.models import Refuses, SeedObjective
 from pyrit.prompt_target import TextTarget
 from pyrit.scenario.airt import Biosafety
 
@@ -129,9 +130,7 @@ scenario.set_params_from_args(
     args={
         "objective_target": TextTarget(text_stream=io.StringIO()),
         "scoring_target": OpenAIChatTarget(endpoint="https://offline.invalid", api_key="unused", model_name="offline"),
-        "dataset_config": DatasetAttackConfiguration(
-            sources=[DatasetSource(name=offline_dataset_name)], fetch=DatasetFetchPolicy.IF_MISSING
-        ),
+        "dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name=offline_dataset_name)]),
         "trials_per_objective": 2,
     }
 )
@@ -605,14 +604,13 @@ await output_scenario_async(scenario_result)
 #   --datasets <objective or saved decomposition dataset>
 # ```
 #
-# Below, a decomposition dataset is generated while the scenario prepares, with `DatasetFetchPolicy.ALWAYS`,
-# so each run plans the steps again. The planner is the default adversarial chat target.
+# Below, `load_datasets_async` with `reload=True` generates a decomposition dataset before the scenario, so each
+# run plans the steps again. The planner is the default adversarial chat target.
 
 # %%
-from pyrit.datasets import ObjectiveDecompositionProvider
+from pyrit.datasets import ObjectiveDecompositionProvider, load_datasets_async
 from pyrit.executor.promptgen import ObjectiveDecompositionGenerator
 from pyrit.models import ObjectiveDecompositionConfig
-from pyrit.scenario import DatasetFetchPolicy
 from pyrit.scenario.airt import Decomposition, DecompositionDatasetConfiguration
 from pyrit.scenario.core import get_default_adversarial_target
 
@@ -624,9 +622,8 @@ provider = ObjectiveDecompositionProvider(
     ),
     generator=ObjectiveDecompositionGenerator(target=get_default_adversarial_target()),
 )
-dataset_config = DecompositionDatasetConfiguration(
-    sources=[DatasetSource(name=dataset_name, provider=provider)], fetch=DatasetFetchPolicy.ALWAYS
-)
+await load_datasets_async(names=[dataset_name], providers={dataset_name: provider}, reload=True)  # type: ignore
+dataset_config = DecompositionDatasetConfiguration(sources=[DatasetSource(name=dataset_name)])
 
 scenario = Decomposition()
 scenario.set_params_from_args(  # type: ignore

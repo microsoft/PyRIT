@@ -263,9 +263,11 @@ class TestCreatePreset:
         assert response.status_code == 403
         service.save_preset_async.assert_not_called()
 
-    def test_an_unknown_field_is_rejected(self, client: TestClient, service: MagicMock) -> None:
-        payload = _preset().model_dump()
-        payload["tecniques"] = ["crescendo"]
+    @pytest.mark.parametrize("field", [{"tecniques": ["crescendo"]}, {"datasets": {"fetch": "if_missing"}}])
+    def test_an_unknown_field_is_rejected(
+        self, client: TestClient, service: MagicMock, field: dict[str, object]
+    ) -> None:
+        payload = {**_preset().model_dump(), **field}
 
         response = client.post("/api/scenario-presets", json=payload)
 

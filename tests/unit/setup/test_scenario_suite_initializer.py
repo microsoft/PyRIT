@@ -4,6 +4,7 @@
 """Fixed suite contents, registration, and main's ordinary launch path."""
 
 import asyncio
+import json
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -207,6 +208,24 @@ async def test_stored_documents_shadow_registrations_without_blocking_startup_as
     assert shadowed is not None and shadowed.origin == "stored" and shadowed.preset == stored_preset
     stored_suite = await asyncio.to_thread(suites.get_suite, name=SUITE)
     assert stored_suite is not None and stored_suite.origin == "stored"
+
+
+def test_a_copy_saved_with_a_dataset_fetch_setting_still_loads(tmp_path: Path) -> None:
+    # What a deployment holds after an operator saved the shipped preset while presets still stored ``fetch``.
+    shipped = HorizontalTechniquesSuite.build()[1][0]
+    document = {**shipped.model_dump(mode="json", exclude_none=True), "schema_version": 1}
+    del document["name"]
+    document["datasets"] = {
+        "fetch": "if_missing",
+        "max_per_dataset": "all",
+        "max_total": "all",
+        "sources": [{"max_size": "default", "name": "airt_harms"}],
+    }
+    (tmp_path / f"{shipped.name}.json").write_text(json.dumps(document), encoding="utf-8")
+
+    stored = ScenarioPresetStorage(source=str(tmp_path)).load_preset(name=shipped.name)
+
+    assert stored is not None and stored.preset == shipped
 
 
 @pytest.mark.usefixtures("isolated_registries", "patch_central_database")
