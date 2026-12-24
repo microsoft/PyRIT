@@ -107,4 +107,15 @@ export const useAgentConversationStyles = makeStyles({
   lookupFailed: {
     color: tokens.colorPaletteRedForeground1,
   },
+  proposalGroup: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: tokens.spacingVerticalXS,
+  },
+  proposals: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXS,
+  },
 })

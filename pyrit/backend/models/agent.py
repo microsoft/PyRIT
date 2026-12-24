@@ -6,10 +6,10 @@ REST request and response types for the agent endpoints.
 """
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from pyrit.backend.models.attacks import MessageView
 from pyrit.backend.models.common import IdentifierStr, PaginationInfo
@@ -17,8 +17,10 @@ from pyrit.models import (
     CoPyRITAgentLookup,
     CoPyRITAgentMessageDetails,
     CoPyRITAgentTurnOutcome,
+    CoPyRITFindingValues,
     CoPyRITPageReference,
 )
+from pyrit.models.agent_approval import CoPyRITAgentCall, CoPyRITAgentCallStatus
 from pyrit.models.agent_conversation import utf16_bound
 
 MAX_AGENT_MESSAGE_LENGTH = 8_000
@@ -51,6 +53,42 @@ class AgentTurnRequest(BaseModel):
     page_reference: CoPyRITPageReference | None = Field(
         None, description="The attack, scan, or other page the operator is viewing, to tell the agent"
     )
+    revises_proposal_id: UUID | None = Field(None, description="The pending proposal selected for revision")
+
+
+class AgentCallApproval(BaseModel):
+    """Only the owner-reviewed values can change. The saved proposal fixes all record IDs and versions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    values: CoPyRITFindingValues | None = Field(None, description="Reviewed fields, omitted for evidence links")
+
+
+class AgentCallView(BaseModel):
+    """The approval card, without internal ownership and tool loop identifiers."""
+
+    id: UUID
+    sequence: int
+    operation: str
+    arguments: dict[str, Any]
+    review: dict[str, Any]
+    status: CoPyRITAgentCallStatus
+    result: dict[str, Any] | None
+    detail: str | None
+    revises_proposal_id: UUID | None
+
+    @classmethod
+    def from_call(cls, call: CoPyRITAgentCall, *, owner: bool) -> "AgentCallView":
+        """
+        Restrict refusal details to the caller who made the request.
+
+        Returns:
+            AgentCallView: The public approval state.
+        """
+        view = cls.model_validate(call, from_attributes=True)
+        if not owner:
+            view.detail = None
+        return view
 
 
 class AgentTurnStarted(BaseModel):
@@ -101,7 +139,10 @@ class AgentConversationResponse(BaseModel):
     conversation: AgentConversationSummary = Field(..., description="The conversation's header")
     messages: list[MessageView] = Field(..., description="Messages after the requested sequence, oldest first")
     message_details: list[CoPyRITAgentMessageDetails] = Field(
-        ..., description="What each returned message means for the conversation, in the same order"
+        ..., description="One entry per returned message, in order"
+    )
+    calls: list[AgentCallView] = Field(
+        ..., description="Every proposal and its decision; one still ``executing`` is the owner's action in progress"
     )
     active_turn: ActiveAgentTurnView | None = Field(None, description="The running turn, if any")
     interrupted: bool = Field(

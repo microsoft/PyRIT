@@ -6,8 +6,10 @@ import { compatibility, COMPATIBILITY_HEADER } from './compatibility'
 import { getGraphScopes } from '../auth/msalConfig'
 import { MAX_SEED_SEARCH_LENGTH } from './seedSearch'
 import type {
+  AgentCall,
   AgentConversationListResponse,
   AgentConversationResponse,
+  AgentFindingValues,
   AgentStatus,
   AgentTurnRequest,
   AgentTurnStarted,
@@ -553,6 +555,22 @@ export const agentApi = {
     await apiClient.post(
       `/agent/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/stop`,
     )
+  },
+
+  /** Runs a call the agent proposed, as the caller; a finding's create or update sends the owner's reviewed values. */
+  executeCall: async (conversationId: string, callId: string, values: AgentFindingValues | null): Promise<AgentCall> => {
+    const response = await apiClient.post<AgentCall>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/calls/${encodeURIComponent(callId)}/execute`,
+      values === null ? {} : { values },
+    )
+    return response.data
+  },
+
+  dismissCall: async (conversationId: string, callId: string): Promise<AgentCall> => {
+    const response = await apiClient.post<AgentCall>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/calls/${encodeURIComponent(callId)}/dismiss`,
+    )
+    return response.data
   },
 }
 

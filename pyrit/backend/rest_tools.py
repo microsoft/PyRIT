@@ -148,7 +148,7 @@ How to work:
         return cls._LOOKUP_GUIDE + cls._START_GUIDE
 
     async def call_async(
-        self, *, name: str, arguments: Mapping[str, Any], authorization: str | None
+        self, *, name: str, arguments: Mapping[str, Any], authorization: str | None, compact: bool = True
     ) -> tuple[str, bool]:
         """
         Call an offered operation as a REST request to the backend.
@@ -158,9 +158,10 @@ How to work:
             arguments (Mapping[str, Any]): Path and query parameters by name, plus ``body`` and
                 ``response_fields`` when given.
             authorization (str | None): The caller's Authorization header.
+            compact (bool): Limit model-facing results. Owner approvals need the unabridged receipt.
 
         Returns:
-            tuple[str, bool]: The compacted JSON result, and whether the call failed.
+            tuple[str, bool]: The response text and whether the call failed.
         """
         operation = self._operations_by_name().get(name)
         if operation is None:
@@ -176,6 +177,14 @@ How to work:
         response = await self._send_async(
             operation=operation, path=path, arguments=arguments, authorization=authorization
         )
+        if not compact:
+            if not response.is_success:
+                try:
+                    error = response.json()
+                except ValueError:
+                    error = response.reason_phrase
+                return json.dumps({"status": response.status_code, "error": error}), True
+            return response.text, False
         return self._format_response(response=response, fields=arguments.get(self.RESPONSE_FIELDS)), response.is_error
 
     def _request_path(self, *, operation: RestOperation, arguments: Mapping[str, Any]) -> str | None:
@@ -363,6 +372,32 @@ How to work:
         if isinstance(body, dict):
             too_large["available_fields"] = sorted(body)
         return _dumps(too_large)
+
+    @staticmethod
+    def read_failure(text: str) -> tuple[int, str]:
+        """
+        Read the HTTP status and problem detail of a failed call's result.
+
+        A result without a confirmed refusal is treated as a server error, never as safe to retry.
+
+        Args:
+            text (str): A failed call's result.
+
+        Returns:
+            tuple[int, str]: The status, and the problem's ``detail`` or the call's own error, else the whole result.
+        """
+        try:
+            result = json.loads(text)
+        except ValueError:
+            return 500, text
+        if not isinstance(result, dict):
+            return 500, text
+        status, error = result.get("status"), result.get("error")
+        detail = error.get("detail") if isinstance(error, dict) else error
+        return (
+            status if isinstance(status, int) and 400 <= status < 600 else 500,
+            detail if isinstance(detail, str) else text,
+        )
 
     @staticmethod
     def _tool_name(*, operation_id: str, path: str, method: str) -> str:

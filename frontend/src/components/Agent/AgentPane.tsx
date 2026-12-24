@@ -14,7 +14,10 @@ import { useAgentPane } from '@/hooks/useAgentPane'
 import type { AgentStatusRead } from '@/hooks/useAgentStatus'
 import { useFollowLatest } from '@/hooks/useFollowLatest'
 import type { useTargetRegistry } from '@/hooks/useTargetRegistry'
-import type { AgentLookup, ExcludedAgentTarget, TargetInstance } from '@/types'
+import type {
+  AgentCall, AgentLookup, AgentProposalActions, AgentProposalRevision, ExcludedAgentTarget, TargetInstance,
+} from '@/types'
+import { proposalPending } from '@/utils/agentConversationItems'
 import { resolveTargetReference, targetReference } from '@/utils/targetIdentity'
 
 import AgentComposer from './AgentComposer'
@@ -25,6 +28,14 @@ import { focusAgentMessageBox } from './agentPaneIds'
 import { fluentRef } from '@/utils/fluentRef'
 
 const NO_LOOKUPS: readonly AgentLookup[] = []
+
+function pendingRevision(
+  revision: AgentProposalRevision | null, conversation: AgentConversationRead,
+): AgentProposalRevision | null {
+  if (revision === null || revision.conversationId !== conversation.conversationId) return null
+  const proposal = conversation.calls.find((call: AgentCall) => call.id === revision.proposalId)
+  return proposal && proposalPending(proposal) ? revision : null
+}
 
 interface AgentPaneProps {
   readonly registry: Pick<ReturnType<typeof useTargetRegistry>, 'targets' | 'loading' | 'error' | 'refresh'>
@@ -43,7 +54,7 @@ interface AgentPaneProps {
 export default function AgentPane({ registry, onOpenTargetSetup, agent, conversation, page, operator }: AgentPaneProps) {
   const styles = useAgentPaneStyles()
   const { targets, loading: targetsLoading, error: targetsError } = registry
-  const { setOpen, target, setPreferences, draft, setDraft } = useAgentPane()
+  const { setOpen, target, setPreferences, draft, setDraft, revision: savedRevision, setRevision } = useAgentPane()
   const { status } = agent
   const [showHistory, setShowHistory] = useState(false)
   const [operatorFilter, setOperatorFilter] = useState<string[] | null>(null)
@@ -79,24 +90,40 @@ export default function AgentPane({ registry, onOpenTargetSetup, agent, conversa
   const sendBlockedReason = !status && !agent.error ? 'Checking whether the agent is available...'
     : agent.error !== null ? 'The agent is unavailable. Your draft is kept.'
     : opening ? 'Loading the conversation...'
+    : conversation.activeDecision ? 'Waiting for the proposal decision…'
     : !chosenTarget ? 'Choose an agent target to send.'
     : null
   // The target block or a notice already says what's wrong when the agent can't be used.
   const emptyText = opening || pickerLoading || pickerError || noAgentTargets || agent.error !== null ? null
-    : chosenTarget ? 'Ask about your targets, attacks, and scans.'
+    : chosenTarget ? 'Ask about your targets, attacks, and scans. The agent can propose a scan or draft a finding for review.'
     : 'Choose an agent target, then ask about your targets, attacks, and scans.'
+
+  const revision = pendingRevision(savedRevision, conversation)
+  const proposalActions: AgentProposalActions | undefined = conversation.canContinue ? {
+    ...conversation.proposalActions,
+    askForChanges: (proposalId: string, label: string): void => {
+      if (conversation.conversationId === null) return
+      setRevision({ conversationId: conversation.conversationId, proposalId, label })
+      focusAgentMessageBox()
+    },
+  } : undefined
 
   const send = (): void => {
     if (!chosenTarget) return
     const text = draft
     const pageReference = page.shared ? page.reference : null
-    void conversation.send(text, chosenTarget.target_registry_name, pageReference).then((accepted: boolean) => {
-      if (!accepted) return
-      // Text typed while the turn was being accepted stays.
-      setDraft((current: string) => (current === text ? '' : current))
-      // The operator's own message always comes into view, even after reading earlier ones.
-      follow.jumpToLatest()
-    })
+    const revisesProposalId = revision?.proposalId ?? null
+    void conversation.send(text, chosenTarget.target_registry_name, pageReference, revisesProposalId)
+      .then((accepted: boolean) => {
+        if (!accepted) return
+        // Text typed while the turn was being accepted stays.
+        setDraft((current: string) => (current === text ? '' : current))
+        setRevision((current: AgentProposalRevision | null) => (
+          current !== null && current.proposalId === revisesProposalId ? null : current
+        ))
+        // The operator's own message always comes into view, even after reading earlier ones.
+        follow.jumpToLatest()
+      })
   }
 
   const openConversation = (conversationId: string): void => {
@@ -193,8 +220,10 @@ export default function AgentPane({ registry, onOpenTargetSetup, agent, conversa
             </div>
           )}
           <AgentConversation messages={conversation.messages} messageDetails={conversation.messageDetails}
-            activeLookups={activeLookups} responding={responding} interrupted={conversation.interrupted} follow={follow}
-            targets={targets} emptyText={emptyText} />
+            calls={conversation.calls} activeLookups={activeLookups} responding={responding}
+            interrupted={conversation.interrupted} follow={follow}
+            targets={targets} emptyText={emptyText} proposalActions={proposalActions}
+            activeDecision={conversation.activeDecision} />
           {conversation.error && (
             <MessageBar intent="error" layout="multiline" className={styles.notice}>
               <MessageBarBody>{conversation.error}</MessageBarBody>
@@ -206,6 +235,7 @@ export default function AgentPane({ registry, onOpenTargetSetup, agent, conversa
             </MessageBar>
           ) : (
             <AgentComposer sendBlockedReason={sendBlockedReason} onSend={send} responding={responding} page={page}
+              revisionLabel={revision?.label}
               onStop={conversation.activeTurn && !conversation.unreachable ? () => { void conversation.stop() } : undefined} />
           )}
         </>

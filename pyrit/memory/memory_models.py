@@ -91,6 +91,7 @@ from pyrit.models import (
     TargetIdentifier,
     scorable_from_dict,
 )
+from pyrit.models.agent_approval import CoPyRITAgentCall
 from pyrit.models.operation import operation_name_key
 from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 from pyrit.models.results.attack_result import normalize_legacy_attack_attribution
@@ -755,6 +756,9 @@ class AgentConversationEntry(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     pyrit_version: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The lease of the running turn or approved call. A worker that stops without releasing it loses it when it expires.
+    lease_holder_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
     def __init__(self, conversation: CoPyRITAgentConversation) -> None:
         """Store a validated conversation header."""
@@ -775,6 +779,47 @@ class AgentConversationEntry(Base):
             CoPyRITAgentConversation: The stored header.
         """
         return CoPyRITAgentConversation.model_validate(self, from_attributes=True)
+
+
+class AgentCallEntry(Base):
+    """A registered operation an agent conversation called, and the owner's decision about it."""
+
+    __tablename__ = "AgentCallEntries"
+    __table_args__ = (Index("ix_AgentCallEntries_conversation_id_sequence", "conversation_id", "sequence"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{AgentConversationEntry.__tablename__}.id"), nullable=False
+    )
+    tool_call_id: Mapped[str] = mapped_column(Unicode, nullable=False)
+    sequence: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    operation: Mapped[str] = mapped_column(Unicode, nullable=False)
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    review: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    detail: Mapped[str | None] = mapped_column(Unicode, nullable=True)
+    revises_proposal_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+    def __init__(self, call: CoPyRITAgentCall) -> None:
+        """Store a validated call."""
+        validated = CoPyRITAgentCall.model_validate(call.model_dump())
+        super().__init__(
+            **validated.model_dump(exclude={"arguments", "review", "result"}),
+            **validated.model_dump(mode="json", include={"arguments", "review", "result"}),
+        )
+
+    def get_copyrit_agent_call(self) -> CoPyRITAgentCall:
+        """
+        Rebuild the call as stored.
+
+        Returns:
+            CoPyRITAgentCall: The stored call.
+        """
+        return CoPyRITAgentCall.model_validate(self, from_attributes=True)
 
 
 class PromptMemoryEntry(Base):

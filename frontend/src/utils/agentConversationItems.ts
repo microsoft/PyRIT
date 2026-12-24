@@ -1,5 +1,5 @@
 import type {
-  AgentConversationItem, AgentLookup, AgentMessageDetails, BackendMessage, BackendMessagePiece, TargetInstance,
+  AgentCall, AgentConversationItem, AgentLookup, AgentMessageDetails, BackendMessage, BackendMessagePiece, TargetInstance,
 } from '@/types'
 import { backendMessageToFrontend } from '@/utils/messageMapper'
 
@@ -8,6 +8,15 @@ const HIDDEN_DATA_TYPES: ReadonlySet<string> = new Set(['reasoning', 'tool_call'
 
 /** Shown when a question or lookup round has no final reply or saved turn end. */
 export const INTERRUPTED_TURN_TEXT = 'The backend stopped before the reply finished.'
+
+export function proposalCompleted(call: AgentCall): boolean {
+  return call.status === 'succeeded' || call.status === 'dismissed' || call.status === 'superseded'
+}
+
+/** Whether the owner can decide on it: it never ran, or failed. A call that may have run is never offered again. */
+export function proposalPending(call: AgentCall): boolean {
+  return call.status === 'pending' || call.status === 'failed'
+}
 
 function describeSwitch(targetName: string, targets: readonly TargetInstance[]): string {
   const identifier = targets.find((item: TargetInstance) => item.target_registry_name === targetName)?.identifier
@@ -28,19 +37,17 @@ function textItem(
     return { kind: 'turnEnd', key, text: shown.error.description ?? shown.content, outcome: details?.turn_end ?? null }
   }
   if (message.role === 'user') return { kind: 'operator', key, text: shown.content }
-  return shown.content ? { kind: 'reply', key, text: shown.content } : undefined
+  return shown.content ? { kind: 'reply', key, text: shown.content, findingRevision: details?.finding_revision } : undefined
 }
 
 /**
- * What the agent conversation shows: the operator's messages, the agent's replies, a line for each
- * turn that ended without one, and a divider where the operator switched agent targets. The backend's
- * details for each message say its target, how its turn ended, and its tool calls. A turn's tool calls
- * become one lookups item where its first call is. The running turn's lookups follow its operator message until its saved
- * messages arrive; a read made while the turn is being saved can return both, and the saved calls win.
+ * Group lookups at the turn's first call and the calls the agent proposed after its reply, with their latest status.
+ * While a turn is being saved, its saved lookups take precedence over its live ones.
  */
 export function agentConversationItems(
   messages: readonly BackendMessage[],
   details: readonly AgentMessageDetails[],
+  calls: readonly AgentCall[],
   targets: readonly TargetInstance[],
   activeLookups: readonly AgentLookup[],
 ): AgentConversationItem[] {
@@ -48,10 +55,17 @@ export function agentConversationItems(
   const items: AgentConversationItem[] = []
   let turnKey = 'start'
   let turnLookupsAt: number | undefined
+  let turnProposals: AgentCall[] = []
   let previousTarget: string | undefined
+  const endTurn = (): void => {
+    if (turnProposals.length > 0) items.push({ kind: 'proposals', key: `proposals-${turnKey}`, proposals: turnProposals })
+    turnProposals = []
+  }
   for (const message of messages) {
     const key = String(message.turn_number)
     const detail = detailsBySequence.get(message.turn_number)
+    if (message.role === 'user') endTurn()
+    turnProposals.push(...calls.filter((call: AgentCall) => call.sequence === message.turn_number))
     if (detail?.follows_unanswered) {
       items.push({ kind: 'turnEnd', key: `interrupted-${turnKey}`, text: INTERRUPTED_TURN_TEXT, outcome: 'interrupted' })
     }
@@ -78,6 +92,7 @@ export function agentConversationItems(
       items.push({ kind: 'lookups', key: `lookups-${turnKey}`, lookups })
     }
   }
+  endTurn()
   const lastRole = messages[messages.length - 1]?.role
   const runningTurnSaved = lastRole !== undefined && lastRole !== 'user'
   if (activeLookups.length > 0 && !runningTurnSaved) {

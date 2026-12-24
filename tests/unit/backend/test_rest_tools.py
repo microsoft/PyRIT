@@ -158,6 +158,15 @@ def test_tools_are_rest_operations_named_after_their_route_functions(toolset: Re
     assert operations["create_thing"].input_schema["required"] == ["body"]
 
 
+async def test_an_owner_receipt_does_not_truncate_reviewed_text(toolset: RestToolset) -> None:
+    body = {"name": "a" * (RestToolset.MAX_TEXT_CHARS + 1)}
+    text, failed = await toolset.call_async(
+        name="create_thing", arguments={"body": body}, authorization=None, compact=False
+    )
+    assert not failed
+    assert json.loads(text) == {"created": body}
+
+
 async def test_call_forwards_credentials_and_compacts_identifiers(toolset: RestToolset) -> None:
     text, failed = await toolset.call_async(name="get_thing", arguments={"thing_id": "a?b"}, authorization="Bearer t")
 

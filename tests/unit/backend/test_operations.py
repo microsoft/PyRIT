@@ -537,6 +537,8 @@ def test_stale_finding_edit_preserves_the_other_tabs_changes(
         stale["title"] = "Unsaved title"
     rejected = client.put(url, json=stale)
     assert rejected.status_code == 409
+    assert rejected.headers["content-type"] == "application/problem+json"
+    assert rejected.json()["type"] == "/errors/stale-finding"
     assert "Your edits have not been saved" in rejected.json()["detail"]
     current = client.get(path).json()["items"][0]
     assert current["title"] == "Original"
@@ -790,6 +792,20 @@ def test_finding_evidence_attach_returns_created_then_already_attached(
     assert client.delete(f"{path}/{evidence_id}").status_code == 404
 
 
+def test_finding_evidence_attach_refuses_a_finding_changed_since_it_was_read(
+    compatibility_headers: dict[str, str], evidence_source_async: tuple[Operation, Finding, AttackResult]
+) -> None:
+    operation, finding, attack = evidence_source_async
+    client = TestClient(app, headers=compatibility_headers)
+    path = f"/api/operations/{operation.id}/findings/{finding.id}/evidence"
+    body = {"attack_result_id": attack.attack_result_id, "expected_version": finding.version + 1}
+    stale = client.post(path, json=body)
+    assert stale.status_code == 409
+    assert stale.json()["type"] == "/errors/stale-finding"
+    assert client.get(path).json()["items"] == []
+    assert client.post(path, json={**body, "expected_version": finding.version}).status_code == 201
+
+
 def test_operation_in_use_is_not_deleted_and_id_linked_activity_follows_a_rename(
     compatibility_headers: dict[str, str], evidence_source_async: tuple[Operation, Finding, AttackResult]
 ) -> None:
@@ -1018,9 +1034,11 @@ async def test_attach_after_concurrent_finding_delete_is_not_found_async(
     operation, finding, attack = evidence_source_async
     add_evidence = sqlite_instance.add_finding_evidence_async
 
-    async def delete_then_add_async(*, evidence: FindingEvidence) -> FindingEvidence:
+    async def delete_then_add_async(
+        *, evidence: FindingEvidence, operation_id: UUID, expected_version: int | None
+    ) -> FindingEvidence:
         await sqlite_instance.delete_finding_async(operation_id=operation.id, finding_id=finding.id)
-        return await add_evidence(evidence=evidence)
+        return await add_evidence(evidence=evidence, operation_id=operation_id, expected_version=expected_version)
 
     with patch.object(sqlite_instance, "add_finding_evidence_async", side_effect=delete_then_add_async):
         with pytest.raises(FindingNotFoundError):
@@ -1086,6 +1104,8 @@ async def test_evidence_detach_is_scoped_and_does_not_mutate_source_async(
         {},
         {"attack_result_id": str(MISSING_ID), "conversation_id": "main"},
         {"attack_result_id": str(MISSING_ID), "operation": "forged"},
+        {"attack_result_id": str(MISSING_ID), "expected_version": "1"},
+        {"attack_result_id": str(MISSING_ID), "expected_version": 0},
     ],
 )
 def test_evidence_input_is_strict(

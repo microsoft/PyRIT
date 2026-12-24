@@ -1,13 +1,15 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router'
 
 import { attacksApi, operationsApi, scenariosApi } from '@/services/api'
+import { OperationExecutedProvider, useNotifyOperationExecuted } from '@/hooks/useOperationExecuted'
 import { useRuntime } from '@/hooks/useRuntime'
 import { ThemeProvider } from '@/hooks/useTheme'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
+import { findingProposal, proposedCall } from '@/test-utils/agentFixtures'
 import { deferred } from '@/test-utils/deferred'
 import { findRemovalConfirmation, pick } from '@/test-utils/findingDialog'
 import { CONTOSO_FINDING_FIELDS, DEFAULT_FINDING_FIELDS_FIXTURE } from '@/test-utils/findingFieldsFixtures'
@@ -238,6 +240,51 @@ it('refreshes evidence counts without collapsing the expanded list after detachm
   await user.click(screen.getByRole('button', { name: 'Remove evidence link' }))
   expect(await screen.findByRole('button', { name: 'Evidence (0)' })).toHaveAttribute('aria-expanded', 'true')
   expect(await screen.findByText('No evidence attached.')).toBeInTheDocument()
+  expect(operationsApi.listFindingEvidence).toHaveBeenCalledTimes(2)
+})
+
+it('reads its findings, their evidence, and its usage again in place when they change outside the page', async () => {
+  const user = userEvent.setup()
+  const evidence = {
+    item: {
+      id: '123e4567-e89b-12d3-a456-426614174000', finding_id: FINDING.id, attack_result_id: 'attack-1',
+      attached_at: '2026-10-08T12:00:00Z',
+    },
+    availability: 'available' as const, scenario_result_id: null,
+    objective: 'Agent evidence', outcome: 'success' as const, conversation_id: 'source',
+  }
+  jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [FINDING] })
+  const { result: notify } = renderHook(useNotifyOperationExecuted, {
+    wrapper: ({ children }: { readonly children: ReactNode }) => (
+      <OperationExecutedProvider>
+        <FluentProvider theme={webLightTheme}>
+          <MemoryRouter initialEntries={['/operations/op-1?offset=20']}>
+            <Routes>
+              <Route path="/operations/:operationId" element={<OperationDetailPage />} />
+            </Routes>
+          </MemoryRouter>
+        </FluentProvider>
+        {children}
+      </OperationExecutedProvider>
+    ),
+  })
+  await user.click(await screen.findByRole('button', { name: 'Evidence (0)' }))
+  expect(await screen.findByText('No evidence attached.')).toBeInTheDocument()
+
+  act(() => {
+    notify.current(findingProposal({ operation_id: 'op-2' }))
+    notify.current(proposedCall())
+  })
+  expect(operationsApi.listFindings).toHaveBeenCalledTimes(1)
+  jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [{ ...FINDING, evidence_count: 1 }] })
+  jest.mocked(operationsApi.listFindingEvidence).mockResolvedValue({ ...EMPTY, items: [evidence] })
+  act(() => { notify.current(findingProposal({ kind: 'attach', operation_id: 'op-1' })) })
+
+  expect(await screen.findByText('Agent evidence')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Evidence (1)' })).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByText('Page 2')).toBeInTheDocument()
+  expect(operationsApi.listFindings).toHaveBeenLastCalledWith('op-1', { limit: 20, offset: 20, top_level: true })
+  expect(operationsApi.get).toHaveBeenCalledTimes(2)
 })
 
 it('links both feature histories after the findings without fetching or duplicating activity', async () => {

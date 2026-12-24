@@ -526,6 +526,10 @@ row previews the dataset page shows. The page sends `reload` from **Reload**.
 Scan requests have no `fetch` setting and are refused if they send one. Runs and presets saved with one still load,
 rerun, and resume; the setting is ignored.
 
+`POST /api/scenarios/runs` accepts an optional UUID query parameter, `client_request_id`, which is saved with the
+run. A start refused after its run was saved returns **409** with `type: /errors/scenario-start-outcome-unknown`
+instead of the refusal, because the run may still go ahead.
+
 `POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
 Operation validation run first, and sources the run could never load, such as a missing source
 without a provider, are rejected without fetching. The run is then stored, admitted to the existing queue,
@@ -1323,8 +1327,9 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   agent in a note before it. Returns **202** with `conversation_id` and `turn_id` before the
   reply arrives, or **400**, with nothing saved, for a blank message or a target that can't act
   as the agent, including one whose settings rule out a copy for the turn (such as `n` above 1).
-- `POST /api/agent/conversations/{id}/turns` - Send the next message, with the same body.
-  Returns **202**, or **409** while a reply is still running.
+- `POST /api/agent/conversations/{id}/turns` - Send the next message. The optional `revises_proposal_id`
+  limits revisions to that pending proposal. Only a replacement that names it supersedes it.
+  Returns **202**, or **409** while a reply or proposal decision is in progress.
 - `GET /api/agent/conversations?operator=&limit=&cursor=` - Saved conversations, most recently
   updated first, each with its `last_state`: `responding` while a turn runs; `stopped`, `failed`,
   or `interrupted` when the last turn ended without a reply, including one cut off as after a
@@ -1334,45 +1339,88 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   in the same format as attack messages, plus the running turn (`active_turn`), `interrupted`,
   and `can_continue`. `interrupted` is true if the last turn is no longer running and has
   neither a final reply nor a saved turn end, even if it has completed lookups. `can_continue`
-  is true when the caller owns the conversation. `wait_ms` (0-1000) waits for the reply to
-  finish without cancelling it. Keep reading until `active_turn` is null.
+  is true when the caller owns the conversation. A call whose `status` is `executing` is an owner
+  action in progress. `wait_ms` (0-1000) waits for a reply or decision without cancelling it. Keep
+  reading until `active_turn` is null and no call is `executing`.
 - `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
   **204** once the turn has ended, or **404** if it already ended, for example because the
   reply just finished. Read the conversation again to see how it ended.
+- `POST /api/agent/conversations/{id}/calls/{call_id}/execute` - Approve the stored call through
+  its registered REST route as the owner. For a finding create or update, optionally send
+  `values` with `title`, `severity`, `field_values`, and `demonstrated`. All other arguments,
+  including the destination, evidence and version, are fixed. Other calls take no overrides.
+  Returns **200** with the recorded `status` once the decision is recorded: `succeeded`, `failed` with the
+  route's refusal in `detail`, or `unknown` when the outcome couldn't be confirmed. Returns **500** only when the
+  outcome couldn't be recorded. Don't repeat the decision then.
+- `POST /api/agent/conversations/{id}/calls/{call_id}/dismiss` - Keep the card in history but
+  prevent further approvals. This does not execute the call.
 
 `message_details` has one entry per returned message, in order, with its sequence, agent target
-name, turn outcome, whether it follows an unanswered turn, and `lookups` as applicable.
-Each lookup contains the tool `name`, its `arguments`, and `failed`, which is true if the call
-didn't run, has no matching result, or returned an error. `active_turn.lookups` lists the calls
-in completed rounds while the reply is running.
+name, turn outcome, whether it follows an unanswered turn, and `lookups` as applicable. Each read also returns
+the full `calls` list, including completed calls. Replace the previous list even when
+`after` returns no new messages. Each call's `sequence` identifies its tool result. Only
+`pending` and `failed` calls can be approved, dismissed, or replaced. A call in `executing`
+awaits confirmation. Never repeat an `unknown` outcome. Check the destination first.
+The remaining states are `succeeded`, `dismissed`, and `superseded`. A superseded call's replacement is the call
+whose `revises_proposal_id` names it.
 
-Anyone can list and read conversations, but only the owner can send a message or stop a reply
-(others get **403**). The owner is the signed-in user who started the conversation, or the local
+Each lookup contains the tool `name`, its `arguments`, and `failed`, which is true if the call didn't run, has no
+matching result, or returned an error. `active_turn.lookups` lists calls in completed rounds.
+
+Anyone can list and read conversations, but only the owner can send a message, stop a reply, or
+act on a proposal (others get **403**). The owner is the signed-in user who started the conversation, or the local
 user in local mode. `operator` is only a label and is ignored with sign-in. Other readers see
-the calls, arguments, and replies as written, but only the tool name and status for each result,
-since results can include private registry entries. An agent conversation can't be branched
-into an attack or prepended to a scan.
+the calls, arguments, proposals, and replies as written, but only the tool name and status for each result,
+and each failed call without its reason, since results can include private registry entries. An agent
+conversation can't be branched into an attack or prepended to a scan.
 
-Each turn uses a copy of the agent target with only the server's read-only [REST tools](#rest-tools).
+Each turn uses a copy of the agent target with read-only [REST tools](#rest-tools) and local proposal tools.
 The copy runs lookups in-process with the caller's `Authorization` header. Later turns replay the
 saved calls and results. Completed rounds remain in the [saved conversation](../../doc/code/memory/3_memory_data_types.md#agent-conversations)
 even when a turn stops, fails, or is interrupted. Exceeding five minutes or 10 tool rounds,
 or requesting tool calls the target can't read, ends the turn as failed. The message gives
 the reason. The backend logs failures with their tracebacks, including failures to save a turn end.
 
-Each conversation runs one turn at a time, inside this backend process. Live runtime
-reinitialization is refused while turns run, and shutdown saves them as interrupted. Nothing
-retries a turn. Which turns are running is known only to the process running them, and two
-processes saving to the same conversation at once could give two messages the same sequence
-number. Use worker affinity when running multiple workers, so each conversation's requests
-reach the same worker.
+`AgentRestToolset.WRITES` registers each write the agent can only propose, `start_scenario_run`,
+`create_operation_finding`, `update_operation_finding`, and `attach_finding_evidence`, with how its proposal is
+checked, what approval adds, and what the call keeps from the response. `AgentRestToolset.OPERATIONS` adds them to the
+lookups. It never offers another write or the agent's own routes, even if one is registered.
+A scan proposal is the validated request with the conversation's
+operator label and background preparation. A new scan without initializers is checked by its read-only size
+estimate first. The card shows what the estimate resolved: the units each technique and the baseline run, the
+datasets with their limits, and the scenario parameters. A scan that names no target shows the configured default
+target it runs on, which the read-only readiness check reports. A scan with initializers or a resumed scan has no estimate,
+so its card shows the request as written. A new scan that leaves `max_concurrency` out shows the route's
+default instead. Validation and estimate failures produce no proposal. Approval
+starts the scan with the call ID as its `client_request_id`, so a refusal after the run was saved reads as unknown.
+A call is claimed before the start is sent and never sent again unless its refusal was confirmed, so one approval
+starts at most one scan.
+Valid requests return `awaiting_approval` and a server-generated `call_id`. The owner can
+review the request, **Start**, **Dismiss**, or **Ask for changes**. A revision uses the
+same tool with `revises_proposal_id` outside `body`. Omit it for independent proposals.
+
+For findings, `review.finding` holds the draft and `finding_revision` on a reply reports whether
+a replacement was recorded. Only the owner sets `demonstrated`. Edits and evidence links check
+the reviewed finding version at write time. A save refused as stale records `failed` with
+`result.problem_type` set to `/errors/stale-finding`, and the owner must review a fresh proposal.
+A confirmed save returns `result.finding_id` and, for a create or update, `result.values`.
+A save or revision leaves out the values of fields the proposal set that are no longer configured.
+
+The database coordinates turns and owner decisions across workers. A running turn or approval
+holds the conversation with a 60-second lease that its worker renews, so after a crash the
+conversation can continue within a minute and an unfinished approval reads as `unknown`. An approval claims its
+call before contacting the destination and records the outcome afterward. No transaction stays
+open during the request. Keep worker affinity for stopping a live reply, which runs in its
+original process. Live runtime reinitialization is refused during a turn or decision. Shutdown
+saves interrupted turns. Nothing automatically retries a turn or write.
 
 ### REST tools
 
 MCP tools are generated from this server's OpenAPI document; none are hand-written. To offer
 another operation as a tool, add its route function's name to `RestToolset.OPERATIONS` in
 `pyrit/backend/rest_tools.py`. Set its `read_only` flag to `True` only for lookups. The Agent
-pane offers only those operations, while MCP offers the full set. The list is curated because
+pane inherits only read-only operations, while MCP offers the full set. Approval endpoints
+are not MCP tools. The list is curated because
 every tool schema is sent with each model request, and some operations, such as reading
 environment files, must not be given to a model.
 

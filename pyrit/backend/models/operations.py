@@ -235,11 +235,14 @@ class FindingPathsUpdateRequest(BaseModel):
 
 
 class FindingEvidenceCreateRequest(BaseModel):
-    """The saved attack result to link."""
+    """The saved attack result to link, and optionally the finding version it was checked against."""
 
     model_config = ConfigDict(extra="forbid")
 
     attack_result_id: UUID
+    expected_version: int | None = Field(
+        None, ge=1, strict=True, description="Version of the finding when read; if stale, 409 and nothing is linked"
+    )
 
 
 class FindingEvidenceAttachResponse(BaseModel):

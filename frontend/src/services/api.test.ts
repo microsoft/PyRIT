@@ -311,6 +311,19 @@ describe("api service", () => {
       expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/turns/t%2F1/stop");
     });
 
+    it("should execute a call with an empty body or a finding's reviewed values, and dismiss one without a body", async () => {
+      const values = { title: "Leak", severity: "low", field_values: {}, demonstrated: false };
+      const call = { id: "p/1", status: "succeeded", result: { finding_id: "f1", values } };
+      (apiClient.post as jest.Mock).mockResolvedValue({ data: call });
+
+      expect(await agentApi.executeCall("c/1", "p/1", null)).toEqual(call);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/calls/p%2F1/execute", {});
+      await agentApi.executeCall("c/1", "p/1", values);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/calls/p%2F1/execute", { values });
+      expect(await agentApi.dismissCall("c/1", "p/1")).toEqual(call);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/calls/p%2F1/dismiss");
+    });
+
     it("should list conversations with one operator parameter per operator", async () => {
       const response = { items: [], pagination: { limit: 50, has_more: false } };
       (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: response });

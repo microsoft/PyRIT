@@ -2,31 +2,50 @@
 # Licensed under the MIT license.
 
 import json
+from typing import Any
+from unittest.mock import patch
+
+import pytest
 
 from pyrit.backend.main import app
 from pyrit.backend.rest_tools import RestToolset
-from pyrit.backend.services.agent_tools import AgentToolProvider
+from pyrit.backend.services.agent_findings import FINDING_OPERATIONS
+from pyrit.backend.services.agent_tools import AgentRestToolset, AgentToolProvider
+from pyrit.prompt_target import ToolInputError
+from pyrit.prompt_target.common.tool_loop import MAX_ERROR_MESSAGE_CHARS
 from unit.backend.mocks import MockRestToolset
 
 
-async def test_the_agent_exposes_only_explicitly_read_only_rest_operations_async() -> None:
-    toolset = RestToolset(app=app)
+async def test_the_agent_offers_only_lookups_and_scan_and_finding_proposals_async() -> None:
+    toolset = AgentRestToolset(app=app)
     tools = await AgentToolProvider(toolset=toolset, authorization=None).get_tools_async()
-    assert [tool.name for tool in tools] == [operation.name for operation in toolset.operations if operation.read_only]
-    names = {tool.name for tool in tools}
-    assert {"estimate_scenario_run_size", "get_scenario_readiness", "query_analytics"} <= names
-    assert "start_scenario_run" not in names
+    lookups = {name for name, read_only in RestToolset.OPERATIONS.items() if read_only}
+    lookups.update({"get_operation_finding_fields", "list_operation_findings", "list_finding_evidence"})
+    writes = {AgentRestToolset.SCAN, *FINDING_OPERATIONS}
+    assert {tool.name for tool in tools} == lookups | writes
+    assert {operation.name for operation in toolset.operations if not operation.read_only} == writes
+    (proposal,) = [tool for tool in tools if tool.name == AgentRestToolset.SCAN]
+    assert proposal.description == AgentToolProvider.PROPOSAL_NOTE
+    assert "client_request_id" not in proposal.parameters["properties"]
 
 
-async def test_only_lookups_are_offered_and_called_as_the_caller() -> None:
+async def test_only_lookups_are_dispatched_and_a_scan_start_is_only_proposed() -> None:
     toolset = MockRestToolset(
-        results={"list_targets": {"items": []}, "new_write": {}, "get_target": {"name": "chat"}},
-        writes={"new_write"},
+        results={
+            "list_targets": {"items": []},
+            "start_scenario_run": {},
+            "get_target": {"name": "chat"},
+            "estimate_scenario_run_size": {},
+        },
+        writes={"start_scenario_run"},
         failing={"get_target"},
     )
     provider = AgentToolProvider(toolset=toolset, authorization="Bearer alice-token")
 
-    list_targets, get_target = await provider.get_tools_async()
+    list_targets, start, get_target, _ = await provider.get_tools_async()
+    proposal = await start.execute_async(arguments={"body": {"scenario_name": "airt.jailbreak", "target_name": "chat"}})
+    assert isinstance(proposal, dict)
+    assert json.loads(proposal["content"][0]["text"])["status"] == "awaiting_approval"
     output = await list_targets.execute_async(arguments={})
     failed = await get_target.execute_async(arguments={"name": "chat"})
 
@@ -37,7 +56,214 @@ async def test_only_lookups_are_offered_and_called_as_the_caller() -> None:
     # The shape of an MCP tool result, which saved conversations already hold.
     assert output == {"content": [{"type": "text", "text": json.dumps({"items": []})}], "is_error": False}
     assert failed == {"content": [{"type": "text", "text": json.dumps({"name": "chat"})}], "is_error": True}
+    assert [call[0] for call in toolset.calls] == ["estimate_scenario_run_size", "list_targets", "get_target"]
+
+
+def test_no_agent_route_is_registered_as_a_tool() -> None:
+    for toolset in (RestToolset(app=app), AgentRestToolset(app=app)):
+        assert [operation.name for operation in toolset.operations if operation.path.startswith("/api/agent/")] == []
+
+
+async def test_the_agents_own_routes_are_never_its_tools_even_if_registered() -> None:
+    own = {"get_agent_conversation": True, "execute_agent_call": True, "dismiss_agent_call": False}
+    with patch.object(AgentRestToolset, "OPERATIONS", {**AgentRestToolset.OPERATIONS, **own}):
+        toolset = AgentRestToolset(app=app)
+        assert own.keys() <= {operation.name for operation in toolset.operations}
+        tools = await AgentToolProvider(toolset=toolset, authorization=None).get_tools_async()
+
+    assert not own.keys() & {tool.name for tool in tools}
+    assert not any(toolset.allows(name=name, read_only=read_only) for name, read_only in own.items())
+
+
+async def _propose_async(toolset: MockRestToolset, arguments: dict[str, object]) -> tuple[bool, str]:
+    tools = await AgentToolProvider(toolset=toolset, authorization="Bearer alice-token").get_tools_async()
+    (start_tool,) = [tool for tool in tools if tool.name == "start_scenario_run"]
+    output = await start_tool.execute_async(arguments=arguments)
+    assert isinstance(output, dict)
+    is_error, text = output["is_error"], output["content"][0]["text"]
+    assert isinstance(is_error, bool) and isinstance(text, str)
+    return is_error, text
+
+
+async def _refusal_async(toolset: MockRestToolset, arguments: dict[str, object]) -> dict[str, Any]:
+    with pytest.raises(ToolInputError) as refused:
+        await _propose_async(toolset, arguments)
+    message = str(refused.value)
+    assert message.startswith("Nothing was proposed: ")
+    assert "call start_scenario_run again" in message
+    assert len(message) <= MAX_ERROR_MESSAGE_CHARS
+    refusal: dict[str, Any] = json.loads(message[message.index("{") :])
+    return refusal
+
+
+@pytest.mark.parametrize(
+    ("arguments", "field"),
+    [({"body": {"target_name": "chat"}}, "body.scenario_name"), ({"response_fields": ["status"]}, "body")],
+    ids=["no scenario", "no body"],
+)
+async def test_a_scan_start_the_backend_would_refuse_is_refused_before_it_runs_and_starts_nothing(
+    arguments: dict[str, object], field: str
+) -> None:
+    toolset = MockRestToolset(
+        results={"start_scenario_run": {"scenario_result_id": "s1"}}, writes={"start_scenario_run"}
+    )
+
+    refusal = await _refusal_async(toolset, arguments)
+
+    assert refusal["error"] == "invalid_request"
+    assert [problem["field"] for problem in refusal["errors"]] == [field]
+    assert toolset.calls == []
+
+
+async def test_a_refusal_with_many_errors_keeps_the_first_that_fit_the_tool_loops_message_limit() -> None:
+    toolset = MockRestToolset(
+        results={"start_scenario_run": {"scenario_result_id": "s1"}}, writes={"start_scenario_run"}
+    )
+    labels = {f"label_{index}": index for index in range(200)}
+
+    refusal = await _refusal_async(toolset, {"body": {"scenario_name": "a.b", "target_name": "chat", "labels": labels}})
+
+    shown = [problem["field"] for problem in refusal["errors"]]
+    assert shown == [f"body.labels.label_{index}" for index in range(len(shown))]
+    assert refusal["more_errors"] == 200 - len(shown) > 0
+
+
+_ESTIMATE = "estimate_scenario_run_size"
+_SCAN = {
+    "scenario_name": "garak.system_prompt_extraction",
+    "target_name": "chat",
+    "datasets": {"sources": [{"name": "garak_drh_system_prompts", "max_size": "all"}]},
+    "labels": {"team": "red"},
+    "max_concurrency": 2,
+}
+
+
+@pytest.mark.parametrize("settings", [{"scenario_params": {"max_concurrency": 1}}, {"not_a_field": "ignored"}])
+async def test_scan_refuses_ignored_settings_before_review(settings: dict[str, object]) -> None:
+    toolset = MockRestToolset(results={"start_scenario_run": {}, _ESTIMATE: {}}, writes={"start_scenario_run"})
+    refusal = await _refusal_async(toolset, {"body": {**_SCAN, **settings}})
+    assert refusal["error"] == "invalid_request"
+    assert not toolset.calls
+
+
+async def test_a_proposal_cannot_dispatch_an_estimate_unless_it_is_read_only() -> None:
+    toolset = MockRestToolset(
+        results={"start_scenario_run": {}, _ESTIMATE: {}}, writes={"start_scenario_run", _ESTIMATE}
+    )
+    with pytest.raises(ToolInputError, match="read-only lookup"):
+        await _propose_async(toolset, {"body": _SCAN})
+    assert toolset.calls == []
+
+
+def _estimate_failure(status: int) -> dict[str, object]:
+    return {"status": status, "error": {"detail": f"The estimate failed with {status}."}}
+
+
+async def test_an_estimate_failure_too_long_for_a_lookup_is_shortened_before_the_agent_reads_it() -> None:
+    detail = "Unavailable. " + "x" * RestToolset.MAX_RESPONSE_CHARS
+    toolset = MockRestToolset(
+        results={"start_scenario_run": {}, _ESTIMATE: {"status": 503, "error": {"detail": detail}}},
+        failing={_ESTIMATE},
+        writes={"start_scenario_run"},
+    )
+
+    is_error, text = await _propose_async(toolset, {"body": _SCAN})
+
+    assert is_error
+    assert len(text) <= RestToolset.MAX_RESPONSE_CHARS
+    assert json.loads(text)["status"] == 503
+
+
+@pytest.mark.parametrize("suffix", ["\u540d\u524d" * 320, '"\\\n' * 325], ids=["unicode", "escapes"])
+async def test_a_long_estimate_detail_keeps_the_refusal_json_intact_async(suffix: str) -> None:
+    detail = "Unknown dataset: " + suffix
+    toolset = MockRestToolset(
+        results={"start_scenario_run": {}, _ESTIMATE: {"status": 400, "error": {"detail": detail}}},
+        failing={_ESTIMATE},
+        writes={"start_scenario_run"},
+    )
+
+    refusal = await _refusal_async(toolset, {"body": _SCAN})
+
+    assert refusal["status"] == 400
+    assert refusal["detail"].startswith("Unknown dataset: ")
+    assert refusal["detail"].endswith("...")
+
+
+@pytest.mark.parametrize(
+    ("estimate", "failing", "answer"),
+    [
+        (_estimate_failure(400), True, {"status": 400, "detail": "The estimate failed with 400."}),
+        (_estimate_failure(404), True, {"status": 404, "detail": "The estimate failed with 404."}),
+        (
+            {
+                "status": 422,
+                "error": {
+                    "type": "/errors/validation-error",
+                    "title": "Validation Error",
+                    "status": 422,
+                    "detail": "Request validation failed",
+                    "instance": "/api/scenarios/catalog/garak.system_prompt_extraction/estimate",
+                    "errors": [{"field": "body.datasets", "message": "Unknown dataset", "code": "value_error"}],
+                },
+            },
+            True,
+            {
+                "status": 422,
+                "detail": "Request validation failed",
+                "errors": [{"field": "body.datasets", "message": "Unknown dataset", "code": "value_error"}],
+            },
+        ),
+        (
+            {"error": "Invalid path parameters: scenario_name."},
+            True,
+            {"status": 400, "detail": "Invalid path parameters: scenario_name."},
+        ),
+        (_estimate_failure(401), True, "failed as it came"),
+        (_estimate_failure(403), True, "failed as it came"),
+        (_estimate_failure(413), True, "failed as it came"),
+        (_estimate_failure(503), True, "failed as it came"),
+        ({"dataset_size": {"kind": "bounded", "value": 3}}, False, "proposed"),
+    ],
+    ids=["400", "404", "422", "no status", "401", "403", "413", "503", "estimated"],
+)
+async def test_a_scan_is_checked_by_its_run_size_estimate_before_it_is_proposed(
+    estimate: dict[str, object], failing: bool, answer: str | dict[str, object]
+) -> None:
+    toolset = MockRestToolset(
+        results={"start_scenario_run": {"scenario_result_id": "s1"}, _ESTIMATE: estimate},
+        failing={_ESTIMATE} if failing else set(),
+        writes={"start_scenario_run"},
+    )
+
+    if isinstance(answer, dict):
+        assert await _refusal_async(toolset, {"body": _SCAN}) == answer
+    else:
+        is_error, text = await _propose_async(toolset, {"body": _SCAN})
+        if answer == "proposed":
+            assert (is_error, json.loads(text)["status"]) == (False, "awaiting_approval")
+        else:
+            assert (is_error, text) == (True, json.dumps(estimate))
+    # Launch-only fields such as labels aren't part of an estimate.
+    estimated = {"target_name": "chat", "datasets": _SCAN["datasets"]}
     assert toolset.calls == [
-        ("list_targets", {}, "Bearer alice-token"),
-        ("get_target", {"name": "chat"}, "Bearer alice-token"),
+        (_ESTIMATE, {"scenario_name": "garak.system_prompt_extraction", "body": estimated}, "Bearer alice-token")
     ]
+
+
+@pytest.mark.parametrize(
+    "unestimated",
+    [{"initializers": ["target"]}, {"initializer_args": {"target": {"tags": ["chat"]}}}, {"scenario_result_id": "s0"}],
+    ids=["initializers", "initializer arguments", "resumed scan"],
+)
+async def test_a_scan_with_fields_the_estimate_cant_see_is_proposed_without_it(unestimated: dict[str, object]) -> None:
+    toolset = MockRestToolset(
+        results={"start_scenario_run": {"scenario_result_id": "s1"}, _ESTIMATE: _estimate_failure(400)},
+        failing={_ESTIMATE},
+        writes={"start_scenario_run"},
+    )
+
+    is_error, text = await _propose_async(toolset, {"body": {**_SCAN, **unestimated}})
+
+    assert (is_error, json.loads(text)["status"]) == (False, "awaiting_approval")
+    assert toolset.calls == []

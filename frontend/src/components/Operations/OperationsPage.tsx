@@ -9,8 +9,9 @@ import { DismissRegular, FilterDismissRegular, SearchRegular } from '@fluentui/r
 import { useScenarioHistoryStyles } from '@/components/History/ScenarioHistory.styles'
 import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
 import { useFindingFields } from '@/hooks/useFindingFields'
+import { useOperationExecuted } from '@/hooks/useOperationExecuted'
 import { useOperationSummaries } from '@/hooks/useOperationSummaries'
-import type { FilterOption, FindingFields, Operation, OperationActivity, OperationSummary } from '@/types'
+import type { AgentCall, FilterOption, FindingFields, Operation, OperationActivity, OperationSummary } from '@/types'
 import { severityCountBadges, type SeverityCountBadge } from '@/utils/findingFields'
 import { formatDay } from '@/utils/formatDay'
 import { useOperationsStyles } from './Operations.styles'
@@ -225,6 +226,9 @@ export default function OperationsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { fields, error: fieldsError, retry: retryFields } = useFindingFields()
   const { operations, error, retry } = useOperationSummaries()
+  useOperationExecuted((call: AgentCall) => {
+    if (call.review.finding) retry()
+  })
   // Kept here because the table unmounts while no operation matches the filters.
   const [sort, setSort] = useState<OperationSort>(DEFAULT_OPERATION_SORT)
   const filters = operationFiltersFromSearchParams(searchParams)

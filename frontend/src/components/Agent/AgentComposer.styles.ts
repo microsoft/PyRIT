@@ -14,6 +14,8 @@ export const useAgentComposerStyles = makeStyles({
   },
   pageReference: {
     display: 'flex',
+    flexWrap: 'wrap',
+    gap: tokens.spacingHorizontalS,
     minWidth: 0,
     marginBottom: tokens.spacingVerticalS,
   },

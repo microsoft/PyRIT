@@ -3,7 +3,7 @@ import type { ChangeEvent, KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 
 import { Button, Text, Tooltip } from '@fluentui/react-components'
-import { AddRegular, DismissRegular, SendRegular, StopRegular } from '@fluentui/react-icons'
+import { AddRegular, DismissRegular, EditRegular, SendRegular, StopRegular } from '@fluentui/react-icons'
 
 import { useAgentPane } from '@/hooks/useAgentPane'
 import type { AgentPageReferenceRead } from '@/hooks/useAgentPageReference'
@@ -19,6 +19,7 @@ type RecordKind = Exclude<AgentPageReference['kind'], 'page'>
 
 const RESPONDING_HINT = 'Stop ends only this reply.'
 const SHARED_HINT = 'Shared with the agent in your next message'
+const REVISION_HINT = 'Your next message asks the agent to change this proposal. It sends only when you send it.'
 const OBJECTIVE_MAX_LENGTH = 40
 const RECORD_KIND_LABELS: Readonly<Record<RecordKind, string>> = { attack: 'Attack', scan: 'Scan' }
 
@@ -113,13 +114,16 @@ interface AgentComposerProps {
   readonly responding?: boolean
   readonly onStop?: (() => void) | undefined
   readonly page?: AgentPageReferenceRead
+  readonly revisionLabel?: string | undefined
 }
 
 /** The Agent pane's message box. It starts at two lines and grows to eight, then scrolls. */
-export default function AgentComposer({ sendBlockedReason, onSend, responding = false, onStop, page }: AgentComposerProps) {
+export default function AgentComposer({
+  sendBlockedReason, onSend, responding = false, onStop, page, revisionLabel,
+}: AgentComposerProps) {
   const styles = useAgentComposerStyles()
   const hintId = useId()
-  const { draft, setDraft } = useAgentPane()
+  const { draft, setDraft, setRevision } = useAgentPane()
   const messageBoxRef = useRef<HTMLTextAreaElement>(null)
   const draftEmpty = draft.trim() === ''
   const canSend = !responding && sendBlockedReason === null && !draftEmpty
@@ -139,9 +143,25 @@ export default function AgentComposer({ sendBlockedReason, onSend, responding = 
 
   return (
     <div className={styles.root}>
-      {page?.reference && (
+      {(revisionLabel || page?.reference) && (
         <div className={styles.pageReference}>
-          <PageReferenceChip reference={page.reference} shared={page.shared} onSharedChange={page.setShared} />
+          {revisionLabel && (
+            <Tooltip content={REVISION_HINT} relationship="description">
+              <div role="group" aria-label={`Changes to ${revisionLabel}`} className={styles.chip}>
+                <span className={styles.chipIcon}><EditRegular /></span>
+                <span className={styles.chipLabel}>Changes to {revisionLabel}</span>
+                <Button appearance="transparent" size="small" icon={<DismissRegular />}
+                  aria-label="Don't ask for changes" className={styles.remove}
+                  onClick={() => {
+                    setRevision(null)
+                    messageBoxRef.current?.focus()
+                  }} />
+              </div>
+            </Tooltip>
+          )}
+          {page?.reference && (
+            <PageReferenceChip reference={page.reference} shared={page.shared} onSharedChange={page.setShared} />
+          )}
         </div>
       )}
       <textarea

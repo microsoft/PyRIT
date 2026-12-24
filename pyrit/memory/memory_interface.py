@@ -112,6 +112,7 @@ from pyrit.memory.memory_models import (
     _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY,
     LEGACY_PYRIT_VERSION,
     PLAN_FOR_EACH_DATASET,
+    AgentCallEntry,
     AgentConversationEntry,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
@@ -222,6 +223,7 @@ from pyrit.models import (
     group_message_pieces_into_conversations,
     sort_message_pieces,
 )
+from pyrit.models.agent_approval import CoPyRITAgentCall
 from pyrit.models.operation import operation_name_key
 from pyrit.models.results.attack_result import (
     ATTRIBUTION_FIELDS,
@@ -860,6 +862,11 @@ class MemoryInterface(abc.ABC):
     # path literal and inject SQL. Values are always passed as bound parameters
     # and do not need this restriction.
     _LABEL_KEY_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+    # How long a turn or an approved call holds its conversation unless the worker running it renews the lease, which
+    # it does well before then. A lost worker's lease expires, so the conversation can soon take a new turn or
+    # decision, and its approved call reads as unknown and is never retried.
+    COPYRIT_AGENT_LEASE: ClassVar[timedelta] = timedelta(seconds=60)
 
     memory_embedding: "MemoryEmbedding | None" = None
     results_storage_io: StorageIO | None = None
@@ -1528,12 +1535,8 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session, session.begin():
             await lock_finding_tree_async(session, operation_id=operation_id)
             entry = await self._get_finding_entry_async(
-                session=session, operation_id=operation_id, finding_id=finding_id
+                session=session, operation_id=operation_id, finding_id=finding_id, expected_version=expected_version
             )
-            if entry.version != expected_version:
-                raise StaleDataError(
-                    f"Finding {finding_id} is at version {entry.version}, not the expected {expected_version}."
-                )
             if validated.parent_finding_id != entry.parent_finding_id:
                 await validate_move_async(session, entry=entry, parent_id=validated.parent_finding_id)
             entry.set_fields(validated)
@@ -1587,7 +1590,7 @@ class MemoryInterface(abc.ABC):
 
     @staticmethod
     async def _get_finding_entry_async(
-        *, session: AsyncSession, operation_id: uuid.UUID, finding_id: uuid.UUID
+        *, session: AsyncSession, operation_id: uuid.UUID, finding_id: uuid.UUID, expected_version: int | None = None
     ) -> FindingEntry:
         """
         Read a finding's row only within its owning operation.
@@ -1597,12 +1600,17 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             LookupError: If the finding does not belong to the operation.
+            StaleDataError: If the version differs from the one the caller reviewed.
         """
         entry = await session.scalar(
             select(FindingEntry).where(FindingEntry.id == finding_id, FindingEntry.operation_id == operation_id)
         )
         if entry is None:
             raise LookupError(f"Finding '{finding_id}' not found in operation '{operation_id}'.")
+        if expected_version is not None and entry.version != expected_version:
+            raise StaleDataError(
+                f"Finding {finding_id} is at version {entry.version}, not the expected {expected_version}."
+            )
         return entry
 
     async def get_findings_async(
@@ -1802,26 +1810,44 @@ class MemoryInterface(abc.ABC):
             )
             return entry.get_finding() if entry else None
 
-    async def add_finding_evidence_async(self, *, evidence: FindingEvidence) -> FindingEvidence:
+    async def add_finding_evidence_async(
+        self, *, evidence: FindingEvidence, operation_id: uuid.UUID | None = None, expected_version: int | None = None
+    ) -> FindingEvidence:
         """
         Link a saved attack result to a finding, if the finding still exists.
 
-        The insert runs before the existence check so the write lock is held
-        when the finding is checked, and a concurrent delete can't leave an orphan.
+        With an operation, check the finding under the same lock as edits before inserting.
+        Without one, insert before checking existence so a concurrent delete can't leave an orphan.
 
         Returns:
             FindingEvidence: The saved evidence, or the existing link for the same finding and attack result.
 
         Raises:
             LookupError: If the finding does not exist.
+            ValueError: If a version is supplied without its operation.
+            StaleDataError: If the finding changed since it was reviewed.
             IntegrityError: If the insert fails for a reason other than a duplicate link.
         """
+        if expected_version is not None and operation_id is None:
+            raise ValueError("An expected finding version requires its operation ID.")
         entry = FindingEvidenceEntry(evidence)
         try:
             async with await self.get_session_async() as session, session.begin():
+                if operation_id is not None:
+                    await lock_finding_tree_async(session, operation_id=operation_id)
+                    await self._get_finding_entry_async(
+                        session=session,
+                        operation_id=operation_id,
+                        finding_id=evidence.finding_id,
+                        expected_version=expected_version,
+                    )
                 session.add(entry)
                 await session.flush()
-                if await session.scalar(select(FindingEntry.id).where(FindingEntry.id == evidence.finding_id)) is None:
+                if (
+                    operation_id is None
+                    and await session.scalar(select(FindingEntry.id).where(FindingEntry.id == evidence.finding_id))
+                    is None
+                ):
                     raise LookupError(f"Finding '{evidence.finding_id}' not found.")
                 return entry.get_evidence()
         except IntegrityError as exc:
@@ -2084,7 +2110,11 @@ class MemoryInterface(abc.ABC):
         return FindingEntry.created_at.asc(), FindingEntry.id.asc()
 
     async def add_copyrit_agent_conversation_async(
-        self, *, conversation: CoPyRITAgentConversation, first_message: Message
+        self,
+        *,
+        conversation: CoPyRITAgentConversation,
+        first_message: Message,
+        turn_id: uuid.UUID | None = None,
     ) -> None:
         """
         Save the header, conversation registration, first question, and any embeddings in one transaction.
@@ -2092,6 +2122,8 @@ class MemoryInterface(abc.ABC):
         Args:
             conversation (CoPyRITAgentConversation): The new conversation's header.
             first_message (Message): The operator's first message, saved at sequence zero.
+            turn_id (uuid.UUID | None): The turn answering the first message, which holds the conversation's lease
+                until it releases it. None saves the conversation without a running turn.
 
         Raises:
             ValueError: If the question cannot be stored in this conversation.
@@ -2105,8 +2137,12 @@ class MemoryInterface(abc.ABC):
         for piece in pieces:
             piece.sequence = 0
         embeddings = await self._generate_message_embeddings_async(pieces)
+        header = AgentConversationEntry(conversation)
+        if turn_id is not None:
+            header.lease_holder_id = turn_id
+            header.lease_expires_at = datetime.now(UTC) + self.COPYRIT_AGENT_LEASE
         async with await self.get_session_async() as session, session.begin():
-            session.add(AgentConversationEntry(conversation))
+            session.add(header)
             session.add(ConversationEntry(conversation=Conversation(conversation_id=str(conversation.id))))
             await session.run_sync(
                 lambda sync_session: self._add_message_pieces_to_session(
@@ -2215,6 +2251,316 @@ class MemoryInterface(abc.ABC):
         statement = select(header.operator).where(header.operator.is_not(None)).distinct().order_by(header.operator)
         async with await self.get_session_async() as session:
             return [operator for operator in (await session.scalars(statement)).all() if operator is not None]
+
+    async def add_copyrit_agent_round_async(
+        self, *, messages: Sequence[Message], calls_by_piece: Mapping[uuid.UUID, CoPyRITAgentCall]
+    ) -> None:
+        """
+        Append one tool round of an agent conversation with any calls it holds for the owner, in one transaction.
+
+        Each call is saved with its result piece's sequence. A call that revises another supersedes it, which must be
+        a pending or failed call in the same conversation for the same operation.
+
+        Args:
+            messages (Sequence[Message]): The round's call message and result messages, in order.
+            calls_by_piece (Mapping[uuid.UUID, CoPyRITAgentCall]): Pending calls keyed by the ID of their saved
+                result piece, or none. Their ``sequence`` is ignored.
+
+        Raises:
+            LookupError: If the conversation does not exist.
+            ValueError: If the messages are invalid, a call doesn't belong to a saved result piece of this
+                conversation or isn't pending, or a revised call can no longer be revised. Nothing is saved.
+        """
+        stored = self._messages_to_store(messages)
+        pieces = flatten_to_message_pieces(stored)
+        saved = {piece.id: piece for piece in pieces if not piece.not_in_memory}
+        conversation_id = uuid.UUID(stored[0].conversation_id) if stored else None
+        if any(
+            piece_id not in saved or call.conversation_id != conversation_id or call.status != "pending"
+            for piece_id, call in calls_by_piece.items()
+        ):
+            raise ValueError("Each call must be pending and keyed by a saved result piece of its conversation.")
+        if conversation_id is None:
+            return
+        embeddings = await self._generate_message_embeddings_async(pieces)
+        async with await self.get_session_async() as session, session.begin():
+            header = await self._lock_copyrit_agent_conversation_async(session=session, conversation_id=conversation_id)
+            if header is None:
+                raise LookupError(f"Agent conversation {conversation_id} not found")
+            last = await session.scalar(
+                select(func.max(PromptMemoryEntry.sequence)).where(
+                    PromptMemoryEntry.conversation_id == str(conversation_id)
+                )
+            )
+            for sequence, message in enumerate(stored, start=0 if last is None else last + 1):
+                for piece in message.message_pieces:
+                    piece.sequence = sequence
+            await session.run_sync(
+                lambda sync_session: self._add_message_pieces_to_session(
+                    session=sync_session, message_pieces=pieces, embeddings=embeddings
+                )
+            )
+            for piece_id, call in calls_by_piece.items():
+                if call.revises_proposal_id is not None:
+                    await self._supersede_copyrit_agent_call_async(session=session, replacement=call)
+                session.add(AgentCallEntry(call.model_copy(update={"sequence": saved[piece_id].sequence})))
+            header.updated_at = datetime.now(UTC)
+
+    async def get_copyrit_agent_calls_async(self, *, conversation_id: uuid.UUID) -> list[CoPyRITAgentCall]:
+        """
+        Read every call an agent conversation held for its owner, decided ones included.
+
+        Returns:
+            list[CoPyRITAgentCall]: The calls in conversation order. An approved call without a recorded outcome
+                whose lease has expired reads as ``unknown``.
+        """
+        call = AgentCallEntry
+        statement = (
+            select(call)
+            .where(call.conversation_id == conversation_id)
+            .order_by(call.sequence, call.created_at, call.id)
+        )
+        async with await self.get_session_async() as session:
+            header = await session.get(AgentConversationEntry, conversation_id)
+            entries = (await session.scalars(statement)).all()
+            holder = self._lease_holder(header=header, now=datetime.now(UTC))
+            return [self._read_copyrit_agent_call(entry=entry, holder=holder) for entry in entries]
+
+    async def get_copyrit_agent_call_async(
+        self, *, conversation_id: uuid.UUID, call_id: uuid.UUID
+    ) -> CoPyRITAgentCall | None:
+        """
+        Read one call an agent conversation held for its owner.
+
+        Returns:
+            CoPyRITAgentCall | None: The call as ``get_copyrit_agent_calls_async`` reads it, or None when the
+                conversation has no such call.
+        """
+        async with await self.get_session_async() as session:
+            entry = await session.get(AgentCallEntry, call_id)
+            if entry is None or entry.conversation_id != conversation_id:
+                return None
+            header = await session.get(AgentConversationEntry, conversation_id)
+            return self._read_copyrit_agent_call(
+                entry=entry, holder=self._lease_holder(header=header, now=datetime.now(UTC))
+            )
+
+    async def claim_copyrit_agent_call_async(
+        self, *, conversation_id: uuid.UUID, call_id: uuid.UUID, decided_by: str | None, dismiss: bool
+    ) -> bool:
+        """
+        Record the owner's decision to run or dismiss a pending or failed call, if the conversation is idle.
+
+        Either decision clears an earlier failure's result and detail. A run holds the conversation's lease, as a turn
+        does: commit its ``executing`` claim before running the operation, renew the lease with
+        ``renew_copyrit_agent_lease_async`` while it runs, then record the outcome with
+        ``finish_copyrit_agent_call_async``.
+
+        Args:
+            conversation_id (uuid.UUID): The agent conversation.
+            call_id (uuid.UUID): The call.
+            decided_by (str | None): The caller principal, which must own the conversation.
+            dismiss (bool): Whether to dismiss the call instead of running it.
+
+        Returns:
+            bool: False when the caller doesn't own the conversation, the call isn't pending or failed, or a turn or
+                another approved call holds the conversation's lease.
+        """
+        now = datetime.now(UTC)
+        async with await self.get_session_async() as session, session.begin():
+            header = await self._lock_copyrit_agent_conversation_async(session=session, conversation_id=conversation_id)
+            if header is None or header.owner_principal != decided_by:
+                return False
+            if self._lease_holder(header=header, now=now) is not None:
+                return False
+            entry = await session.get(AgentCallEntry, call_id)
+            if entry is None or entry.conversation_id != conversation_id or entry.status not in ("pending", "failed"):
+                return False
+            entry.status = "dismissed" if dismiss else "executing"
+            entry.decided_by = decided_by
+            entry.decided_at = now
+            entry.result = None
+            entry.detail = None
+            if not dismiss:
+                header.lease_holder_id = call_id
+                header.lease_expires_at = now + self.COPYRIT_AGENT_LEASE
+            header.updated_at = now
+            return True
+
+    async def finish_copyrit_agent_call_async(
+        self,
+        *,
+        conversation_id: uuid.UUID,
+        call_id: uuid.UUID,
+        status: Literal["succeeded", "failed", "unknown"],
+        result: dict[str, Any] | None,
+        detail: str | None,
+    ) -> bool:
+        """
+        Record the outcome of a call ``claim_copyrit_agent_call_async`` approved, and release its lease.
+
+        Only a confirmed ``failed`` outcome lets the owner run the call again. An outcome recorded after the lease
+        expired is still kept.
+
+        Args:
+            conversation_id (uuid.UUID): The agent conversation.
+            call_id (uuid.UUID): The call.
+            status (Literal["succeeded", "failed", "unknown"]): The outcome.
+            result (dict[str, Any] | None): The operation's result.
+            detail (str | None): What the owner needs to know about the outcome.
+
+        Returns:
+            bool: False when the call isn't executing, as when another worker recorded its outcome.
+
+        Raises:
+            ValueError: If the status isn't an outcome.
+        """
+        if status not in ("succeeded", "failed", "unknown"):
+            raise ValueError(f"'{status}' is not a call outcome.")
+        async with await self.get_session_async() as session, session.begin():
+            header = await self._lock_copyrit_agent_conversation_async(session=session, conversation_id=conversation_id)
+            entry = await session.get(AgentCallEntry, call_id)
+            if header is None or entry is None or entry.conversation_id != conversation_id:
+                return False
+            if entry.status != "executing":
+                return False
+            entry.status = status
+            entry.result = result
+            entry.detail = detail
+            if header.lease_holder_id == call_id:
+                header.lease_holder_id = None
+                header.lease_expires_at = None
+            header.updated_at = datetime.now(UTC)
+            return True
+
+    async def claim_copyrit_agent_lease_async(self, *, conversation_id: uuid.UUID, holder_id: uuid.UUID) -> bool:
+        """
+        Lease an existing agent conversation to a turn for ``COPYRIT_AGENT_LEASE``.
+
+        Claiming again with the same holder renews its lease. An approved call claims the lease with its decision.
+
+        Args:
+            conversation_id (uuid.UUID): The agent conversation.
+            holder_id (uuid.UUID): The turn.
+
+        Returns:
+            bool: False when the conversation does not exist, or another turn or an approved call holds its lease.
+        """
+        now = datetime.now(UTC)
+        async with await self.get_session_async() as session, session.begin():
+            header = await self._lock_copyrit_agent_conversation_async(session=session, conversation_id=conversation_id)
+            if header is None or self._lease_holder(header=header, now=now) not in (None, holder_id):
+                return False
+            header.lease_holder_id = holder_id
+            header.lease_expires_at = now + self.COPYRIT_AGENT_LEASE
+            return True
+
+    async def renew_copyrit_agent_lease_async(self, *, conversation_id: uuid.UUID, holder_id: uuid.UUID) -> bool:
+        """
+        Extend the conversation's lease by ``COPYRIT_AGENT_LEASE`` if this turn or approved call still holds it.
+
+        Args:
+            conversation_id (uuid.UUID): The agent conversation.
+            holder_id (uuid.UUID): The turn or approved call.
+
+        Returns:
+            bool: False when the lease expired or another turn or call holds it.
+        """
+        now = datetime.now(UTC)
+        header = AgentConversationEntry
+        statement = (
+            update(header)
+            .where(header.id == conversation_id, header.lease_holder_id == holder_id, header.lease_expires_at > now)
+            .values(lease_expires_at=now + self.COPYRIT_AGENT_LEASE)
+            .execution_options(synchronize_session=False)
+        )
+        async with await self.get_session_async() as session, session.begin():
+            renewed = await session.execute(statement)
+        return cast("CursorResult[Any]", renewed).rowcount == 1
+
+    async def release_copyrit_agent_lease_async(self, *, conversation_id: uuid.UUID, holder_id: uuid.UUID) -> None:
+        """Release the conversation's lease if this turn or approved call still holds it."""
+        header = AgentConversationEntry
+        statement = (
+            update(header)
+            .where(header.id == conversation_id, header.lease_holder_id == holder_id)
+            .values(lease_holder_id=None, lease_expires_at=None)
+            .execution_options(synchronize_session=False)
+        )
+        async with await self.get_session_async() as session, session.begin():
+            await session.execute(statement)
+
+    async def get_copyrit_agent_lease_holder_async(self, *, conversation_id: uuid.UUID) -> uuid.UUID | None:
+        """
+        Read which turn or approved call holds the conversation's lease, on any worker.
+
+        Returns:
+            uuid.UUID | None: The turn or call, or None when no unexpired lease is held.
+        """
+        async with await self.get_session_async() as session:
+            header = await session.get(AgentConversationEntry, conversation_id)
+            return self._lease_holder(header=header, now=datetime.now(UTC))
+
+    async def get_scenario_result_id_by_metadata_async(self, *, key: str, value: str) -> str | None:
+        """
+        Find a stored scenario run by a string its start stored in its metadata.
+
+        Args:
+            key (str): The metadata key, a constant the caller owns.
+            value (str): The value the run stored at that key.
+
+        Returns:
+            str | None: The run's scenario result ID, or None when no run stored the value.
+        """
+        statement = (
+            select(ScenarioResultEntry.id)
+            .where(ScenarioResultEntry.scenario_metadata[key].as_string() == value)
+            .limit(1)
+        )
+        async with await self.get_session_async() as session:
+            found = await session.scalar(statement)
+        return None if found is None else str(found)
+
+    @staticmethod
+    async def _lock_copyrit_agent_conversation_async(
+        *, session: AsyncSession, conversation_id: uuid.UUID
+    ) -> AgentConversationEntry | None:
+        # Every change to a conversation's lease or calls first updates its header, which holds the row until commit
+        # on SQL Server and SQLite's writer lock, so the reads after it see all earlier changes. It must be the
+        # transaction's first statement: an SQLite transaction that read first can't wait for the writer lock.
+        header = AgentConversationEntry
+        await session.execute(
+            update(header)
+            .where(header.id == conversation_id)
+            .values(updated_at=header.updated_at)
+            .execution_options(synchronize_session=False)
+        )
+        return await session.get(header, conversation_id)
+
+    @staticmethod
+    def _lease_holder(*, header: AgentConversationEntry | None, now: datetime) -> uuid.UUID | None:
+        if header is None or header.lease_expires_at is None or header.lease_expires_at <= now:
+            return None
+        return header.lease_holder_id
+
+    @staticmethod
+    async def _supersede_copyrit_agent_call_async(*, session: AsyncSession, replacement: CoPyRITAgentCall) -> None:
+        original = await session.get(AgentCallEntry, replacement.revises_proposal_id)
+        if (
+            original is None
+            or original.conversation_id != replacement.conversation_id
+            or original.operation != replacement.operation
+            or original.status not in ("pending", "failed")
+        ):
+            raise ValueError(f"Call {replacement.revises_proposal_id} can no longer be revised.")
+        original.status = "superseded"
+
+    @staticmethod
+    def _read_copyrit_agent_call(*, entry: AgentCallEntry, holder: uuid.UUID | None) -> CoPyRITAgentCall:
+        call = entry.get_copyrit_agent_call()
+        if call.status == "executing" and holder != call.id:
+            return call.model_copy(update={"status": "unknown"})
+        return call
 
     def _uses_legacy_memory_override(self) -> bool:
         return any(

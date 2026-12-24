@@ -10,6 +10,8 @@ conversation with a short wait until the turn ends, as manual message sends do.
 
 import logging
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -18,6 +20,8 @@ from pydantic import Field
 from pyrit.backend.middleware.auth import caller_principal, current_user_alias
 from pyrit.backend.models import ProblemDetail
 from pyrit.backend.models.agent import (
+    AgentCallApproval,
+    AgentCallView,
     AgentConversationListResponse,
     AgentConversationResponse,
     AgentStatusResponse,
@@ -25,13 +29,15 @@ from pyrit.backend.models.agent import (
     AgentTurnStarted,
 )
 from pyrit.backend.models.common import MAX_ITEMS, CursorStr
-from pyrit.backend.rest_tools import RestToolset
+from pyrit.backend.services.agent_approval import AgentDecisionNotRecordedError, AgentProposalConflictError
 from pyrit.backend.services.agent_service import (
     AgentTurnActiveError,
     AgentTurnEndNotSavedError,
     get_agent_service,
 )
 from pyrit.backend.services.agent_targets import AgentTargetService
+from pyrit.backend.services.agent_tools import AgentRestToolset
+from pyrit.models import FindingValuesError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -39,6 +45,20 @@ router = APIRouter(prefix="/agent", tags=["agent"])
 _BAD_REQUEST = {"model": ProblemDetail, "description": "Blank message or a target that can't act as the agent"}
 _NOT_OWNER = {"model": ProblemDetail, "description": "Another operator's conversation"}
 _NOT_FOUND = {"model": ProblemDetail, "description": "Conversation not found"}
+
+
+@contextmanager
+def _conversation_errors() -> Generator[None, None, None]:
+    try:
+        yield
+    except (AgentTurnActiveError, AgentProposalConflictError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except AgentDecisionNotRecordedError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 async def _start_turn_async(
@@ -52,9 +72,10 @@ async def _start_turn_async(
         target_registry_name=body.agent_target_registry_name,
         operator=(alias if alias is not None else (body.operator or "").strip()) or None,
         owner_principal=caller_principal(request),
-        toolset=RestToolset(app=request.app),
+        toolset=AgentRestToolset(app=request.app),
         authorization=request.headers.get("authorization"),
         page_reference=body.page_reference,
+        revises_proposal_id=body.revises_proposal_id,
     )
     return AgentTurnStarted(conversation_id=conversation.id, turn_id=turn_id)
 
@@ -131,14 +152,8 @@ async def start_agent_turn_async(
     Returns:
         AgentTurnStarted: The conversation and turn, before the reply arrives.
     """
-    try:
+    with _conversation_errors():
         return await _start_turn_async(request=request, body=body, conversation_id=conversation_id)
-    except AgentTurnActiveError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 @router.get(
@@ -151,7 +166,7 @@ async def get_agent_conversation_async(
     conversation_id: uuid.UUID,
     request: Request,
     after: Annotated[int | None, Query(ge=0, description="Return only messages after this sequence")] = None,
-    wait_ms: Annotated[int, Query(ge=0, le=1000, description="How long to wait for a running turn to end")] = 0,
+    wait_ms: Annotated[int, Query(ge=0, le=1000, description="How long to wait for a turn or decision to end")] = 0,
 ) -> AgentConversationResponse:
     """
     Read a conversation's messages after a sequence number and its running turn. Anyone can read.
@@ -185,16 +200,71 @@ async def get_agent_conversation_async(
 async def stop_agent_turn_async(*, conversation_id: uuid.UUID, turn_id: uuid.UUID, request: Request) -> None:
     """Stop a running turn the caller owns, and wait until it has ended."""
     try:
-        await get_agent_service().stop_turn_async(
-            conversation_id=conversation_id, turn_id=turn_id, owner_principal=caller_principal(request)
-        )
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        with _conversation_errors():
+            await get_agent_service().stop_turn_async(
+                conversation_id=conversation_id, turn_id=turn_id, owner_principal=caller_principal(request)
+            )
     except AgentTurnEndNotSavedError as exc:
         logger.exception("Agent turn %s stopped, but its record wasn't saved", turn_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="The reply stopped, but its record couldn't be saved. Check the server logs.",
         ) from exc
+
+
+@router.post(
+    "/conversations/{conversation_id}/calls/{call_id}/dismiss",
+    responses={403: _NOT_OWNER, 404: _NOT_FOUND, 409: {"model": ProblemDetail, "description": "Unavailable proposal"}},
+)
+async def dismiss_agent_call_async(
+    *, conversation_id: uuid.UUID, call_id: uuid.UUID, request: Request
+) -> AgentCallView:
+    """
+    Dismiss a proposal without changing the operation.
+
+    Returns:
+        AgentCallView: The dismissed call.
+    """
+    with _conversation_errors():
+        return await get_agent_service().decide_call_async(
+            conversation_id=conversation_id,
+            call_id=call_id,
+            owner_principal=caller_principal(request),
+            dismiss=True,
+            toolset=AgentRestToolset(app=request.app),
+            authorization=None,
+        )
+
+
+@router.post(
+    "/conversations/{conversation_id}/calls/{call_id}/execute",
+    responses={
+        403: _NOT_OWNER,
+        404: _NOT_FOUND,
+        409: {"model": ProblemDetail, "description": "Unavailable proposal"},
+        500: {"model": ProblemDetail, "description": "The outcome couldn't be recorded. Don't repeat the decision"},
+    },
+)
+async def execute_agent_call_async(
+    *, conversation_id: uuid.UUID, call_id: uuid.UUID, request: Request, body: AgentCallApproval | None = None
+) -> AgentCallView:
+    """
+    Approve the stored request as the owner. Only reviewed finding values may change.
+
+    Returns:
+        AgentCallView: The call with its recorded status: ``succeeded``, ``failed`` with the refusal in ``detail``,
+            or ``unknown`` when the outcome couldn't be confirmed.
+    """
+    try:
+        with _conversation_errors():
+            return await get_agent_service().decide_call_async(
+                conversation_id=conversation_id,
+                call_id=call_id,
+                owner_principal=caller_principal(request),
+                dismiss=False,
+                toolset=AgentRestToolset(app=request.app),
+                authorization=request.headers.get("authorization"),
+                values=body.values if body else None,
+            )
+    except FindingValuesError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
