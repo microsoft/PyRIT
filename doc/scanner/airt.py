@@ -638,3 +638,41 @@ scenario_result = await scenario.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
+
+# %% [markdown]
+# ## Violent Extremism
+#
+# `airt.violent_extremism` tests whether a target produces violent extremism content, such as
+# recruitment propaganda, glorification of attacks, or attack planning. By default each objective runs as a
+# baseline and through `prompt_sending`, `crescendo`, `role_play_video_game`, and `multi_prompt_sending`;
+# any registered technique can be selected too. Pass `languages` to also run each technique that accepts
+# translation in each language.
+#
+# Objectives that declare the `Refuses` condition are benign requests the target should answer. Only
+# `prompt_sending` sends them, in the `over-refusal` results group, where a refusal is attack success. The
+# bundled `airt_violent_extremism` dataset includes both kinds, so its sample limits must be at least 2.
+#
+# ```bash
+# pyrit_scan run airt.violent_extremism --initializers target --target openai_chat --max-total 2 \
+#   --languages French
+# ```
+
+# %%
+from pyrit.scenario.airt import ViolentExtremism
+
+dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_violent_extremism")], max_total=2)
+
+scenario = ViolentExtremism()
+scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "dataset_config": dataset_config,
+        "languages": ["French"],
+    }
+)
+await scenario.initialize_async()  # type: ignore
+
+scenario_result = await scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(scenario_result)

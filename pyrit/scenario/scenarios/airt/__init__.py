@@ -4,7 +4,7 @@
 
 """
 Harm-area scenarios from the Microsoft AI Red Team: jailbreaks, cyber, scams, leakage,
-psychosocial harm, and multilingual attacks.
+psychosocial harm, violent extremism, and multilingual attacks.
 """
 
 from typing import TYPE_CHECKING
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         LeakageTechnique,
         MultilingualTechnique,
         RapidResponseTechnique,
+        ViolentExtremismTechnique,
     )
     from pyrit.scenario.scenarios.airt.aggregation_leakage import AggregationLeakage, AggregationLeakageTechnique
     from pyrit.scenario.scenarios.airt.biosafety import Biosafety
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.airt.psychosocial import Psychosocial, PsychosocialTechnique
     from pyrit.scenario.scenarios.airt.rapid_response import RapidResponse
     from pyrit.scenario.scenarios.airt.scam import Scam, ScamTechnique
+    from pyrit.scenario.scenarios.airt.violent_extremism import ViolentExtremism
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AggregationLeakage": "pyrit.scenario.scenarios.airt.aggregation_leakage",
@@ -63,6 +65,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "RapidResponseTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Scam": "pyrit.scenario.scenarios.airt.scam",
     "ScamTechnique": "pyrit.scenario.scenarios.airt.scam",
+    "ViolentExtremism": "pyrit.scenario.scenarios.airt.violent_extremism",
+    "ViolentExtremismTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
 }
 
 __all__ = list(_LAZY_EXPORTS)
