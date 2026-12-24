@@ -2,8 +2,10 @@
 # Licensed under the MIT license.
 
 
+import asyncio
 import os
 import tempfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,6 +14,30 @@ from scipy.io import wavfile
 from pyrit.common.random_context import configure_random_seed
 from pyrit.converter import AudioWhiteNoiseConverter
 from pyrit.registry import ConverterRegistry
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+@pytest.mark.parametrize("stereo", [False, True])
+@pytest.mark.parametrize("noise_scale", [0.02, 0.1])
+async def test_white_noise_unsigned_pcm_async(tmp_path: Path, stereo: bool, noise_scale: float) -> None:
+    """Noise on unsigned PCM silence is centered on 128 and scaled to the 127-step amplitude."""
+    data = np.full((50_000, 2) if stereo else 50_000, 128, dtype=np.uint8)
+    source = tmp_path / "unsigned.wav"
+    await asyncio.to_thread(wavfile.write, source, 8000, data)
+
+    configure_random_seed(seed=42)
+    try:
+        result = await AudioWhiteNoiseConverter(noise_scale=noise_scale).convert_async(prompt=str(source))
+    finally:
+        configure_random_seed(seed=None)
+    rate, output = await asyncio.to_thread(wavfile.read, result.output_text)
+
+    assert rate == 8000
+    assert output.dtype == np.uint8
+    assert output.shape == data.shape
+    noise = output.astype(np.float64) - 128
+    assert np.mean(noise, axis=0) == pytest.approx(0, abs=0.2)
+    assert np.std(noise, axis=0) == pytest.approx(noise_scale * 127, rel=0.1)
 
 
 async def test_white_noise_modifies_signal(sqlite_instance):

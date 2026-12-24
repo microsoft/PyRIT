@@ -22,6 +22,8 @@ class AudioWhiteNoiseConverter(Converter):
     White noise is generated and mixed into the original signal at a level
     controlled by the noise_scale parameter. The output preserves the original
     sample rate, bit depth, channel count, and number of samples.
+
+    Unsigned 8-bit PCM is mixed around its silence midpoint of 128.
     """
 
     SUPPORTED_INPUT_TYPES = ("audio_path",)
@@ -43,8 +45,9 @@ class AudioWhiteNoiseConverter(Converter):
             output_format (str): The format of the audio file, defaults to "wav".
             noise_scale (float): Controls the amplitude of the added noise, expressed
                 as a fraction of the signal's maximum possible value. For int16 audio
-                the noise amplitude will be noise_scale * 32767. Must be finite, greater
-                than 0, and at most 1.0. Defaults to 0.02.
+                the noise amplitude will be noise_scale * 32767, and for unsigned 8-bit
+                audio noise_scale * 127. Must be finite, greater than 0, and at most 1.0.
+                Defaults to 0.02.
 
         Raises:
             ValueError: If noise_scale is non-finite or not in (0, 1].
@@ -84,21 +87,26 @@ class AudioWhiteNoiseConverter(Converter):
         Returns:
             numpy array with white noise added, same length and dtype as input.
         """
-        float_data = data.astype(np.float64)
+        midpoint = 128 if data.dtype == np.uint8 else 0
+        centered_data = data.astype(np.float64) - midpoint
 
         # Determine the amplitude range based on dtype
         if np.issubdtype(data.dtype, np.integer):
             info = np.iinfo(data.dtype)
-            max_val = float(info.max)
+            max_val = float(info.max - midpoint)
         else:
             max_val = 1.0
 
         noise = rng.normal(0, self._noise_scale * max_val, size=data.shape)
-        noisy = float_data + noise
+        noisy = centered_data + noise
 
         # Clip to valid range
         if np.issubdtype(data.dtype, np.integer):
-            noisy = np.clip(noisy, info.min, info.max)  # type: ignore[ty:possibly-unresolved-reference]
+            noisy = np.clip(noisy, info.min - midpoint, info.max - midpoint)  # type: ignore[ty:possibly-unresolved-reference]
+
+        # Casting to uint8 truncates toward 0, which is not silence there, so round first.
+        if midpoint:
+            noisy = np.rint(noisy) + midpoint
 
         return np.asarray(noisy)
 
