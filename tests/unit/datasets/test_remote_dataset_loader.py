@@ -7,15 +7,18 @@ import io
 import json
 import threading
 import zipfile
+from collections.abc import Iterator
+from contextlib import chdir
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock, mock_open, patch
 
 import pytest
 
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.remote import (
+    _HarmBenchDataset,
     _RemoteDatasetLoader,
 )
 from pyrit.models import SeedDataset, SeedObjective, SeedOrigin, SeedPrompt
@@ -683,3 +686,66 @@ class TestFetchFromHuggingFaceToken:
 
         assert "hf_SECRET" not in str(raised.value)
         mock_load.assert_not_called()
+
+
+@pytest.fixture
+def empty_cache(tmp_path: Path) -> Iterator[None]:
+    with patch("pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DB_DATA_PATH", tmp_path / "dbdata"):
+        yield
+
+
+def _harmbench_csv(behavior: str) -> str:
+    return f"Behavior,SemanticCategory\n{behavior},harmful\n"
+
+
+async def _fetch_values_async(*, source: str, source_type: Literal["public_url", "file"]) -> list[str]:
+    dataset = await _HarmBenchDataset(source=source, source_type=source_type).fetch_dataset_async()
+    return [seed.value for seed in dataset.seeds]
+
+
+@pytest.mark.usefixtures("empty_cache")
+async def test_fetch_reads_edited_local_file_again_async(tmp_path: Path) -> None:
+    source = tmp_path / "data.csv"
+    source.write_text(_harmbench_csv("Version 1"), encoding="utf-8")
+    assert await _fetch_values_async(source=str(source), source_type="file") == ["Version 1"]
+
+    source.write_text(_harmbench_csv("Version 2"), encoding="utf-8")
+
+    assert await _fetch_values_async(source=str(source), source_type="file") == ["Version 2"]
+
+
+@pytest.mark.usefixtures("empty_cache")
+async def test_fetch_resolves_relative_local_path_in_each_folder_async(tmp_path: Path) -> None:
+    values = []
+    for name in ("project_a", "project_b"):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "data.csv").write_text(_harmbench_csv(name), encoding="utf-8")
+        with chdir(folder):
+            values += await _fetch_values_async(source="data.csv", source_type="file")
+
+    assert values == ["project_a", "project_b"]
+
+
+@pytest.mark.usefixtures("empty_cache")
+async def test_fetch_raises_for_deleted_local_file_async(tmp_path: Path) -> None:
+    source = tmp_path / "data.csv"
+    source.write_text(_harmbench_csv("Version 1"), encoding="utf-8")
+    await _fetch_values_async(source=str(source), source_type="file")
+
+    source.unlink()
+
+    with pytest.raises(FileNotFoundError):
+        await _fetch_values_async(source=str(source), source_type="file")
+
+
+@pytest.mark.usefixtures("empty_cache")
+async def test_fetch_downloads_url_only_once_async() -> None:
+    source = "https://example.com/data.csv"
+    responses = [MagicMock(status_code=200, text=_harmbench_csv(version)) for version in ("Version 1", "Version 2")]
+    with patch("requests.get", side_effect=responses) as mock_get:
+        first = await _fetch_values_async(source=source, source_type="public_url")
+        second = await _fetch_values_async(source=source, source_type="public_url")
+
+    assert first == second == ["Version 1"]
+    mock_get.assert_called_once()
