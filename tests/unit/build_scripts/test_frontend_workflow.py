@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -29,7 +30,7 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="bash is required to run th
 
 def _git(*, repo: Path, args: list[str]) -> None:
     identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
-    subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True, timeout=30)
+    subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True, timeout=TEST_WATCHDOG_SECONDS)
 
 
 def _commit(*, repo: Path, path: str) -> None:
@@ -58,7 +59,7 @@ def _compare(*, repo: Path, event: str, merge_group_base_ref: str = "") -> tuple
         cwd=repo,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=TEST_WATCHDOG_SECONDS,
         env={
             **os.environ,
             "GITHUB_EVENT_NAME": event,

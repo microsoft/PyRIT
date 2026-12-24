@@ -18,7 +18,7 @@ process.env.DEV = "true";
 process.env.PROD = "false";
 
 // To compute an element's style, jsdom matches it against every stylesheet rule, and Fluent UI
-// generates thousands. That took most of the time in component tests, so insert only the rules
+// generates thousands. That took most of the time in ChatWindow.test.tsx, so insert only the rules
 // that set a property the tests or Fluent UI's behavior read. Add a property here to assert on it.
 jest.mock("@griffel/core", () => {
   const griffel = jest.requireActual<typeof import("@griffel/core")>("@griffel/core");

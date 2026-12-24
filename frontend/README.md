@@ -601,8 +601,8 @@ of a `makeStyles` class, add it to the list in `src/setupTests.ts`; until then t
 property reads as empty.
 
 CI runs the unit tests in two shards and checks the coverage thresholds on their
-combined coverage. It skips them when a pull request changes nothing in `frontend/`,
-so unit tests cannot read files outside it.
+combined coverage. It skips them when a pull request or merge group changes neither
+`frontend/` nor the workflow file, so unit tests cannot read files outside `frontend/`.
 
 ### E2E Test Modes
 
@@ -627,7 +627,7 @@ E2E_LIVE_MODE=true npx playwright test --project live
 E2E_LIVE_MODE=true npx playwright test
 ```
 
-The mock and seeded projects run in the **GitHub Actions** pull-request workflow. The live project is intended for a protected pipeline with an Entra identity or API keys.
+The mock, dev-server, and seeded projects run in the **GitHub Actions** pull-request workflow. The live project is intended for a protected pipeline with an Entra identity or API keys.
 
 For ordinary interactions with startup controls, call `waitForAppReady(page)`
 from `e2e/_runtime.ts` after navigation or reload. A visible control can still
