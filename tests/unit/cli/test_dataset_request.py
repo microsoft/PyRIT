@@ -40,6 +40,8 @@ def test_scanner_and_shell_build_the_same_query(flags: str, expected: SeedQuery 
         ("--dataset-names harmbench", "--dataset-names was replaced by --datasets NAME"),
         ("--max-dataset-size 4", "--max-dataset-size was replaced by --max-total N"),
         ("--max-per-dataset 2", "--max-per-dataset was removed. Use --max-total N"),
+        ("--max-per-dataset", "--max-per-dataset was removed. Use --max-total N"),
+        ("--max-dataset-size=5", "--max-dataset-size was replaced by --max-total N"),
         ("--datasets harmbench:5", "Use '--datasets harmbench', and '--max-total N' for the whole run"),
         ("--datasets harmbench:all", "Use '--datasets harmbench', and '--max-total N' for the whole run"),
         ("--max-total 0", "positive"),
@@ -55,6 +57,13 @@ def test_scanner_and_shell_refuse_bad_and_removed_dataset_flags(
     assert message in " ".join(capsys.readouterr().err.split())
     with pytest.raises(ValueError, match=message.replace("(", r"\(")):
         parse_run_arguments(args_string=f"test {flags}")
+
+
+def test_shell_does_not_suggest_a_removed_flag() -> None:
+    with pytest.raises(ValueError, match="Valid arguments") as error:
+        parse_run_arguments(args_string="test --bogus 1")
+    assert "--max-total" in str(error.value)
+    assert "--max-per-dataset" not in str(error.value)
 
 
 def test_scanner_and_shell_refuse_a_dataset_named_twice() -> None:

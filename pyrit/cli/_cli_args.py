@@ -33,7 +33,7 @@ from pyrit.common.cli_helpers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from pyrit.models import Parameter
 
@@ -205,18 +205,18 @@ REMOVED_DATASET_FLAGS: dict[str, str] = {
 }
 
 
-def refuse_removed_dataset_flag(*, flag: str) -> Callable[[str], NoReturn]:
-    """
-    Build the parser of a removed flag, which says what replaces it.
+class RefuseRemovedDatasetFlag(argparse.Action):
+    """Refuse a removed flag, with or without a value, by saying what replaces it."""
 
-    Returns:
-        Callable[[str], NoReturn]: A parser that raises for every value.
-    """
-
-    def refuse(_: str) -> NoReturn:
-        raise ValueError(REMOVED_DATASET_FLAGS[flag])
-
-    return refuse
+    def __call__(  # pyrit-keyword-only-exempt argparse calls an action with positional arguments
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> NoReturn:
+        """Exit with the flag's replacement."""
+        parser.error(REMOVED_DATASET_FLAGS[self.option_strings[0]])
 
 
 def build_seed_query_fields(args: dict[str, Any]) -> dict[str, Any]:
@@ -719,10 +719,6 @@ _RUN_ARG_SPECS: list[_ArgSpec] = [
     _ArgSpec(flags=["--datasets"], result_key="datasets", multi_value=True, parser=parse_dataset_name),
     _ArgSpec(flags=["--max-total"], result_key="max_total", parser=parse_dataset_limit),
     _TARGET_ARG,
-    *(
-        _ArgSpec(flags=[flag], result_key=flag, multi_value=True, parser=refuse_removed_dataset_flag(flag=flag))
-        for flag in REMOVED_DATASET_FLAGS
-    ),
 ]
 
 _LIST_TARGETS_ARG_SPECS: list[_ArgSpec] = [
@@ -768,6 +764,8 @@ def _parse_shell_arguments(*, parts: list[str], arg_specs: list[_ArgSpec]) -> di
         matched_spec: _ArgSpec | None = flag_to_spec.get(token)
 
         if matched_spec is None:
+            if (removed := REMOVED_DATASET_FLAGS.get(token.partition("=")[0])) is not None:
+                raise ValueError(removed)
             valid = sorted(flag_to_spec.keys())
             raise ValueError(f"Unknown argument: {token}. Valid arguments: {', '.join(valid)}")
 

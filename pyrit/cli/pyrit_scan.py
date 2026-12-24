@@ -27,6 +27,7 @@ from pyrit.cli._auth import AUTH_MODES, AuthMode
 from pyrit.cli._cli_args import (
     ARG_HELP,
     REMOVED_DATASET_FLAGS,
+    RefuseRemovedDatasetFlag,
     _argparse_validator,
     _parse_initializer_arg,
     add_results_arguments,
@@ -37,7 +38,6 @@ from pyrit.cli._cli_args import (
     parse_dataset_limit,
     parse_dataset_name,
     positive_int,
-    refuse_removed_dataset_flag,
     validate_log_level_argparse,
 )
 
@@ -350,12 +350,7 @@ def _add_run_arguments(*, parser: ArgumentParser, scenario_params: list[Paramete
         "--max-total", type=_argparse_validator(parse_dataset_limit), metavar="N|all", help=ARG_HELP["max_total"]
     )
     for flag in REMOVED_DATASET_FLAGS:
-        parser.add_argument(
-            flag,
-            type=_argparse_validator(refuse_removed_dataset_flag(flag=flag)),
-            nargs="+",
-            help=argparse.SUPPRESS,
-        )
+        parser.add_argument(flag, action=RefuseRemovedDatasetFlag, nargs="*", help=argparse.SUPPRESS)
     parser.add_argument(
         "--dataset-filters",
         type=_argparse_validator(parse_dataset_filter),
