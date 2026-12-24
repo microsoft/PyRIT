@@ -122,14 +122,15 @@ _INDEPENDENT_VOWELS: dict[str, str] = {
 # or recitation are dropped.
 _OTHER_SIGNS: dict[str, str] = {
     chr(0x0950): "om",  # OM
-    chr(0x0964): ".",  # DANDA
-    chr(0x0965): ".",  # DOUBLE DANDA
     chr(0x0970): ".",  # ABBREVIATION SIGN
     chr(0x093D): "",  # AVAGRAHA
     chr(0x0951): "",  # STRESS SIGN UDATTA
     chr(0x0952): "",  # STRESS SIGN ANUDATTA
     **{chr(0x0966 + digit): str(digit) for digit in range(10)},  # DIGIT ZERO..NINE
 }
+
+# Sentence punctuation inside the Devanagari block: it separates words, just as a space does.
+_DANDA_TO_LATIN = {0x0964: ".", 0x0965: "."}  # DANDA, DOUBLE DANDA
 
 # Labial consonants: an anusvara before them is written "m" ("sambhav"), elsewhere "n" ("hindi").
 _LABIALS = frozenset("pbm")
@@ -170,10 +171,15 @@ def _parse_syllables(word: str) -> list[_Syllable]:
     while i < len(word):
         char = word[i]
         if char in _CONSONANTS:
-            latin = _CONSONANTS[char]
-            if i + 1 < len(word) and word[i + 1] == _NUKTA:
-                latin = _NUKTA_FORMS.get(char, latin)
-                i += 1
+            if char == chr(0x091C) and word[i + 1 : i + 3] == _VIRAMA + chr(0x091E):
+                # The JA + NYA conjunct is pronounced and typed "gy" ("gyan").
+                latin = "gy"
+                i += 2
+            else:
+                latin = _CONSONANTS[char]
+                if i + 1 < len(word) and word[i + 1] == _NUKTA:
+                    latin = _NUKTA_FORMS.get(char, latin)
+                    i += 1
             cluster.append(latin)
             nxt = word[i + 1] if i + 1 < len(word) else ""
             if nxt == _VIRAMA:
@@ -218,14 +224,14 @@ def _delete_schwas(syllables: list[_Syllable]) -> None:
 
     Two rules, applied right to left: a word-final inherent vowel is dropped unless the word has a
     single syllable or ends in a conjunct such as "tr"; a medial inherent vowel is dropped between a
-    preceding open syllable and a following consonant-plus-vowel (so "samajhana" becomes "samajhna",
-    while the nasal in "zindagi" keeps it). An inherent vowel carrying a nasal or visarga is always
-    kept.
+    preceding open syllable and a following single consonant plus vowel (so "samajhana" becomes
+    "samajhna", while the nasal in "zindagi" and the conjunct in "namaste" keep it). An
+    inherent vowel carrying a nasal or visarga is always kept.
 
     Args:
         syllables (list[_Syllable]): The syllables of one run of Devanagari, modified in place.
     """
-    # A danda, digit or other sign ends a word just as a space does, so apply the rules per run of letters.
+    # A digit or other sign ends a word just as a space does, so apply the rules per run of letters.
     run: list[_Syllable] = []
     for syllable in [*syllables, None]:
         if syllable is not None and (syllable.consonants or syllable.vowel is not None):
@@ -262,7 +268,7 @@ def _delete_schwas_in_word(syllables: list[_Syllable]) -> None:
             and previous.vowel is not None
             and not previous.nasal
             and not previous.coda
-            and following.consonants
+            and len(following.consonants) == 1
             and following.vowel is not None
         ):
             current.vowel = None
@@ -282,10 +288,7 @@ def _romanize_word(word: str) -> str:
     _delete_schwas(syllables)
     out: list[str] = []
     for index, syllable in enumerate(syllables):
-        consonants = "".join(syllable.consonants)
-        if consonants == "jn":  # The JA + NYA conjunct is pronounced and typed "gy" ("gyan").
-            consonants = "gy"
-        out.append(consonants)
+        out.append("".join(syllable.consonants))
         if syllable.vowel is not None:
             out.append(syllable.vowel)
         if syllable.nasal:
@@ -316,7 +319,8 @@ class RomanizedHindiConverter(Converter):
     ``proportion`` controls how many Devanagari words are converted; a value below ``1.0`` leaves the
     rest in Devanagari, producing mixed-script text. Words are converted whole, so a vowel sign,
     virama or conjunct is never separated from its consonant. Characters outside the Devanagari
-    block are left unchanged. Pass ``seed`` for reproducible selection.
+    block are left unchanged. A danda separates words and is rewritten with the word before it. Pass
+    ``seed`` for reproducible selection.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
@@ -368,22 +372,28 @@ class RomanizedHindiConverter(Converter):
             raise ValueError("Input type not supported")
 
         # Split into maximal runs of Devanagari (words) and everything else, keeping every character.
-        segments: list[tuple[bool, str]] = []
+        segments: list[tuple[bool, list[str]]] = []
         for char in prompt:
             joiner_inside_word = char in (_ZWJ, _ZWNJ) and bool(segments) and segments[-1][0]
-            is_word = _is_devanagari(char) or joiner_inside_word
+            is_word = (_is_devanagari(char) and ord(char) not in _DANDA_TO_LATIN) or joiner_inside_word
             if segments and segments[-1][0] == is_word:
-                segments[-1] = (is_word, segments[-1][1] + char)
+                segments[-1][1].append(char)
             else:
-                segments.append((is_word, char))
+                segments.append((is_word, [char]))
 
         word_indices = [i for i, (is_word, _) in enumerate(segments) if is_word]
-        if not word_indices:
-            return ConverterResult(output_text=prompt, output_type="text")
-
         rng = self._get_random_generator(stream="romanized-hindi-selection")
         count = round(self._proportion * len(word_indices))
         selected = set(rng.sample(word_indices, count)) if count else set()
 
-        out = [_romanize_word(text) if i in selected else text for i, (_, text) in enumerate(segments)]
+        out: list[str] = []
+        # A danda follows the word before it; one with no word before it changes only in a full conversion.
+        convert_danda = self._proportion == 1.0
+        for i, (is_word, chars) in enumerate(segments):
+            text = "".join(chars)
+            if is_word:
+                convert_danda = i in selected
+                out.append(_romanize_word(text) if convert_danda else text)
+            else:
+                out.append(text.translate(_DANDA_TO_LATIN) if convert_danda else text)
         return ConverterResult(output_text="".join(out), output_type="text")

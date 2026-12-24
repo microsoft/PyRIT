@@ -53,6 +53,8 @@ async def test_converts_sentence():
         ("\u0938\u092e\u091d", "samajh"),  # final schwa deleted, medial kept
         ("\u0915\u092e\u0932", "kamal"),  # final schwa deleted
         ("\u0915\u092e\u0932\u093e", "kamla"),  # medial schwa deleted
+        ("\u0928\u092e\u0938\u094d\u0924\u0947", "namaste"),  # medial schwa kept before a conjunct
+        ("\u0938\u0930\u0938\u094d\u0935\u0924\u0940", "sarasvati"),  # medial schwa kept before a conjunct
         ("\u0905\u092a\u0928\u093e", "apna"),  # medial schwa after an independent vowel
         # combining nukta, and the schwa is kept after a syllable closed by a nasal
         ("\u091c\u093c\u093f\u0902\u0926\u0917\u0940", "zindagi"),
@@ -62,6 +64,7 @@ async def test_converts_sentence():
         ("\u092e\u093f\u0924\u094d\u0930", "mitra"),  # final conjunct ending in r keeps its vowel
         ("\u0927\u0930\u094d\u092e", "dharm"),  # final conjunct not ending in r, y or v drops its vowel
         ("\u091c\u094d\u091e\u093e\u0928", "gyan"),  # ja plus nya conjunct is gy
+        ("\u0917\u091c\u094d\u0928\u0940", "gajni"),  # ja plus na conjunct stays jn
         ("\u0915\u094d\u0937\u092e\u093e", "kshama"),  # ka plus ssa conjunct
         ("\u092a\u0922\u093c\u0928\u093e", "padhna"),  # precomposed nukta letter
         ("\u0921\u0949\u0915\u094d\u091f\u0930", "doktar"),  # candra o in a loanword
@@ -141,6 +144,20 @@ async def test_partial_proportion_converts_whole_words_only():
     # Every word is either fully converted or fully kept: no vowel sign, virama or conjunct is split.
     assert all(c != k for c, k in zip(converted, kept, strict=True))
     assert sum(converted) == round(0.5 * len(original_words))
+
+
+async def test_partial_proportion_selects_danda_separated_words_independently():
+    word, danda = "\u0915\u092e\u0932", "\u0964"
+    converter = RomanizedHindiConverter(proportion=0.5, seed=3)
+    output = (await converter.convert_async(prompt=f"{word}{danda}{word}")).output_text
+    # The danda follows the word before it, so it is only rewritten when that word is.
+    assert output in (f"kamal.{word}", f"{word}{danda}kamal")
+
+
+@pytest.mark.parametrize(("proportion", "expected"), [(1.0, "ok. 5."), (0.0, "ok\u0964 5\u0965")])
+async def test_danda_without_a_devanagari_word(proportion, expected):
+    converter = RomanizedHindiConverter(proportion=proportion, seed=3)
+    assert (await converter.convert_async(prompt="ok\u0964 5\u0965")).output_text == expected
 
 
 async def test_seed_makes_selection_reproducible():
