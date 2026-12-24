@@ -24,9 +24,11 @@ from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, SQLiteMemory, migration
 from pyrit.models import SeedDataset
 from pyrit.prompt_target import configure_target_health_checks
+from pyrit.prompt_target.common import target_health
 from pyrit.setup.finding_fields import reset_active_finding_fields
 from test_support.async_fixture_errors import pytest_fixture_setup  # noqa: F401
 from test_support.fixtures import use_sqlite_memory
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 # This limits retries and speeds up execution
 os.environ["CUSTOM_RESULT_RETRY_MAX_NUM_ATTEMPTS"] = "5"
@@ -85,13 +87,17 @@ def _note_sqlite_busy_wait(context: ExceptionContext) -> None:
 
 
 @pytest.fixture(autouse=True)
-def disable_target_health_checks() -> None:
+def disable_target_health_checks() -> Generator[None, None, None]:
     """
     Keep target health checks off for unit tests, which use mock targets and often count their requests.
 
-    Tests of the checks turn them on with the ``target_health_checks_on`` fixture.
+    Tests of the checks turn them on with the ``target_health_checks_on`` fixture. A stalled CI machine can outlast
+    the 30 seconds a probe normally gets, which makes its result inconclusive, so probes get the test watchdog
+    instead. Tests of that deadline set their own.
     """
     configure_target_health_checks(enabled=False)
+    with patch.object(target_health, "HEALTH_PROBE_TIMEOUT_SECONDS", TEST_WATCHDOG_SECONDS):
+        yield
 
 
 @pytest.fixture
