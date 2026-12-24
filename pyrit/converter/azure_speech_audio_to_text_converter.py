@@ -3,8 +3,8 @@
 
 import asyncio
 import logging
-import time
 from collections.abc import Awaitable, Callable
+from threading import Event
 from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
@@ -201,37 +201,39 @@ class AzureSpeechAudioToTextConverter(Converter):
         speech_recognizer = speechsdk.SpeechRecognizer(speech_config=speech_config, audio_config=audio_config)
         transcribed_text: list[str] = []
         errors: list[str] = []
+        callback_errors: list[Exception] = []
+        finished = Event()
         self.done = False
+
+        def stop_recognition(evt: Any) -> None:
+            try:
+                self.stop_cb(evt, recognizer=speech_recognizer, errors=errors)
+            except Exception as error:
+                callback_errors.append(error)
+            finally:
+                finished.set()
 
         speech_recognizer.recognized.connect(lambda evt: self.transcript_cb(evt, transcript=transcribed_text))
         speech_recognizer.recognizing.connect(lambda evt: logger.info(f"RECOGNIZING: {evt}"))
         speech_recognizer.recognized.connect(lambda evt: logger.info(f"RECOGNIZED: {evt}"))
         speech_recognizer.session_started.connect(lambda evt: logger.info(f"SESSION STARTED: {evt}"))
         speech_recognizer.session_stopped.connect(lambda evt: logger.info(f"SESSION STOPPED: {evt}"))
-        speech_recognizer.canceled.connect(lambda evt: self.stop_cb(evt, recognizer=speech_recognizer, errors=errors))
-        speech_recognizer.session_stopped.connect(lambda evt: self.stop_cb(evt, recognizer=speech_recognizer))
+        speech_recognizer.canceled.connect(stop_recognition)
+        speech_recognizer.session_stopped.connect(stop_recognition)
 
         speech_recognizer.start_continuous_recognition_async()
 
         push_stream.write(audio_bytes)
         push_stream.close()
 
-        while not self._recognition_finished():
-            time.sleep(0.5)
+        finished.wait()
 
         if errors:
             raise RuntimeError(f"Speech recognition canceled with an error. Error details: {errors[0]}")
+        if callback_errors:
+            raise callback_errors[0]
 
         return "".join(transcribed_text)
-
-    def _recognition_finished(self) -> bool:
-        """
-        Read completion state updated by the speech SDK's callback thread.
-
-        Returns:
-            bool: Whether recognition has finished.
-        """
-        return self.done
 
     def transcript_cb(self, evt: Any, transcript: list[str]) -> None:
         """
@@ -270,7 +272,6 @@ class AzureSpeechAudioToTextConverter(Converter):
             raise e
 
         logger.info(f"CLOSING on {evt}")
-        recognizer.stop_continuous_recognition_async()
         try:
             if isinstance(evt, speechsdk.SpeechRecognitionCanceledEventArgs):
                 cancellation_details = evt.result.cancellation_details
@@ -282,5 +283,7 @@ class AzureSpeechAudioToTextConverter(Converter):
                 elif cancellation_details.reason == speechsdk.CancellationReason.EndOfStream:
                     logger.info("End of audio stream detected.")
         finally:
-            # Set last: the waiting thread reads ``errors`` as soon as it sees this flag.
-            self.done = True
+            try:
+                recognizer.stop_continuous_recognition_async()
+            finally:
+                self.done = True
