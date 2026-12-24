@@ -167,7 +167,7 @@ def _scenario_with_params(
     scenario = CostAmplification(adversarial_chat=_FollowUpAdversarialTarget())
     args: dict[str, object] = {
         "objective_target": objective_target,
-        "dataset_config": DatasetAttackConfiguration(seed_groups=seed_groups or _seed_groups()),
+        "seed_groups": seed_groups or _seed_groups(),
         "max_turns": max_turns,
     }
     if max_concurrency is not None:
@@ -229,7 +229,8 @@ class TestCostAmplificationInitialization:
 
         assert scenario.VERSION == 1
         assert CostAmplification.required_datasets() == ["owasp_cost_amplification"]
-        assert [source.name for source in scenario._dataset_config.sources] == ["owasp_cost_amplification"]
+        assert scenario.get_default_seed_groups().dataset_names == ["owasp_cost_amplification"]
+        assert scenario.get_default_seed_groups().max_seed_groups == 4
 
     def test_init_default_scorer_thresholds_token_amplification(self):
         scenario = CostAmplification(adversarial_chat=MockPromptTarget())
@@ -385,7 +386,7 @@ class TestCostAmplificationTurns:
 
         readiness = await scenario.get_readiness_async()
         await scenario.validate_exact_selection_settings_async()
-        report = await scenario.assess_seed_groups_async(dataset_config=scenario._dataset_config)
+        report = await scenario.assess_seed_groups_async(seed_groups=groups)
 
         # Readiness stops at the target, which can't run the only technique; a search's row marks still list the groups.
         assert {issue.role for issue in readiness.issues} == {"objective_target"}

@@ -1366,13 +1366,32 @@ class AttackTechniqueFactory(Identifiable):
         Raises:
             IncompatibleTechniqueError: If the technique can't send the group.
         """
-        self._validate_group_adversarial_prompts(seed_group)
+        self.get_seed_group_validator(added_converters=added_converters)(seed_group)
+
+    def get_seed_group_validator(
+        self, *, added_converters: Sequence[Converter | type[Converter]] = ()
+    ) -> Callable[[AttackSeedGroup], None]:
+        """
+        Prepare ``validate_group`` for many groups, resolving this technique's settings once.
+
+        Args:
+            added_converters (Sequence[Converter | type[Converter]]): As for ``validate_group``.
+
+        Returns:
+            Callable[[AttackSeedGroup], None]: The check. It raises ``IncompatibleTechniqueError`` as
+                ``validate_group`` does.
+        """
         config = self.get_effective_attack_kwargs().get("prepended_conversation_config")
-        validate_request_converters(
-            configurations=self._get_request_converters(added_converters),
-            seed_group=seed_group,
-            history_roles=(config or PrependedConversationConfig()).apply_converters_to_roles,
-        )
+        configurations = self._get_request_converters(added_converters)
+        history_roles = (config or PrependedConversationConfig()).apply_converters_to_roles
+
+        def validate(seed_group: AttackSeedGroup) -> None:
+            self._validate_group_adversarial_prompts(seed_group)
+            validate_request_converters(
+                configurations=configurations, seed_group=seed_group, history_roles=history_roles
+            )
+
+        return validate
 
     def create(
         self,

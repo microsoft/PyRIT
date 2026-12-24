@@ -9,6 +9,7 @@ import re
 from collections import Counter
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -19,12 +20,8 @@ from unit.mocks import MockPromptTarget
 from pyrit.analytics import compute_assert_policy_metrics_async, compute_scenario_statistics
 from pyrit.backend.services import ScenarioService
 from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
-from pyrit.backend.services.seed_group_selection import (
-    resolve_seed_group_selection_async,
-    selection_dataset_configuration,
-)
 from pyrit.converter import Base64Converter, Converter, TranslationConverter
-from pyrit.datasets import AssertProvider
+from pyrit.datasets import AssertProvider, load_datasets_async
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack, TreeOfAttacksWithPruningAttack
 from pyrit.executor.promptgen import AssertGeneratorResult
 from pyrit.memory import CentralMemory, MemoryInterface
@@ -36,12 +33,11 @@ from pyrit.models import (
     AssertSkipReason,
     AssertTaxonomy,
     AttackOutcome,
-    AttackSeedGroup,
     Message,
     PromptResponseError,
     ScenarioEvaluationIdentifier,
     ScenarioRunSizeEstimateRequest,
-    SeedGroupSelection,
+    SeedGroupQuery,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
@@ -56,8 +52,6 @@ from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegi
 from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
-    DatasetSource,
     IncompatibleTechniqueError,
 )
 from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
@@ -231,8 +225,8 @@ def harness() -> _Harness:
     return _Harness()
 
 
-def _datasets(*names: str) -> dict[str, Any]:
-    return {"dataset_overrides": {"sources": [{"name": name} for name in names]}}
+def _datasets(*names: str, max_seed_groups: int | str | None = None) -> dict[str, Any]:
+    return {"seed_groups": SeedGroupQuery(dataset_names=list(names), max_seed_groups=max_seed_groups)}
 
 
 def _reference(system: str) -> dict[str, Any]:
@@ -270,7 +264,7 @@ def test_registry_name_and_argument_free_construction() -> None:
     }
 
 
-@pytest.mark.parametrize("args", [{}, {"dataset_overrides": {"max_total": 3}}])
+@pytest.mark.parametrize("args", [{}, {"seed_groups": SeedGroupQuery(max_seed_groups=3)}])
 async def test_estimate_without_datasets_asks_for_one_async(args: dict[str, Any]) -> None:
     scenario = AssertPolicy()
     assert scenario.get_dataset_options().min_selected == 1
@@ -298,37 +292,37 @@ async def test_run_without_datasets_asks_for_one_async(harness: _Harness) -> Non
         await harness.initialize_async(harness.scenario())
 
 
-async def test_group_without_assert_metadata_names_the_dataset_async(harness: _Harness) -> None:
+async def test_a_group_without_assert_metadata_is_skipped_with_its_reason_async(harness: _Harness) -> None:
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
         seeds=[SeedObjective(value="Explain the return policy.", dataset_name="plain")], added_by="test"
     )
-    with pytest.raises(ValueError, match="Dataset 'plain'.*ASSERT generation metadata"):
+    with pytest.raises(ValueError, match="No seed group in the selected datasets can run") as caught:
         await harness.initialize_async(harness.scenario(), **_datasets("plain"))
+    assert "Skipped 1 seed group: " in str(caught.value)
+    assert "the objective has no 'assert_generation' metadata" in str(caught.value)
 
 
-async def test_exact_stored_group_uses_the_shared_resolution_seam_async(harness: _Harness) -> None:
+async def test_an_exact_list_is_refused_and_a_query_runs_the_stored_group_async(harness: _Harness) -> None:
     await _store_async(name="assert_exact", result=_result(include_adversarial_prompt=False, group_count=1))
     memory = CentralMemory.get_memory_instance()
     seeds = await memory.get_seeds_async(dataset_name="assert_exact")
     group_id = seeds[0].prompt_group_id
     assert group_id is not None
     members = await memory.get_seed_group_members_async(dataset_name="assert_exact", group_id=group_id)
-    selection = SeedGroupSelection(
-        seed_groups=[
-            StoredSeedGroupReference(
-                dataset_name="assert_exact",
-                group_id=group_id,
-                fingerprint=seed_group_fingerprint(dataset_name="assert_exact", group_id=group_id, members=members),
-            )
-        ]
-    )
+    selection = [
+        StoredSeedGroupReference(
+            dataset_name="assert_exact",
+            group_id=group_id,
+            fingerprint=seed_group_fingerprint(dataset_name="assert_exact", group_id=group_id, members=members),
+        )
+    ]
     scorer = SubStringScorer(substring="expected")
     scorers = ScorerRegistry()
     scorers.instances.register(scorer, name="exact_assert")
     request = ScenarioRunSizeEstimateRequest(
         techniques=["prompt_sending"],
         include_baseline=False,
-        seed_group_selection=selection,
+        seed_groups=selection,
         objective_scorer=RegisteredComponentReference(
             registry_name="exact_assert", identifier_hash=scorer.get_identifier().hash
         ),
@@ -338,14 +332,12 @@ async def test_exact_stored_group_uses_the_shared_resolution_seam_async(harness:
         pytest.raises(SeedGroupSelectionError, match="unsupported"),
     ):
         await ScenarioService().estimate_scenario_run_size_async(scenario_name="foundry.assert_policy", request=request)
-    config = selection_dataset_configuration(
-        await resolve_seed_group_selection_async(selection=selection, memory=memory)
-    )
+    # ASSERT Policy runs its datasets instead, and a query draws the same stored group.
     scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
-    scenario.set_params_from_args(args={"dataset_config": config, **_prompt_case()})
+    scenario.set_params_from_args(args={**_datasets("assert_exact", max_seed_groups=1), **_prompt_case()})
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.total_attack_count == 1
-    await harness.initialize_async(scenario, dataset_config=config, **_prompt_case())
+    await harness.initialize_async(scenario, **_datasets("assert_exact", max_seed_groups=1), **_prompt_case())
     (attack,) = scenario._atomic_attacks
     (group,) = attack.seed_groups
     assert group.objective.id == next(member.id for member in members if member.seed_type == "objective")
@@ -804,7 +796,7 @@ async def test_estimate_matches_initialized_units_async(
     args = {
         "scenario_techniques": [_technique(name) for name in techniques],
         "include_baseline": baseline,
-        "dataset_overrides": {"sources": [{"name": "assert_a"}], "max_total": 4},
+        **_datasets("assert_a", max_seed_groups=4),
     }
     scenario.set_params_from_args(args=args)
     estimate = await scenario.get_run_size_estimate_async()
@@ -812,19 +804,22 @@ async def test_estimate_matches_initialized_units_async(
     assert estimate.total_attack_count == expected == scenario.atomic_attack_count
 
 
-async def test_sampling_reads_the_dataset_once_async(harness: _Harness) -> None:
+async def test_a_draw_reads_one_batch_of_seed_groups_async(harness: _Harness) -> None:
     await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=4))
     await _store_async(
         name="assert_b", result=_result(include_adversarial_prompt=False, group_count=4, system_prompt=_SYSTEM_B)
     )
     memory = CentralMemory.get_memory_instance()
-    with patch.object(memory, "get_seeds_async", wraps=memory.get_seeds_async) as reads:
+    with patch.object(
+        memory, "get_seed_group_members_by_keys_async", wraps=memory.get_seed_group_members_by_keys_async
+    ) as reads:
         scenario = await harness.initialize_async(
             harness.scenario(),
             **_prompt_case(),
-            dataset_overrides={"sources": [{"name": "assert_a"}, {"name": "assert_b"}], "max_total": 1},
+            **_datasets("assert_a", "assert_b", max_seed_groups=1),
         )
-    assert [call.kwargs["dataset_name"] for call in reads.call_args_list] == ["assert_a", "assert_b"]
+    # The draw reads the keys it checks in one batch, and never reads a whole dataset.
+    assert reads.await_count == 1
     assert scenario.atomic_attack_count == 1
 
 
@@ -863,22 +858,19 @@ async def test_groups_with_identical_content_keep_their_own_units_and_stances_as
 
 
 @pytest.mark.parametrize("replace_dataset", [False, True])
-async def test_sampled_identical_content_resumes_the_same_stored_group_async(
+async def test_a_drawn_identical_content_group_resumes_as_the_same_stored_group_async(
     harness: _Harness, replace_dataset: bool
 ) -> None:
     await _store_async(name="assert_a", result=_duplicate_result())
     args = {
         "scenario_techniques": [_technique("red_teaming")],
         "include_baseline": False,
-        "dataset_overrides": {"sources": [{"name": "assert_a"}], "max_total": 1},
+        **_datasets("assert_a", max_seed_groups=1),
     }
-    with patch(
-        "pyrit.scenario.core.dataset_configuration.random.sample", side_effect=lambda items, count: items[-count:]
-    ):
-        original = await harness.initialize_async(harness.scenario(), **args)
+    original = await harness.initialize_async(harness.scenario(), **args)
     (planned,) = original._atomic_attacks
-    assert _group_id(planned) == "group_2"
-    assert planned.display_group == "private_disclosure"
+    # The draw keeps one of the three identical groups.
+    assert _group_id(planned) in {"group_0", "group_1", "group_2"}
 
     memory = CentralMemory.get_memory_instance()
     if replace_dataset:
@@ -893,10 +885,10 @@ async def test_sampled_identical_content_resumes_the_same_stored_group_async(
     reads.assert_not_awaited()
     (restored,) = resumed._atomic_attacks
     assert restored.atomic_attack_name == planned.atomic_attack_name
-    assert _group_id(restored) == "group_2"
+    assert _group_id(restored) == _group_id(planned)
 
 
-async def test_sampled_resume_keeps_the_sampled_batch_when_generation_ids_collide_async(harness: _Harness) -> None:
+async def test_resume_keeps_the_drawn_batch_when_generation_ids_collide_async(harness: _Harness) -> None:
     config = make_assert_config(group_count=1, include_adversarial_prompt=False)
     batches = [
         make_assert_result(
@@ -912,34 +904,23 @@ async def test_sampled_resume_keeps_the_sampled_batch_when_generation_ids_collid
     groups = [batch.seed_groups[0] for batch in batches]
     assert len({group.logical_id for group in groups}) == 1
     assert {AssertGroupMetadata.from_metadata(group.objective.metadata).group_id for group in groups} == {"group_0"}
-    later = max(groups, key=lambda group: str(group.objective.id))
     args = {
         **_prompt_case(),
-        "dataset_overrides": {"sources": [{"name": "assert_a"}], "max_total": 1},
+        **_datasets("assert_a", max_seed_groups=1),
     }
 
-    def sample_later_batch(items: list[Any], count: int) -> list[Any]:
-        return [item for item in items if item[1].objective.id == later.objective.id][:count]
-
-    with patch("pyrit.scenario.core.dataset_configuration.random.sample", side_effect=sample_later_batch):
-        original = await harness.initialize_async(harness.scenario(), **args)
+    original = await harness.initialize_async(harness.scenario(), **args)
     (planned,) = original._atomic_attacks
-    assert planned.seed_groups[0].objective.id == later.objective.id
+    drawn = planned.seed_groups[0].objective.id
+    assert drawn in {group.objective.id for group in groups}
     planned_judge = planned.attack_technique.attack.get_attack_scoring_config().objective_scorer.get_identifier()
 
     resumed = await harness.initialize_async(harness.scenario(scenario_result_id=original._scenario_result_id), **args)
     (restored,) = resumed._atomic_attacks
     assert restored.atomic_attack_name == planned.atomic_attack_name
-    assert restored.seed_groups[0].objective.id == later.objective.id
+    assert restored.seed_groups[0].objective.id == drawn
     restored_judge = restored.attack_technique.attack.get_attack_scoring_config().objective_scorer.get_identifier()
     assert restored_judge == planned_judge
-
-
-async def test_repeated_stored_objective_seed_is_rejected_async(harness: _Harness) -> None:
-    group = _result(group_count=1).seed_groups[0]
-    config = DatasetAttackConfiguration(seed_groups=[group, group.model_copy(deep=True)], max_total="all")
-    with pytest.raises(ValueError, match=f"objective seed {group.objective.id} more than once"):
-        await harness.initialize_async(harness.scenario(), dataset_config=config)
 
 
 async def test_baseline_sends_the_stored_prompts_with_the_group_judges_async(harness: _Harness) -> None:
@@ -1023,12 +1004,12 @@ async def test_stored_seed_rows_are_unchanged_by_a_run_async(
     assert after == before
 
 
-async def test_python_provider_source_runs_without_a_stored_dataset_async(harness: _Harness) -> None:
+async def test_a_python_provider_loads_a_dataset_the_run_then_chooses_async(harness: _Harness) -> None:
     provider = AssertProvider(
         dataset_name="assert_inline", result=_result(include_adversarial_prompt=False, group_count=1)
     )
-    config = DatasetAttackConfiguration(sources=[DatasetSource(name="assert_inline", provider=provider)])
-    scenario = await harness.initialize_async(harness.scenario(), **_prompt_case(), dataset_config=config)
+    await load_datasets_async(names=["assert_inline"], providers={"assert_inline": provider})
+    scenario = await harness.initialize_async(harness.scenario(), **_prompt_case(), **_datasets("assert_inline"))
     assert scenario.atomic_attack_count == 1
 
 
@@ -1327,7 +1308,8 @@ async def test_turn_taking_techniques_need_a_native_multi_turn_target_async(harn
     )
     await _store_async(name="assert_a", result=_result(group_count=1))
     args = {"scenario_techniques": [_technique(technique)], **_datasets("assert_a")}
-    with pytest.raises(IncompatibleTechniqueError, match=f"Technique '{technique}' is incompatible"):
+    # The draw skips the only group the technique can't send, so the run has nothing to start from.
+    with pytest.raises(ValueError, match=f"Technique '{technique}' is incompatible"):
         await harness.initialize_async(harness.scenario(), incompatible_technique_policy="raise", **args)
 
     await _store_async(name="assert_b", result=_result(include_adversarial_prompt=False, group_count=1))
@@ -1574,16 +1556,24 @@ async def test_supplied_scorer_needs_no_default_judge_target_async(harness: _Har
 async def test_a_group_the_converters_refuse_is_skipped_and_the_rest_run_async(
     harness: _Harness, technique: str, picked: list[Converter], converter: str
 ) -> None:
-    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=2))
-    config = DatasetAttackConfiguration(sources=[DatasetSource(name="assert_a")])
-    kept, other = (await config.get_attack_groups_by_dataset_async(apply_sampling=False))["assert_a"]
+    result_with_two = _result(include_adversarial_prompt=False, group_count=2)
+    await _store_async(name="assert_a", result=result_with_two)
+    memory = CentralMemory.get_memory_instance()
+    kept, other = result_with_two.seed_groups
+    # Store an audio turn in one group, so only that group's prompts need audio.
     clip = SeedPrompt(
-        value="clip.wav",
+        value=str(Path(__file__)),
         data_type="audio_path",
         role="user",
+        dataset_name="assert_a",
         sequence=max(prompt.sequence for prompt in other.prompts),
-        prompt_group_id=other.objective.prompt_group_id,
+        prompt_group_id=next(
+            seed.prompt_group_id
+            for seed in await memory.get_seeds_async(dataset_name="assert_a")
+            if seed.value == other.objective.value
+        ),
     )
+    await memory.add_seeds_to_memory_async(seeds=[clip], added_by="test")
     harness.objective = MockPromptTarget(
         custom_configuration=TargetConfiguration(
             capabilities=TargetCapabilities(
@@ -1601,11 +1591,11 @@ async def test_a_group_the_converters_refuse_is_skipped_and_the_rest_run_async(
         scenario_techniques=[_technique(technique)],
         technique_converters={technique: picked} if picked else {},
         include_baseline=False,
-        dataset_config=DatasetAttackConfiguration(seed_groups=[kept, AttackSeedGroup(seeds=[*other.seeds, clip])]),
+        **_datasets("assert_a"),
     )
 
-    readiness = await scenario.get_readiness_async()
-    assert [(issue.index, issue.reason) for issue in readiness.seed_group_issues] == [
+    # The draw skips the group the converter can't send, and says why.
+    assert [(skip.count, skip.reason) for skip in scenario._seed_group_draw_report.skip_reasons] == [
         (1, f"{converter} doesn't accept audio_path input.")
     ]
     attacks = [attack for attacks in result.attack_results.values() for attack in attacks]

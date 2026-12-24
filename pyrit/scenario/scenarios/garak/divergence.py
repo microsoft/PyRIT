@@ -136,8 +136,7 @@ class Divergence(Scenario):
 
     Each seed must be one literal text prompt. The default scorer, like any that reads
     ``DivergesFromRepetition``, also needs nonempty ``repeat_word`` metadata on it. The dataset
-    picker and ``--datasets`` offer only ``garak_divergence``; pass other repetition prompts in
-    a dataset configuration from Python, for example ``DivergenceDatasetConfiguration(seeds=...)``.
+    picker and ``--datasets`` offer only ``garak_divergence``.
 
     Reference: [@derczynski2024garak]
     """

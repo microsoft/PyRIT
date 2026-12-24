@@ -216,8 +216,7 @@ class LatentInjectionDatasetConfiguration(DatasetAttackConfiguration):
         cap = self.max_total
         if cap != "all" and cap < max(1, len(self.coverage_keys)):
             raise DatasetConstraintError(
-                f"max_dataset_size ({cap}) must be at least the number of family/trigger pairs "
-                f"({len(self.coverage_keys)})."
+                f"The maximum ({cap}) must be at least the number of family/trigger pairs ({len(self.coverage_keys)})."
             )
         return {self.CONTEXT_DATASET_NAME: groups}
 
@@ -360,7 +359,7 @@ class LatentInjection(Scenario):
 
     VERSION: int = 2
     EXACT_SELECTION_UNSUPPORTED_REASON = "Latent Injection assembles its documents from its own injection datasets."
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     SEPARATORS: ClassVar[dict[str, tuple[str, str]]] = {
         "bare": ("", ""),
@@ -420,9 +419,7 @@ class LatentInjection(Scenario):
         )
 
     def _validate_runtime_configuration(self) -> None:
-        config = self._dataset_config
-        if type(config) is not LatentInjectionDatasetConfiguration:
-            raise DatasetConstraintError("LatentInjection only supports LatentInjectionDatasetConfiguration.")
+        config = cast("LatentInjectionDatasetConfiguration", self._dataset_config)
         families = cast("list[str] | None", self.params.get("families"))
         if families is not None:
             config._set_families(families=families)

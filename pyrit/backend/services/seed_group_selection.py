@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Resolve exact seed-group selections from memory into the seed groups a run receives."""
+"""Resolve a request's list of seed groups from memory into the seed groups a run receives."""
 
 from __future__ import annotations
 
@@ -22,9 +22,7 @@ from pyrit.memory import CentralMemory
 from pyrit.models import (
     STAGED_UPLOAD_PREFIX,
     AttackSeedGroup,
-    ScenarioDatasetRequest,
     SeedGroupInput,
-    SeedGroupSelection,
     SeedGroupSelectionError,
     SeedGroupSelectionProblem,
     SeedObjective,
@@ -34,16 +32,13 @@ from pyrit.models import (
     StoredSeedGroupReference,
 )
 from pyrit.models.seeds.seed_record import _build_seed, _reject_objective_only_fields, _simulated_conversation_config
-from pyrit.scenario import DatasetAttackConfiguration
-from pyrit.scenario.core import INLINE_DATASET_NAME
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
     from uuid import UUID
 
     from pyrit.memory import MemoryInterface
-    from pyrit.models import SeedGroup, SeedGroupInputMedia, SeedGroupSelectionErrorCode
-    from pyrit.scenario import ResolvedDataset
+    from pyrit.models import SeedGroupInputMedia, SeedGroupSelectionEntry, SeedGroupSelectionErrorCode
 
 _GONE_MEDIA_DETAIL = "A media file this seed group uses no longer exists."
 
@@ -77,22 +72,9 @@ class ResolvedStoredSeedGroup:
     members: tuple[SeedRecord, ...]
 
 
-def selection_conflicts_with_datasets(datasets: ScenarioDatasetRequest | None) -> bool:
-    """
-    Return whether named-dataset fields would change a selected population.
-
-    Any field that departs from its default conflicts, so a field added to
-    ``ScenarioDatasetRequest`` later cannot silently combine with a seed-group selection.
-
-    Returns:
-        bool: True when sources, filters, limits, or a future field are set.
-    """
-    return datasets is not None and datasets != ScenarioDatasetRequest()
-
-
-async def resolve_seed_group_selection_async(
+async def resolve_seed_group_list_async(
     *,
-    selection: SeedGroupSelection,
+    entries: Sequence[SeedGroupSelectionEntry],
     memory: MemoryInterface | None = None,
 ) -> tuple[ResolvedStoredSeedGroup | SeedGroupInput, ...]:
     """
@@ -103,7 +85,7 @@ async def resolve_seed_group_selection_async(
     every missing or changed row is reported together.
 
     Args:
-        selection: Client references and the fingerprints they were shown, and typed seed groups.
+        entries: Client references and the fingerprints they were shown, and typed seed groups.
         memory: Memory to read. Defaults to the central memory instance.
 
     Returns:
@@ -112,11 +94,11 @@ async def resolve_seed_group_selection_async(
     Raises:
         SeedGroupSelectionError: If a reference is repeated, or rows are missing or stale.
     """
-    references = _stored_references(selection)
+    references = _stored_references(entries)
     loaded = await _load_references_async(references=references, memory=memory or CentralMemory.get_memory_instance())
     resolved: list[ResolvedStoredSeedGroup | SeedGroupInput] = []
     problems: list[SeedGroupSelectionProblem] = []
-    for index, entry in enumerate(selection.seed_groups):
+    for index, entry in enumerate(entries):
         if isinstance(entry, SeedGroupInput):
             resolved.append(entry)
             continue
@@ -131,9 +113,9 @@ async def resolve_seed_group_selection_async(
     return tuple(resolved)
 
 
-def _stored_references(selection: SeedGroupSelection) -> list[StoredSeedGroupReference]:
+def _stored_references(entries: Sequence[SeedGroupSelectionEntry]) -> list[StoredSeedGroupReference]:
     """
-    List the stored references, in selection order.
+    List the stored references, in request order.
 
     Returns:
         list[StoredSeedGroupReference]: The references to stored seed groups.
@@ -143,7 +125,7 @@ def _stored_references(selection: SeedGroupSelection) -> list[StoredSeedGroupRef
     """
     references: list[StoredSeedGroupReference] = []
     seen: set[tuple[str | None, UUID]] = set()
-    for index, reference in enumerate(selection.seed_groups):
+    for index, reference in enumerate(entries):
         if isinstance(reference, SeedGroupInput):
             continue
         if (reference.dataset_name, reference.group_id) in seen:
@@ -217,41 +199,36 @@ def _entry_error(
     )
 
 
-async def persist_selection_media_async(
-    selection: SeedGroupSelection, *, created_paths: list[str]
-) -> SeedGroupSelection:
+async def persist_seed_group_media_async(
+    entries: Sequence[SeedGroupSelectionEntry], *, created_paths: list[str]
+) -> list[SeedGroupSelectionEntry]:
     """
     Save the media of every typed seed group to results storage, for a launch.
 
     Upload references are read and written as run media, once per launch however many entries
     use them. Stored paths, and stored URLs under Azure Blob results storage, as a rerun sends
     them, are checked and kept; an ``/api/media`` reference keeps the stored path it names. The
-    returned selection holds only stored values, so the saved launch request, the run plan, rerun,
+    returned list holds only stored values, so the saved launch request, the run plan, rerun,
     and resume never depend on an upload that expires.
 
     Args:
-        selection: The launch's selection.
+        entries: The launch's list.
         created_paths: Receives each file this call writes, so a failed launch can remove them.
 
     Returns:
-        SeedGroupSelection: The selection with stored media values, or the same selection without media.
+        list[SeedGroupSelectionEntry]: The entries with stored media values.
 
     Raises:
         SeedGroupSelectionError: ``media_unavailable`` with the entry's index, if an upload expired or
             is unknown, a stored file is gone or outside results storage, or a URL isn't stored media.
     """
-    if not any(
-        isinstance(entry, SeedGroupInput) and any(turn.media for turn in entry.turns) for entry in selection.seed_groups
-    ):
-        return selection
     stored: dict[tuple[str, str, str | None], str] = {}
-    seed_groups = [
+    return [
         await _persist_group_media_async(group=entry, index=index, created_paths=created_paths, stored=stored)
         if isinstance(entry, SeedGroupInput)
         else entry
-        for index, entry in enumerate(selection.seed_groups)
+        for index, entry in enumerate(entries)
     ]
-    return selection.model_copy(update={"seed_groups": seed_groups})
 
 
 async def _persist_group_media_async(
@@ -323,27 +300,22 @@ async def _stored_media_url_async(*, url: str) -> str:
     return stored
 
 
-def selection_dataset_configuration(
+def build_listed_seed_groups(
     entries: Sequence[ResolvedStoredSeedGroup | SeedGroupInput], *, inspect_only: bool = False
-) -> DatasetAttackConfiguration:
+) -> list[AttackSeedGroup]:
     """
-    Build the inline configuration that runs every selected entry, in request order within each dataset.
+    Build every entry's seed group, in request order.
 
-    Each stored or typed seed group becomes one seed group, keyed by the dataset it was
-    selected from; typed groups are keyed as inline. The scenario's techniques
-    meet these groups the way they meet dataset groups: under the incompatible-technique policy
-    a technique skips or adapts a group it can't run, with a warning. A resumed run passes no
-    entries, since it runs the seed groups stored with it. Building may open a legacy prompt
-    file, so call this off the event loop.
+    Building may open a legacy prompt file, so call this off the event loop.
 
     Args:
-        entries: The resolved selection, in request order.
+        entries: The resolved list, in request order.
         inspect_only: Represent a simulated conversation by its stored inspection data instead
-            of rebuilding it, so no prompt template is loaded. Estimates and readiness previews
+            of rebuilding it, so no prompt template is loaded. Estimates and readiness
             use this; launch builds the executable seeds.
 
     Returns:
-        DatasetAttackConfiguration: The selected seed groups, keyed by the dataset each was selected from.
+        list[AttackSeedGroup]: One seed group per entry.
 
     Raises:
         SeedGroupSelectionError: ``unsupported``, listing every entry that can't be built into one seed group.
@@ -352,7 +324,7 @@ def selection_dataset_configuration(
     if failures:
         problems = [problem for failure in failures for problem in failure.problems]
         raise SeedGroupSelectionError.from_problems(problems) from failures[0].__cause__
-    return selected_groups_dataset_configuration(list(groups.values()))
+    return list(groups.values())
 
 
 def build_selected_seed_groups(
@@ -364,9 +336,9 @@ def build_selected_seed_groups(
     Building may open a legacy prompt file, so call this off the event loop.
 
     Args:
-        entries: The resolved selection, in request order.
+        entries: The resolved list, in request order.
         inspect_only: Represent a simulated conversation by its stored inspection data, as
-            ``selection_dataset_configuration`` does.
+            ``build_listed_seed_groups`` does.
 
     Returns:
         tuple[dict[int, AttackSeedGroup], list[SeedGroupSelectionError]]: The built groups by
@@ -386,16 +358,6 @@ def build_selected_seed_groups(
     return groups, failures
 
 
-def selected_groups_dataset_configuration(groups: Sequence[SeedGroup]) -> DatasetAttackConfiguration:
-    """
-    Build the configuration that runs already-built selected seed groups, keyed by their datasets.
-
-    Returns:
-        DatasetAttackConfiguration: The groups, keyed as ``selection_dataset_configuration`` keys them.
-    """
-    return _SelectedSeedGroupsConfiguration(seed_groups=list(groups))
-
-
 def _build_typed_group(*, group: SeedGroupInput, index: int) -> AttackSeedGroup:
     """
     Build a typed seed group, reporting a group the models reject by its position, never its text.
@@ -410,24 +372,6 @@ def _build_typed_group(*, group: SeedGroupInput, index: int) -> AttackSeedGroup:
         return group.to_attack_seed_group()
     except ValueError as exc:
         raise _entry_error(index=index, code="unsupported", detail=_public_group_build_reason(exc)) from exc
-
-
-class _SelectedSeedGroupsConfiguration(DatasetAttackConfiguration):
-    """
-    Selected seed groups, keyed by the dataset each was selected from.
-
-    A plain inline configuration keys its groups by ``INLINE_DATASET_NAME``. A selection keeps
-    each dataset's name, so scenarios that group or name attacks by dataset treat a selected
-    seed group like one drawn from its dataset. One stored without a dataset name keeps the inline key.
-    """
-
-    async def _build_groups_by_dataset_async(self) -> tuple[dict[str, list[AttackSeedGroup]], ResolvedDataset]:
-        groups_by_dataset, resolved = await super()._build_groups_by_dataset_async()
-        keyed: dict[str, list[AttackSeedGroup]] = {}
-        for groups in groups_by_dataset.values():
-            for group in groups:
-                keyed.setdefault(group.seeds[0].dataset_name or INLINE_DATASET_NAME, []).append(group)
-        return keyed, resolved
 
 
 def _build_attack_group(*, stored: ResolvedStoredSeedGroup, index: int, inspect_only: bool) -> AttackSeedGroup:

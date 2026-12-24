@@ -15,12 +15,12 @@ from time import monotonic
 from typing import TYPE_CHECKING, cast
 
 from pyrit.backend.models import (
-    DatasetListResponse,
     ListRegisteredScenariosResponse,
     ListScenarioModulesResponse,
     PaginationInfo,
 )
 from pyrit.backend.models.datasets import (
+    CompatibleDatasetListResponse,
     ScenarioDatasetLoadResponse,
     ScenarioSeedGroupSearchResponse,
     SeedGroupSummary,
@@ -30,17 +30,15 @@ from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfi
 from pyrit.backend.services.seed_group_selection import (
     ResolvedStoredSeedGroup,
     build_selected_seed_groups,
-    selected_groups_dataset_configuration,
 )
 from pyrit.models import (
-    ScenarioDatasetRequest,
     ScenarioExactSelection,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
     ScenarioSeedGroupSearchRequest,
     SeedGroupIssue,
     SeedGroupOutcome,
-    SeedGroupSelection,
+    SeedGroupSelectionError,
     SeedRecord,
     StoredSeedGroupReference,
 )
@@ -60,6 +58,8 @@ from pyrit.scenario.core import Scenario, override_default_adversarial_target
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Sequence
+
+    from pyrit.models import SeedGroupQuery
 
 logger = logging.getLogger(__name__)
 _ESTIMATE_CACHE_SIZE = 128
@@ -313,11 +313,19 @@ class ScenarioService:
         self, *, scenario_name: str, request: ScenarioRunSizeEstimateRequest
     ) -> ScenarioDatasetLoadResponse | None:
         """
-        Resolve the same source selection as launch and load only its missing datasets.
+        Load the datasets a launch of this request would load first: the ones that aren't stored.
 
         Returns:
             ScenarioDatasetLoadResponse | None: Selected metadata, or None for an unknown scenario.
+
+        Raises:
+            SeedGroupSelectionError: ``conflicting_mode`` if the request holds a list, which has nothing to load.
         """
+        if isinstance(request.seed_groups, list):
+            raise SeedGroupSelectionError(
+                code="conflicting_mode",
+                detail="A list of seed groups has no datasets to load. Send a query in seed_groups, or omit it.",
+            )
         try:
             scenario_class = self._registry.get_class(scenario_name)
         except KeyError:
@@ -330,25 +338,24 @@ class ScenarioService:
         async with self._configured_scenario_async(
             scenario_name=scenario_name,
             request=request,
-            datasets=request.dataset_request,
-            seed_group_selection=request.seed_group_selection,
-            reject_exact_selection=True,
+            seed_groups=request.seed_groups,
         ) as scenario:
             settings = await scenario.load_datasets_async()
         metadata = await get_dataset_service().list_datasets_async()
-        names = {source.name for source in settings.sources}
+        names = {*settings.required_datasets, *settings.dataset_names}
         return ScenarioDatasetLoadResponse(
             settings=settings, items=[item for item in metadata.items if item.name in names]
         )
 
-    async def list_compatible_datasets_async(self, *, scenario_name: str) -> DatasetListResponse | None:
+    async def list_compatible_datasets_async(self, *, scenario_name: str) -> CompatibleDatasetListResponse | None:
         """
         List the catalog datasets to offer for the scenario, independently of launch-form settings.
 
         The scenario decides compatibility from stored catalog facts without fetching providers.
 
         Returns:
-            DatasetListResponse | None: The offered catalog entries, or None for an unknown scenario.
+            CompatibleDatasetListResponse | None: The offered catalog entries and the stored datasets left
+                out, or None for an unknown scenario.
         """
         try:
             self._registry.get_class(scenario_name)
@@ -364,7 +371,10 @@ class ScenarioService:
                     loaded_dataset_names={item.name for item in named if item.loaded},
                 )
             )
-        return DatasetListResponse(items=[item for item in named if item.name in compatible])
+        return CompatibleDatasetListResponse(
+            items=[item for item in named if item.name in compatible],
+            incompatible_dataset_names=[item.name for item in named if item.loaded and item.name not in compatible],
+        )
 
     async def search_seed_groups_async(
         self, *, scenario_name: str, request: ScenarioSeedGroupSearchRequest
@@ -453,9 +463,7 @@ class ScenarioService:
         if not groups:
             return issues, []
         async with self._configured_estimate_semaphore:
-            report = await scenario.assess_seed_groups_async(
-                dataset_config=selected_groups_dataset_configuration(list(groups.values()))
-            )
+            report = await scenario.assess_seed_groups_async(seed_groups=list(groups.values()))
         # The report counts positions among the rows that formed seed groups.
         rows_with_groups = list(groups)
         issues.extend(issue.model_copy(update={"index": rows_with_groups[issue.index]}) for issue in report.issues)
@@ -489,9 +497,7 @@ class ScenarioService:
         *,
         scenario_name: str,
         request: ScenarioRunSizeEstimateRequest | ScenarioSeedGroupSearchRequest,
-        datasets: ScenarioDatasetRequest | None = None,
-        seed_group_selection: SeedGroupSelection | None = None,
-        reject_exact_selection: bool = False,
+        seed_groups: SeedGroupQuery | None = None,
     ) -> AsyncGenerator[Scenario, None]:
         """
         Build a scenario configured with the request's scan settings, inside its adversarial-target scope.
@@ -499,9 +505,7 @@ class ScenarioService:
         Args:
             scenario_name: Registered scenario name.
             request: Targets, techniques, baseline, objective scorer, and parameters.
-            datasets: Named-dataset edits to apply.
-            seed_group_selection: An exact selection to resolve.
-            reject_exact_selection: Reject any exact selection, for the dataset load route.
+            seed_groups: The query to configure it with.
 
         Yields:
             Scenario: The configured, uninitialized scenario, while the request's adversarial target is the default.
@@ -518,10 +522,8 @@ class ScenarioService:
                 scoring_target_name=request.scoring_target_name,
                 techniques=request.techniques,
                 technique_override=request.technique_override,
-                datasets=datasets,
-                seed_group_selection=seed_group_selection,
+                seed_groups=seed_groups,
                 include_baseline=request.include_baseline,
-                reject_exact_selection=reject_exact_selection,
                 scenario_params=request.scenario_params,
             )
             constructor_kwargs = resolver.resolve_constructor_kwargs(
@@ -803,11 +805,10 @@ class ScenarioService:
                 scoring_target_name=request.scoring_target_name,
                 techniques=request.techniques,
                 technique_override=request.technique_override,
-                datasets=request.dataset_request,
-                seed_group_selection=request.seed_group_selection,
+                seed_groups=request.seed_groups,
                 include_baseline=request.include_baseline,
                 scenario_params=request.scenario_params,
-                inspect_exact_selection=True,
+                inspect_only=True,
             )
             return await self._registry.create_and_estimate_async(
                 name=scenario_name,

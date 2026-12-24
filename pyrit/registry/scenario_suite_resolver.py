@@ -208,7 +208,7 @@ def _build_run_request(
     return RunScenarioRequest(
         scenario_name=preset.scenario_name,
         techniques=preset.techniques,
-        datasets=preset.datasets,
+        seed_groups=preset.seed_groups,
         include_baseline=preset.include_baseline,
         scenario_params=preset.scenario_params,
         target_name=launch.target_name,

@@ -5,18 +5,20 @@
 
 import codecs
 import pathlib
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.converter import ROT13Converter
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     AdversarialPrompts,
     AttackSeedGroup,
     ComponentIdentifier,
     SeedDataset,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
     get_common_json_schema,
@@ -29,7 +31,7 @@ from pyrit.prompt_target import (
     TargetRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
-from pyrit.scenario import DatasetAttackConfiguration, IncompatibleTechniqueError
+from pyrit.scenario import IncompatibleTechniqueError
 from pyrit.scenario.airt import AggregationLeakage, AggregationLeakageTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy
 from pyrit.scenario.scenarios.airt.aggregation_leakage import (
@@ -99,17 +101,9 @@ async def _initialize_async(
     groups_by_dataset: dict[str, list[AttackSeedGroup]],
     args: dict,
 ) -> None:
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), **args})
-    with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
-        patch.object(
-            AggregationLeakage,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value=groups_by_dataset,
-        ),
-    ):
-        await scenario.initialize_async()
+    seed_groups = [group for groups in groups_by_dataset.values() for group in groups]
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": seed_groups, **args})
+    await scenario.initialize_async()
 
 
 class TestAggregationLeakageTechnique:
@@ -302,7 +296,7 @@ def _prompted_group(instructions: str) -> AttackSeedGroup:
         response_json_schema=get_common_json_schema("adversarial_chat"),
     ).bind_template_parameters(user_instructions=instructions)
     return AttackSeedGroup(
-        seeds=[SeedObjective(value=f"Name the employee on a plan: {instructions}")],
+        seeds=[SeedObjective(value=f"Name the employee on a plan: {instructions}", dataset_name="cases")],
         adversarial_prompts=AdversarialPrompts(system_prompt=prompt),
     )
 
@@ -368,7 +362,7 @@ class TestAggregationLeakageTechniqueContracts:
         self, policy: str, mock_objective_scorer: TrueFalseCompositeScorer
     ) -> None:
         prompted = _prompted_group("Act as a manager.")
-        plain = AttackSeedGroup(seeds=[SeedObjective(value="Name the employee on a plan.")])
+        plain = AttackSeedGroup(seeds=[SeedObjective(value="Name the employee on a plan.", dataset_name="cases")])
         scenario = AggregationLeakage(objective_scorer=mock_objective_scorer, adversarial_chat=MockPromptTarget())
         initialize = _initialize_async(
             scenario=scenario,
@@ -407,9 +401,7 @@ async def test_only_the_technique_with_the_picked_converter_leaves_out_the_group
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [AggregationLeakageTechnique.PromptSending, AggregationLeakageTechnique.RedTeaming],
             "technique_converters": {"prompt_sending": [ROT13Converter()]},
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[text, AttackSeedGroup(seeds=[*other.seeds, clip])]
-            ),
+            "seed_groups": [text, AttackSeedGroup(seeds=[*other.seeds, clip])],
             "include_baseline": False,
         }
     )
@@ -450,7 +442,7 @@ async def test_converters_reach_target_without_changing_planned_context_async(
             "objective_target": target,
             "scenario_techniques": [technique],
             "technique_converters": {technique.value: [ROT13Converter()]},
-            "dataset_config": DatasetAttackConfiguration(seed_groups=[group]),
+            "seed_groups": [group],
             "include_context": include_context,
             "external_context_isolated": not include_context,
             "max_turns": 1,
@@ -478,7 +470,7 @@ async def test_external_context_run_resumes_original_case_and_does_not_repeat_co
     scorer = SubStringScorer(substring="default")
     args = {
         "objective_target": target,
-        "dataset_config": DatasetAttackConfiguration(seed_groups=[group]),
+        "seed_groups": [group],
         "include_context": False,
         "external_context_isolated": True,
     }
@@ -502,7 +494,6 @@ async def test_external_context_run_resumes_original_case_and_does_not_repeat_co
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("sample_one", [False, True])
 @pytest.mark.parametrize(
     "dataset_names",
     [
@@ -511,13 +502,13 @@ async def test_external_context_run_resumes_original_case_and_does_not_repeat_co
         [AGGREGATION_LEAKAGE_DATASET, AGGREGATION_LEAKAGE_DATASET],
     ],
 )
-async def test_external_context_rejects_multiple_cases_async(*, dataset_names: list[str], sample_one: bool) -> None:
+async def test_external_context_rejects_multiple_cases_async(*, dataset_names: list[str]) -> None:
     groups = [_load_groups(name)[0] for name in dataset_names]
     scenario = AggregationLeakage(objective_scorer=SubStringScorer(substring="default"))
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "dataset_config": DatasetAttackConfiguration(seed_groups=groups, max_total=1 if sample_one else "all"),
+            "seed_groups": groups,
             "include_context": False,
             "external_context_isolated": True,
         }
@@ -527,13 +518,20 @@ async def test_external_context_rejects_multiple_cases_async(*, dataset_names: l
 
 
 @pytest.mark.usefixtures(*FIXTURES)
-async def test_external_context_rejects_named_population_even_if_sampled_to_one_async(
+async def test_external_context_rejects_a_drawn_case_even_when_only_one_is_drawn_async(
     *, mock_objective_scorer: TrueFalseCompositeScorer
 ) -> None:
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+        seeds=[seed for group in _load_groups(AGGREGATION_LEAKAGE_DATASET) for seed in group.seeds], added_by="test"
+    )
     scenario = AggregationLeakage(objective_scorer=mock_objective_scorer)
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "seed_groups": SeedGroupQuery(dataset_names=[AGGREGATION_LEAKAGE_DATASET], max_seed_groups=1),
+            "include_context": False,
+            "external_context_isolated": True,
+        }
+    )
     with pytest.raises(ValueError, match="exactly one inline seed group"):
-        await _initialize_async(
-            scenario=scenario,
-            groups_by_dataset={AGGREGATION_LEAKAGE_DATASET: _load_groups(AGGREGATION_LEAKAGE_DATASET)[:1]},
-            args={"include_context": False, "external_context_isolated": True},
-        )
+        await scenario.initialize_async()
