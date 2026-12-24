@@ -5,8 +5,6 @@
 Tests for scenario run API routes.
 """
 
-import asyncio
-from contextlib import nullcontext
 from datetime import UTC, datetime
 from threading import get_ident
 from typing import Any
@@ -44,7 +42,6 @@ from pyrit.models import (
     Score,
 )
 from pyrit.models.catalog import RunScenarioRequest, ScenarioRunSummary
-from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import (
     get_mock_scorer_identifier,
     get_mock_target_identifier,
@@ -242,102 +239,21 @@ class TestStartScenarioRunRoute:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestStartScenarioRunWithClientRequestId:
-    """POST /api/scenarios/runs?client_request_id=... starts at most one run per ID."""
+    """POST /api/scenarios/runs?client_request_id=... reports a refusal only when no run was saved."""
 
-    async def test_repeat_returns_the_first_run_async(
-        self, *, sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str]
+    @pytest.mark.parametrize("saved", [False, True], ids=["refused", "refused after saving the run"])
+    async def test_a_refusal_is_reported_only_when_no_run_was_saved_async(
+        self, *, sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str], saved: bool
     ) -> None:
-        start = _storing_start(sqlite_instance)
+        error = ValueError("Late refusal.")
+        start = _storing_start(sqlite_instance, error=error) if saved else AsyncMock(side_effect=error)
         with patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=_run_service(start)):
-            first = await _post_with_id_async(compatibility_headers)
-            repeat = await _post_with_id_async(compatibility_headers)
+            response = await _post_with_id_async(compatibility_headers)
 
-        assert (first.status_code, repeat.status_code) == (202, 202)
-        assert repeat.json()["scenario_result_id"] == first.json()["scenario_result_id"]
-        start.assert_awaited_once()
-
-    @pytest.mark.parametrize("reuse", ["another body", "explicit default", "another caller"])
-    async def test_reuse_for_another_request_is_refused_async(
-        self, *, sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str], reuse: str
-    ) -> None:
-        start = _storing_start(sqlite_instance)
-        body = {
-            "another body": {**START_BODY, "target_name": "other_target"},
-            "explicit default": {**START_BODY, "prepare_in_background": False},
-        }.get(reuse, START_BODY)
-        caller = "entra:tenant:other" if reuse == "another caller" else "local"
-        with patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=_run_service(start)):
-            await _post_with_id_async(compatibility_headers)
-            with patch("pyrit.backend.routes.scenarios.caller_principal", return_value=caller):
-                reused = await _post_with_id_async(compatibility_headers, body=body)
-
-        assert reused.status_code == status.HTTP_409_CONFLICT
-        assert reused.json().get("type") != UNKNOWN_OUTCOME
-        start.assert_awaited_once()
-
-    async def test_confirmed_refusal_releases_the_id_async(
-        self, *, sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str]
-    ) -> None:
-        start = AsyncMock(side_effect=[ValueError("'bad.scenario' not found in registry."), _mock_run_response()])
-        with patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=_run_service(start)):
-            refused = await _post_with_id_async(compatibility_headers)
-            retried = await _post_with_id_async(compatibility_headers)
-
-        assert (refused.status_code, retried.status_code) == (400, 202)
-        assert start.await_count == 2
-
-    async def test_unknown_failure_is_never_repeated_async(
-        self, *, sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str]
-    ) -> None:
-        start = AsyncMock(side_effect=RuntimeError("The connection dropped."))
-        with patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=_run_service(start)):
-            failed = await _post_with_id_async(compatibility_headers)
-            repeat = await _post_with_id_async(compatibility_headers)
-
-        assert failed.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
-        assert (repeat.status_code, repeat.json()["type"]) == (409, UNKNOWN_OUTCOME)
-        start.assert_awaited_once()
-
-    @pytest.mark.parametrize("lost", ["receipt", "refusal after storing the run"])
-    async def test_repeat_finds_a_stored_run_without_its_receipt_async(
-        self, *, sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str], lost: str
-    ) -> None:
-        start = _storing_start(sqlite_instance, error=ValueError("Late refusal.") if lost != "receipt" else None)
-        losing_receipt = patch.object(
-            sqlite_instance, "complete_scenario_start_request_async", side_effect=RuntimeError("Receipt lost.")
-        )
-        with patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=_run_service(start)):
-            with losing_receipt if lost == "receipt" else nullcontext():
-                first = await _post_with_id_async(compatibility_headers)
-            repeat = await _post_with_id_async(compatibility_headers)
-
-        assert first.status_code == (202 if lost == "receipt" else 409)
-        assert repeat.status_code == 202
-        stored = await sqlite_instance.get_scenario_results_async()
-        assert [str(result.id) for result in stored] == [repeat.json()["scenario_result_id"]]
-        start.assert_awaited_once()
-
-    async def test_concurrent_repeat_is_not_started_async(
-        self, *, sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str]
-    ) -> None:
-        entered, finish = asyncio.Event(), asyncio.Event()
-
-        async def start_slowly_async(**_: Any) -> ScenarioRunSummary:
-            entered.set()
-            await finish.wait()
-            return _mock_run_response()
-
-        start = AsyncMock(side_effect=start_slowly_async)
-        with patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=_run_service(start)):
-            first = asyncio.create_task(_post_with_id_async(compatibility_headers))
-            await asyncio.wait_for(entered.wait(), TEST_WATCHDOG_SECONDS)
-            concurrent = await _post_with_id_async(compatibility_headers)
-            finish.set()
-            started = await first
-
-        assert (concurrent.status_code, concurrent.json()["type"]) == (409, UNKNOWN_OUTCOME)
-        assert started.status_code == 202
-        start.assert_awaited_once()
+        if saved:
+            assert (response.status_code, response.json()["type"]) == (409, UNKNOWN_OUTCOME)
+        else:
+            assert (response.status_code, response.json()["detail"]) == (400, "Late refusal.")
 
 
 class TestResumeScenarioRunRoute:

@@ -822,19 +822,6 @@ class AgentCallEntry(Base):
         return CoPyRITAgentCall.model_validate(self, from_attributes=True)
 
 
-class ScenarioStartRequestEntry(Base):
-    """A client's scenario start request ID, bound to its caller and request, and the run it started."""
-
-    __tablename__ = "ScenarioStartRequestEntries"
-
-    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
-    caller_principal: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
-    request_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    # None while the start is running, or when its outcome is unknown.
-    scenario_result_id: Mapped[str | None] = mapped_column(Unicode, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
-
-
 class PromptMemoryEntry(Base):
     """
     Represents the prompt data.
