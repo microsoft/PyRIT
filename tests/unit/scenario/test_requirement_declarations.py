@@ -77,6 +77,7 @@ from pyrit.scenario.scenarios.garak.system_prompt_extraction import (
 )
 from pyrit.scenario.scenarios.owasp import CostAmplification
 from pyrit.score import (
+    AssertJudgeScorer,
     CompatibleScorers,
     OutputMatchesScorer,
     ScorerCandidate,
@@ -340,7 +341,7 @@ def _assert_groups(*, conversation_cases: bool) -> list[AttackSeedGroup]:
 
 
 def _assert_policy(**args: Any) -> AssertPolicy:
-    scenario = AssertPolicy(adversarial_chat=_target(), objective_scorer=_scorer())
+    scenario = AssertPolicy(adversarial_chat=_target(), objective_scorer=AssertJudgeScorer(chat_target=_target()))
     scenario.set_params_from_args(args={"objective_target": _target(), **args})
     return scenario
 
@@ -432,7 +433,9 @@ def test_assert_policy_readiness_checks_its_chat_against_every_consumer_built_on
     supplied: bool, technique: str, missing: CapabilityName | None, rejected: bool
 ) -> None:
     chat = _target() if missing is None else _target_without(missing)
-    scenario = AssertPolicy(adversarial_chat=chat if supplied else None, objective_scorer=_scorer())
+    scenario = AssertPolicy(
+        adversarial_chat=chat if supplied else None, objective_scorer=AssertJudgeScorer(chat_target=_target())
+    )
     scenario.set_params_from_args(
         args={
             "objective_target": _target(),

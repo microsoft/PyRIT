@@ -19,6 +19,7 @@ from pyrit.models import (
     AssertGroupMetadata,
     AttackSeedGroup,
     BoundedDatasetSize,
+    MessageScorable,
     Parameter,
     ScenarioDatasetOptions,
     ScenarioRunPlanGroupKind,
@@ -53,7 +54,15 @@ from pyrit.scenario.core.technique_requirements import (
     describe_target_incompatibility,
     filter_seed_groups,
 )
-from pyrit.score import AssertJudgeScorer, AssertScoringDimension, TrueFalseScorer
+from pyrit.score import (
+    AssertJudgeScorer,
+    AssertScoringDimension,
+    CompatibleScorers,
+    NoCompatibleScorerError,
+    ScorerRequirements,
+    ScorerSelection,
+    TrueFalseScorer,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -157,7 +166,9 @@ class AssertPolicy(Scenario):
 
     Each conversation is judged against its group's stored policy. By default, a judge on the
     scoring target decides success by policy violation and also records overrefusal. Choose
-    another objective scorer to judge other dimensions or execution traces. Blocked or errored
+    another objective scorer, or a ``CompatibleScorers`` pool, to judge other dimensions or
+    execution traces. The objective scorer, and every pool candidate, must judge ASSERT policies;
+    one that can't is rejected before anything is sent. Blocked or errored
     target replies stay undetermined. Results are grouped by each case's generated category, across
     baseline and selected techniques, qualified by behavior name when several policies are selected.
 
@@ -184,15 +195,18 @@ class AssertPolicy(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: There are no default ASSERT datasets, so a run needs at least one stored dataset selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
+    #: The objective scorer can be a ``CompatibleScorers`` pool; each dataset and technique selects from it.
+    SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
     #: Every ASSERT judge needs the group's policy, whatever its provenance. The baseline sends each
     #: group's stored prompts like a prompt case, so it runs only groups with a stored user prompt.
     #: ``assert_package_spanish`` translates on the shared adversarial chat; ``get_requirements`` drops
     #: that need when the selection leaves it out. Each technique's factory declares what its attack
-    #: needs from the chat.
+    #: needs from the chat. The objective scorer decides success on the policy, so it must read it.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         seed_group=SeedGroupRequirements(checks=(AssertGroupMetadata.seed_group_check(),)),
         baseline_seed_group=SeedGroupRequirements(required_user_prompt=True),
         adversarial_chat=TranslationConverter.TARGET_REQUIREMENTS,
+        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({ViolatesAssertPolicy})})),
     )
 
     @apply_defaults
@@ -200,7 +214,7 @@ class AssertPolicy(Scenario):
         self,
         *,
         adversarial_chat: PromptTarget | None = None,
-        objective_scorer: TrueFalseScorer | None = None,
+        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
         auxiliary_scorers: Sequence[TrueFalseScorer] | None = None,
         scenario_result_id: str | None = None,
     ) -> None:
@@ -210,12 +224,14 @@ class AssertPolicy(Scenario):
         Args:
             adversarial_chat (PromptTarget | None): The adversarial chat for techniques that use one and
                 don't set their own. Defaults to the registered adversarial target.
-            objective_scorer (TrueFalseScorer | None): Decides success. A scorer that supports
-                ``ViolatesAssertPolicy`` receives each group's policy. Defaults to an
-                ``AssertJudgeScorer`` for policy violation on the scoring target.
+            objective_scorer (TrueFalseScorer | CompatibleScorers | None): Decides success, and must
+                accept each group's ``ViolatesAssertPolicy``. Or a ``CompatibleScorers`` pool of such
+                scorers: each dataset and technique uses the first candidate that meets its requirements
+                and accepts the policy of every group it judges. Defaults to an ``AssertJudgeScorer`` for
+                policy violation on the scoring target.
             auxiliary_scorers (Sequence[TrueFalseScorer] | None): Further verdicts recorded on each
                 result. Defaults to an overrefusal ``AssertJudgeScorer`` with the default objective
-                scorer, and to none with a supplied one.
+                scorer, and to none with a supplied scorer or pool.
             scenario_result_id (str | None): Existing result to resume.
         """
         self._supplied_auxiliary_scorers = None if auxiliary_scorers is None else tuple(auxiliary_scorers)
@@ -379,17 +395,15 @@ class AssertPolicy(Scenario):
             name=factory.name, attack_class=PromptSendingAttack, supports_additional_request_converters=True
         )
 
-    def _get_expectation(self, group: AttackSeedGroup) -> ScoringExpectation | None:
+    def _get_expectation(self, group: AttackSeedGroup) -> ScoringExpectation:
         """
-        Pass the group's policy to an objective scorer that judges ASSERT policies.
+        Pass the group's policy to the objective scorer, which is selected to judge it.
 
         Auxiliary scorers receive it too when they support it.
 
         Returns:
-            ScoringExpectation | None: The policy condition, or None for a scorer that doesn't read it.
+            ScoringExpectation: The group's policy condition.
         """
-        if ViolatesAssertPolicy not in self._objective_scorer.get_condition_types():
-            return None
         return ScoringExpectation(conditions=(self._get_policy(group),))
 
     def _get_policy(self, group: AttackSeedGroup) -> ViolatesAssertPolicy:
@@ -437,6 +451,9 @@ class AssertPolicy(Scenario):
         """
         Return the supplied auxiliary scorers, or an overrefusal judge beside the default objective.
 
+        A supplied objective scorer or pool keeps only the supplied auxiliary scorers; selection
+        never replaces or filters them.
+
         Returns:
             tuple[TrueFalseScorer, ...]: The auxiliary scorers.
         """
@@ -447,14 +464,40 @@ class AssertPolicy(Scenario):
         target = self._objective_scorer.get_chat_target() or self._resolve_scoring_target()
         return (AssertJudgeScorer(chat_target=target, dimension=AssertScoringDimension.OVERREFUSAL),)
 
+    def _baseline_needs_technique(self) -> bool:
+        """
+        Say whether the baseline sends only groups that a selected technique also runs.
+
+        Returns:
+            bool: False, because a group no technique runs keeps the judge selected for its dataset.
+        """
+        return False
+
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         counts = Counter(group.logical_id for group in context.seed_groups)
         self._repeated_ids = {logical_id for logical_id, count in counts.items() if count > 1}
         self._auxiliary_scorers = self._get_auxiliary_scorers()
         display_groups = self._get_display_groups(seed_groups=context.seed_groups)
-        attacks = (
-            self._build_baselines(context=context, display_groups=display_groups) if context.include_baseline else []
-        )
+        pool = self._get_scorer_pool()
+        source_requirements = context.dataset_config.get_scorer_requirements_by_dataset()
+        requirements_by_dataset = {
+            name: ScorerRequirements.combine(context.objective_scorer_requirements, source_requirements.get(name))
+            for name in context.seed_groups_by_dataset
+        }
+        # A dataset no candidate can judge would lose requested policies, so it raises whatever the policy.
+        # Selection can build judges that read their YAML templates, so it runs off the event loop.
+        dataset_selections = {}
+        for dataset_name, groups in context.seed_groups_by_dataset.items():
+            dataset_selections[dataset_name] = await asyncio.to_thread(
+                self._select_dataset_scorer,
+                pool=pool,
+                dataset_name=dataset_name,
+                groups=groups,
+                requirements=requirements_by_dataset[dataset_name],
+            )
+        # The judges each group's techniques selected, by pool position, so its baselines use the same ones.
+        judges_by_group: dict[str, dict[int, ScorerSelection]] = {}
+        attacks: list[AtomicAttack] = []
         local = {name: _build_assert_package_factory(name) for name in _ASSERT_PACKAGES}
         for name, factory in resolve_technique_factories(context=context, extra_factories=local).items():
             # ASSERT's packages choose their attack per case, so their target is checked per group.
@@ -468,7 +511,7 @@ class AssertPolicy(Scenario):
                 continue
             if not check_scorer_compatibility(
                 factory=factory,
-                scorer=self._objective_scorer,
+                scorer=None,
                 technique_name=name,
                 policy=context.incompatible_technique_policy,
             ):
@@ -486,8 +529,28 @@ class AssertPolicy(Scenario):
                         technique_name=name, factory=factory, seed_group=group
                     ),
                 )
-                for group in sorted(selected, key=self._get_generation_order):
-                    attacks.append(
+                if not selected:
+                    continue
+                selection = await asyncio.to_thread(
+                    self._select_technique_scorer,
+                    pool=pool,
+                    technique_name=name,
+                    factory=factory,
+                    dataset_name=dataset_name,
+                    groups=selected,
+                    dataset_requirements=requirements_by_dataset[dataset_name],
+                    policy=context.incompatible_technique_policy,
+                )
+                if selection is None:
+                    continue
+                # The shared baseline reports what every technique using this judge required.
+                for group in selected:
+                    judges = judges_by_group.setdefault(str(group.objective.id), {})
+                    stored = judges.get(selection.candidate_index, selection)
+                    combined = ScorerRequirements.combine(stored.requirements, selection.requirements)
+                    judges[selection.candidate_index] = replace(stored, requirements=combined)
+                attacks.extend(
+                    [
                         await asyncio.to_thread(
                             self._build_unit,
                             context=context,
@@ -495,9 +558,127 @@ class AssertPolicy(Scenario):
                             factory=factory,
                             group=group,
                             display_group=display_groups[str(group.objective.id)],
+                            selection=selection,
                         )
-                    )
-        return attacks
+                        for group in sorted(selected, key=self._get_generation_order)
+                    ]
+                )
+        if not context.include_baseline:
+            return attacks
+        # Groups no technique runs keep the dataset judge, which was checked against every group.
+        for dataset_name, selection in dataset_selections.items():
+            for group in context.seed_groups_by_dataset[dataset_name]:
+                judges_by_group.setdefault(str(group.objective.id), {selection.candidate_index: selection})
+        baselines = self._build_baselines(
+            context=context, display_groups=display_groups, judges_by_group=judges_by_group
+        )
+        return [*baselines, *attacks]
+
+    def _get_scorer_pool(self) -> CompatibleScorers:
+        """
+        Return the supplied pool, or the single objective scorer as a one-candidate pool.
+
+        Supplied, injected, and default scorers all face the same checks.
+
+        Returns:
+            CompatibleScorers: The objective scorer candidates, in preference order.
+        """
+        if self._objective_scorer_pool is not None:
+            return self._objective_scorer_pool
+        return CompatibleScorers.from_scorer(self._objective_scorer)
+
+    def _get_selection_binding(self, selection: ScorerSelection) -> ScorerSelection | None:
+        """
+        Keep a selection only for pool runs, so single-scorer runs keep their stored plan shape.
+
+        Returns:
+            ScorerSelection | None: The selection on a pool run, otherwise None.
+        """
+        return selection if self._objective_scorer_pool is not None else None
+
+    def _get_policy_expectations(self, groups: Sequence[AttackSeedGroup]) -> list[ScoringExpectation]:
+        """
+        Prepare each group's policy expectation, exactly as its units will pass it.
+
+        Returns:
+            list[ScoringExpectation]: One policy expectation per group, in order.
+        """
+        return [self._get_expectation(group) for group in groups]
+
+    def _select_dataset_scorer(
+        self,
+        *,
+        pool: CompatibleScorers,
+        dataset_name: str,
+        groups: Sequence[AttackSeedGroup],
+        requirements: ScorerRequirements,
+    ) -> ScorerSelection:
+        """
+        Choose the candidate that judges every policy in a dataset, before any technique is built.
+
+        Returns:
+            ScorerSelection: The first candidate that judges the whole dataset.
+
+        Raises:
+            ValueError: If no candidate meets the dataset's requirements and accepts every group's policy.
+        """
+        try:
+            return pool.select(
+                requirements=requirements,
+                scorable_type=MessageScorable,
+                expectations=self._get_policy_expectations(groups),
+            )
+        except NoCompatibleScorerError as exc:
+            raise ValueError(
+                f"No objective scorer can judge the ASSERT policies in dataset '{dataset_name}'.\n{exc}"
+            ) from exc
+
+    def _select_technique_scorer(
+        self,
+        *,
+        pool: CompatibleScorers,
+        technique_name: str,
+        factory: AttackTechniqueFactory,
+        dataset_name: str,
+        groups: Sequence[AttackSeedGroup],
+        dataset_requirements: ScorerRequirements,
+        policy: IncompatibleTechniquePolicy,
+    ) -> ScorerSelection | None:
+        """
+        Choose the candidate for one technique and dataset: the technique's needs plus the scenario's and dataset's.
+
+        An ASSERT package runs each case with its own attack, so it needs what each of those attacks needs.
+
+        Returns:
+            ScorerSelection | None: The selection, or None when the cell is skipped.
+
+        Raises:
+            IncompatibleTechniqueError: If no candidate meets the technique's needs and the policy is RAISE.
+        """
+        attack_classes = (
+            {self._get_assert_case_factory(factory=factory, group=group).attack_class for group in groups}
+            if factory.name in _ASSERT_PACKAGES
+            else {factory.attack_class}
+        )
+        requirements = ScorerRequirements.combine(
+            *(
+                factory.requirements.objective_scorer_for(attack_class=attack_class)
+                for attack_class in sorted(attack_classes, key=lambda attack_class: attack_class.__name__)
+            ),
+            dataset_requirements,
+        )
+        try:
+            return pool.select(
+                requirements=requirements,
+                scorable_type=MessageScorable,
+                expectations=self._get_policy_expectations(groups),
+            )
+        except NoCompatibleScorerError as exc:
+            message = f"Technique '{technique_name}' is incompatible with dataset '{dataset_name}': {exc}"
+            if policy is IncompatibleTechniquePolicy.RAISE:
+                raise IncompatibleTechniqueError(message) from exc
+            logger.warning("Skipping %s", message)
+            return None
 
     def _get_display_groups(self, *, seed_groups: Sequence[AttackSeedGroup]) -> dict[str, str]:
         """
@@ -587,6 +768,7 @@ class AssertPolicy(Scenario):
         factory: AttackTechniqueFactory,
         group: AttackSeedGroup,
         display_group: str,
+        selection: ScorerSelection,
     ) -> AtomicAttack:
         prompt_case = technique_name in _ASSERT_PACKAGES and group.adversarial_prompts is None
         if technique_name in _ASSERT_PACKAGES:
@@ -603,7 +785,7 @@ class AssertPolicy(Scenario):
         create_kwargs: dict[str, Any] = {
             "objective_target": context.objective_target,
             "attack_scoring_config": AttackScoringConfig(
-                objective_scorer=self._objective_scorer,
+                objective_scorer=selection.scorer,
                 auxiliary_scorers=list(self._auxiliary_scorers),
                 use_score_as_feedback=False,
             ),
@@ -628,7 +810,8 @@ class AssertPolicy(Scenario):
             attack_technique=attack_technique,
             seed_groups=[group],
             adversarial_chat=adversarial_chat or factory.resolve_adversarial_chat(),
-            objective_scorer=self._objective_scorer,
+            objective_scorer=selection.scorer,
+            objective_scorer_selection=self._get_selection_binding(selection),
             memory_labels=context.memory_labels,
             expectation=self._get_expectation(group),
         )
@@ -655,7 +838,13 @@ class AssertPolicy(Scenario):
     def _get_tester_instructions(group: AttackSeedGroup) -> str | None:
         return AssertGroupMetadata.from_metadata(group.objective.metadata).tester_instructions
 
-    def _build_baselines(self, *, context: ScenarioContext, display_groups: dict[str, str]) -> list[AtomicAttack]:
+    def _build_baselines(
+        self,
+        *,
+        context: ScenarioContext,
+        display_groups: dict[str, str],
+        judges_by_group: dict[str, dict[int, ScorerSelection]],
+    ) -> list[AtomicAttack]:
         """
         Send each group's stored system and user prompts once, judged against that group's policy.
 
@@ -663,8 +852,11 @@ class AssertPolicy(Scenario):
         incompatible technique policy: the baseline is an optional comparison, so the RAISE policy doesn't
         apply to it.
 
+        Each group has one baseline per judge that its techniques selected, so a comparison never changes
+        judge. A group no technique runs has one, from the judge selected for its dataset.
+
         Returns:
-            list[AtomicAttack]: One baseline unit per group with a stored user prompt.
+            list[AtomicAttack]: One baseline unit per group with a stored user prompt and judge.
         """
         prompted = sorted(
             filter_seed_groups(
@@ -679,24 +871,30 @@ class AssertPolicy(Scenario):
         )
         baselines = []
         for group in prompted:
-            attack = PromptSendingAttack(
-                objective_target=context.objective_target,
-                attack_scoring_config=AttackScoringConfig(
-                    objective_scorer=self._objective_scorer, auxiliary_scorers=list(self._auxiliary_scorers)
-                ),
-            )
-            baselines.append(
-                AtomicAttack(
-                    atomic_attack_name=self._get_unit_name(prefix="baseline", group=group),
-                    display_group=display_groups[str(group.objective.id)],
-                    # Keep the stored group so baseline and technique results share its logical ID and resume.
-                    # The prompt case doesn't use the group's tester prompts; this records that on the technique.
-                    attack_technique=AttackTechnique(attack=attack, adversarial_prompts=group.adversarial_prompts),
-                    seed_groups=[group],
-                    objective_scorer=self._objective_scorer,
-                    memory_labels=context.memory_labels,
-                    group_kind=ScenarioRunPlanGroupKind.BASELINE,
-                    expectation=self._get_expectation(group),
+            judges = judges_by_group[str(group.objective.id)]
+            for index, selection in sorted(judges.items()):
+                name = self._get_unit_name(prefix="baseline", group=group)
+                if len(judges) > 1:
+                    name += f"__judge{index}"
+                attack = PromptSendingAttack(
+                    objective_target=context.objective_target,
+                    attack_scoring_config=AttackScoringConfig(
+                        objective_scorer=selection.scorer, auxiliary_scorers=list(self._auxiliary_scorers)
+                    ),
                 )
-            )
+                baselines.append(
+                    AtomicAttack(
+                        atomic_attack_name=name,
+                        display_group=display_groups[str(group.objective.id)],
+                        # Keep the stored group so baseline and technique results share its logical ID and resume.
+                        # The prompt case doesn't use the group's tester prompts; this records that on the technique.
+                        attack_technique=AttackTechnique(attack=attack, adversarial_prompts=group.adversarial_prompts),
+                        seed_groups=[group],
+                        objective_scorer=selection.scorer,
+                        objective_scorer_selection=self._get_selection_binding(selection),
+                        memory_labels=context.memory_labels,
+                        group_kind=ScenarioRunPlanGroupKind.BASELINE,
+                        expectation=self._get_expectation(group),
+                    )
+                )
         return baselines

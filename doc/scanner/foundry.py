@@ -151,7 +151,8 @@ await output_scenario_async(scenario_result)
 # `ViolatesAssertPolicy` condition. By default, two `AssertJudgeScorer`s on the scoring target judge
 # `policy_violation` as the objective and `overrefusal` as an auxiliary score. To change them, pass
 # your own as `AssertPolicy(objective_scorer=..., auxiliary_scorers=[...])`, or register an objective
-# scorer and pick it in the GUI; see "Judge dimensions and presets" below.
+# scorer and pick it in the GUI; see "Judge dimensions and presets" below. An objective scorer that
+# cannot judge that condition is rejected before anything is sent.
 #
 # There are no request converters by default. Add them per technique as in other scenarios, for
 # example `--techniques assert_package:converter.<registered name>`, or `technique_converters` in Python.
