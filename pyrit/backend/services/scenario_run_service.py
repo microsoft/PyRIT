@@ -2332,6 +2332,7 @@ class ScenarioRunService:
                             error_type=attack_result.error_type,
                             error_message=attack_result.error_message,
                             total_retries=max(0, retries) if isinstance(retries, int) else 0,
+                            attack_result_id=str(attack_result.attack_result_id),
                         )
                     )
         total_retries = overall_counts.retries

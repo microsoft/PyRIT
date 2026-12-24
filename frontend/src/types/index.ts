@@ -2534,6 +2534,7 @@ export interface AttackErrorSummary {
   error_type?: string | null
   error_message?: string | null
   total_retries: number
+  attack_result_id?: string | null
 }
 
 export interface RetryEvent {

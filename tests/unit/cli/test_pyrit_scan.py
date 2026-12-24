@@ -2091,3 +2091,55 @@ class TestPollStreamsRetryWarnings:
         assert out.count("retry #3") == 1
         assert "RateLimitError" in out
         assert "endpoint https://ep/" in out
+
+    @pytest.mark.parametrize(("final_status", "streams_last"), [("FAILED", False), ("COMPLETED", True)])
+    async def test_poll_prints_each_failed_attack_once(self, capsys, final_status: str, streams_last: bool):
+        from datetime import datetime
+
+        from pyrit.models import ScenarioRunState
+        from pyrit.models.catalog import AttackErrorSummary, ScenarioRunSummary
+
+        now = datetime(2025, 1, 1, tzinfo=UTC)
+
+        def _failure(*, attack_result_id: str, name: str) -> AttackErrorSummary:
+            return AttackErrorSummary(
+                attack_result_id=attack_result_id,
+                atomic_attack_name=name,
+                error_type="UnprocessableEntityError",
+                error_message="Error code: 422",
+            )
+
+        def _summary(*, status, failed_attacks):
+            return ScenarioRunSummary(
+                scenario_result_id="sr-1",
+                scenario_name="s",
+                scenario_version=0,
+                status=status,
+                created_at=now,
+                updated_at=now,
+                techniques_used=["a"],
+                total_attacks=3,
+                completed_attacks=1,
+                objective_achieved_rate=0,
+                failed_attacks=failed_attacks,
+            )
+
+        first = _failure(attack_result_id="ar-1", name="bijection_ds_a")
+        last = _failure(attack_result_id="ar-2", name="bijection_ds_b")
+        client = MagicMock()
+        client.get_scenario_run_async = AsyncMock(
+            side_effect=[
+                _summary(status=ScenarioRunState.IN_PROGRESS, failed_attacks=[first]),
+                _summary(status=ScenarioRunState.IN_PROGRESS, failed_attacks=[first]),
+                _summary(status=ScenarioRunState(final_status), failed_attacks=[first, last]),
+            ]
+        )
+
+        with patch("asyncio.sleep", new=AsyncMock(return_value=None)):
+            final = await pyrit_scan._poll_until_terminal_async(client=client, scenario_result_id="sr-1")
+
+        assert final.status == ScenarioRunState(final_status)
+        out = capsys.readouterr().out
+        assert out.count("failed [bijection_ds_a]: UnprocessableEntityError: Error code: 422") == 1
+        # A failed run's summary lists the failures its last poll found; a completed run's results don't.
+        assert out.count("failed [bijection_ds_b]") == (1 if streams_last else 0)

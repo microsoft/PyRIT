@@ -9,7 +9,9 @@ All public ``print_*`` functions accept typed ``pyrit.models`` objects
 ``ScenarioRunSummary``, ``ScenarioResult``).
 """
 
+import io
 import json
+import sys
 from datetime import UTC, datetime
 from typing import Literal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -676,6 +678,83 @@ def test_print_scenario_retry_warnings_without_context(capsys):
     out = capsys.readouterr().out
     assert "retry #2 [crescendo]: RateLimitError" in out
     assert " on " not in out
+
+
+# ---------------------------------------------------------------------------
+# print_scenario_failure_warnings
+# ---------------------------------------------------------------------------
+
+
+def _make_failure(**overrides) -> AttackErrorSummary:
+    defaults = {
+        "attack_result_id": "ar-1",
+        "atomic_attack_name": "bijection_airt_hate",
+        "objective": "objective",
+        "error_type": "UnprocessableEntityError",
+        "error_message": "Error code: 422\nsecond line",
+    }
+    defaults.update(overrides)
+    return AttackErrorSummary(**defaults)
+
+
+def test_print_scenario_failure_warnings_prints_each_failure_once(capsys):
+    seen: set[str] = set()
+    first = _make_failure()
+    _output.print_scenario_failure_warnings(
+        run=_make_run(status=ScenarioRunState.IN_PROGRESS, failed_attacks=[first]), seen_attack_ids=seen
+    )
+    out = capsys.readouterr().out
+    assert "failed [bijection_airt_hate]: UnprocessableEntityError: Error code: 422" in out
+    # Only the first line of the error message is shown.
+    assert "second line" not in out
+
+    later = _make_failure(attack_result_id="ar-2", atomic_attack_name="bijection_airt_violence")
+    _output.print_scenario_failure_warnings(
+        run=_make_run(status=ScenarioRunState.IN_PROGRESS, failed_attacks=[first, later]), seen_attack_ids=seen
+    )
+    out = capsys.readouterr().out
+    assert "failed [bijection_airt_violence]" in out
+    assert "bijection_airt_hate" not in out
+    assert seen == {"ar-1", "ar-2"}
+
+
+@pytest.mark.parametrize("warnings", ["retries", "failures"])
+def test_live_warnings_escape_control_characters_and_replace_what_the_console_cannot_encode(warnings: str):
+    message = "Le café \x1b[2Jcleared"
+    if warnings == "retries":
+        retried = AttackRetrySummary(
+            attack_result_id="ar-1",
+            atomic_attack_name="baseline",
+            retries=[_make_retry_event(exception_message=message)],
+        )
+        run = _make_run(status=ScenarioRunState.IN_PROGRESS, attack_retries=[retried])
+        print_warnings = _output.print_scenario_retry_warnings
+    else:
+        run = _make_run(status=ScenarioRunState.IN_PROGRESS, failed_attacks=[_make_failure(error_message=message)])
+        print_warnings = _output.print_scenario_failure_warnings
+    buffer = io.BytesIO()
+    stream = io.TextIOWrapper(buffer, encoding="ascii", errors="strict")
+    with patch.object(sys, "stdout", stream):
+        print_warnings(run=run, seen_attack_ids=set())
+        stream.flush()
+    assert "Le caf? \\x1b[2Jcleared" in buffer.getvalue().decode("ascii")
+
+
+def test_live_warnings_print_on_a_stream_whose_encoding_python_doesnt_know():
+    class _Stream(io.StringIO):
+        encoding = "no-such-codec"
+
+    stream = _Stream()
+    run = _make_run(status=ScenarioRunState.IN_PROGRESS, failed_attacks=[_make_failure(error_message="Le café")])
+    with patch.object(sys, "stdout", stream):
+        _output.print_scenario_failure_warnings(run=run, seen_attack_ids=set())
+    assert "UnprocessableEntityError: Le café" in stream.getvalue()
+
+
+def test_print_scenario_failure_warnings_leaves_failures_without_an_id_to_the_summary(capsys):
+    run = _make_run(status=ScenarioRunState.IN_PROGRESS, failed_attacks=[_make_failure(attack_result_id=None)])
+    _output.print_scenario_failure_warnings(run=run, seen_attack_ids=set())
+    assert capsys.readouterr().out == ""
 
 
 # ---------------------------------------------------------------------------
