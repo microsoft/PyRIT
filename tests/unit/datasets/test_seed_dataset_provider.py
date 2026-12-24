@@ -10,10 +10,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-import yaml
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 import pyrit.datasets.seed_datasets.remote  # noqa: F401  triggers loader registration
+from pyrit.common.yaml_helper import safe_load_yaml
 from pyrit.datasets import (
     SeedDatasetFilter,
     SeedDatasetLoadTime,
@@ -1076,7 +1076,7 @@ class TestLocalDatasetMetadataCollisions:
         string or other primitive that would silently break filtering.
         """
         with open(prompt_file, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = safe_load_yaml(f)
 
         if not isinstance(data, dict):
             return
