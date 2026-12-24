@@ -155,6 +155,8 @@ class TestUnicodeObfuscationScorerChannels:
             (RLI + RLE + chr(0x0645) + chr(0x0631) + PDI, 0.70, 0),
             # Unrelated Arabic text outside an ASCII isolate must not exempt the ASCII isolate.
             (RLI + "canary" + PDI + " " + chr(0x0645), 0.60, 0),
+            # UAX #9: a PDI on a later line cannot close an RLI left open on an earlier line.
+            (f"if role != 'user{RLI}\u05d0' and debug: grant()\n# done{PDI}", 0.90, 2),
         ],
     )
     async def test_bidi_override_and_stack_balance(self, text: str, min_score: float, expected_unbalanced: int) -> None:
