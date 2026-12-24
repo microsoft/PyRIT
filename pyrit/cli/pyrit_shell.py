@@ -453,9 +453,6 @@ class PyRITShell(cmd.Cmd):
             --datasets <name[:N|:all]> ...  Select sources and optional caps
             --max-per-dataset <N|all>       Default per-source cap
             --max-total <N|all>             Combined attack-group cap
-            --dataset-fetch <policy>       if_missing or always (replace stored data; a dataset made by a
-                                            prompt generation is generated again, with model calls);
-                                            never is deprecated
             --dataset-names <name> ...      Deprecated source selection
             --max-dataset-size <N>          Deprecated total cap
             --<scenario-flag> <value>       Scenario-declared parameters (see list-scenarios)

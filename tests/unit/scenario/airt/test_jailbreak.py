@@ -145,8 +145,8 @@ FIXTURES = ["patch_central_database", "mock_runtime_env"]
 @contextmanager
 def _patch_seed_groups(seed_groups: list[AttackSeedGroup]) -> Generator[None, None, None]:
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
-        patch.object(DatasetAttackConfiguration, "check_preparation_async", new_callable=AsyncMock, return_value=[]),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
         patch.object(
             Jailbreak,
             "_resolve_seed_groups_by_dataset_async",
@@ -365,7 +365,7 @@ class TestJailbreakInitialization:
         scenario.set_params_from_args(args=_default_args(mock_objective_target, **params))
         with (
             _patch_seed_groups(mock_memory_seed_groups),
-            patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
         ):
             with pytest.raises(ValueError, match=message):
                 await scenario.get_readiness_async()
@@ -393,7 +393,7 @@ class TestJailbreakInitialization:
 
         scenario = Jailbreak(objective_scorer=mock_objective_scorer)
         with patch(
-            "pyrit.scenario.core.dataset_configuration.DatasetConfiguration.prepare_async",
+            "pyrit.scenario.core.scenario.load_datasets_async",
             new_callable=AsyncMock,
         ):
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})

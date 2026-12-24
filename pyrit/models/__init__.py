@@ -201,7 +201,6 @@ if TYPE_CHECKING:
     from pyrit.models.retry_event import RetryEvent
     from pyrit.models.scenario_dataset import (
         STAGED_UPLOAD_PREFIX,
-        DatasetFetchPolicy,
         DatasetSelectionMode,
         DatasetSourceInput,
         ScenarioDatasetOptions,
@@ -580,7 +579,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ConversationObservationPayload": "pyrit.models.score",
     "AllAvailableDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
     "BoundedDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
-    "DatasetFetchPolicy": "pyrit.models.scenario_dataset",
     "DatasetSelectionMode": "pyrit.models.scenario_dataset",
     "DatasetSourceInput": "pyrit.models.scenario_dataset",
     "STAGED_UPLOAD_PREFIX": "pyrit.models.scenario_dataset",

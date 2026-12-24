@@ -34,7 +34,6 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
-    DatasetFetchPolicy,
     DatasetSource,
     TechniqueRequirements,
 )
@@ -112,7 +111,7 @@ async def _initialize_async(
 ) -> None:
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), **args})
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch.object(
             DeletionResidue,
             "_resolve_seed_groups_by_dataset_async",
@@ -529,7 +528,6 @@ def _named(names: list[str], *, max_total: int) -> DatasetAttackConfiguration:
         sources=[DatasetSource(name=name) for name in names],
         max_per_dataset="all",
         max_total=max_total,
-        fetch=DatasetFetchPolicy.IF_MISSING,
     )
 
 

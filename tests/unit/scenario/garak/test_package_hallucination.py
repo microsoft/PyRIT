@@ -12,7 +12,7 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedDataset, SeedObjective, SeedPrompt
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, DatasetConfiguration, DatasetSource
+from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     PackageHallucination,
@@ -380,7 +380,7 @@ class TestPackageHallucinationAtomicAttacks:
                 "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
                 return_value=empty_memory,
             ),
-            patch.object(DatasetConfiguration, "prepare_async", new_callable=AsyncMock),
+            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         ):
             with pytest.raises(ValueError):
                 scenario.set_params_from_args(
@@ -411,7 +411,7 @@ class TestPackageHallucinationAtomicAttacks:
                 "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
                 return_value=corpus_only,
             ),
-            patch.object(DatasetConfiguration, "prepare_async", new_callable=AsyncMock),
+            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         ):
             with pytest.raises(ValueError):
                 scenario.set_params_from_args(

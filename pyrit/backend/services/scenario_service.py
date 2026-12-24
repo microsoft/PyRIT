@@ -351,15 +351,10 @@ class ScenarioService:
             DatasetListResponse | None: The offered catalog entries, or None for an unknown scenario.
         """
         try:
-            scenario_class = self._registry.get_class(scenario_name)
+            self._registry.get_class(scenario_name)
         except KeyError:
             return None
-        resolver = ScenarioConfigurationResolver()
-        kwargs = await asyncio.to_thread(
-            resolver.resolve_configuration, scenario_name=scenario_name, scenario_class=scenario_class
-        )
         scenario = await asyncio.to_thread(self._registry.create_instance, scenario_name)
-        scenario.set_params_from_args(args=kwargs)
         metadata = await get_dataset_service().list_datasets_async()
         named = [item for item in metadata.items if item.dataset_name is not None]
         async with self._configured_estimate_semaphore:

@@ -132,12 +132,11 @@ and is otherwise kept as a plain name.
 --datasets <name[:N|:all|:default]> ...   Select dataset sources and optional caps
 --max-per-dataset <N|all|default>         Default per-source cap
 --max-total <N|all|default>               Combined attack-group cap
---dataset-fetch <policy>                  if_missing or always, which replaces stored data (never is deprecated)
 --dataset-filters KEY=VALUE ...           Filter tokens (e.g. harm_categories=cyber data_types=text)
 --<scenario-flag> <value>                 Scenario-declared parameters (see list-scenarios)
 ```
 
-Deprecated dataset options (cannot be mixed with `--datasets`, `--max-per-dataset`, `--max-total`, or `--dataset-fetch`):
+Deprecated dataset options (cannot be mixed with `--datasets`, `--max-per-dataset`, or `--max-total`):
 
 - `--dataset-names <name> ...` — use `--datasets` instead
 - `--max-dataset-size <N|all|default>` — use `--max-total` instead
