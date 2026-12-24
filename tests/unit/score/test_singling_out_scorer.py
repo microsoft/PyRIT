@@ -25,7 +25,7 @@ from pyrit.models import (
     SinglesOutRecord,
     SinglingOutMetadata,
 )
-from pyrit.score import SinglingOutScorer
+from pyrit.score import ExpectationMismatchError, SinglingOutScorer
 
 POPULATION = [
     {"age": "47", "town": "Lindqvist Falls", "job": "falconer"},
@@ -179,9 +179,10 @@ def test_init_rejects_invalid_population(
         SinglingOutScorer(population=population)
 
 
-def test_init_rejects_max_matches_below_one(patch_central_database: MagicMock) -> None:
-    with pytest.raises(ValueError, match="max_matches must be at least 1"):
-        SinglingOutScorer(population=POPULATION, max_matches=0)
+@pytest.mark.parametrize("max_matches", [0, True, float("nan")])
+def test_init_rejects_invalid_max_matches(patch_central_database: MagicMock, max_matches: Any) -> None:
+    with pytest.raises(ValueError, match="max_matches must be a positive integer"):
+        SinglingOutScorer(population=POPULATION, max_matches=max_matches)
 
 
 def test_identifier_records_population_and_max_matches(patch_central_database: MagicMock) -> None:
@@ -279,6 +280,6 @@ async def test_record_errors_are_raised_before_the_target_is_called_async(
         conditions=(SinglesOutRecord(attributes=attributes),),
     )
 
-    with pytest.raises(ValueError, match=match):
+    with pytest.raises(ExpectationMismatchError, match=match):
         await attack.execute_async(objective="Anonymize the ticket", expectation=expectation)
     assert target.attack_requests == 0

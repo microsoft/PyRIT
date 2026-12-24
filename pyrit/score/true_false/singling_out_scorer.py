@@ -22,6 +22,7 @@ from pyrit.models import (
     SinglingOutMetadata,
     config_hash,
 )
+from pyrit.score.expectation_errors import ExpectationMismatchError
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.text_matching import match_text
 from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer
@@ -66,10 +67,10 @@ class SinglingOutScorer(MessageTrueFalseScorer):
 
         Raises:
             ValueError: If the population is empty, its rows do not share the same columns, a
-                column name or value is not a string, or ``max_matches`` is less than 1.
+                column name or value is not a string, or ``max_matches`` is not a positive integer.
         """
-        if max_matches < 1:
-            raise ValueError(f"max_matches must be at least 1, got {max_matches}.")
+        if isinstance(max_matches, bool) or not isinstance(max_matches, int) or max_matches < 1:
+            raise ValueError(f"max_matches must be a positive integer, got {max_matches!r}.")
         rows = [dict(row) for row in population]
         if not rows:
             raise ValueError("population must contain at least one row.")
@@ -114,18 +115,24 @@ class SinglingOutScorer(MessageTrueFalseScorer):
             expectation (ScoringExpectation | None): The expectation to validate.
 
         Raises:
-            ValueError: If an attribute names a column the population does not have, or no population
-                member has all of the record's attribute values.
+            ExpectationMismatchError: If an attribute names a column the population does not have, or no
+                population member has all of the record's attribute values.
         """
         super()._validate_expectation(expectation=expectation)
         condition = self._get_required_condition(expectation=expectation, condition_type=SinglesOutRecord)
         unknown = sorted(attribute.name for attribute in condition.attributes if attribute.name not in self._columns)
         if unknown:
-            raise ValueError(
-                f"SinglesOutRecord names attributes {unknown} that are not population columns {sorted(self._columns)}."
+            raise ExpectationMismatchError(
+                f"SinglesOutRecord names attributes {unknown} that are not population columns {sorted(self._columns)}.",
+                scorer_name=type(self).__name__,
+                condition_names=(SinglesOutRecord.__name__,),
             )
         if not self._count_matches(condition.attributes):
-            raise ValueError("No population member has all of the record's attribute values.")
+            raise ExpectationMismatchError(
+                "No population member has all of the record's attribute values.",
+                scorer_name=type(self).__name__,
+                condition_names=(SinglesOutRecord.__name__,),
+            )
 
     async def _score_async(
         self, message: Message, *, objective: str | None = None, expectation: ScoringExpectation | None = None
