@@ -540,7 +540,7 @@ async def test_reload_dataset_replaces_the_stored_copy_and_a_failed_one_keeps_it
         provider.fetch_dataset_async.side_effect = requests.ConnectionError("Max retries exceeded")
         failed = await client.post("/api/datasets/load", json=payload)
 
-        async def edit_during_fetch_async(**kwargs: Any) -> SeedDataset:
+        async def edit_during_fetch_async(**kwargs: Any) -> Any:
             await _store(sqlite_instance, SeedObjective(value="Added", dataset_name="loadable", added_by="test"))
             return provider.fetch_dataset_async.return_value
 
