@@ -248,6 +248,12 @@ def scan_repo(*, repo_root: Path = _REPO_ROOT, scan_roots: tuple[str, ...] = _SC
     return sorted(violations)
 
 
+def _module_exists(module: str, *, repo_root: Path) -> bool:
+    """Return True if a dotted module name still has a source file under ``repo_root``."""
+    path = repo_root.joinpath(*module.split("."))
+    return path.with_suffix(".py").exists() or (path / "__init__.py").exists()
+
+
 def read_baseline(path: Path) -> set[str]:
     """Return the ``module:qualname`` keys recorded in the baseline file (empty if missing)."""
     if not path.exists():
@@ -270,12 +276,23 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Regenerate the baseline from the current violations instead of checking.",
     )
+    parser.add_argument(
+        "files",
+        nargs="*",
+        help="Repo-relative files to check. Everything is checked when none are given, or when one is outside pyrit/.",
+    )
     parser.add_argument("--baseline", type=Path, default=_BASELINE_PATH, help=argparse.SUPPRESS)
     parser.add_argument("--repo-root", type=Path, default=_REPO_ROOT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
+    # A change to this script or its baseline can affect any module, so it needs the full scan.
+    files = [Path(raw).as_posix() for raw in args.files]
+    partial = bool(files) and not args.write_baseline and all(raw.startswith("pyrit/") for raw in files)
     try:
-        violations = scan_repo(repo_root=args.repo_root)
+        if partial:
+            violations = sorted(v for raw in files for v in scan_file(args.repo_root / raw, repo_root=args.repo_root))
+        else:
+            violations = scan_repo(repo_root=args.repo_root)
     except SyntaxError as exc:
         print(f"[ERROR] could not parse {exc.filename}:{exc.lineno}: {exc.msg}")
         return 1
@@ -286,6 +303,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     baseline = read_baseline(args.baseline)
+    if partial:
+        # Entries of other modules can only go stale here by losing their file.
+        scanned = {_module_name(raw) for raw in files}
+        baseline = {
+            key
+            for key in baseline
+            if (module := key.partition(":")[0]) in scanned or not _module_exists(module, repo_root=args.repo_root)
+        }
     new = [violation for violation in violations if violation.key not in baseline]
     stale = sorted(baseline - {violation.key for violation in violations})
 
