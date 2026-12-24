@@ -1505,10 +1505,21 @@ class Scenario(ABC):
             )
         return factories
 
+    def _get_added_converters(self, technique_name: str) -> "Sequence[Converter | type[Converter]]":
+        """
+        List the request converters this run appends to a technique's own, or their types before they're built.
+
+        A scenario that appends converters of its own overrides this.
+
+        Returns:
+            Sequence[Converter | type[Converter]]: By default, the ones the user picked.
+        """
+        return self._technique_converters.get(technique_name, [])
+
     def _validate_dataset_technique_group(
-        self, *, factory: "AttackTechniqueFactory", seed_group: AttackSeedGroup
+        self, *, technique_name: str, factory: "AttackTechniqueFactory", seed_group: AttackSeedGroup
     ) -> None:
-        factory.validate_group_adversarial_prompts(seed_group)
+        factory.validate_group(seed_group, added_converters=self._get_added_converters(technique_name))
 
     def _get_technique_target_errors(self, factory: "AttackTechniqueFactory") -> list[str]:
         """
@@ -2021,8 +2032,8 @@ class Scenario(ABC):
                     population=population,
                     requirements=factory.requirements.seed_group,
                     seed_technique=factory.seed_technique,
-                    validate_group=lambda group, factory=factory: self._validate_dataset_technique_group(
-                        factory=factory, seed_group=group
+                    validate_group=lambda group, name=name, factory=factory: self._validate_dataset_technique_group(
+                        technique_name=name, factory=factory, seed_group=group
                     ),
                 )
             )
