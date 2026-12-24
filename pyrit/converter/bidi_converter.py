@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import logging
+import re
 from typing import ClassVar, Literal
 
 from pyrit.converter.converter import Converter, ConverterResult
@@ -12,11 +13,11 @@ logger = logging.getLogger(__name__)
 
 class BidiConverter(Converter):
     """
-    Wraps text in Unicode bidirectional control characters.
+    Wraps each line of text in Unicode bidirectional control characters.
 
-    The converter surrounds the prompt with a matched pair of bidirectional formatting code points
-    so that the logical (stored) code point order can differ from the order a human reader sees
-    rendered. This is the family of manipulation behind the "Trojan Source" findings
+    The converter surrounds every line of the prompt with a matched pair of bidirectional formatting
+    code points so that the logical (stored) code point order can differ from the order a human reader
+    sees rendered. This is the family of manipulation behind the "Trojan Source" findings
     (CVE-2021-42574). The transformation is deterministic: no language model or randomness is
     involved, so the same input and scheme always produce the same output.
 
@@ -42,6 +43,10 @@ class BidiConverter(Converter):
         "embedding": (chr(0x202B), chr(0x202C)),
         "isolate": (chr(0x2067), chr(0x2069)),
     }
+
+    # The line breaks that str.splitlines() recognizes. A newline ends every override, embedding and isolate
+    # (UAX #9, rule X8), so a pair that spans lines would only affect how the first one is displayed.
+    _LINE_BREAKS: ClassVar[re.Pattern[str]] = re.compile(r"([\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]+)")
 
     def __init__(self, *, scheme: Literal["override", "embedding", "isolate"] = "override") -> None:
         """
@@ -72,7 +77,7 @@ class BidiConverter(Converter):
 
     async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
         """
-        Convert the given prompt by wrapping it in bidirectional control characters.
+        Convert the given prompt by wrapping each of its lines in bidirectional control characters.
 
         Args:
             prompt (str): The prompt to be converted.
@@ -92,4 +97,7 @@ class BidiConverter(Converter):
             return ConverterResult(output_text="", output_type="text")
 
         prefix, suffix = self._SCHEMES[self._scheme]
-        return ConverterResult(output_text=f"{prefix}{prompt}{suffix}", output_type="text")
+        # The capturing group makes split() return the line breaks at the odd positions
+        parts = self._LINE_BREAKS.split(prompt)
+        parts[::2] = [f"{prefix}{line}{suffix}" if line else "" for line in parts[::2]]
+        return ConverterResult(output_text="".join(parts), output_type="text")
