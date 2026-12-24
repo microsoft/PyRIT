@@ -306,6 +306,7 @@ class PromptShieldTarget(PromptTarget):
             if isinstance(documents_sent, list)
             else []
         )
+        documents_sent_count = len(documents_sent) if isinstance(documents_sent, list) else 0
 
         if (user_prompt_needs_analysis and not lookup_user_prompt) or (
             documents_needing_analysis and not lookup_documents
@@ -318,7 +319,7 @@ class PromptShieldTarget(PromptTarget):
             not isinstance(lookup_documents, list) or len(lookup_documents) != len(documents_needing_analysis)
         ):
             raise ValueError(
-                f"Sent {len(documents_sent)} documents ({len(documents_needing_analysis)} non-blank) "
+                f"Sent {documents_sent_count} documents ({len(documents_needing_analysis)} non-blank) "
                 f"but received documentsAnalysis {lookup_documents!r} from Prompt Shield."
             )
 
