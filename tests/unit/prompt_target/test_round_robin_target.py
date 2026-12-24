@@ -1166,3 +1166,27 @@ def test_init_accepts_multi_level_delegating_normalizers_with_matching_leaf_para
 
     rr = RoundRobinTarget(targets=[t1, t2])
     assert rr.configuration.as_identifier_params() == t1.configuration.as_identifier_params()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_weights_property_and_defensive_copies() -> None:
+    targets = [MockPromptTarget(), MockPromptTarget()]
+    weights = [3, 1]
+    rr = RoundRobinTarget(targets=targets, weights=weights)
+
+    assert rr.weights == [3, 1]
+    targets.append(MockPromptTarget())
+    weights[0] = 99
+    assert len(rr.inner_targets) == 2
+    assert rr.weights == [3, 1]
+
+    returned_weights = rr.weights
+    returned_weights[0] = 42
+    assert rr.weights == [3, 1]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("bad_weights", [[True, 1], [False, 1], [1.5, 1]])  # type: ignore[list-item]
+def test_weights_rejects_bool_and_non_int(bad_weights: list[object]) -> None:
+    with pytest.raises(ValueError, match="All weights must be positive integers"):
+        RoundRobinTarget(targets=[MockPromptTarget(), MockPromptTarget()], weights=bad_weights)  # type: ignore[arg-type]

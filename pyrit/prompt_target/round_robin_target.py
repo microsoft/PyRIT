@@ -116,8 +116,8 @@ class RoundRobinTarget(PromptTarget):
                 f"All targets must be the same concrete class. Target 0 is {first_type.__name__}, but {details}."
             )
 
-        weights = weights or [1] * len(targets)
-        if any(w <= 0 for w in weights):
+        weights = [1] * len(targets) if weights is None else list(weights)
+        if any(type(w) is not int or w <= 0 for w in weights):
             raise ValueError("All weights must be positive integers.")
 
         # Validate all inner targets have identical configurations (capabilities,
@@ -125,7 +125,7 @@ class RoundRobinTarget(PromptTarget):
         # pipeline that actually runs matches what the user configured on their targets.
         _validate_configuration_consistency(targets)
 
-        self._targets = targets
+        self._targets = list(targets)
         # The first target's configuration is representative since we've validated they are all identical.
         super().__init__(
             custom_configuration=targets[0].configuration,
@@ -159,6 +159,16 @@ class RoundRobinTarget(PromptTarget):
             list[PromptTarget]: A copy of the inner targets.
         """
         return list(self._targets)
+
+    @property
+    def weights(self) -> list[int]:
+        """
+        The relative integer weights for each inner target.
+
+        Returns:
+            list[int]: A copy of the target weights.
+        """
+        return list(self._weights)
 
     def _history_for_replay(self, messages: Sequence[Message]) -> Sequence[Message]:
         """
