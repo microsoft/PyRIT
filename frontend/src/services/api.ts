@@ -6,6 +6,7 @@ import { compatibility, COMPATIBILITY_HEADER } from './compatibility'
 import { getGraphScopes } from '../auth/msalConfig'
 import { MAX_SEED_SEARCH_LENGTH } from './seedSearch'
 import type {
+  AgentCall,
   AgentConversationListResponse,
   AgentConversationResponse,
   AgentStatus,
@@ -553,6 +554,21 @@ export const agentApi = {
     await apiClient.post(
       `/agent/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/stop`,
     )
+  },
+
+  /** Approve only the arguments saved with the proposal. */
+  executeCall: async (conversationId: string, callId: string): Promise<AgentCall> => {
+    const response = await apiClient.post<AgentCall>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/calls/${encodeURIComponent(callId)}/execute`,
+    )
+    return response.data
+  },
+
+  dismissCall: async (conversationId: string, callId: string): Promise<AgentCall> => {
+    const response = await apiClient.post<AgentCall>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/calls/${encodeURIComponent(callId)}/dismiss`,
+    )
+    return response.data
   },
 }
 

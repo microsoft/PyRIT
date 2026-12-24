@@ -489,6 +489,8 @@ export interface AgentTurnRequest {
   readonly operator: string | null
   /** Left out when the operator removed it or the page has none. */
   readonly page_reference?: AgentPageReference
+  /** The proposal the operator asked the agent to change with this message. */
+  readonly revises_proposal_id?: string
 }
 
 export interface AgentTurnStarted {
@@ -525,6 +527,88 @@ export interface AgentLookup {
   readonly failed: boolean
 }
 
+/**
+ * Where a proposed call stands. `executing` is still running, so is read again; `unknown` may have run, so is never
+ * offered again; `failed` didn't run, so can be retried.
+ */
+export type AgentCallStatus = 'pending' | 'executing' | 'succeeded' | 'failed' | 'unknown' | 'dismissed' | 'superseded'
+
+/** How many attacks a proposed scan runs, when the backend could already tell. */
+export interface AgentScanEstimate {
+  readonly status: string
+  readonly estimated_attack_count: number | null
+  readonly minimum_attack_count?: number | null
+  readonly maximum_attack_count?: number | null
+  readonly note?: string | null
+  /** What runs: each technique's units and the baseline's, as the estimate counted them. */
+  readonly components?: readonly ScenarioRunSizeComponent[]
+  readonly effective_datasets?: ScenarioDatasetSettings | null
+  readonly effective_parameters?: Readonly<Record<string, unknown>>
+}
+
+/** A registered write the agent proposed, which runs only when the conversation's owner approves it. */
+export interface AgentCall {
+  readonly id: string
+  /** The `turn_number` of the tool output that proposed it. */
+  readonly sequence: number
+  readonly operation: string
+  readonly arguments: Record<string, unknown>
+  /**
+   * What a specialized review shows, such as a scan's estimate and the concurrency the route runs a new scan at when
+   * the request leaves it out; empty for a write approved as saved.
+   */
+  readonly review: {
+    readonly estimate?: AgentScanEstimate | null
+    readonly max_concurrency?: number
+    /** For a scan that names no target, the configured default it runs on, as readiness identified it. */
+    readonly default_target?: { readonly class_name: string, readonly hash: string, readonly model_name?: string }
+  }
+  readonly revises_proposal_id: string | null
+  readonly status: AgentCallStatus
+  /** For a started scan, its scenario result ID. */
+  readonly result: { readonly scenario_result_id?: string } | null
+  /** Why it failed; null for readers other than the owner. */
+  readonly detail: string | null
+}
+
+/** Why a decision on a proposal failed. */
+export interface AgentProposalActionFailure {
+  readonly detail: string
+  /** The backend may have acted, as after a timeout or a server error; the next read says whether it did. */
+  readonly uncertain: boolean
+}
+
+export type AgentProposalAction = 'start' | 'dismiss'
+
+/** The decision being sent, or confirmed by reading the conversation again; no other can be made meanwhile. */
+export interface AgentActiveDecision {
+  readonly proposalId: string
+  readonly action: AgentProposalAction
+}
+
+/** What the conversation's owner can do with the agent's proposals; each decision resolves to why it failed, or null. */
+export interface AgentProposalActions {
+  readonly start: (proposalId: string) => Promise<AgentProposalActionFailure | null>
+  readonly dismiss: (proposalId: string) => Promise<AgentProposalActionFailure | null>
+  /** Has the next message ask the agent to change the proposal `label` names; sends nothing itself. */
+  readonly askForChanges: (proposalId: string, label: string) => void
+}
+
+/** Shared by a proposal group and each card. Only the owner receives actions. */
+export interface AgentProposalControls {
+  readonly current: boolean
+  readonly actions?: AgentProposalActions | undefined
+  readonly activeDecision: AgentActiveDecision | null
+  readonly responding: boolean
+}
+
+/** A proposal the operator's next message asks the agent to change. */
+export interface AgentProposalRevision {
+  readonly conversationId: string
+  readonly proposalId: string
+  readonly label: string
+}
+
 /** How an agent turn ended without a reply. */
 export type AgentTurnOutcome = 'stopped' | 'failed' | 'interrupted'
 
@@ -554,6 +638,11 @@ export interface AgentConversationResponse {
   readonly messages: BackendMessage[]
   /** One per message in `messages`, in order. */
   readonly message_details: AgentMessageDetails[]
+  /**
+   * Every call the agent proposed in the conversation, on every read, however it ended. One that is `executing` is
+   * the owner's action the backend is still processing, independently of a chat turn.
+   */
+  readonly calls: AgentCall[]
   readonly active_turn: ActiveAgentTurn | null
   /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
   readonly interrupted: boolean
@@ -573,6 +662,11 @@ export type AgentConversationItem = { readonly key: string } & (
       /** All of one turn's tool calls, saved or still running, shown as one summary. */
       readonly kind: 'lookups'
       readonly lookups: readonly AgentLookup[]
+    }
+  | {
+      /** The calls the agent proposed in one turn, after it. */
+      readonly kind: 'proposals'
+      readonly proposals: readonly AgentCall[]
     }
 )
 

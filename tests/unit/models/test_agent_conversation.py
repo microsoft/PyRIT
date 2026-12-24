@@ -231,6 +231,21 @@ def _mcp_output(call_id: str, result: object, *, is_error: bool = False) -> Mess
     )
 
 
+def test_only_wrapper_references_link_tool_results_to_held_calls() -> None:
+    proposed = {"status": "awaiting_approval", "call_id": "p1"}
+    messages = [
+        _call("c1", "save_note"),
+        _output("c1", {"pending_call_id": "p1"}),
+        _call("c2", "save_note"),
+        _output("c2", {"pending_call_id": "p2", "is_error": True}),
+        _call("c3", "list_scenarios"),
+        _mcp_output("c3", proposed),
+    ]
+    assert CoPyRITAgentMessageDetails.pending_call_references(messages) == {
+        messages[1].get_piece().id: ("save_note", "c1", "p1")
+    }
+
+
 def test_other_readers_get_tool_calls_as_saved_and_results_as_tool_and_status() -> None:
     messages = [
         _call("c2", "list_targets"),

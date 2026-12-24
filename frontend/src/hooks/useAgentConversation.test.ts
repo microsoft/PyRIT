@@ -1,19 +1,24 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 
 import { agentApi } from '@/services/api'
-import { message, read, saveAgentPane } from '@/test-utils/agentFixtures'
+import { message, PROPOSAL_MESSAGES, proposedCall, read, saveAgentPane } from '@/test-utils/agentFixtures'
 import { AgentPaneProviders as wrapper } from '@/test-utils/agentPane'
 import { deferred } from '@/test-utils/deferred'
 import type { Deferred } from '@/test-utils/deferred'
 import type {
-  ActiveAgentTurn, AgentConversationResponse, AgentMessageDetails, AgentTurnStarted, BackendMessage, BackendMessagePiece,
+  ActiveAgentTurn, AgentCall, AgentCallStatus, AgentConversationResponse, AgentMessageDetails, AgentTurnStarted,
+  BackendMessage, BackendMessagePiece,
 } from '@/types'
 import { readUserPreferences } from '@/utils/userPreferences'
 
 import { useAgentConversation } from './useAgentConversation'
+import { useOperationExecuted } from './useOperationExecuted'
 
 jest.mock('@/services/api', () => ({
-  agentApi: { startConversation: jest.fn(), startTurn: jest.fn(), getConversation: jest.fn(), stopTurn: jest.fn() },
+  agentApi: {
+    startConversation: jest.fn(), startTurn: jest.fn(), getConversation: jest.fn(), stopTurn: jest.fn(),
+    executeCall: jest.fn(), dismissCall: jest.fn(),
+  },
 }))
 
 const api = jest.mocked(agentApi)
@@ -36,7 +41,7 @@ const refused = { isAxiosError: true, response: { status: 400, data: { detail: '
 describe('useAgentConversation', () => {
   beforeEach(() => {
     window.localStorage.clear()
-    jest.resetAllMocks()
+    jest.clearAllMocks()
     api.startConversation.mockResolvedValue({ conversation_id: 'c1', turn_id: 't1' })
   })
 
@@ -296,5 +301,43 @@ describe('useAgentConversation', () => {
     expect(result.current.error).toBe(error)
     expect(result.current.canContinue).toBe(true)
     expect(savedConversationId()).toBeNull()
+  })
+
+  it.each([
+    ['succeeded', 1], ['failed', 0], ['unknown', 0],
+  ] as const)('should reconcile a lost execution response after a %s outcome', async (
+    status: AgentCallStatus, notifications: number,
+  ) => {
+    const earlier = proposedCall({ id: 'prior', status: 'succeeded' })
+    const call = proposedCall()
+    const final = deferred<AgentConversationResponse>()
+    const executed = jest.fn<void, [AgentCall]>()
+    saveAgentPane({ conversationId: 'c1' })
+    api.getConversation
+      .mockResolvedValueOnce(read(PROPOSAL_MESSAGES, null, false, { calls: [earlier, call] }))
+      .mockResolvedValueOnce(read([], null, false, { calls: [earlier, proposedCall({ status: 'executing' })] }))
+      .mockReturnValueOnce(final.promise)
+    api.executeCall.mockRejectedValueOnce({ isAxiosError: true, code: 'ECONNABORTED' })
+    const { result } = renderHook(() => {
+      useOperationExecuted(executed)
+      return useAgentConversation('alice')
+    }, { wrapper })
+    await waitFor(() => expect(result.current.conversation?.id).toBe('c1'))
+
+    await act(async () => { await result.current.proposalActions.start(call.id) })
+    expect(result.current.activeDecision).toEqual({ proposalId: call.id, action: 'start' })
+    expect(executed).not.toHaveBeenCalled()
+    expect(api.getConversation).toHaveBeenLastCalledWith('c1', 2, expect.anything(), undefined)
+
+    const calls = [earlier, proposedCall({ status })]
+    await act(async () => { final.resolve(read([], null, false, { calls })) })
+    expect(result.current.activeDecision).toBeNull()
+    expect(result.current.calls).toEqual(calls)
+    expect(result.current.messageDetails).toHaveLength(PROPOSAL_MESSAGES.length)
+    api.getConversation.mockResolvedValueOnce(read(PROPOSAL_MESSAGES, null, false, { calls }))
+    await act(async () => { result.current.open('c1') })
+    expect(executed).toHaveBeenCalledTimes(notifications)
+    if (notifications) expect(executed).toHaveBeenCalledWith(calls[1])
+    expect(api.executeCall).toHaveBeenCalledTimes(1)
   })
 })

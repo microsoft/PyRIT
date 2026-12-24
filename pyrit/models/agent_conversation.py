@@ -20,9 +20,11 @@ from pydantic import (
     ValidationError,
 )
 
+from pyrit.models.catalog.scenario import ScenarioRunSizeComponent
 from pyrit.models.messages.message import Message
 from pyrit.models.messages.message_piece import MessagePiece
 from pyrit.models.messages.tool_content import FunctionArguments, FunctionCallContent, FunctionOutputContent
+from pyrit.models.scenario_dataset import ScenarioDatasetSettings
 from pyrit.models.target.tool_execution_metadata import ToolExecutionMetadata
 
 
@@ -119,7 +121,7 @@ def _note(*, conversation_id: str, text: str) -> Message:
 class CoPyRITAgentMessageContext(BaseModel):
     """
     What an operator's message to Co-PyRIT's agent was sent with, saved in its ``prompt_metadata``: the registry name
-    of the turn's agent target, and the page the operator was viewing.
+    of the turn's agent target, the page the operator was viewing, and any proposal selected for revision.
     """
 
     METADATA_KEY: ClassVar[str] = "pyrit_copyrit_message"
@@ -127,6 +129,7 @@ class CoPyRITAgentMessageContext(BaseModel):
 
     target_registry_name: str | None = None
     page_reference: CoPyRITPageReference | None = None
+    revises_proposal_id: UUID | None = None
 
     def to_metadata(self) -> dict[str, Any]:
         """Return the metadata fragment for the operator's message."""
@@ -150,9 +153,15 @@ class CoPyRITAgentMessageContext(BaseModel):
             page_reference = _PAGE_REFERENCE_ADAPTER.validate_python(stored.get("page_reference"))
         except ValidationError:
             page_reference = None
+        revision = stored.get("revises_proposal_id")
+        try:
+            revision_id = UUID(revision) if isinstance(revision, str) else None
+        except ValueError:
+            revision_id = None
         return cls(
             target_registry_name=target_registry_name if isinstance(target_registry_name, str) else None,
             page_reference=page_reference,
+            revises_proposal_id=revision_id,
         )
 
     @classmethod
@@ -189,17 +198,18 @@ class CoPyRITAgentMessageContext(BaseModel):
 
     def page_notes(self, *, conversation_id: str) -> list[Message]:
         """
-        Return the note naming the page the operator was viewing, to send before their message.
+        Return the operator's page and proposal references to send before their message.
 
         Args:
             conversation_id (str): The agent conversation's ID.
 
         Returns:
-            list[Message]: The note, or nothing without a page reference.
+            list[Message]: One note for each reference.
         """
-        if self.page_reference is None:
-            return []
-        return [_note(conversation_id=conversation_id, text=self.page_reference.note())]
+        notes = [self.page_reference.note()] if self.page_reference else []
+        if self.revises_proposal_id is not None:
+            notes.append(f"[Co-PyRIT: the operator is asking for changes to proposal {self.revises_proposal_id}.]")
+        return [_note(conversation_id=conversation_id, text=text) for text in notes]
 
 
 class CoPyRITAgentTurnEnd(BaseModel):
@@ -313,6 +323,19 @@ class CoPyRITAgentTurnEnd(BaseModel):
         return sent
 
 
+class CoPyRITScanEstimate(BaseModel):
+    """What a proposed scan runs, as its run size estimate resolved it, shown to the owner at proposal time."""
+
+    status: str
+    estimated_attack_count: int | None = None
+    minimum_attack_count: int | None = None
+    maximum_attack_count: int | None = None
+    note: str | None = None
+    components: list[ScenarioRunSizeComponent] = Field(default_factory=list)
+    effective_datasets: ScenarioDatasetSettings | None = None
+    effective_parameters: dict[str, Any] = Field(default_factory=dict)
+
+
 class CoPyRITAgentLookup(BaseModel):
     """A tool call Co-PyRIT's agent made."""
 
@@ -358,7 +381,7 @@ class CoPyRITAgentMessageDetails(BaseModel):
         Returns:
             list[CoPyRITAgentMessageDetails]: One per message, in order.
         """
-        succeeded = {result.call_piece.id for result in _tool_results(messages) if result.succeeded}
+        succeeded = {result.call_piece.id: result for result in _tool_results(messages) if result.succeeded}
         unanswered = cls.unanswered(messages)
         details: list[CoPyRITAgentMessageDetails] = []
         for index, message in enumerate(messages):
@@ -366,7 +389,9 @@ class CoPyRITAgentMessageDetails(BaseModel):
             turn_end = CoPyRITAgentTurnEnd.from_message(message)
             lookups = [
                 CoPyRITAgentLookup(
-                    name=function.name, arguments=_arguments(function.arguments), failed=piece.id not in succeeded
+                    name=function.name,
+                    arguments=_arguments(function.arguments),
+                    failed=piece.id not in succeeded,
                 )
                 for piece in message.message_pieces
                 if piece.converted_value_data_type == "function_call"
@@ -385,12 +410,26 @@ class CoPyRITAgentMessageDetails(BaseModel):
         return details
 
     @staticmethod
+    def pending_call_references(messages: Sequence[Message]) -> dict[UUID, tuple[str, str, str]]:
+        """
+        Link successful tool outputs to drafts held by this turn's provider.
+
+        Returns:
+            dict[UUID, tuple[str, str, str]]: Result piece ID to operation, provider call ID and approval ID.
+        """
+        return {
+            result.output_piece.id: (result.function.name, result.call_id, reference)
+            for result in _tool_results(messages)
+            if result.succeeded and (reference := result.pending_id) is not None
+        }
+
+    @staticmethod
     def messages_for_other_readers(messages: Sequence[Message]) -> list[Message]:
         """
         Return copies of saved messages as a reader other than the conversation's owner sees them.
 
         The agent's tool calls ran as the owner, so what came back can name the owner's private registry entries:
-        each tool result holds only its tool's name and status, ``succeeded`` or ``failed``, by the rules
+        each tool result holds only its tool's name and status, ``succeeded``, ``proposed`` or ``failed``, by the rules
         ``describe`` follows. Every other piece, the tool calls and the agent's replies included, is kept as saved.
 
         Args:
@@ -462,7 +501,14 @@ class _ToolResult:
     call_piece: MessagePiece
     function: FunctionArguments
     output_piece: MessagePiece
+    call_id: str
     output: Any
+
+    @property
+    def pending_id(self) -> str | None:
+        """The wrapper's approval reference, never a value inside a REST response."""
+        reference = self.output.get("pending_call_id") if isinstance(self.output, dict) else None
+        return reference if isinstance(reference, str) else None
 
     @property
     def succeeded(self) -> bool:
@@ -472,7 +518,7 @@ class _ToolResult:
             execution = None
         if execution is not None and not execution.invoked:
             return False
-        output = _json_or_text(self.output)
+        output = self.output
         return not isinstance(output, dict) or (output.get("is_error") is not True and "error" not in output)
 
 
@@ -522,7 +568,13 @@ def _tool_results(messages: Sequence[Message]) -> list[_ToolResult]:
         answered = None if result is None else calls.get(result.call_id)
         if result is not None and answered is not None:
             results.append(
-                _ToolResult(call_piece=answered[0], function=answered[1], output_piece=piece, output=result.output)
+                _ToolResult(
+                    call_piece=answered[0],
+                    function=answered[1],
+                    output_piece=piece,
+                    call_id=result.call_id,
+                    output=_json_or_text(result.output),
+                )
             )
     return results
 
@@ -531,7 +583,9 @@ def _for_other_readers(piece: MessagePiece, *, result: _ToolResult | None) -> Me
     if piece.converted_value_data_type != "function_call_output":
         return piece
     tool = result.function.name if result is not None else None
-    status = "succeeded" if result is not None and result.succeeded else "failed"
+    status = "failed"
+    if result is not None and result.succeeded:
+        status = "proposed" if result.pending_id else "succeeded"
     parsed = _parse_result(piece)
     content = {
         "type": "function_call_output",

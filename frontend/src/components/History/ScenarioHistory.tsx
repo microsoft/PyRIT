@@ -34,11 +34,14 @@ import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { useRuntime } from '@/hooks/useRuntime'
 import { useScenarioRunResume } from '@/hooks/useScenarioRunResume'
+import { useOperationExecuted } from '@/hooks/useOperationExecuted'
 import { labelsApi, operationsApi, scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type {
-  FilterOption, ScenarioQueueSnapshot, ScenarioRunListItem, ScenarioRunState, ScenarioRunSummary, ScorerInstance,
+  AgentCall, FilterOption, ScenarioQueueSnapshot, ScenarioRunListItem, ScenarioRunState, ScenarioRunSummary,
+  ScorerInstance,
 } from '@/types'
+import { SCAN_OPERATION } from '@/utils/agentScanProposal'
 import { fetchAllPages } from '@/utils/fetchAllPages'
 import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
 import { scenarioRunRoutePath, UUID_PATTERN } from '@/utils/routeParams'
@@ -338,6 +341,11 @@ export default function ScenarioHistory({
     lastQueueRevisionRef.current = queueRevision
     if (!lastReadFailed.current) reloadCurrentPage()
   }, [queueRevision, settledRequestId, reloadCurrentPage])
+
+  // A scan the Agent pane started shows without waiting for the queue to report it.
+  useOperationExecuted((call: AgentCall) => {
+    if (call.operation === SCAN_OPERATION) reloadCurrentPage()
+  })
 
   const setFilter = <K extends keyof ScenarioHistoryFilters>(
     key: K,

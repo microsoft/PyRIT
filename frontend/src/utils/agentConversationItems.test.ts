@@ -1,4 +1,4 @@
-import { details } from '@/test-utils/agentFixtures'
+import { details, proposedCall } from '@/test-utils/agentFixtures'
 import type { AgentConversationItem, AgentLookup, BackendMessage, BackendMessagePiece } from '@/types'
 
 import { agentConversationItems, INTERRUPTED_TURN_TEXT } from './agentConversationItems'
@@ -32,10 +32,14 @@ function message(turn: number, role: string, ...pieces: PieceSpec[]): BackendMes
   }
 }
 
+function shownValue(item: AgentConversationItem): unknown {
+  if (item.kind === 'lookups') return item.lookups
+  if (item.kind !== 'proposals') return item.text
+  return item.proposals
+}
+
 const shown = (items: AgentConversationItem[]): Array<[string, unknown]> =>
-  items.map((item: AgentConversationItem): [string, unknown] => [
-    item.kind, item.kind === 'lookups' ? item.lookups : item.text,
-  ])
+  items.map((item: AgentConversationItem): [string, unknown] => [item.kind, shownValue(item)])
 
 describe('agentConversationItems', () => {
   it("should group each turn's lookups into one item, in order, where the turn's first call is", () => {
@@ -55,7 +59,7 @@ describe('agentConversationItems', () => {
       details(1, { lookups: [lookup('list_targets', { limit: 50 })] }),
       details(3, { lookups: [lookup('get_target', { name: 'grok' }), lookup('get_target', { name: 'claude' }, true)] }),
       details(8, { lookups: [lookup('list_attacks')] }),
-    ], [], [])
+    ], [], [], [])
 
     expect(shown(items)).toEqual([
       ['operator', 'Which targets do I have?'],
@@ -83,7 +87,7 @@ describe('agentConversationItems', () => {
     ], [
       details(1, { lookups: [lookup('list_scenario_runs', {}, true)] }),
       details(4, { turn_end: 'stopped' }),
-    ], [], [])
+    ], [], [], [])
 
     expect(items.slice(1).map((item: AgentConversationItem) => item.kind === 'turnEnd' ? [item.text, item.outcome] : item.kind))
       .toEqual(['lookups', ['The model asked for tools that could not run.', null], 'operator', ['Stopped', 'stopped']])
@@ -93,7 +97,7 @@ describe('agentConversationItems', () => {
     const items = agentConversationItems([
       message(0, 'user', text('Search the web')),
       message(1, 'assistant', piece('tool_call', '{"type":"web_search_call","status":"completed"}'), text('Found it.')),
-    ], [], [], [])
+    ], [], [], [], [])
 
     expect(shown(items)).toEqual([['operator', 'Search the web'], ['reply', 'Found it.']])
   })
@@ -103,7 +107,7 @@ describe('agentConversationItems', () => {
       message(0, 'user', text('Which targets do I have?')),
       message(1, 'user', text('Are you there?')),
       message(2, 'assistant', text('Yes.')),
-    ], [details(1, { follows_unanswered: true })], [], [])
+    ], [details(1, { follows_unanswered: true })], [], [], [])
 
     expect(shown(items)).toEqual([
       ['operator', 'Which targets do I have?'],
@@ -112,5 +116,27 @@ describe('agentConversationItems', () => {
       ['reply', 'Yes.'],
     ])
     expect(items[1]).toMatchObject({ outcome: 'interrupted' })
+  })
+})
+
+describe('agentConversationItems with proposals', () => {
+  it("should group each turn's calls after its reply with their latest status", () => {
+    const first = proposedCall({ sequence: 2, status: 'succeeded' })
+    const second = proposedCall({ id: 'p2', sequence: 3, status: 'dismissed' })
+    const items = agentConversationItems([
+      message(0, 'user', text('Draft two notes')),
+      message(1, 'assistant', call('c1', 'save_note'), call('c2', 'save_note')),
+      message(2, 'tool', output('c1')),
+      message(3, 'tool', output('c2')),
+      message(4, 'assistant', text('Review the notes.')),
+      message(5, 'user', text('Which was saved?')),
+    ], [], [second, first], [], [])
+
+    expect(shown(items)).toEqual([
+      ['operator', 'Draft two notes'],
+      ['reply', 'Review the notes.'],
+      ['proposals', [first, second]],
+      ['operator', 'Which was saved?'],
+    ])
   })
 })

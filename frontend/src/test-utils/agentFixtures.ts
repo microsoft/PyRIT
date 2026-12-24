@@ -1,5 +1,8 @@
+import { jest } from '@jest/globals'
+
 import type {
-  ActiveAgentTurn, AgentConversationResponse, AgentMessageDetails, AgentPanePreferences, BackendMessage, BackendMessagePiece,
+  ActiveAgentTurn, AgentCall, AgentConversationResponse, AgentMessageDetails, AgentPanePreferences,
+  AgentProposalActions, BackendMessage, BackendMessagePiece,
 } from '@/types'
 import { AGENT_PANE_DEFAULT_WIDTH_PX } from '@/utils/agentPaneWidth'
 import { DEFAULT_USER_PREFERENCES, writeUserPreferences } from '@/utils/userPreferences'
@@ -29,9 +32,7 @@ export function message(
 
 /** The backend's details of a saved agent message; `overrides` change them. */
 export function details(sequence: number, overrides: Partial<AgentMessageDetails> = {}): AgentMessageDetails {
-  return {
-    sequence, target_registry_name: null, turn_end: null, follows_unanswered: false, lookups: [], ...overrides,
-  }
+  return { sequence, target_registry_name: null, turn_end: null, follows_unanswered: false, lookups: [], ...overrides }
 }
 
 interface ReadOptions {
@@ -40,17 +41,61 @@ interface ReadOptions {
   readonly canContinue?: boolean
   /** By default, details saying nothing beyond each message's pieces. */
   readonly messageDetails?: AgentMessageDetails[]
+  /** Every call the agent proposed in the conversation; none by default. */
+  readonly calls?: AgentCall[]
 }
 
 /** A read of conversation `id`: its messages, its running turn, and whether the reader can continue it. */
 export function read(
   messages: BackendMessage[], activeTurn: ActiveAgentTurn | null = null, interrupted = false,
-  { id = 'c1', operator = 'alice', canContinue = true, messageDetails }: ReadOptions = {},
+  { id = 'c1', operator = 'alice', canContinue = true, messageDetails, calls = [] }: ReadOptions = {},
 ): AgentConversationResponse {
   return {
     conversation: { id, title: 'Hello', operator, created_at: SAVED_AT, updated_at: SAVED_AT },
     messages,
     message_details: messageDetails ?? messages.map((saved: BackendMessage) => details(saved.turn_number)),
+    calls: calls,
     active_turn: activeTurn, interrupted, can_continue: canContinue,
   }
+}
+
+/** A turn with the proposals on the tool result at sequence 1. */
+export const PROPOSAL_MESSAGES = [
+  message(0, 'user', 'Make a proposal'),
+  message(1, 'tool', '{}', { converted_value_data_type: 'function_call_output' }),
+  message(2, 'assistant', 'Review the proposal.'),
+]
+
+/** The owner's decisions, each succeeding unless overridden. */
+export function ownerActions(overrides: Partial<AgentProposalActions> = {}): AgentProposalActions {
+  return {
+    start: jest.fn<AgentProposalActions['start']>().mockResolvedValue(null),
+    dismiss: jest.fn<AgentProposalActions['dismiss']>().mockResolvedValue(null),
+    askForChanges: jest.fn<AgentProposalActions['askForChanges']>(),
+    ...overrides,
+  }
+}
+
+/** A generic write `w1` the agent proposed on the tool result at sequence 1, awaiting the owner; `overrides` change it. */
+export function proposedCall(overrides: Partial<AgentCall> = {}): AgentCall {
+  return {
+    id: 'w1', sequence: 1, operation: 'start_scenario_run',
+    arguments: { body: { scenario_name: 'airt.jailbreak', target_name: 'grok' } }, review: {},
+    revises_proposal_id: null, status: 'pending', result: null, detail: null, ...overrides,
+  }
+}
+
+/** A scan `p1` of airt.jailbreak on grok, never started; `overrides` change it. */
+export function scanProposal(overrides: Partial<AgentCall> = {}): AgentCall {
+  return proposedCall({
+    id: 'p1',
+    operation: 'start_scenario_run',
+    arguments: {
+      body: {
+        scenario_name: 'airt.jailbreak', target_name: 'grok', techniques: ['base64', 'rot13'],
+        datasets: { sources: [{ name: 'harmbench', max_size: 5 }], max_total: 10 },
+      },
+    },
+    ...overrides,
+  })
 }

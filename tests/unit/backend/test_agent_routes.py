@@ -202,7 +202,7 @@ async def test_another_reader_gets_tool_calls_with_their_arguments_and_results_a
     toolset = MockRestToolset(results={"get_scenario_readiness": readiness})
     agent_target.calls = [("get_scenario_readiness", asked)]
     agent_target.hold = asyncio.Event()
-    with patch.object(agent, "RestToolset", return_value=toolset):
+    with patch.object(agent, "AgentRestToolset", return_value=toolset):
         async with _client_async(_ALICE) as owner_client, _client_async(_ALICE_ELSEWHERE) as other_client:
             started = await _start_async(owner_client, "Can alice-private run a jailbreak scan?")
             conversation_path = f"/api/agent/conversations/{started['conversation_id']}"
@@ -233,7 +233,7 @@ async def test_another_operator_cannot_branch_or_save_an_attack_from_an_agent_co
     private = {"target_registry_name": "alice-private", "endpoint": "https://alice.example.invalid/v1"}
     toolset = MockRestToolset(results={"list_targets": {"items": [private]}})
     agent_target.calls = [("list_targets", {})]
-    with patch.object(agent, "RestToolset", return_value=toolset):
+    with patch.object(agent, "AgentRestToolset", return_value=toolset):
         async with _client_async(_ALICE) as owner_client, _client_async(_ALICE_ELSEWHERE) as other_client:
             started = await _start_async(owner_client, "Which targets do I have?")
             conversation_id = started["conversation_id"]
@@ -258,6 +258,162 @@ async def test_another_operator_cannot_branch_or_save_an_attack_from_an_agent_co
     assert after["messages"] == before["messages"]
     assert opened.status_code == status.HTTP_404_NOT_FOUND
     assert await sqlite_instance.get_attack_results_async() == []
+
+
+async def test_only_the_owner_starts_a_proposed_scan_and_only_once(agent_target: MockAgentTarget) -> None:
+    proposed = {"scenario_name": "airt.jailbreak", "target_name": "chat"}
+    toolset = MockRestToolset(
+        results={
+            "start_scenario_run": {"status": 400, "error": {"detail": "Target 'chat' isn't registered."}},
+            "estimate_scenario_run_size": {},
+        },
+        failing={"start_scenario_run"},
+        writes={"start_scenario_run"},
+    )
+    agent_target.calls = [("start_scenario_run", {"body": proposed})]
+    with patch.object(agent, "AgentRestToolset", return_value=toolset):
+        async with _client_async(_ALICE) as owner_client, _client_async(_ALICE_ELSEWHERE) as other_client:
+            started = await _start_async(owner_client, "Plan a jailbreak scan on chat")
+            conversation_path = f"/api/agent/conversations/{started['conversation_id']}"
+            read = await _read_when_done_async(owner_client, started["conversation_id"])
+            (proposal,) = read["calls"]
+            start_path = f"{conversation_path}/calls/{proposal['id']}/execute"
+            by_another = await other_client.post(start_path)
+            refused = await owner_client.post(start_path)
+            toolset.results["start_scenario_run"], toolset.failing = {"scenario_result_id": "s1"}, set()
+            first = await owner_client.post(start_path)
+            again = await owner_client.post(start_path)
+            unknown = await owner_client.post(f"{conversation_path}/calls/{uuid.uuid4()}/execute")
+            others = (await other_client.get(conversation_path)).json()
+
+    assert proposal["arguments"]["body"] == {
+        **proposed,
+        "labels": {"operator": read["conversation"]["operator"]},
+        "prepare_in_background": True,
+    }
+    assert toolset.calls[-1][1]["body"] == proposal["arguments"]["body"]
+    assert by_another.status_code == status.HTTP_403_FORBIDDEN
+    assert refused.status_code == status.HTTP_200_OK
+    assert (refused.json()["status"], refused.json()["detail"]) == ("failed", "Target 'chat' isn't registered.")
+    assert first.status_code == status.HTTP_200_OK
+    assert first.json() == {**proposal, "status": "succeeded", "result": {"scenario_result_id": "s1"}}
+    assert again.status_code == status.HTTP_409_CONFLICT
+    assert unknown.status_code == status.HTTP_404_NOT_FOUND
+    assert [call[0] for call in toolset.calls] == [
+        "estimate_scenario_run_size",
+        "start_scenario_run",
+        "start_scenario_run",
+    ]
+    assert others["calls"] == [first.json()]
+
+
+def _scan_tools(start: dict[str, object] | None = None, *, failing: bool = False) -> MockRestToolset:
+    return MockRestToolset(
+        results={"start_scenario_run": start or {"scenario_result_id": "s1"}, "estimate_scenario_run_size": {}},
+        failing={"start_scenario_run"} if failing else (),
+        writes={"start_scenario_run"},
+    )
+
+
+def _scan(target: str = "chat") -> dict[str, object]:
+    return {"body": {"scenario_name": "airt.jailbreak", "target_name": target}}
+
+
+async def test_approval_runs_only_the_saved_scan_request_and_readers_see_no_private_result(
+    agent_target: MockAgentTarget,
+) -> None:
+    toolset = _scan_tools({"scenario_result_id": "s1", "private": "not for readers"})
+    agent_target.calls = [("start_scenario_run", _scan())]
+    with patch.object(agent, "AgentRestToolset", return_value=toolset):
+        async with _client_async(_ALICE) as owner, _client_async(_ALICE_ELSEWHERE) as reader:
+            conversation_id = (await _start_async(owner, "Plan a scan"))["conversation_id"]
+            page = await _read_when_done_async(owner, conversation_id)
+            (proposal,) = page["calls"]
+            assert [item["sequence"] for item in page["message_details"]] == [
+                message["turn_number"] for message in page["messages"]
+            ]
+            path = f"/api/agent/conversations/{conversation_id}/calls/{proposal['id']}"
+            assert (await reader.post(f"{path}/execute")).status_code == 403
+            assert (await reader.post(f"{path}/dismiss")).status_code == 403
+            toolset.writes.clear()
+            assert (await owner.post(f"{path}/execute")).status_code == 409
+            toolset.writes.add("start_scenario_run")
+            decision = await owner.post(
+                f"{path}/execute", json={"arguments": {"other": 1}}, headers={"Authorization": "Bearer owner"}
+            )
+            assert decision.json()["status"] == "succeeded"
+            assert (await owner.post(f"{path}/execute")).status_code == 409
+            assert (await owner.post(f"{path}/dismiss")).status_code == 409
+            after = page["messages"][-1]["turn_number"]
+            updated = await _read_when_done_async(reader, conversation_id, after=after)
+
+    sent = {**proposal["arguments"], "client_request_id": proposal["id"]}
+    assert [call for call in toolset.calls if call[0] == "start_scenario_run"] == [
+        ("start_scenario_run", sent, "Bearer owner")
+    ]
+    assert updated["messages"] == updated["message_details"] == []
+    assert updated["calls"] == [decision.json()]
+    assert "not for readers" not in json.dumps(updated)
+
+
+async def test_explicit_revision_replaces_only_the_selected_call_and_dismissal_is_final(
+    agent_target: MockAgentTarget,
+) -> None:
+    toolset = _scan_tools()
+    agent_target.calls = [("start_scenario_run", _scan("first")), ("start_scenario_run", _scan("second"))]
+    with patch.object(agent, "AgentRestToolset", return_value=toolset):
+        async with _client_async(_ALICE) as owner:
+            conversation_id = (await _start_async(owner, "Plan scans"))["conversation_id"]
+            path = f"/api/agent/conversations/{conversation_id}"
+            first, second = (await _read_when_done_async(owner, conversation_id))["calls"]
+            selected = _turn("Revise the second", revises_proposal_id=second["id"])
+            agent_target.calls = [
+                ("start_scenario_run", {**_scan("wrong"), "revises_proposal_id": first["id"]}),
+                ("start_scenario_run", _scan("independent")),
+                ("start_scenario_run", {**_scan("revised"), "revises_proposal_id": second["id"]}),
+            ]
+            assert (await owner.post(f"{path}/turns", json=selected)).status_code == 202
+            kept, old, independent, replacement = (await _read_when_done_async(owner, conversation_id))["calls"]
+            assert kept == first
+            assert independent["revises_proposal_id"] is None
+            assert old["status"] == "superseded" and replacement["revises_proposal_id"] == old["id"]
+            assert replacement["revises_proposal_id"] == second["id"]
+            assert replacement["arguments"]["body"]["target_name"] == "revised"
+            assert (await owner.post(f"{path}/turns", json=selected)).status_code == 409
+            assert (await owner.post(f"{path}/calls/{old['id']}/execute")).status_code == 409
+            current = f"{path}/calls/{replacement['id']}"
+            assert (await owner.post(f"{current}/dismiss")).json()["status"] == "dismissed"
+            assert (await owner.post(f"{current}/execute")).status_code == 409
+
+    assert "start_scenario_run" not in {call[0] for call in toolset.calls}
+
+
+@pytest.mark.parametrize("status_code", [422, 408, 500])
+async def test_a_start_is_retried_only_after_a_confirmed_refusal(
+    *, agent_target: MockAgentTarget, status_code: int
+) -> None:
+    toolset = _scan_tools({"status": status_code, "error": "Unavailable"}, failing=True)
+    agent_target.calls = [("start_scenario_run", _scan())]
+    with patch.object(agent, "AgentRestToolset", return_value=toolset):
+        async with _client_async(_ALICE) as owner, _client_async(_ALICE_ELSEWHERE) as reader:
+            conversation_id = (await _start_async(owner, "Plan a scan"))["conversation_id"]
+            page = await _read_when_done_async(owner, conversation_id)
+            (proposal,) = page["calls"]
+            path = f"/api/agent/conversations/{conversation_id}/calls/{proposal['id']}/execute"
+            decided = await owner.post(path)
+            assert decided.status_code == status.HTTP_200_OK
+            assert decided.json()["status"] == ("failed" if status_code == 422 else "unknown")
+            (saved,) = (await _read_when_done_async(owner, conversation_id))["calls"]
+            assert saved["status"] == ("failed" if status_code == 422 else "unknown")
+            assert saved["detail"]
+            (public,) = (await _read_when_done_async(reader, conversation_id))["calls"]
+            assert public["detail"] is None
+            toolset.results["start_scenario_run"], toolset.failing = {"scenario_result_id": "s1"}, set()
+            retry = await owner.post(path)
+            assert retry.status_code == (200 if status_code == 422 else 409)
+
+    starts = [call for call in toolset.calls if call[0] == "start_scenario_run"]
+    assert len(starts) == (2 if status_code == 422 else 1)
 
 
 @pytest.mark.parametrize(

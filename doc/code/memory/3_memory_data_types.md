@@ -156,7 +156,11 @@ Memory saves the header in `AgentConversationEntries`, registers the ID in `Conv
 
 The conversation belongs to no attack execution, so attack history and attack analytics leave it out. Readers of every piece, such as `ConversationAnalytics`, include it, as they include judge and adversarial conversations.
 
-An operator's message records the agent target and optional page reference in `prompt_metadata.pyrit_copyrit_message`. An assistant error message records a stopped, failed, or interrupted turn in `prompt_metadata.pyrit_copyrit_turn_end`. `CoPyRITAgentMessageContext` and `CoPyRITAgentTurnEnd` read missing or unrecognized values as unset.
+An operator's message records the agent target, optional page reference, and optional proposal reference in `prompt_metadata.pyrit_copyrit_message`. An assistant error message records a stopped, failed, or interrupted turn in `prompt_metadata.pyrit_copyrit_turn_end`. `CoPyRITAgentMessageContext` and `CoPyRITAgentTurnEnd` read missing or unrecognized values as unset.
+
+Memory saves a proposed change in `AgentCallEntries` in the same transaction as its tool round. The tool result references the call by ID. The call holds the validated arguments, status, and outcome. Only the conversation owner can approve or dismiss it.
+
+The database admits one turn or approval at a time for a conversation, through a short lease that the worker running it renews. A confirmed refusal allows another attempt. An unknown outcome does not. Replacing a proposal requires its exact ID and leaves the earlier call in history.
 
 (componentidentifiers)=
 ## ComponentIdentifiers

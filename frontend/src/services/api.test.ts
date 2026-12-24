@@ -311,6 +311,16 @@ describe("api service", () => {
       expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/turns/t%2F1/stop");
     });
 
+    it("should execute and dismiss stored calls by ID without sending arguments", async () => {
+      const call = { id: "p/1", status: "succeeded" };
+      (apiClient.post as jest.Mock).mockResolvedValue({ data: call });
+
+      expect(await agentApi.executeCall("c/1", "p/1")).toEqual(call);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/calls/p%2F1/execute");
+      expect(await agentApi.dismissCall("c/1", "p/1")).toEqual(call);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/calls/p%2F1/dismiss");
+    });
+
     it("should list conversations with one operator parameter per operator", async () => {
       const response = { items: [], pagination: { limit: 50, has_more: false } };
       (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: response });

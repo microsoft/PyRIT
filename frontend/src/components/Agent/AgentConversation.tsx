@@ -1,18 +1,37 @@
-import { useId, useMemo, useState, type ReactNode } from 'react'
+import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { Button, Divider, mergeClasses, Text } from '@fluentui/react-components'
 import { ArrowDownRegular, ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import type { FollowLatest } from '@/hooks/useFollowLatest'
+import { useProposalExpansion } from '@/hooks/useProposalExpansion'
 import type {
-  AgentConversationItem, AgentLookup, AgentMessageDetails, BackendMessage, TargetInstance,
+  AgentActiveDecision, AgentCall, AgentConversationItem, AgentLookup, AgentMessageDetails, AgentProposalActions,
+  AgentProposalControls, BackendMessage, TargetInstance,
 } from '@/types'
 import { agentAppLink } from '@/utils/agentAppLink'
-import { agentConversationItems, INTERRUPTED_TURN_TEXT } from '@/utils/agentConversationItems'
+import { agentConversationItems, INTERRUPTED_TURN_TEXT, proposalCompleted } from '@/utils/agentConversationItems'
+import { SCAN_OPERATION } from '@/utils/agentScanProposal'
+import { fluentRef } from '@/utils/fluentRef'
 
 import { useAgentConversationStyles } from './AgentConversation.styles'
 import { focusAgentMessageBox } from './agentPaneIds'
+import { ToggledRegion } from './ProposalCard'
+import ScanProposalCard from './ScanProposalCard'
+
+function describeLookups(lookups: readonly AgentLookup[]): string {
+  const scans = lookups.filter((lookup: AgentLookup) => lookup.name === SCAN_OPERATION)
+  const failedScans = scans.filter((lookup: AgentLookup) => lookup.failed).length
+  const proposedScans = scans.length - failedScans
+  const lookedUp = lookups.length - scans.length
+  const parts: string[] = []
+  if (lookedUp) parts.push(`Looked up ${lookedUp} ${lookedUp === 1 ? 'thing' : 'things'}`)
+  if (proposedScans) parts.push(`proposed ${proposedScans === 1 ? 'a scan' : `${proposedScans} scans`}`)
+  if (failedScans) parts.push(`tried to propose ${failedScans === 1 ? 'a scan' : `${failedScans} scans`}`)
+  const summary = [...parts, 'nothing sent'].join(' · ')
+  return summary.charAt(0).toUpperCase() + summary.slice(1)
+}
 
 function formatArguments(args: Record<string, unknown>): string {
   return Object.entries(args)
@@ -36,7 +55,7 @@ export function LookupSummary({ lookups }: LookupSummaryProps) {
         icon={expanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
         aria-expanded={expanded} aria-controls={listId}
         onClick={() => { setExpanded((current: boolean) => !current) }}>
-        Looked up {lookups.length} {lookups.length === 1 ? 'thing' : 'things'} · nothing sent
+        {describeLookups(lookups)}
       </Button>
       {expanded && (
         <ul id={listId} className={styles.lookupList}>
@@ -57,19 +76,58 @@ export function LookupSummary({ lookups }: LookupSummaryProps) {
   )
 }
 
+interface ProposalGroupProps extends AgentProposalControls {
+  readonly proposals: readonly AgentCall[]
+  readonly targets: readonly TargetInstance[]
+}
+
+/** Open the latest turn's single proposal, or show compact rows when it offers several. */
+function ProposalGroup({ proposals, targets, current, ...controls }: ProposalGroupProps) {
+  const styles = useAgentConversationStyles()
+  const toggleId = useId()
+  const listId = useId()
+  const toggle = useRef<HTMLButtonElement>(null)
+  const completed = proposals.every(proposalCompleted)
+  const [expanded, setExpanded] = useProposalExpansion(completed, current)
+  const singleCurrent = current && proposals.length === 1
+  const cards = proposals.map((proposal: AgentCall) => (
+    proposal.operation === SCAN_OPERATION
+      ? <ScanProposalCard key={proposal.id} proposal={proposal} targets={targets} current={singleCurrent} {...controls} />
+      : null
+  ))
+  if (proposals.length === 1) return <>{cards}</>
+
+  return (
+    <div role="group" aria-labelledby={toggleId} className={styles.proposalGroup}>
+      <Button ref={fluentRef(toggle)} id={toggleId} appearance="transparent" size="small" className={styles.lookupsToggle}
+        icon={expanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
+        aria-expanded={expanded} aria-controls={listId}
+        onClick={() => { setExpanded(!expanded) }}>
+        {proposals.length} proposals
+      </Button>
+      {expanded && <ToggledRegion id={listId} className={styles.proposals} toggle={toggle}>{cards}</ToggledRegion>}
+    </div>
+  )
+}
+
 interface AgentConversationProps {
   readonly messages: readonly BackendMessage[]
   readonly messageDetails: readonly AgentMessageDetails[]
+  /** Every call the agent proposed, shown after the turn that proposed it. */
+  readonly calls: readonly AgentCall[]
   /** The running turn's finished lookups, until its saved messages arrive. */
   readonly activeLookups: readonly AgentLookup[]
   readonly responding: boolean
   /** The last reply was cut off without a saved turn end, as after a crash. */
   readonly interrupted: boolean
   readonly follow: FollowLatest<HTMLDivElement>
-  /** Registered targets, to name the model of a target the conversation switches to. */
+  /** Registered targets, to name the model of a target the conversation switches to and a scan's default target. */
   readonly targets: readonly TargetInstance[]
   /** Shown while the conversation has nothing in it; null to show nothing. */
   readonly emptyText: string | null
+  /** Left out for a reader who can't decide on proposals. */
+  readonly proposalActions?: AgentProposalActions | undefined
+  readonly activeDecision: AgentActiveDecision | null
 }
 
 /**
@@ -77,13 +135,14 @@ interface AgentConversationProps {
  * open in a new one.
  */
 export default function AgentConversation({
-  messages, messageDetails, activeLookups, responding, interrupted, follow, targets, emptyText,
+  messages, messageDetails, calls, activeLookups, responding, interrupted, follow, targets, emptyText, proposalActions,
+  activeDecision,
 }: AgentConversationProps) {
   const styles = useAgentConversationStyles()
   const { ref, onScroll, following, jumpToLatest } = follow
   const items = useMemo(
-    () => agentConversationItems(messages, messageDetails, targets, activeLookups),
-    [messages, messageDetails, targets, activeLookups],
+    () => agentConversationItems(messages, messageDetails, calls, targets, activeLookups),
+    [messages, messageDetails, calls, targets, activeLookups],
   )
   const empty = items.length === 0 && !responding && !interrupted
 
@@ -108,6 +167,12 @@ export default function AgentConversation({
         return <Divider key={item.key} className={styles.targetSwitch}>{item.text}</Divider>
       case 'lookups':
         return <LookupSummary key={item.key} lookups={item.lookups} />
+      case 'proposals':
+        return (
+          <ProposalGroup key={item.key} proposals={item.proposals} targets={targets}
+            current={item === items[items.length - 1]} actions={proposalActions}
+            activeDecision={activeDecision} responding={responding} />
+        )
     }
   }
 

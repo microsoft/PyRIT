@@ -7,13 +7,14 @@ Tests for scenario run API routes.
 
 from datetime import UTC, datetime
 from threading import get_ident
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 
 import pyrit.backend.services.scenario_run_service as _svc_mod
 from pyrit import _compatibility
@@ -40,7 +41,7 @@ from pyrit.models import (
     ScenarioRunState,
     Score,
 )
-from pyrit.models.catalog import ScenarioRunSummary
+from pyrit.models.catalog import RunScenarioRequest, ScenarioRunSummary
 from unit.mocks import (
     get_mock_scorer_identifier,
     get_mock_target_identifier,
@@ -80,6 +81,42 @@ def _mock_run_response(
         updated_at=datetime(2025, 1, 1, tzinfo=UTC),
         error=None,
     )
+
+
+START_BODY = {"scenario_name": "foundry.red_team_agent", "target_name": "my_target"}
+REQUEST_ID = UUID(int=42)
+UNKNOWN_OUTCOME = "/errors/scenario-start-outcome-unknown"
+
+
+def _storing_start(memory: MemoryInterface, *, error: Exception | None = None) -> AsyncMock:
+    """Store a fresh run with the start's metadata, as the run service does, then refuse it or return it."""
+
+    async def start_async(*, request: RunScenarioRequest, initial_metadata: dict[str, Any]) -> ScenarioRunSummary:
+        result = make_scenario_result(
+            objective_target_identifier=get_mock_target_identifier(), attack_results={}, metadata=dict(initial_metadata)
+        )
+        await memory.add_scenario_results_to_memory_async(scenario_results=[result])
+        if error is not None:
+            raise error
+        return _mock_run_response(run_id=str(result.id))
+
+    return AsyncMock(side_effect=start_async)
+
+
+def _run_service(start: AsyncMock) -> MagicMock:
+    return MagicMock(
+        spec=ScenarioRunService,
+        start_run_async=start,
+        get_run_async=AsyncMock(
+            side_effect=lambda *, scenario_result_id: _mock_run_response(run_id=scenario_result_id)
+        ),
+    )
+
+
+async def _post_with_id_async(headers: dict[str, str], *, body: dict[str, Any] = START_BODY) -> Response:
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test", headers=headers) as client:
+        return await client.post("/api/scenarios/runs", params={"client_request_id": str(REQUEST_ID)}, json=body)
 
 
 class TestStartScenarioRunRoute:
@@ -198,6 +235,25 @@ class TestStartScenarioRunRoute:
             "num_jailbreaks": 2,
             "num_jailbreak_attempts": 1,
         }
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestStartScenarioRunWithClientRequestId:
+    """POST /api/scenarios/runs?client_request_id=... reports a refusal only when no run was saved."""
+
+    @pytest.mark.parametrize("saved", [False, True], ids=["refused", "refused after saving the run"])
+    async def test_a_refusal_is_reported_only_when_no_run_was_saved_async(
+        self, *, sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str], saved: bool
+    ) -> None:
+        error = ValueError("Late refusal.")
+        start = _storing_start(sqlite_instance, error=error) if saved else AsyncMock(side_effect=error)
+        with patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=_run_service(start)):
+            response = await _post_with_id_async(compatibility_headers)
+
+        if saved:
+            assert (response.status_code, response.json()["type"]) == (409, UNKNOWN_OUTCOME)
+        else:
+            assert (response.status_code, response.json()["detail"]) == (400, "Late refusal.")
 
 
 class TestResumeScenarioRunRoute:
