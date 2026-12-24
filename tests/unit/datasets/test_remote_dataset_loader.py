@@ -13,6 +13,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, mock_open, patch
 
 import pytest
+import requests
 
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.remote import (
@@ -451,14 +452,16 @@ class TestRemoteDatasetLoader:
         ],
         ids=["csv", "json", "jsonl", "txt"],
     )
-    def test_fetch_ignores_byte_order_mark(self, tmp_path, file_type, text, expected):
+    @pytest.mark.parametrize("encoding", ["utf-8", "ISO-8859-1", None])
+    def test_fetch_ignores_byte_order_mark(self, tmp_path, file_type, text, expected, encoding):
         loader = ConcreteRemoteLoader()
         source = tmp_path / f"data.{file_type}"
         source.write_text(text, encoding="utf-8-sig")
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.text = "\ufeff" + text
-        with patch("requests.get", return_value=mock_response):
+        response = requests.Response()
+        response.status_code = 200
+        response.raw = io.BytesIO(source.read_bytes())
+        response.encoding = encoding
+        with patch("requests.get", return_value=response):
             from_url = loader._fetch_from_public_url(
                 source=f"https://example.com/data.{file_type}", file_type=file_type
             )

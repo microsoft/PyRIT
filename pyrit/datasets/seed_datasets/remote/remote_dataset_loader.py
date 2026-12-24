@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import codecs
 import contextlib
 import hashlib
 import io
@@ -336,7 +337,10 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         response = requests.get(source, timeout=self.REQUEST_TIMEOUT_SECONDS)
         if response.status_code == 200:
             if file_type in self.FILE_TYPE_HANDLERS:
-                text = response.text.removeprefix("\ufeff")
+                # Without a charset in the response, a byte-order mark would be decoded as other characters.
+                if response.content.startswith(codecs.BOM_UTF8):
+                    response.encoding = "utf-8-sig"
+                text = response.text
                 if file_type == "json":
                     return cast("list[dict[str, str]]", self.FILE_TYPE_HANDLERS[file_type]["read"](io.StringIO(text)))
                 # newline=None translates only "\r\n" and "\r", as reading a local file does. str.splitlines()
