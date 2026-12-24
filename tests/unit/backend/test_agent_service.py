@@ -314,14 +314,17 @@ async def test_a_turn_that_ends_early_keeps_its_lookups_for_the_reader_and_the_n
     else:
         agent_target.hold, started = asyncio.Event(), agent_target.entered
     service = AgentService()
-    time_limit = 1.0 if ending == "time limit" else TEST_WATCHDOG_SECONDS
-    with patch.object(AgentService, "TURN_TIME_LIMIT_SECONDS", time_limit):
-        conversation, turn_id = await _send_async(service, "Which targets?", toolset=lookup_tools, wait=False)
-        await asyncio.wait_for(started.wait(), timeout=TEST_WATCHDOG_SECONDS)
-        if ending.startswith("stopped"):
-            await service.stop_turn_async(conversation_id=conversation.id, turn_id=turn_id, owner_principal=None)
-        else:
-            await _finish_turn_async(service, conversation.id)
+    conversation, turn_id = await _send_async(service, "Which targets?", toolset=lookup_tools, wait=False)
+    await asyncio.wait_for(started.wait(), timeout=TEST_WATCHDOG_SECONDS)
+    if ending.startswith("stopped"):
+        await service.stop_turn_async(conversation_id=conversation.id, turn_id=turn_id, owner_principal=None)
+    else:
+        if ending == "time limit":
+            # Expired only once the lookups are done, so they don't race a short limit.
+            turn = service.get_active_turn(conversation_id=conversation.id)
+            assert turn is not None and turn.time_limit is not None
+            turn.time_limit.reschedule(asyncio.get_running_loop().time())
+        await _finish_turn_async(service, conversation.id)
     read = await _read_async(service, conversation.id)
     agent_target.calls, agent_target.hold, agent_target.error = [], None, None
     await _send_async(service, "Did you find them?", conversation_id=conversation.id)
