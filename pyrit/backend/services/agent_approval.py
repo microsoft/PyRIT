@@ -80,7 +80,7 @@ class AgentApprovalService:
         )
         arguments = call.arguments
         if call.operation == AgentRestToolset.SCAN:
-            # A repeated start with the call's ID returns its scan instead of starting another.
+            # The call ID marks the run, so a start refused after its run was saved reads as unknown.
             arguments = {**arguments, "client_request_id": str(call.id)}
         try:
             async with hold_agent_lease_async(conversation_id=call.conversation_id, holder_id=call.id):
