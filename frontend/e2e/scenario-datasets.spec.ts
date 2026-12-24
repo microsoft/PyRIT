@@ -450,7 +450,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await page.getByRole('button', { name: `Edit ${scenarioName}`, exact: true }).click()
   await expect(page).toHaveURL(presetEditorRoutePath(scenarioName))
   await expect(page.getByRole('row').filter({ hasText: 'acceptance_secondary' })).toContainText('6 seed groups')
-  await expect(seedGroupLimit(page)).toHaveValue('5')
+  await expect(seedGroupLimit(page)).toHaveAttribute('placeholder', '5')
 
   const search = page.getByRole('combobox', { name: 'Add dataset', exact: true })
   await search.focus()
@@ -599,9 +599,8 @@ test('retains configured limits through deliberately held and failed estimates a
   await limitProblem.getByRole('button', { name: 'Go to datasets', exact: true }).click()
   await expect(seedGroupLimit(page)).toBeFocused()
   const reset = nextEstimate(page)
-  await page.getByRole('button', { name: 'Reset to 5', exact: true }).focus()
-  await page.keyboard.press('Enter')
-  await expect(seedGroupLimit(page)).toHaveValue('5')
+  await seedGroupLimit(page).fill('')
+  await expect(seedGroupLimit(page)).toHaveAttribute('placeholder', '5')
   await expect(limitProblem).toHaveCount(0)
   await expectBudget(await reset, 5)
 
@@ -623,7 +622,7 @@ test('retains configured limits through deliberately held and failed estimates a
   await expect(page.getByRole('region', { name: 'Datasets', exact: true }).getByRole('alert'))
     .toHaveText("Couldn't load this scenario's datasets: Deliberate offline dataset metadata failure.")
   await expect(metadataStatus).toHaveCount(0)
-  await expect(seedGroupLimit(page)).toHaveValue('5')
+  await expect(seedGroupLimit(page)).toHaveAttribute('placeholder', '5')
   await capture(page, testInfo, 'dataset-metadata-deliberate-error', page.getByRole('region', { name: 'Datasets', exact: true }))
   await page.getByRole('button', { name: "Retry loading this scenario's datasets", exact: true }).focus()
   await page.keyboard.press('Enter')
@@ -643,7 +642,7 @@ test('keeps an unlimited maximum unsized and the benchmark conditional range wit
   await expect(estimateValue(page, 'Total atomic attacks')).toHaveText('Unknown')
   await expect(page.getByTestId('run-estimate')).toContainText('No size limit is configured for at least one selected population.')
   await expect(estimateValue(page, 'Dataset selection limit')).toHaveText('No total limit')
-  await expect(seedGroupLimit(page)).toHaveValue('')
+  await expect(seedGroupLimit(page)).toHaveAttribute('placeholder', 'All available')
   await capture(page, testInfo, 'unlimited-contract-unavailable', page.getByTestId('run-estimate'))
 
   const rangeName = `dataset_cached_${suffix}`

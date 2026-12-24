@@ -218,9 +218,10 @@ test('dataset sources load automatically and are separate from Parameters', asyn
   await expect(section.getByRole('table', { name: 'Selected datasets' })).toBeVisible()
   await expect(section.getByRole('columnheader', { name: 'Size' })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Parameters' }).getByRole('table')).toHaveCount(0)
-  // The box starts with the scenario's default.
+  // The empty box shows the scenario's default.
   const total = section.getByRole('textbox', { name: 'Maximum total seed groups', exact: true })
-  await expect(total).toHaveValue('5')
+  await expect(total).toHaveValue('')
+  await expect(total).toHaveAttribute('placeholder', '5')
   await expect(section.getByText('Details and advanced settings')).toHaveCount(0)
   // The missing default dataset has a provider, so it loads without a Load button.
   await expect(section.getByRole('row').filter({ hasText: 'harmbench (Unknown)' })).toContainText('200 seed groups')
@@ -241,18 +242,8 @@ test('dataset sources load automatically and are separate from Parameters', asyn
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await section.screenshot({ path: testInfo.outputPath('datasets-invalid.png') })
   await expect(total).toHaveValue('0')
-  await page.getByRole('button', { name: 'Reset to 5', exact: true }).click()
-  await expect(section.getByRole('alert')).not.toBeVisible()
-
-  await expect(total).toHaveValue('5')
-
-  // An empty box means all available.
   await total.fill('')
-  await expect(total).toHaveAttribute('placeholder', 'All available')
   await expect(section.getByRole('alert')).not.toBeVisible()
-  await total.fill('7')
-  await expect(total).toHaveValue('7')
-
   await section.getByRole('button', { name: /Maximum total seed groups/ }).click()
   await expect(page.getByRole('note')).toContainText('A seed group is one objective with any prompts that go with it.')
 })

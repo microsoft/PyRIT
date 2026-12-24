@@ -1106,7 +1106,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     // A reset drops max_seed_groups from the request, so typing it again appends the key after
     // the fields the API had returned ahead of it.
     await editLimit(user, 'Maximum total seed groups', '30')
-    await user.click(screen.getByRole('button', { name: /^Reset to / }))
+    await user.clear(screen.getByRole('textbox', { name: 'Maximum total seed groups' }))
     await editLimit(user, 'Maximum total seed groups', '20')
 
     await expectToLeaveWithoutPrompt(user)
@@ -1122,7 +1122,7 @@ describe('ScenarioPresetEditor leave guard', () => {
 
     // The API spells an unset total out as null, and the table writes nothing instead.
     await editLimit(user, 'Maximum total seed groups', '20')
-    await user.click(screen.getByRole('button', { name: /^Reset to / }))
+    await user.clear(screen.getByRole('textbox', { name: 'Maximum total seed groups' }))
 
     await expectToLeaveWithoutPrompt(user)
   })
@@ -1280,7 +1280,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
 
     await act(async () => { complete(projection(2)) })
 
-    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('5')
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveAttribute('placeholder', '5')
   })
 
   it('stops the preview spinner when an invalid edit cancels the pending request', async () => {

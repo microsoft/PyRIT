@@ -9,7 +9,7 @@ import { DismissRegular } from '@fluentui/react-icons'
 import { MODALITY_LABELS } from '@/components/Config/targetFilters'
 import HelpField from '@/components/HelpField'
 import type {
-  DatasetInfo, ScenarioDatasetOptions, ScenarioDatasetSettings, SeedGroupLimit, SeedGroupQuery,
+  DatasetInfo, ScenarioDatasetOptions, ScenarioDatasetSettings, SeedGroupQuery,
 } from '@/types'
 
 import DatasetLimitControl from './DatasetLimitControl'
@@ -97,7 +97,7 @@ export default function ScenarioDatasetTable({
   const importNames = datasetsNeedingImport(
     rows.filter((name) => !incompatibleDatasetNames.includes(name)), datasets, !loading && !metadataError)
   const requiresImport = importNames.length > 0
-  const updateTotal = (value: SeedGroupLimit | 'default'): void => {
+  const updateTotal = (value: number | 'default'): void => {
     const edits = { ...request }
     if (value === 'default') delete edits.max_seed_groups
     else edits.max_seed_groups = value

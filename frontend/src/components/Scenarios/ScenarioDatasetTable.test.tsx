@@ -227,7 +227,7 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
     expect(screen.queryByText('All selected datasets are loaded.')).not.toBeInTheDocument()
     expect(screen.queryByText('Details and advanced settings')).not.toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('4')
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveAttribute('placeholder', '4')
     expect(onChange).not.toHaveBeenCalled()
   })
 
@@ -261,24 +261,24 @@ describe('ScenarioDatasetTable', () => {
     expect(within(screen.getByRole('row', { name: /remote \(Unknown\)/ })).getByText('Not loaded')).toBeInTheDocument()
   })
 
-  it('fills the maximum with the default, and offers a reset only once it changes', async () => {
+  it('shows the default in an empty maximum, and uses it again once the box is cleared', async () => {
     const user = userEvent.setup()
     const onChange = jest.fn()
     render(<Harness onChange={onChange} />)
     const input = screen.getByRole('textbox', { name: 'Maximum total seed groups' })
-    expect(input).toHaveValue('4')
-    expect(screen.queryByRole('button', { name: /^Reset to / })).not.toBeInTheDocument()
+    expect(input).toHaveValue('')
+    expect(input).toHaveAttribute('placeholder', '4')
+    expect(input).not.toBeRequired()
 
     await editMaximum(user, '12')
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual({ max_seed_groups: 12 })
-    await user.click(screen.getByRole('button', { name: 'Reset to 4' }))
+    await user.clear(input)
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual({})
-    expect(input).toHaveValue('4')
-    expect(input).toHaveFocus()
-    expect(screen.queryByRole('button', { name: /^Reset to / })).not.toBeInTheDocument()
+    expect(input).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Launch' })).toBeEnabled()
   })
 
-  it('uses all available when the maximum is blank', async () => {
+  it('shows a stored all as an empty box, and keeps text that is not a number out of the request', async () => {
     const user = userEvent.setup()
     const onChange = jest.fn()
     render(<Harness onChange={onChange} initialRequest={{ max_seed_groups: 'all' }} />)
@@ -286,25 +286,28 @@ describe('ScenarioDatasetTable', () => {
     expect(input).toHaveValue('')
     expect(input).toHaveAttribute('placeholder', 'All available')
 
-    // Text that isn't a maximum yet stays in the box and changes nothing.
     await user.type(input, '0')
     expect(input).toHaveValue('0')
     expect(onChange).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
 
-    await editMaximum(user, '7')
-    expect(onChange.mock.calls.at(-1)?.[0]).toEqual({ max_seed_groups: 7 })
+    // Cleared, the box goes back to the default.
     await user.clear(input)
-    expect(onChange.mock.calls.at(-1)?.[0]).toEqual({ max_seed_groups: 'all' })
-    expect(input).toHaveValue('')
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual({})
+    expect(input).toHaveAttribute('placeholder', '4')
     expect(screen.getByRole('button', { name: 'Launch' })).toBeEnabled()
+  })
+
+  it('shows a scenario default of everything as All available', () => {
+    render(<Harness defaults={{ ...DEFAULTS, max_seed_groups: 'all' }} />)
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveAttribute('placeholder', 'All available')
   })
 
   it('explains the maximum from its info button', async () => {
     const user = userEvent.setup()
     render(<Harness />)
     expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' }))
-      .toHaveAccessibleDescription(expect.stringContaining('Blank uses all available.'))
+      .toHaveAccessibleDescription(expect.stringContaining('drawn at random from all the chosen datasets'))
     await user.click(screen.getByRole('button', { name: /Maximum total seed groups/ }))
     expect(screen.getByRole('note')).toHaveTextContent('A seed group is one objective with any prompts that go with it.')
   })
@@ -335,7 +338,7 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
     expect(screen.getByRole('alert')).toHaveTextContent('Maximum total seed groups must be a positive integer')
     expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('0')
-    await user.click(screen.getByRole('button', { name: 'Reset to 4' }))
+    await user.clear(screen.getByRole('textbox', { name: 'Maximum total seed groups' }))
     expect(screen.getByRole('button', { name: 'Launch' })).toBeEnabled()
   })
 

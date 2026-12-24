@@ -1,9 +1,6 @@
-import { useRef } from 'react'
-
-import { Button, Input } from '@fluentui/react-components'
+import { Input } from '@fluentui/react-components'
 
 import type { SeedGroupLimit } from '@/types'
-import { fluentRef } from '@/utils/fluentRef'
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
@@ -16,40 +13,24 @@ interface DatasetLimitControlProps {
   draft?: string | undefined
   error?: string | undefined
   disabled: boolean
-  onChange: (value: SeedGroupLimit | 'default') => void
+  onChange: (value: number | 'default') => void
   onDraftChange: (text: string | null) => void
 }
 
-/** The run's maximum. The box starts with the default, and an empty box means all available. */
+/** The run's maximum. An empty box shows what the run uses in gray: the scenario's default, or a saved "all". */
 export default function DatasetLimitControl({
   value, defaultValue, draft, error, disabled, onChange, onDraftChange,
 }: DatasetLimitControlProps) {
   const styles = useScenarioDatasetTableStyles()
-  const inputRef = useRef<HTMLInputElement>(null)
-  const limit = value ?? defaultValue
   return <HelpField label="Maximum total seed groups" help={HELP_DEFINITIONS.maxSeedGroups}
-    hint="Blank uses all available." validationState={error ? 'error' : 'none'}
-    {...(error ? { validationMessage: error } : {})}>
-    {(fieldProps) => <div className={styles.controls}>
-      <Input {...fieldProps} ref={fluentRef(inputRef)} className={styles.limitInput} inputMode="numeric" disabled={disabled}
-        placeholder="All available" data-dataset-limit value={draft ?? (limit === 'all' ? '' : String(limit))}
-        onChange={(_, data) => {
-          if (data.value.trim() === '') {
-            onDraftChange(null)
-            onChange('all')
-            return
-          }
-          onDraftChange(data.value)
-          const parsed = parseCaseLimit(data.value)
-          if (parsed !== null) onChange(parsed)
-        }} />
-      {(draft !== undefined || limit !== defaultValue) && <Button className={styles.button} disabled={disabled}
-        onClick={() => {
-          onDraftChange(null)
-          onChange('default')
-          // This button goes away, so the box takes its focus.
-          inputRef.current?.focus()
-        }}>Reset to {defaultValue === 'all' ? 'all available' : defaultValue}</Button>}
-    </div>}
+    validationState={error ? 'error' : 'none'} {...(error ? { validationMessage: error } : {})}>
+    <Input className={styles.limitInput} inputMode="numeric" disabled={disabled} data-dataset-limit
+      placeholder={(value ?? defaultValue) === 'all' ? 'All available' : String(defaultValue)}
+      value={draft ?? (typeof value === 'number' ? String(value) : '')}
+      onChange={(_, data) => {
+        const limit = data.value.trim() === '' ? 'default' : parseCaseLimit(data.value)
+        onDraftChange(limit === null ? data.value : null)
+        if (limit !== null) onChange(limit)
+      }} />
   </HelpField>
 }
