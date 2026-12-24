@@ -1,43 +1,89 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Release Windows event-loop wakeup ports without TCP TIME_WAIT accumulation."""
+"""
+Give Windows Proactor event loops a wakeup channel that takes no TCP ports.
 
-import socket
-import struct
-from asyncio import proactor_events, selector_events
-from collections.abc import Callable, Generator
-from contextlib import ExitStack, contextmanager
+asyncio connects each loop's private wakeup pair over loopback TCP, so creating a loop fails when Windows
+cannot bind or connect a socket. A named pipe does the same job without a port.
+
+This replaces ``BaseProactorEventLoop._make_self_pipe``, which has the same body in CPython 3.11 to 3.15. The
+replacement sets ``_ssock`` and ``_csock`` and increments ``_internal_fds``, as asyncio does. asyncio then reads
+``_ssock`` through ``IocpProactor.recv``, which uses ``ReadFile`` for anything that is not a socket. The pipe comes
+from ``asyncio.windows_utils`` and ``_winapi``, which are private too. If the pipe cannot be created, the replacement
+closes ``_proactor`` and calls ``BaseEventLoop.close``.
+
+Before supporting Python 3.16, compare these members with 3.15 again. Delete this module once every supported
+Python creates Proactor wakeup channels without TCP.
+"""
+
+import _winapi
+import io
+import msvcrt
+import os
+import sys
+from asyncio import base_events, proactor_events, windows_utils
+from collections.abc import Generator
+from contextlib import contextmanager
+from functools import partial
 from typing import Any
 from unittest.mock import patch
 
-_ABORTIVE_LINGER = struct.pack("HH", 1, 0)
+assert sys.platform == "win32"
+
+_PIPE_NOWAIT = 1
 
 
-def _with_abortive_wakeup_sockets(make_self_pipe: Callable[[Any], None]) -> Callable[[Any], None]:
-    def make_abortive_self_pipe(loop: Any) -> None:
-        make_self_pipe(loop)
+class _WakeupWriter(io.FileIO):
+    """
+    The write end of a wakeup pipe, with the ``send`` method that asyncio calls.
+
+    Its ``fileno`` is a C runtime descriptor, which ``signal.set_wakeup_fd`` needs for Ctrl+C.
+    """
+
+    def send(self, data: bytes) -> None:
         try:
-            for wakeup_socket in (loop._ssock, loop._csock):
-                wakeup_socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, _ABORTIVE_LINGER)
-        except BaseException:
-            loop.close()
-            raise
+            self.write(data)
+        except ValueError as error:
+            # A thread can wake the loop while it closes, and asyncio ignores only OSError from that wakeup.
+            raise OSError("The wakeup pipe is closed.") from error
 
-    return make_abortive_self_pipe
+
+def _open_wakeup_pipe() -> tuple[windows_utils.PipeHandle, _WakeupWriter]:
+    read_handle, write_handle = windows_utils.pipe(overlapped=(True, False))
+    reader = windows_utils.PipeHandle(read_handle)
+    close_writer = partial(_winapi.CloseHandle, write_handle)
+    try:
+        # A full pipe already guarantees a wakeup, so another write must fail instead of blocking its thread.
+        _winapi.SetNamedPipeHandleState(write_handle, _PIPE_NOWAIT, None, None)
+        descriptor = msvcrt.open_osfhandle(write_handle, os.O_WRONLY)
+        # The descriptor now owns the handle.
+        close_writer = partial(os.close, descriptor)
+        return reader, _WakeupWriter(descriptor, "wb")
+    except BaseException:
+        close_writer()
+        reader.close()
+        raise
+
+
+def _make_self_pipe(loop: Any) -> None:
+    try:
+        loop._ssock, loop._csock = _open_wakeup_pipe()
+    except BaseException:
+        # The loop's own close() needs the missing pipe, so its destructor would fail. Close the other parts here.
+        loop._proactor.close()
+        base_events.BaseEventLoop.close(loop)
+        raise
+    loop._internal_fds += 1
 
 
 @contextmanager
-def abortive_wakeup_sockets() -> Generator[None, None, None]:
+def private_wakeup_pipes() -> Generator[None, None, None]:
     """
-    Make every event loop created in this context close its private wakeup socket pair abortively.
+    Make every Proactor event loop created in this context use its own named pipe for wakeups.
 
-    Windows loops connect this pair over loopback TCP, so normal closure leaves one TIME_WAIT entry per loop.
-    Linger is set when the pair is created, so loops that are never closed explicitly are covered too.
-    Application sockets keep their normal close.
+    There is no fallback to TCP: a loop whose pipe cannot be created fails with the original error.
+    Selector event loops and application sockets are unchanged.
     """
-    with ExitStack() as stack:
-        for loop_base in (proactor_events.BaseProactorEventLoop, selector_events.BaseSelectorEventLoop):
-            make_self_pipe = _with_abortive_wakeup_sockets(vars(loop_base)["_make_self_pipe"])
-            stack.enter_context(patch.object(loop_base, "_make_self_pipe", make_self_pipe))
+    with patch.object(proactor_events.BaseProactorEventLoop, "_make_self_pipe", _make_self_pipe):
         yield

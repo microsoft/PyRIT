@@ -315,7 +315,7 @@ class TestRapidResponseScorerPool:
         scenario = RapidResponse(objective_scorer=_pool(hate, violence))
         scenario.set_params_from_args(args={"objective_target": objective_target, "dataset_config": _dataset_config()})
 
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
 
         candidates = {
             binding.role: (binding.component, binding.identifier.hash)

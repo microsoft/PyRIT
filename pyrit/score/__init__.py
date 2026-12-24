@@ -249,6 +249,11 @@ if TYPE_CHECKING:
         ShieldGemmaPolicy,
     )
     from pyrit.score.true_false.shieldgemma_scorer import ShieldGemmaScorer, render_shieldgemma_prompt
+    from pyrit.score.true_false.shieldstral_parser import parse_shieldstral_response
+    from pyrit.score.true_false.shieldstral_scorer import (
+        ShieldstralScorer,
+        render_shieldstral_prompt,
+    )
     from pyrit.score.true_false.substring_scorer import SubStringScorer
     from pyrit.score.true_false.true_false_composite_scorer import TrueFalseCompositeScorer
     from pyrit.score.true_false.true_false_fallback_scorer import TrueFalseFallbackScorer
@@ -376,6 +381,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "parse_llamaguard_response": "pyrit.score.true_false.llamaguard_parser",
     "parse_nemotron_safety_guard_response": "pyrit.score.float_scale.nemotron_safety_guard_parser",
     "parse_shieldgemma_response": "pyrit.score.true_false.shieldgemma_parser",
+    "parse_shieldstral_response": "pyrit.score.true_false.shieldstral_parser",
     "parse_strongreject_response": "pyrit.score.float_scale.strongreject_parser",
     "parse_wildguard_response": "pyrit.score.true_false.wildguard_parser",
     "PathTraversalOutputScorer": "pyrit.score.true_false.regex.path_traversal_output_scorer",
@@ -397,6 +403,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "render_nemotron_safety_guard_prompt": "pyrit.score.float_scale.nemotron_safety_guard_scorer",
     "render_scale_system_prompt": "pyrit.score.float_scale.self_ask_scale_scorer",
     "render_shieldgemma_prompt": "pyrit.score.true_false.shieldgemma_scorer",
+    "render_shieldstral_prompt": "pyrit.score.true_false.shieldstral_scorer",
     "render_strongreject_prompt": "pyrit.score.float_scale.strongreject_scorer",
     "render_true_false_system_prompt": "pyrit.score.true_false.self_ask_true_false_scorer",
     "render_wildguard_prompt": "pyrit.score.true_false.wildguard_scorer",
@@ -458,6 +465,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ShieldGemmaMessageRole": "pyrit.score.true_false.shieldgemma_policy",
     "ShieldGemmaPolicy": "pyrit.score.true_false.shieldgemma_policy",
     "ShieldGemmaScorer": "pyrit.score.true_false.shieldgemma_scorer",
+    "ShieldstralScorer": "pyrit.score.true_false.shieldstral_scorer",
     "ShellCommandOutputScorer": "pyrit.score.true_false.regex.shell_command_output_scorer",
     "SnowballAffirmationScorer": "pyrit.score.true_false.regex.snowball_scorer",
     "SnowballNegationScorer": "pyrit.score.true_false.regex.snowball_scorer",

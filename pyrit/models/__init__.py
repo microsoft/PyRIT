@@ -166,7 +166,7 @@ if TYPE_CHECKING:
     )
     from pyrit.models.messages.conversation_reference import ConversationReference, ConversationType
     from pyrit.models.messages.conversation_retry import ConversationRetry, ConversationRetryReason
-    from pyrit.models.operation import Operation, OperationCreate, OperationUsage
+    from pyrit.models.operation import Operation, OperationActivity, OperationCreate, OperationUsage
     from pyrit.models.parameter import (
         ComponentType,
         Parameter,
@@ -201,7 +201,6 @@ if TYPE_CHECKING:
     from pyrit.models.retry_event import RetryEvent
     from pyrit.models.scenario_dataset import (
         STAGED_UPLOAD_PREFIX,
-        DatasetFetchPolicy,
         DatasetSelectionMode,
         DatasetSourceInput,
         ScenarioDatasetOptions,
@@ -580,7 +579,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ConversationObservationPayload": "pyrit.models.score",
     "AllAvailableDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
     "BoundedDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
-    "DatasetFetchPolicy": "pyrit.models.scenario_dataset",
     "DatasetSelectionMode": "pyrit.models.scenario_dataset",
     "DatasetSourceInput": "pyrit.models.scenario_dataset",
     "STAGED_UPLOAD_PREFIX": "pyrit.models.scenario_dataset",
@@ -761,6 +759,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "CanaryLeakageMetadata": "pyrit.models.score",
     "ObjectiveTargetEvaluationIdentifier": "pyrit.models.identifiers",
     "Operation": "pyrit.models.operation",
+    "OperationActivity": "pyrit.models.operation",
     "OperationCreate": "pyrit.models.operation",
     "OperationUsage": "pyrit.models.operation",
     "Parameter": "pyrit.models.parameter",

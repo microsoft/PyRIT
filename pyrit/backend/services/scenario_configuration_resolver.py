@@ -14,10 +14,10 @@ from pyrit.backend.services.seed_group_selection import (
     selection_dataset_configuration,
 )
 from pyrit.models import SeedGroupSelectionError
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
+from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
+from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario.core import override_default_adversarial_target, resolve_technique_tokens
-from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
 from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
 from pyrit.score import TrueFalseScorer
 
@@ -32,6 +32,10 @@ if TYPE_CHECKING:
     from pyrit.models.technique_edit import TechniqueOverride
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario import DatasetAttackConfiguration, Scenario
+
+
+#: Readiness reads whole dataset selections, so a server runs only this many checks at once.
+_READINESS_CAPACITY = asyncio.Semaphore(4)
 
 
 class ScenarioConfigurationResolver:
@@ -83,54 +87,39 @@ class ScenarioConfigurationResolver:
         )
 
     @classmethod
-    def resolve_readiness(
+    def resolve_role_bindings(
         cls,
         *,
         scenario_name: str,
         request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
         dataset_config: DatasetAttackConfiguration | None = None,
-    ) -> ScenarioReadiness:
+    ) -> list[ScenarioRoleBinding]:
         """
-        Preview exactly the roles a configured run requires, without executing work.
+        Resolve the roles a configured run binds, for identity checks, without the readiness verdict.
 
-        A request with an exact seed-group selection must supply ``dataset_config`` from
-        ``resolve_exact_dataset_configuration_async``; use ``resolve_readiness_async``
-        to resolve both in one call.
+        Reads no datasets. A named reference that doesn't resolve has no binding.
+
+        Args:
+            scenario_name: Registry name of the scenario.
+            request: Launch or estimate inputs.
+            dataset_config: Population an exact seed-group selection resolved to, as for
+                ``create_configured_scenario``.
 
         Returns:
-            ScenarioReadiness: Effective bindings and actionable issues.
+            list[ScenarioRoleBinding]: The effective bindings.
+
+        Raises:
+            ValueError: If the scenario can't be configured.
         """
         issues, updates, target = cls.resolve_named_roles(scenario_name=scenario_name, request=request)
         configured = request.model_copy(update=updates)
         with override_default_adversarial_target(target):
-            try:
-                scenario = cls.create_configured_scenario(
-                    scenario_name=scenario_name, request=configured, dataset_config=dataset_config
-                )
-                readiness = scenario.get_readiness()
-            except ValueError as exc:
-                selected = configured.objective_scorer
-                if isinstance(exc, ObjectiveScorerRequirementError) and selected is not None:
-                    # The selected scorer, not the scenario configuration, is what the operator must change.
-                    issue = ScenarioConfigurationIssue(
-                        role="objective_scorer",
-                        component=selected.registry_name,
-                        reason=str(exc),
-                        remediation="Select a scorer that serves the required evaluations, or use the scenario "
-                        "default scorer.",
-                    )
-                else:
-                    issue = ScenarioConfigurationIssue(
-                        role="configuration",
-                        component=scenario_name,
-                        reason=str(exc),
-                        remediation="Correct the selected scenario parameters, datasets, or techniques.",
-                    )
-                readiness = ScenarioReadiness(issues=[issue])
+            scenario = cls.create_configured_scenario(
+                scenario_name=scenario_name, request=configured, dataset_config=dataset_config
+            )
+            bindings = scenario.get_role_bindings()
         invalid_roles = {issue.role for issue in issues}
-        readiness.bindings = [binding for binding in readiness.bindings if binding.role not in invalid_roles]
-        readiness.issues = issues + [issue for issue in readiness.issues if issue.role not in invalid_roles]
-        return readiness
+        return [binding for binding in bindings if binding.role not in invalid_roles]
 
     @classmethod
     async def resolve_readiness_async(
@@ -141,11 +130,10 @@ class ScenarioConfigurationResolver:
         memory: MemoryInterface | None = None,
     ) -> ScenarioReadiness:
         """
-        Preview roles with the dataset population the run would use.
+        Check whether a configured run can start, with the dataset population the run would use.
 
-        An exact seed-group selection replaces the population, so it is resolved first and
-        readiness runs on the same dataset configuration a launch receives. Without a
-        selection this matches ``resolve_readiness``.
+        An exact seed-group selection replaces the population, so it is resolved first and readiness runs on
+        the same dataset configuration a launch receives.
 
         Returns:
             ScenarioReadiness: Effective bindings and actionable issues.
@@ -154,24 +142,56 @@ class ScenarioConfigurationResolver:
             SeedGroupSelectionError: If the exact selection is stale, missing,
                 conflicting, or unsupported.
         """
-        dataset_config = None
-        if request.seed_group_selection is not None:
-            try:
-                scenario_class = cls.resolve_scenario_class(scenario_name=scenario_name)
-            except ValueError:
-                # The sync path reports the unknown scenario as a configuration issue.
-                scenario_class = None
-            if scenario_class is not None:
-                dataset_config = await cls.resolve_exact_dataset_configuration_async(
-                    scenario_class=scenario_class,
-                    datasets=request.dataset_request,
-                    seed_group_selection=request.seed_group_selection,
-                    memory=memory,
-                    inspect_only=True,
-                )
-        return await asyncio.to_thread(
-            cls.resolve_readiness, scenario_name=scenario_name, request=request, dataset_config=dataset_config
-        )
+        async with _READINESS_CAPACITY:
+            dataset_config = None
+            if request.seed_group_selection is not None:
+                try:
+                    scenario_class = cls.resolve_scenario_class(scenario_name=scenario_name)
+                except ValueError:
+                    # Configuring the scenario below reports the unknown scenario as a configuration issue.
+                    scenario_class = None
+                if scenario_class is not None:
+                    dataset_config = await cls.resolve_exact_dataset_configuration_async(
+                        scenario_class=scenario_class,
+                        datasets=request.dataset_request,
+                        seed_group_selection=request.seed_group_selection,
+                        memory=memory,
+                        inspect_only=True,
+                    )
+            issues, updates, target = await asyncio.to_thread(
+                cls.resolve_named_roles, scenario_name=scenario_name, request=request
+            )
+            configured = request.model_copy(update=updates)
+            with override_default_adversarial_target(target):
+                try:
+                    if request.scenario_params:
+                        reject_non_external_params(
+                            params=request.scenario_params,
+                            declared=cls.resolve_scenario_class(scenario_name=scenario_name).supported_parameters(),
+                            owner=scenario_name,
+                        )
+                    scenario = await asyncio.to_thread(
+                        cls.create_configured_scenario,
+                        scenario_name=scenario_name,
+                        request=configured,
+                        dataset_config=dataset_config,
+                    )
+                    readiness = await scenario.get_readiness_async()
+                except ValueError as exc:
+                    readiness = ScenarioReadiness(
+                        issues=[
+                            ScenarioConfigurationIssue(
+                                role="configuration",
+                                component=scenario_name,
+                                reason=str(exc),
+                                remediation="Correct the selected scenario parameters, datasets, or techniques.",
+                            )
+                        ]
+                    )
+        invalid_roles = {issue.role for issue in issues}
+        readiness.bindings = [binding for binding in readiness.bindings if binding.role not in invalid_roles]
+        readiness.issues = issues + [issue for issue in readiness.issues if issue.role not in invalid_roles]
+        return readiness
 
     @classmethod
     def resolve_named_roles(
@@ -482,9 +502,7 @@ class ScenarioConfigurationResolver:
         if selection_conflicts_with_datasets(datasets):
             raise SeedGroupSelectionError(
                 code="conflicting_mode",
-                detail=(
-                    "Exact seed-group selection cannot be combined with dataset sources, filters, limits, or fetch."
-                ),
+                detail="Exact seed-group selection cannot be combined with dataset sources, filters, or limits.",
             )
         unsupported_reason = scenario_class.get_exact_selection_unsupported_reason()
         if unsupported_reason is not None:

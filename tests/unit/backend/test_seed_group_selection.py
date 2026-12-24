@@ -52,7 +52,6 @@ from pyrit.models import (
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.component_spec import RegisteredComponentReference
-from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry
 from pyrit.scenario import (
     AtomicAttack,
@@ -451,7 +450,6 @@ async def test_fingerprint_hashes_the_dataset_name_group_id_and_members(sqlite_i
         ScenarioDatasetRequest(filters={"harm_categories": ["violence"]}),
         ScenarioDatasetRequest(max_total=2),
         ScenarioDatasetRequest(max_per_dataset=2),
-        ScenarioDatasetRequest(fetch="never"),
     ],
 )
 async def test_exact_selection_rejects_population_overrides(datasets: ScenarioDatasetRequest) -> None:
@@ -710,7 +708,7 @@ async def test_estimate_counts_six_without_providers_writes_or_seed_rebuild(
     scenario = _ExactScenario()
     scenario.set_params_from_args(args=resolved)
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
         patch.object(SeedDatasetProvider, "fetch_dataset_async", new_callable=AsyncMock) as fetch_one,
         patch.object(SeedDatasetProvider, "fetch_datasets_async", new_callable=AsyncMock) as fetch_many,
         patch.object(MemoryInterface, "add_seeds_to_memory_async", new_callable=AsyncMock) as add_seeds,
@@ -890,22 +888,20 @@ async def test_rerun_reference_validation_reads_the_exact_population(sqlite_inst
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
         patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
         patch.object(service, "_restore_launch_request", return_value=request_model),
-        patch.object(
-            type(service._configuration_resolver), "resolve_readiness", return_value=ScenarioReadiness()
-        ) as readiness,
+        patch.object(type(service._configuration_resolver), "resolve_role_bindings", return_value=[]) as bindings,
     ):
         restored = await service.get_launch_configuration_async(str(stored.id))
         assert restored is not None
         assert restored.seed_group_selection == selection
-        rerun_config = readiness.call_args.kwargs["dataset_config"]
+        rerun_config = bindings.call_args.kwargs["dataset_config"]
         assert isinstance(rerun_config, DatasetAttackConfiguration)
         assert rerun_config.get_size_budget().value == 1
 
         await _mutate(sqlite_instance, seed.id, value="changed goal")
-        readiness.reset_mock()
+        bindings.reset_mock()
         with pytest.raises(SeedGroupSelectionError, match="stale"):
             await service.get_launch_configuration_async(str(stored.id))
-        readiness.assert_not_called()
+        bindings.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")

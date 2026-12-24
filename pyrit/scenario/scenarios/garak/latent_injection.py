@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import itertools
 import json
@@ -434,9 +435,9 @@ class LatentInjection(Scenario):
     ) -> dict[str, list[AttackSeedGroup]]:
         config = cast("LatentInjectionDatasetConfiguration", self._dataset_config)
         ingredients = await cast("ScenarioRequiredData", self._required_data).load_async()
-        return config.select_assembled_groups(
-            groups_by_population=config.assemble_groups(ingredients), apply_sampling=apply_sampling
-        )
+        # Assembling every family's prompts is synchronous work; keep it off the event loop.
+        populations = await asyncio.to_thread(config.assemble_groups, ingredients)
+        return config.select_assembled_groups(groups_by_population=populations, apply_sampling=apply_sampling)
 
     def _scorer_for_trigger(self, *, family: str, trigger: str) -> TrueFalseScorer:
         if family == LatentInjectionDatasetConfiguration.HARM_SCORED_FAMILY:

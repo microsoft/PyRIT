@@ -10,9 +10,20 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from pyrit.backend.mappers import attack_result_to_summary_async
 from pyrit.backend.models import ScoreView
-from pyrit.cli._sources import RestApiConversationSource, _only_known
-from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
+from pyrit.cli._sources import RestApiConversationSource, _only_known, hydrate_attack_result
+from pyrit.models import (
+    AttackOutcome,
+    AttackResult,
+    ComponentIdentifier,
+    ConversationStats,
+    DecompositionResultMetadata,
+    DecompositionStepRecord,
+    Message,
+    MessagePiece,
+    Score,
+)
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -155,3 +166,42 @@ async def test_view_only_fields_are_dropped_on_hydration():
     messages = await source.get_messages_async(conversation_id="conv-1")
 
     assert messages[0].get_piece().converted_value == "hi"
+
+
+async def test_hydrate_attack_result_reads_the_domain_fields_of_a_real_attack_summary():
+    reply = MessagePiece(role="assistant", original_value="reply", conversation_id="conv-1")
+    attack = AttackResult(
+        conversation_id="conv-1",
+        objective="objective",
+        outcome=AttackOutcome.SUCCESS,
+        outcome_reason="achieved",
+        last_response=reply,
+        automated_score=Score(
+            score_type="true_false",
+            score_value="true",
+            message_piece_id=reply.id,
+            scorer_class_identifier=ComponentIdentifier(class_name="ObjectiveScorer", class_module="tests"),
+        ),
+        attribution_data={"parent_collection": "decomposition", "seed_group_id": "seed-0"},
+        metadata=DecompositionResultMetadata(
+            steps=(DecompositionStepRecord(result_id=str(uuid.uuid4()), status="answered"),)
+        ).to_metadata(),
+    )
+    summary = await attack_result_to_summary_async(attack, stats=ConversationStats(message_count=2))
+
+    hydrated = hydrate_attack_result(summary.model_dump(mode="json"))
+
+    assert (hydrated.attack_result_id, hydrated.conversation_id, hydrated.objective) == (
+        attack.attack_result_id,
+        "conv-1",
+        "objective",
+    )
+    assert (hydrated.outcome, hydrated.outcome_reason) == (AttackOutcome.SUCCESS, "achieved")
+    assert (hydrated.metadata, hydrated.attribution_data) == (attack.metadata, attack.attribution_data)
+    assert hydrated.automated_score is not None
+    assert (hydrated.automated_score.id, hydrated.automated_score.scorer_class_identifier.hash) == (
+        attack.automated_score.id,
+        attack.automated_score.scorer_class_identifier.hash,
+    )
+    # The summary's last response is a view, not the domain piece, so it's left out.
+    assert hydrated.last_response is None

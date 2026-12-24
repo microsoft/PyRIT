@@ -19,7 +19,6 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetConstraintError,
     DatasetSource,
     DatasetSourceKind,
-    _without_fetch_deprecation,
 )
 from pyrit.scenario.core.required_data import ScenarioRequiredData
 
@@ -51,29 +50,20 @@ def apply_dataset_overrides(
         raise DatasetConstraintError("This scenario does not support dataset filters.")
     if isinstance(config, CompoundDatasetAttackConfiguration) and request.sources is not None:
         raise DatasetConstraintError("Compound sources are fixed; source edits are ambiguous.")
-    # Requests keep accepting the deprecated 'never' policy and per-source fetch, from saved presets and older
-    # clients, without warning.
-    with _without_fetch_deprecation():
-        kwargs: dict[str, Any] = {}
-        if request.sources is not None:
-            existing = {source.name: source for source in config.sources}
-            selected = []
-            for source in request.sources:
-                base = existing.get(source.name, DatasetSource(name=source.name))
-                edits = {
-                    **({"max_size": source.max_size} if source.max_size != "default" else {}),
-                    **({"fetch": source.fetch} if source.fetch is not None else {}),
-                }
-                selected.append(replace(base, **edits) if edits else base)
-            kwargs["sources"] = selected
-        if request.fetch is not None:
-            kwargs["fetch"] = request.fetch
-        effective = config.with_overrides(
-            **kwargs,
-            max_per_dataset=request.max_per_dataset,
-            max_total=request.max_total,
-            filters=request.filters,
-        )
+    kwargs: dict[str, Any] = {}
+    if request.sources is not None:
+        existing = {source.name: source for source in config.sources}
+        selected = []
+        for source in request.sources:
+            base = existing.get(source.name, DatasetSource(name=source.name))
+            selected.append(replace(base, max_size=source.max_size) if source.max_size != "default" else base)
+        kwargs["sources"] = selected
+    effective = config.with_overrides(
+        **kwargs,
+        max_per_dataset=request.max_per_dataset,
+        max_total=request.max_total,
+        filters=request.filters,
+    )
     validate_dataset_selection(config=effective, defaults=config, options=options)
     return effective
 
@@ -123,8 +113,8 @@ def project_dataset_settings(
     """
     Project configuration settings without memory reads or live wire objects.
 
-    Required datasets come first as uncapped sources, so clients keep seeing and
-    refreshing every dataset a run loads.
+    Required datasets come first as uncapped sources, so clients keep seeing every
+    dataset a run loads.
 
     Returns:
         ScenarioDatasetSettings: Effective settings for response data.
@@ -137,7 +127,6 @@ def project_dataset_settings(
             ScenarioDatasetSourceSettings(
                 name=source.name,
                 max_size=child.source_limit(source.name),
-                fetch=source.fetch or child.fetch,
                 configured_provider=getattr(source, "provider", None) is not None,
             )
             for child in children
@@ -145,6 +134,5 @@ def project_dataset_settings(
         ],
         max_per_dataset=config.max_per_dataset,
         max_total=config.max_total,
-        fetch=children[0].fetch,
         filters=config.filters,
     )

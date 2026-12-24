@@ -3,21 +3,30 @@
 
 """Adversarial target resolution validates without changing execution scopes."""
 
+import asyncio
 from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from pyrit.backend.services import ScenarioService
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.models import DatasetSourceInput, ScenarioDatasetOptions, ScenarioDatasetRequest, SeedObjective
+from pyrit.models import (
+    DatasetSourceInput,
+    ScenarioDatasetOptions,
+    ScenarioDatasetRequest,
+    ScenarioRunSizeEstimateRequest,
+    SeedObjective,
+)
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.models.dataset_limit import DatasetLimit, ResolvedDatasetLimit
+from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource, Scenario
+from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, Scenario
 from pyrit.scenario.core import (
     get_default_adversarial_target,
     override_default_adversarial_target,
@@ -25,7 +34,7 @@ from pyrit.scenario.core import (
 )
 from pyrit.scenario.core.dataset_overrides import apply_dataset_overrides
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
-from pyrit.scenario.scenarios.airt import RapidResponse
+from pyrit.scenario.scenarios.airt import Jailbreak, RapidResponse
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
     Exploitation,
@@ -36,6 +45,7 @@ from pyrit.scenario.scenarios.garak import (
     WebInjection,
 )
 from pyrit.score import SubStringScorer, TrueFalseScorer
+from unit.async_utils import wait_for_event_async
 from unit.mocks import MockPromptTarget
 
 
@@ -191,24 +201,6 @@ async def test_total_override_preserves_source_limits_async(
     assert original.max_per_dataset == 4
 
 
-def test_request_with_deprecated_fetch_settings_applies_without_warning(recwarn: pytest.WarningsRecorder) -> None:
-    original = DatasetAttackConfiguration(sources=[DatasetSource(name="kept")])
-    request = ScenarioDatasetRequest(
-        sources=[
-            DatasetSourceInput(name="kept", fetch=DatasetFetchPolicy.ALWAYS),
-            DatasetSourceInput(name="new", fetch=DatasetFetchPolicy.NEVER),
-        ],
-        fetch=DatasetFetchPolicy.NEVER,
-    )
-    resolved = apply_dataset_overrides(config=original, request=request, options=ScenarioDatasetOptions())
-    assert not recwarn
-    assert resolved.fetch is DatasetFetchPolicy.NEVER
-    assert [(source.name, source.fetch) for source in resolved.sources] == [
-        ("kept", DatasetFetchPolicy.ALWAYS),
-        ("new", DatasetFetchPolicy.NEVER),
-    ]
-
-
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("total", [None, 7])
 @pytest.mark.parametrize("configured_provider", [False, True], ids=["registered", "configured"])
@@ -220,7 +212,6 @@ def test_name_override_retains_source_options_and_adds_defaults_for_new_names(
     retained = DatasetSource(
         name="retained",
         max_size=2,
-        fetch=DatasetFetchPolicy.NEVER,
         provider=provider if configured_provider else None,
     )
     original = DatasetAttackConfiguration(
@@ -360,3 +351,65 @@ def test_dataset_overrides_are_rejected_for_a_fixed_dataset_scenario(overrides: 
             datasets=ScenarioDatasetRequest(**overrides),
         )
         Exploitation().set_params_from_args(args=resolved)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_readiness_refuses_a_python_only_parameter_as_the_estimate_does_async() -> None:
+    # The launch form doesn't block on a refused estimate, so readiness must report this itself.
+    request = ScenarioRunSizeEstimateRequest(target_name="target", scenario_params={"memory_labels": {"team": "red"}})
+    with (
+        patch.object(ScenarioRegistry, "_discover"),
+        patch.object(ScenarioConfigurationResolver, "resolve_target", return_value=MockPromptTarget()),
+        patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
+        override_default_adversarial_target(MockPromptTarget()),
+    ):
+        registry = ScenarioRegistry()
+        registry.register_class(Jailbreak, name="test.refused")
+        with patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry):
+            with pytest.raises(ValueError, match="cannot be set through the API"):
+                await ScenarioService().estimate_scenario_run_size_async(scenario_name="test.refused", request=request)
+            readiness = await ScenarioConfigurationResolver.resolve_readiness_async(
+                scenario_name="test.refused", request=request
+            )
+    assert any("cannot be set through the API" in issue.reason for issue in readiness.issues), readiness.issues
+
+
+async def test_readiness_runs_at_most_four_checks_at_once_async() -> None:
+    four_started = asyncio.Event()
+    release = asyncio.Event()
+    active = 0
+    maximum = 0
+
+    async def readiness_async() -> ScenarioReadiness:
+        nonlocal active, maximum
+        active += 1
+        maximum = max(maximum, active)
+        if active == 4:
+            four_started.set()
+        await release.wait()
+        active -= 1
+        return ScenarioReadiness()
+
+    scenario = MagicMock(get_readiness_async=readiness_async)
+    with (
+        patch.object(ScenarioConfigurationResolver, "resolve_named_roles", return_value=([], {}, None)),
+        patch.object(ScenarioConfigurationResolver, "create_configured_scenario", return_value=scenario),
+    ):
+        tasks = [
+            asyncio.create_task(
+                ScenarioConfigurationResolver.resolve_readiness_async(
+                    scenario_name="s", request=ScenarioRunSizeEstimateRequest()
+                )
+            )
+            for _ in range(5)
+        ]
+        try:
+            await wait_for_event_async(event=four_started, tasks=tasks)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            # The fifth check waits until one of the first four ends.
+            assert maximum == 4
+        finally:
+            release.set()
+            await asyncio.gather(*tasks)
+    assert maximum == 4
