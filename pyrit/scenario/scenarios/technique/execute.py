@@ -250,6 +250,18 @@ class Execute(Scenario):
                     f"Technique '{name}' accepts only an objective, so it would drop the stored conversation"
                 )
 
+    def _validate_dataset_technique_group(
+        self, *, technique_name: str, factory: AttackTechniqueFactory, seed_group: AttackSeedGroup
+    ) -> None:
+        factory = self._with_history_converters(factory)
+        super()._validate_dataset_technique_group(technique_name=technique_name, factory=factory, seed_group=seed_group)
+
+    def _with_history_converters(self, factory: AttackTechniqueFactory) -> AttackTechniqueFactory:
+        # The run's setting covers the stored conversation. A technique's own history keeps the technique's setting.
+        if self.params.get("prepended_conversation_id") is None:
+            return factory
+        return factory.with_prepended_history_converters(enabled=self.params["apply_converters_to_prepended_history"])
+
     async def _read_history_seeds_async(self) -> list[SeedPrompt]:
         conversation_id = self.params.get("prepended_conversation_id")
         if conversation_id is None:
@@ -305,16 +317,15 @@ class Execute(Scenario):
             technique_name=name,
             dataset_name="objective",
             policy=context.incompatible_technique_policy,
-            validate_group=factory.validate_group_adversarial_prompts,
+            validate_group=lambda group: self._validate_dataset_technique_group(
+                technique_name=name, factory=factory, seed_group=group
+            ),
         )
         if not groups:
             raise IncompatibleTechniqueError(f"Technique '{name}' has no compatible seed group")
         prepared = prepare_seed_group(seed_group=groups[0], requirements=factory.requirements.seed_group)
         factory = factory.with_extra_turns(turns=get_prepended_turn_count(prepared.seed_group.prepended_conversation))
-        if prepared.seed_group.prepended_conversation:
-            factory = factory.with_prepended_history_converters(
-                enabled=self.params["apply_converters_to_prepended_history"]
-            )
+        factory = self._with_history_converters(factory)
         converters = context.technique_converters.get(name)
         technique = await asyncio.to_thread(
             factory.create,

@@ -72,7 +72,7 @@ import { useMeasuredElement } from '@/hooks/useMeasuredElement'
 import { useRuntime } from '@/hooks/useRuntime'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { generationConfigError } from '@/utils/requestGeneration'
-import { NARROW_SCREEN_QUERY } from '@/styles/touchTargets'
+import { COMPACT_WIDTH_SCREEN_QUERY, NARROW_SCREEN_QUERY } from '@/styles/touchTargets'
 import {
   basenameFromValue,
   buildMediaUrl,
@@ -390,11 +390,19 @@ export default function ChatWindow({
   const [importSystemChoice, setImportSystemChoice] = useState<{ id: string; choice: 'destination' | 'imported' } | null>(null)
   const exitSaveRef = useRef<Promise<boolean> | null>(null)
   const [isPanelOpen, setIsPanelOpen] = useState(false)
+  const closePanel = useCallback((): void => {
+    setIsPanelOpen(false)
+  }, [])
   const attacksAreaRef = useRef<HTMLDivElement>(null)
   const attacksArea = useMeasuredElement(attacksAreaRef)
   const isNarrowScreen = useMediaQuery(NARROW_SCREEN_QUERY)
+  // Tablet and compact desktop windows: the drawer opens on request only, so the
+  // transcript keeps its width (#5388). The area can still be wide enough that
+  // the narrow-area close/reopen logic below never fires, hence the callback.
+  const isCompactWidth = useMediaQuery(COMPACT_WIDTH_SCREEN_QUERY, closePanel)
   // The window bounds the Attacks area, so it stands in until the area has a measured width.
   const isNarrowArea = attacksArea?.width ? attacksArea.width <= NARROW_ATTACKS_AREA_MAX_WIDTH_PX : isNarrowScreen
+  const drawerOnRequest = isNarrowArea || isCompactWidth
   // Close the drawer when the area narrows: reopening it as an overlay would cover the chat and take focus.
   // Widening brings it back for the same attack, unless the operator has opened it since.
   const [wasNarrowArea, setWasNarrowArea] = useState(isNarrowArea)
@@ -406,7 +414,7 @@ export default function ChatWindow({
       setClosedForRoom({ attackResultId })
     } else if (!isNarrowArea && closedForRoom) {
       setClosedForRoom(null)
-      if (closedForRoom.attackResultId === attackResultId) setIsPanelOpen(true)
+      if (!isCompactWidth && closedForRoom.attackResultId === attackResultId) setIsPanelOpen(true)
     }
   } else if (isPanelOpen && closedForRoom) {
     setClosedForRoom(null)
@@ -605,7 +613,7 @@ export default function ChatWindow({
   const [panelInitializedForAttack, setPanelInitializedForAttack] = useState<string | null>(null)
   if (attackResultId && attackResultId !== panelInitializedForAttack && attacksArea !== null) {
     setPanelInitializedForAttack(attackResultId)
-    if (!isNarrowArea && relatedConversationCount && relatedConversationCount > 0) {
+    if (!drawerOnRequest && relatedConversationCount && relatedConversationCount > 0) {
       setIsPanelOpen(true)
     }
   }
@@ -1208,13 +1216,13 @@ export default function ChatWindow({
     if (editing && convId === previousId) return
     if (convId !== activeConversationId) requestForcedLoad()
     onSelectConversation(convId)
-    if (isNarrowArea) {
+    if (drawerOnRequest) {
       setIsPanelOpen(false)
     }
     if (convId === activeConversationId && attackResultId) {
       void loadConversation(attackResultId, convId)
     }
-  }, [attackResultId, activeConversationId, getViewedConversationId, isNarrowArea, onSelectConversation, loadConversation, requestForcedLoad])
+  }, [attackResultId, activeConversationId, getViewedConversationId, drawerOnRequest, onSelectConversation, loadConversation, requestForcedLoad])
 
   const unboundHistoryError = targetResolutionStatus === 'unbound' && activeTarget
     ? historyReplayDisabledReason(activeTarget, messages) : undefined
@@ -1289,7 +1297,7 @@ export default function ChatWindow({
       },
       showScoringNotice: setScoringNotice,
       setEditorNotice,
-      revealRepeatConversations: () => { if (!isNarrowArea) setIsPanelOpen(true) },
+      revealRepeatConversations: () => { if (!drawerOnRequest) setIsPanelOpen(true) },
       refreshPanel: () => { setPanelRefreshKey((key: number) => key + 1) },
       onConversationCreated,
       onCreatedDestination: (attackId: string, convId: string) => {
@@ -1324,7 +1332,7 @@ export default function ChatWindow({
     try {
       const response = await attacksApi.createConversation(attackResultId, request)
       onSelectConversation(response.conversation_id)
-      setIsPanelOpen(!isNarrowArea)
+      setIsPanelOpen(!drawerOnRequest)
       return true
     } catch (err) {
       appendConversationCreationError(err)
@@ -1333,7 +1341,7 @@ export default function ChatWindow({
   }, [
     appendConversationCreationError,
     attackResultId,
-    isNarrowArea,
+    drawerOnRequest,
     isMutationLocked,
     onSelectConversation,
   ])
@@ -1406,7 +1414,7 @@ export default function ChatWindow({
 
       retainedComposerIdentityRef.current = JSON.stringify([attackResultId, response.conversation_id])
       onSelectConversation(response.conversation_id)
-      setIsPanelOpen(!isNarrowArea)
+      setIsPanelOpen(!drawerOnRequest)
       restoreRecoverableDraft()
     } catch (err) {
       if (getViewedConversationId() === sourceConversationId) {
@@ -1423,7 +1431,7 @@ export default function ChatWindow({
     getViewedConversationId,
     isMutationLocked,
     isSending,
-    isNarrowArea,
+    drawerOnRequest,
     onSelectConversation,
     recoverableSend,
     sendIssue?.blocking,
@@ -1753,7 +1761,7 @@ export default function ChatWindow({
     },
     refreshPanel: () => { setPanelRefreshKey((key: number) => key + 1) },
     // A narrow area shows the branched conversation rather than covering it, as after creating one.
-    openPanel: () => { setIsPanelOpen(!isNarrowArea) },
+    openPanel: () => { setIsPanelOpen(!drawerOnRequest) },
     navigate: (path: string) => { void navigate(path) },
     onSelectConversation,
     onConversationCreated,
@@ -2394,7 +2402,7 @@ export default function ChatWindow({
       <Drawer
         as="aside"
         {...restoreFocusSourceAttributes}
-        type={isNarrowArea ? 'overlay' : 'inline'}
+        type={drawerOnRequest ? 'overlay' : 'inline'}
         // A narrow screen scrolls the page, so an overlay inside the taller Attacks area would run off screen.
         mountNode={isNarrowScreen ? undefined : attacksArea?.element}
         position="end"
@@ -2403,7 +2411,7 @@ export default function ChatWindow({
         onOpenChange={(_, { open }) => setIsPanelOpen(open)}
         className={mergeClasses(
           styles.conversationDrawer,
-          isNarrowArea && styles.narrowConversationDrawer,
+          drawerOnRequest && styles.narrowConversationDrawer,
         )}
         aria-label="Attack Conversations"
       >

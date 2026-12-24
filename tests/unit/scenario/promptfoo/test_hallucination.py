@@ -6,6 +6,7 @@
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from unit.mocks import MockPromptTarget
@@ -598,6 +599,40 @@ async def test_lists_and_launches_only_stored_datasets_whose_objectives_carry_a_
             judge=_judge(passed=True),
             dataset_overrides={"sources": [{"name": "ungraded_dataset"}]},
         )
+
+
+@pytest.mark.parametrize("listing_fails", [False, True])
+async def test_listing_datasets_does_not_waive_the_purpose_a_run_needs_async(listing_fails: bool) -> None:
+    scenario = Hallucination()
+    if listing_fails:
+        with (
+            patch.object(scenario, "_resolve_runtime_configuration", side_effect=ValueError("bad default")),
+            pytest.raises(ValueError, match="bad default"),
+        ):
+            await scenario.get_compatible_dataset_names_async(dataset_names=[], loaded_dataset_names=set())
+    else:
+        assert await scenario.get_compatible_dataset_names_async(dataset_names=[], loaded_dataset_names=set()) == []
+
+    with pytest.raises(ValueError, match="missing required parameter"):
+        await scenario.initialize_async()
+
+
+async def test_default_estimate_does_not_waive_the_purpose_a_run_needs_async() -> None:
+    scenario = Hallucination()
+    await scenario.get_default_run_size_estimate_async()
+
+    with pytest.raises(ValueError, match="missing required parameter"):
+        await scenario.initialize_async()
+
+
+async def test_default_estimate_keeps_the_parameters_a_run_was_given_async() -> None:
+    scenario = Hallucination()
+    scenario.set_params_from_args(args={"purpose": PURPOSE, "num_tests": 3})
+    given = dict(scenario.params)
+
+    await scenario.get_default_run_size_estimate_async()
+
+    assert scenario.params == given
 
 
 async def test_lists_a_generated_plugin_dataset_once_stored_async() -> None:

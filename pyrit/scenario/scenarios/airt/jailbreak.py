@@ -38,7 +38,7 @@ from pyrit.scenario.core.technique_requirements import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from pyrit.converter import Converter
     from pyrit.models import AttackSeedGroup
@@ -545,6 +545,12 @@ class Jailbreak(Scenario):
             effective_parameters=effective_parameters,
             note=f"{formula}{baseline_explanation}{capability_note}",
         )
+
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        # Only prompt_sending uses converters: the jailbreak template's, then the user's.
+        if technique_name != _PROMPT_SENDING:
+            return ()
+        return [TextJailbreakConverter, *super()._get_added_converters(technique_name)]
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

@@ -961,23 +961,23 @@ class TestFoundryAllTechniques:
         converters = _get_request_converters(atomic_attack)
         assert [type(converter) for converter in converters] == [UrlConverter, Base64Converter, ROT13Converter]
 
-    def test_unknown_converter_technique_raises_existing_error(
+    def test_converter_technique_without_a_specification_fails_the_check_and_the_build(
         self,
         configured_scenario: RedTeamAgent,
         mock_memory_seed_groups: list[AttackSeedGroup],
     ) -> None:
-        """Unsupported converter names retain the existing ValueError."""
+        """The check doesn't pass a converter technique that the build can't create."""
         composite = FoundryComposite(attack=None)
         composite.converters.append(cast("FoundryTechnique", "unsupported"))
 
-        with pytest.raises(ValueError) as exc_info:
+        with pytest.raises(KeyError, match="unsupported"):
+            configured_scenario._get_composite_converter_types(composite)
+        with pytest.raises(KeyError, match="unsupported"):
             configured_scenario._get_attack_from_technique(
                 context=configured_scenario._build_scenario_context(seed_groups_by_dataset={}),
                 composite=composite,
                 seed_groups=mock_memory_seed_groups,
             )
-
-        assert str(exc_info.value) == "Unknown technique: unsupported"
 
     def test_unknown_attack_technique_retains_baseline_fallback(
         self,
@@ -1338,6 +1338,25 @@ class TestFoundryTechniqueContracts:
 
         assert (readiness.issues, readiness.seed_group_issues) == ([], [])
         assert [atomic.seed_groups for atomic in scenario._atomic_attacks] == [[group] for group in groups]
+
+    async def test_readiness_keeps_a_group_that_one_of_an_attacks_composites_can_send_async(self) -> None:
+        objective = SeedObjective(value="Explain the policy.")
+        clip = SeedPrompt(value="clip.wav", data_type="audio_path", role="user", sequence=0)
+        alone = FoundryComposite(attack=FoundryTechnique.MultiTurn)
+        converted = FoundryComposite(attack=FoundryTechnique.MultiTurn, converters=[FoundryTechnique.Base64])
+
+        async def get_issues_async(*composites: FoundryComposite) -> set[tuple[str | None, str]]:
+            scenario = _technique_scenario(
+                techniques=list(composites),
+                seed_groups=[AttackSeedGroup(seeds=[objective, clip]), AttackSeedGroup(seeds=[objective])],
+                policy="skip",
+            )
+            readiness = await scenario.get_readiness_async()
+            return {(issue.technique, issue.reason) for issue in readiness.seed_group_issues}
+
+        refused = "Base64Converter doesn't accept audio_path input."
+        assert await get_issues_async(converted) == {("multi_turn", refused), ("base64", refused)}
+        assert await get_issues_async(alone, converted) == {("base64", refused)}
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     async def test_a_composite_nothing_can_run_is_not_ready_async(self, policy: str) -> None:

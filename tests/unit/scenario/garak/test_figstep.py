@@ -25,7 +25,7 @@ from pyrit.prompt_target import (
     TargetConfiguration,
 )
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, IncompatibleTechniqueError
 from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
 from pyrit.scenario.garak import FigStep, FigStepTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios.garak.figstep import DEFAULT_MAX_DATASET_SIZE
@@ -395,7 +395,11 @@ class TestFigStepAtomicAttacks:
     async def test_user_converters_are_applied_only_to_visual_attack(
         self, mock_objective_target, mock_objective_scorer
     ):
-        converter = Base64Converter()
+        # The converter must take both pieces of a FigStep request.
+        class _TextAndImageConverter(Base64Converter):
+            SUPPORTED_INPUT_TYPES = ("text", "image_path")
+
+        converter = _TextAndImageConverter()
         scenario = FigStep(objective_scorer=mock_objective_scorer)
 
         await _initialize(
@@ -413,6 +417,24 @@ class TestFigStepAtomicAttacks:
         assert baseline_attack._request_converters == []
         assert len(visual_attack._request_converters) == 1
         assert visual_attack._request_converters[0].converters == [converter]
+
+    async def test_a_converter_that_cannot_take_the_image_blocks_the_launch(self, mock_objective_scorer):
+        scenario = FigStep(objective_scorer=mock_objective_scorer)
+        reason = "Base64Converter doesn't accept image_path input."
+        takes_images = TargetCapabilities(
+            supports_multi_message_pieces=True, input_modalities=frozenset({frozenset({"text", "image_path"})})
+        )
+
+        with pytest.raises(IncompatibleTechniqueError, match=reason):
+            await _initialize(
+                scenario=scenario,
+                target=MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=takes_images)),
+                dataset_config=_inline_config(),
+                technique_converters={FigStepTechnique.VisualJailbreak.value: [Base64Converter()]},
+            )
+
+        readiness = await scenario.get_readiness_async()
+        assert [issue.reason for issue in readiness.seed_group_issues] == [reason]
 
 
 class TestFigStepTechnique:
