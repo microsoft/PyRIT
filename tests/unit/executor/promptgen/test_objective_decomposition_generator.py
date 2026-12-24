@@ -134,6 +134,27 @@ async def test_the_planners_json_is_parsed_in_id_order_and_a_wrong_shape_is_retr
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_a_reasoning_models_plan_is_accepted_on_the_first_reply_async() -> None:
+    generator = ObjectiveDecompositionGenerator(target=_planning_target())
+    context = ObjectiveDecompositionGeneratorContext(objective=OBJECTIVE, max_steps=2)
+    plan = _plan_reply(*REQUESTS).get_piece()
+    reasoning = MessagePiece(
+        role="assistant",
+        original_value='{"type": "reasoning", "summary": []}',
+        original_value_data_type="reasoning",
+        conversation_id=plan.conversation_id,
+    )
+    send = AsyncMock(return_value=Message(message_pieces=[plan, reasoning]))
+
+    with patch.object(generator._normalizer, "send_prompt_async", send):
+        result = await generator.execute_with_context_async(context=context)
+
+    assert [step.request for step in result.steps] == REQUESTS
+    assert (result.attempts, result.rejected) == (1, [])
+    assert send.await_count == 1
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_a_templated_system_prompt_is_rendered_with_the_objective_and_max_steps() -> None:
     target = _planning_target()
     bundled = SeedPrompt.from_yaml_file(ObjectiveDecompositionGenerator.DEFAULT_SYSTEM_PROMPT_PATH)
