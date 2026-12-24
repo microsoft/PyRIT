@@ -139,10 +139,12 @@ class ClaudeChatTarget(LiteLLMChatTarget):
         Returns:
             bool: True if the request doesn't ask for thinking and the model is known to allow a forced call.
         """
-        thinking = body.get("thinking")
+        # LiteLLM merges a nested ``extra_body`` over the request just before sending it.
+        settings = {**body, **(body.get("extra_body") or {})}
+        thinking = settings.get("thinking")
         if thinking is not None and thinking != {"type": "disabled"}:
             return False
-        if body.get("reasoning_effort") not in (None, "none"):
+        if settings.get("reasoning_effort") not in (None, "none"):
             return False
         model_info = self._import_litellm().model_cost.get(self._model_name.removeprefix("anthropic/"))
         return model_info is not None and model_info.get("supports_forced_tool_use") is not False

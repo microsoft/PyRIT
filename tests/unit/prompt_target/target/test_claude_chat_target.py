@@ -339,6 +339,21 @@ class TestClaudeChatTarget:
             ),
             pytest.param("claude-sonnet-4-6", {"thinking": {"type": "adaptive"}}, "auto", id="adaptive-thinking"),
             pytest.param("claude-haiku-4-5", {"reasoning_effort": "low"}, "auto", id="reasoning-effort"),
+            pytest.param(
+                "claude-sonnet-4-6",
+                {"extra_body": {"thinking": {"type": "enabled", "budget_tokens": 1024}}},
+                "auto",
+                id="nested-extended-thinking",
+            ),
+            pytest.param(
+                "claude-sonnet-4-6",
+                {
+                    "thinking": {"type": "enabled", "budget_tokens": 1024},
+                    "extra_body": {"thinking": {"type": "disabled"}},
+                },
+                "tool",
+                id="nested-thinking-disabled",
+            ),
             pytest.param("claude-rejects-forced", {}, "auto", id="model-rejects-forced-calls"),
             pytest.param("claude-rejects-forced", {"drop_params": False}, "auto", id="model-rejects-strict"),
             pytest.param("claude-not-in-model-map", {}, "auto", id="unknown-model"),
