@@ -768,7 +768,9 @@ async def test_video_scorer_decodes_frames_and_audio_off_the_event_loop(video_co
     ):
         scores = await scorer._score_piece_with_expectation_async(video_converter_sample_video, expectation=None)
 
-    assert scores[0].score_value == "true"
+    # Audio extraction returned None, so the audio half is undetermined.
+    assert scores[0].score_value is None
+    assert scores[0].status == ScoreStatus.UNDETERMINED
     assert decode_threads["frames"] != event_loop_thread
     assert decode_threads["audio"] != event_loop_thread
 
