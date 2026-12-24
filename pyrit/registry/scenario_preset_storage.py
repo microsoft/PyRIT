@@ -10,6 +10,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from pyrit.models import ScenarioPreset, StoredPreset
+from pyrit.models.scenario_dataset import drop_saved_dataset_fetch
 from pyrit.registry.file_document_storage import DocumentConflictError, FileDocumentStorage
 
 if TYPE_CHECKING:
@@ -245,7 +246,7 @@ class ScenarioPresetStorage(FileDocumentStorage):
             logger.error(f"Skipping stored scenario preset '{name}': it is not a JSON object.")
             return None
 
-        fields = {**payload, "name": name}
+        fields = {**drop_saved_dataset_fetch(payload), "name": name}
         try:
             return ScenarioPreset.model_validate(fields)
         except Exception:

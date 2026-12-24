@@ -76,7 +76,7 @@ from unit.async_utils import (
     wait_for_event_async,
     wait_for_worker_ready_async,
 )
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, patch_resolved_attack_groups
 
 pytestmark = pytest.mark.usefixtures("block_dataset_provider_lookup")
 
@@ -653,13 +653,8 @@ async def test_launch_survives_registration_between_resolution_and_construction_
             patch.object(Scenario, "_get_default_objective_scorer", return_value=scorer),
             patch.object(scenarios, "_discover"),
             patch.object(service, "_initialize_scenario_async", side_effect=register_then_initialize_async),
-            patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
-            patch.object(
-                DatasetAttackConfiguration,
-                "get_attack_groups_by_dataset_async",
-                new_callable=AsyncMock,
-                return_value={"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]},
-            ),
+            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
+            patch_resolved_attack_groups({"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}),
         ):
             scenarios.register_class(RapidResponse, name="airt.rapid_response")
             prepared = await service._prepare_run_async(
@@ -741,12 +736,7 @@ async def test_rest_create_and_initialize_numeric_boundary_async(registry: Attac
             "include_baseline": False,
         }
     )
-    with patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value={"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]},
-    ):
+    with patch_resolved_attack_groups({"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}):
         await scenario.initialize_async()
     assert len(scenario._atomic_attacks) == 1
     attack = scenario._atomic_attacks[0].attack_technique.attack
@@ -835,11 +825,8 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
                     "include_baseline": False,
                 }
             )
-            with patch.object(
-                DatasetAttackConfiguration,
-                "get_attack_groups_by_dataset_async",
-                new_callable=AsyncMock,
-                return_value={"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]},
+            with patch_resolved_attack_groups(
+                {"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}
             ):
                 await current.initialize_async()
             assert len(current._atomic_attacks) == 1

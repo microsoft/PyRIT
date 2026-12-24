@@ -349,13 +349,6 @@ def _add_run_arguments(*, parser: ArgumentParser, scenario_params: list[Paramete
     )
     parser.add_argument("--max-total", type=parse_dataset_limit, help="Combined attack-group cap")
     parser.add_argument(
-        "--dataset-fetch",
-        choices=["never", "if_missing", "always"],
-        help="Dataset preparation policy; omission keeps scenario settings. always replaces stored data that has "
-        "a provider and generates a dataset made by a prompt generation again, with model calls. never is "
-        "deprecated; use if_missing.",
-    )
-    parser.add_argument(
         "--dataset-filters",
         type=parse_dataset_filter,
         nargs="+",

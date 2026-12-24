@@ -14,13 +14,14 @@ from unit.mocks import (
     make_suite_scenario_result,
 )
 
-from pyrit.analytics import compute_outcome_statistics
+from pyrit.analytics import DecompositionAnswerComparison, compute_outcome_statistics
 from pyrit.common.utils import to_sha256
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
+    DecompositionResultMetadata,
     MessagePiece,
     ScenarioObjectiveScorerAttribution,
     ScenarioObjectiveScorerStatistics,
@@ -177,6 +178,56 @@ def test_scenario_overview_uses_display_group_map_even_when_plan_labels_differ()
         )
     ]
     assert overview.producer_counts == ScenarioProducerCounts(unknown=ScenarioProducerCategoryCounts(attempts=1))
+
+
+def test_scenario_overview_keeps_the_answer_comparison_when_plan_labels_differ():
+    plan = ScenarioRunPlan(
+        atomic_groups=[
+            ScenarioRunPlanAtomicGroup(
+                id="g",
+                atomic_attack_name="decomposition",
+                display_group="Plan Label",
+                technique_eval_hash="e",
+                seed_group_ids=["s"],
+            )
+        ],
+        seed_groups=[ScenarioRunPlanSeedGroup(id="s", objective_sha256=to_sha256("o"), objective="o")],
+    )
+    compared = DecompositionResultMetadata(
+        combine_converter="LLMGenericTextConverter",
+        answer="combined",
+        joined_answer="joined",
+        joined_answer_check="success",
+        combined_answer_check="failure",
+    )
+    result = make_scenario_result(
+        attack_results={
+            "decomposition": [
+                AttackResult(
+                    conversation_id="",
+                    objective="o",
+                    outcome=AttackOutcome.FAILURE,
+                    attribution_data={
+                        "parent_collection": "decomposition",
+                        "parent_eval_hash": "e",
+                        "seed_group_id": "s",
+                    },
+                    metadata=compared.to_metadata(),
+                )
+            ]
+        },
+        display_group_map={"decomposition": "Decomposition"},
+        metadata={SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json")},
+    )
+
+    [group] = scenario_overview(result).groups
+
+    assert (group.name, group.answer_comparison) == (
+        "Decomposition",
+        DecompositionAnswerComparison(
+            compared=1, word_for_word_successes=1, smart_combine_successes=0, both_successes=0
+        ),
+    )
 
 
 # --- suite_entry_statistics ---

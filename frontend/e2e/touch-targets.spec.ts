@@ -418,10 +418,10 @@ async function installTouchTargetMocks(page: Page): Promise<void> {
           items: [
             {
               name: "harmbench",
-              selection_key: "dataset:named:harmbench",
+              dataset_name: "harmbench",
               loaded: true,
               provider_available: true,
-              logical_examples: 12,
+              seed_group_count: 12,
               seed_pieces: 12,
               objectives: 1,
               modalities: ["text"],
@@ -564,6 +564,9 @@ async function installOverflowingPresetMocks(page: Page): Promise<void> {
       datasets: [],
       note: null,
     }));
+  });
+  await page.route(/\/api\/scenarios\/catalog\/[^/]+\/readiness$/, async (route) => {
+    await route.fulfill(jsonResponse({ bindings: [], issues: [] }));
   });
 }
 
@@ -957,6 +960,9 @@ test.describe("Mobile touch targets", () => {
         datasets: [],
         note: null,
       }));
+    });
+    await page.route(/\/api\/scenarios\/catalog\/[^/]+\/readiness$/, async (route) => {
+      await route.fulfill(jsonResponse({ bindings: [], issues: [] }));
     });
 
     await page.goto("/scanner/presets");

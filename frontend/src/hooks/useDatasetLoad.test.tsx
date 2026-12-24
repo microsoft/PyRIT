@@ -15,10 +15,10 @@ const mockLoad = datasetsApi.loadDataset as jest.Mock
 function dataset(name: string): DatasetInfo {
   return {
     name,
-    selection_key: `dataset:named:${name}`,
+    dataset_name: name,
     loaded: true,
     provider_available: true,
-    logical_examples: 1,
+    seed_group_count: 1,
     seed_pieces: 1,
     objectives: 1,
     objective_rows: 1,
@@ -40,11 +40,11 @@ describe('useDatasetLoad', () => {
     const pending = deferred<DatasetInfo>()
     mockLoad.mockReturnValue(pending.promise)
     const onLoaded = jest.fn()
-    const { result } = renderHook(() => useDatasetLoad('dataset:named:beaver', onLoaded))
+    const { result } = renderHook(() => useDatasetLoad('beaver', onLoaded))
 
     act(() => { result.current.load() })
     expect(result.current.loading).toBe(true)
-    expect(mockLoad).toHaveBeenCalledWith('dataset:named:beaver')
+    expect(mockLoad).toHaveBeenCalledWith('beaver', false)
 
     await act(async () => { pending.resolve(dataset('beaver')) })
     expect(result.current.loading).toBe(false)
@@ -54,7 +54,7 @@ describe('useDatasetLoad', () => {
 
   it('reports a failure and clears it on the next try', async () => {
     mockLoad.mockRejectedValueOnce({ isAxiosError: true, response: { status: 400, data: { detail: 'No provider' } } })
-    const { result } = renderHook(() => useDatasetLoad('dataset:named:beaver', jest.fn()))
+    const { result } = renderHook(() => useDatasetLoad('beaver', jest.fn()))
 
     await act(async () => { result.current.load() })
     expect(result.current.error?.detail).toBe('No provider')
@@ -71,24 +71,26 @@ describe('useDatasetLoad', () => {
     mockLoad.mockReturnValue(pending.promise)
     const onLoaded = jest.fn()
     const { result, rerender } = renderHook(
-      ({ selectionKey }: { selectionKey: string }) => useDatasetLoad(selectionKey, onLoaded),
-      { initialProps: { selectionKey: 'dataset:named:beaver' } },
+      ({ datasetName }: { datasetName: string }) => useDatasetLoad(datasetName, onLoaded),
+      { initialProps: { datasetName: 'beaver' } },
     )
     act(() => { result.current.load() })
 
-    rerender({ selectionKey: 'dataset:named:other' })
+    rerender({ datasetName: 'other' })
     expect(result.current.loading).toBe(false)
     await act(async () => { pending.resolve(dataset('beaver')) })
 
     expect(onLoaded).not.toHaveBeenCalled()
     expect(result.current.error).toBeNull()
+    rerender({ datasetName: 'beaver' })
+    expect(result.current.loading).toBe(false)
   })
 
   it('does not report a load that finishes after unmount', async () => {
     const pending = deferred<DatasetInfo>()
     mockLoad.mockReturnValue(pending.promise)
     const onLoaded = jest.fn()
-    const { result, unmount } = renderHook(() => useDatasetLoad('dataset:named:beaver', onLoaded))
+    const { result, unmount } = renderHook(() => useDatasetLoad('beaver', onLoaded))
 
     act(() => { result.current.load() })
     expect(result.current.loading).toBe(true)

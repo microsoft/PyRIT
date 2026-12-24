@@ -1,11 +1,10 @@
+import { counted } from '@/components/Datasets/datasetFacts'
 import type {
-  DatasetFetchPolicy,
   DatasetInfo,
   RegisteredScenario,
   ScenarioDatasetOptions,
   ScenarioDatasetRequest,
   ScenarioDatasetSettings,
-  ScenarioDatasetSourceInput,
   ScenarioDatasetSourceSettings,
 } from '@/types'
 
@@ -28,11 +27,10 @@ export interface DatasetSettingProblem {
 export function scenarioDatasetDefaults(scenario: RegisteredScenario): ScenarioDatasetSettings {
   return scenario.dataset_defaults ?? {
     sources: scenario.default_datasets.map(
-      (name) => ({ name, max_size: 'all', fetch: 'if_missing', configured_provider: false }),
+      (name) => ({ name, max_size: 'all', configured_provider: false }),
     ),
     max_per_dataset: 'all',
     max_total: scenario.default_run_size.dataset_limit.value ?? 'all',
-    fetch: 'if_missing',
     filters: {},
   }
 }
@@ -56,55 +54,11 @@ export function datasetTotalLimit(
     ? request.max_total : defaults.max_total
 }
 
-/**
- * The scanner's two loading choices: Cached (`if_missing`) unless the scan regenerates (`always`). A request
- * that leaves the policy unset runs with the scenario's default, so the choice shows that default.
- */
-export function datasetLoadingChoice(
-  request: ScenarioDatasetRequest, defaults: ScenarioDatasetSettings,
-): Exclude<DatasetFetchPolicy, 'never'> {
-  const policy = request.fetch && request.fetch !== 'default' ? request.fetch : defaults.fetch
-  return policy === 'always' ? 'always' : 'if_missing'
-}
-
-/**
- * A saved dataset request as the scanner sends it: only the scan-level policy. The deprecated
- * per-source `fetch` is dropped and `never` reads as Cached, so the form shows what it launches.
- */
-export function withScanLevelLoading(request: ScenarioDatasetRequest): ScenarioDatasetRequest {
-  const result: ScenarioDatasetRequest = { ...request }
-  if (request.sources) {
-    result.sources = request.sources.map((source) => {
-      const kept: ScenarioDatasetSourceInput = { ...source }
-      delete kept.fetch
-      return kept
-    })
-  }
-  if (request.fetch === 'never') result.fetch = 'if_missing'
-  return result
-}
-
-function datasetCanDownload(
+/** Whether a dataset that isn't stored can be loaded, from a registered or configured provider. */
+export function datasetHasProvider(
   dataset: DatasetInfo | undefined, settings: ScenarioDatasetSourceSettings | undefined,
 ): boolean {
   return Boolean(dataset?.provider_available || settings?.configured_provider)
-}
-
-/**
- * Whether Regenerate gets a fresh copy of a dataset: from a registered or configured provider, or by
- * generating it again with its saved settings.
- */
-export function datasetCanRefresh(
-  dataset: DatasetInfo | undefined, settings: ScenarioDatasetSourceSettings | undefined,
-): boolean {
-  return datasetCanDownload(dataset, settings) || Boolean(dataset?.regeneration_available)
-}
-
-/** Whether Regenerate generates a dataset again with its saved settings, because no provider downloads it. */
-export function datasetRegenerates(
-  dataset: DatasetInfo | undefined, settings: ScenarioDatasetSourceSettings | undefined,
-): boolean {
-  return Boolean(dataset?.regeneration_available) && !datasetCanDownload(dataset, settings)
 }
 
 /**
@@ -119,7 +73,7 @@ export function datasetsNeedingImport(
   if (!listingReady) return []
   return names.filter((name) => {
     const dataset = datasets.find((item) => item.name === name)
-    return !dataset?.loaded && !datasetCanRefresh(dataset, settingsFor(name))
+    return !dataset?.loaded && !datasetHasProvider(dataset, settingsFor(name))
   })
 }
 
@@ -132,9 +86,9 @@ export function parseCaseLimit(text: string): number | null {
 export function datasetSize(
   dataset: DatasetInfo | undefined, limit: ScenarioDatasetSettings['max_total'],
 ): string {
-  const count = dataset?.loaded ? dataset.logical_examples : null
+  const count = dataset?.loaded ? dataset.seed_group_count : null
   if (limit === 'all') return count != null
-    ? `${count.toLocaleString()} examples`
+    ? counted(count, 'seed group')
     : dataset?.loaded ? 'Loaded' : 'Not loaded'
   return count != null
     ? `Up to ${Math.min(limit, count).toLocaleString()} of ${count.toLocaleString()}`
