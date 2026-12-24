@@ -371,7 +371,7 @@ test('native round-robin weights step once and preserve bounds and integer valid
   await expect(dialog.getByRole('alert')).toContainText('Weight must be a whole number')
 })
 
-test('shared stepper preserves decimal steps, boundaries, disabled state, and reset', async ({ page }) => {
+test('shared stepper preserves decimal steps, boundaries, disabled state, and reset @dev-server', async ({ page }) => {
   await page.goto('/e2e/fixtures/numeric-controls.html')
   const input = page.getByRole('spinbutton', { name: 'Fractional step', exact: true })
   await expect(input).toHaveValue('0.5')

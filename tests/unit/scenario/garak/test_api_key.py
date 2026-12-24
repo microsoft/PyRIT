@@ -130,8 +130,7 @@ class TestApiKey:
                 scenario=ApiKey(),
                 target=mock_objective_target,
                 corpus_seeds=corpus_seeds,
-                # A random sample can leave out every GetKey request, and then nothing uses the converter.
-                seed_groups=SeedGroupQuery(max_seed_groups="all"),
+                techniques=[ApiKeyTechnique.GetKey],
                 technique_converters={ApiKeyTechnique.GetKey.value: [AudioEchoConverter()]},
             )
 
