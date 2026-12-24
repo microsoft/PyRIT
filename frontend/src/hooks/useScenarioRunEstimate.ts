@@ -4,7 +4,6 @@ import { mapScenarioRunEstimate } from '@/components/Scenarios/scenarioRunEstima
 import { scenariosApi } from '@/services/api'
 import { apiErrorMessage, toApiError } from '@/services/errors'
 import type {
-  ScenarioDatasetSettings,
   ScenarioRunEstimateResult,
   ScenarioRunEstimateState,
   ScenarioRunSizeEstimateRequest,
@@ -19,8 +18,8 @@ const REJECTED_CONFIGURATION_LABEL = 'Fix the configuration to request an estima
 type SuccessfulEstimateResult = Extract<ScenarioRunEstimateResult, { status: 'available' | 'conditional' }>
 
 /** The backend answer for one request key. */
-export type EstimateRequestState =
-  | { status: 'resolved', requestKey: string, result: ScenarioRunEstimateResult, datasetSettings?: ScenarioDatasetSettings | undefined }
+type EstimateRequestState =
+  | { status: 'resolved', requestKey: string, result: ScenarioRunEstimateResult }
   | { status: 'error', requestKey: string, error: string, httpStatus: number | null }
 
 interface UseScenarioRunEstimateInput {
@@ -40,15 +39,11 @@ export interface ScenarioRunEstimate {
   state: ScenarioRunEstimateState
   /** The latest dataset projection from the backend, if any. */
   datasetProjection: ScenarioRunSizeEstimateResponse | null
-  /** The backend answer for the current request, or null while it's pending. */
-  current: EstimateRequestState | null
-  /** The server's message when it rejected the current request's configuration (HTTP 400 or 422), else null. */
-  rejection: string | null
   /** Estimate the current request again, such as after what the server rejected is fixed outside the form. */
   retry: () => void
 }
 
-function isRejection(state: EstimateRequestState | null): state is Extract<EstimateRequestState, { status: 'error' }> {
+function isRejection(state: EstimateRequestState | null): boolean {
   // A 400 or 422 rejects the configuration itself; the backend is working.
   return state?.status === 'error' && (state.httpStatus === 400 || state.httpStatus === 422)
 }
@@ -93,7 +88,7 @@ export function useScenarioRunEstimate({
           if (isStale()) return
           const result = mapScenarioRunEstimate(response)
           setDatasetProjection(response)
-          setRequestState({ status: 'resolved', requestKey, result, datasetSettings: response.effective_datasets })
+          setRequestState({ status: 'resolved', requestKey, result })
           if (result.status === 'available' || result.status === 'conditional') {
             setLastGoodEstimate(result)
           }
@@ -133,8 +128,6 @@ export function useScenarioRunEstimate({
   return {
     state: estimateState({ invalidReason: request === null ? invalidReason : null, current, lastGoodEstimate }),
     datasetProjection,
-    current,
-    rejection: isRejection(current) ? current.error : null,
     retry,
   }
 }

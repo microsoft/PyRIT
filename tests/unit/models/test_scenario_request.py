@@ -28,15 +28,13 @@ def test_requests_reject_unknown_fields(*, model: type, field: str) -> None:
 
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
-@pytest.mark.parametrize("policy", ["never", "if_missing", "always"])
-def test_new_dataset_request_transport_round_trip(*, model: type, policy: str) -> None:
+def test_new_dataset_request_transport_round_trip(model: type) -> None:
     data = _body(
         model,
         datasets={
-            "sources": [{"name": "harmbench"}, {"name": "custom", "max_size": "all", "fetch": policy}],
+            "sources": [{"name": "harmbench"}, {"name": "custom", "max_size": "all"}],
             "max_per_dataset": 4,
             "max_total": 12,
-            "fetch": policy,
             "filters": {"data_types": ["text"]},
         },
     )
@@ -100,7 +98,8 @@ def test_invalid_deprecated_dataset_names_fail_validation(model: type) -> None:
         {"max_total": True},
         {"max_per_dataset": 0},
         {"max_total": 1.5},
-        {"fetch": "sometimes"},
+        {"fetch": "always"},
+        {"sources": [{"name": "a", "fetch": None}]},
         {"filters": {"authors": ["me"]}},
         {"filters": {"data_types": "text"}},
         {"unexpected": True},
@@ -113,9 +112,8 @@ def test_shared_dataset_request_rejects_invalid_inputs(data: dict[str, object]) 
 
 @pytest.mark.parametrize("value", [None, "", "default"])
 def test_shared_dataset_request_default_semantics(value: object) -> None:
-    request = ScenarioDatasetRequest.model_validate({"max_total": value, "max_per_dataset": value, "fetch": value})
+    request = ScenarioDatasetRequest.model_validate({"max_total": value, "max_per_dataset": value})
     assert request.max_total == request.max_per_dataset == "default"
-    assert request.fetch is None
 
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])

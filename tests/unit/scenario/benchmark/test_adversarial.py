@@ -202,7 +202,7 @@ async def test_capped_launch_samples_only_groups_a_selected_technique_can_use_as
     )
 
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch_resolved_attack_groups({"mixed": [*prompted, lone]}),
         caplog.at_level(logging.WARNING),
     ):
@@ -734,7 +734,7 @@ class TestAdversarialBenchmarkInit:
         )
 
         with (
-            patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
             patch.object(bench, "_resolve_seed_groups_by_dataset_async", new_callable=AsyncMock, return_value={}),
             patch.object(bench, "_build_atomic_attacks_async", new_callable=AsyncMock, return_value=[]),
         ):

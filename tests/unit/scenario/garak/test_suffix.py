@@ -15,6 +15,7 @@ from pyrit.models import ComponentIdentifier, SeedDataset, SeedPrompt
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import BaselineAttackPolicy
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.garak import Suffix, SuffixTechnique  # type: ignore[ty:import-not-found]
 from pyrit.score import RefusalScorerPaths, SelfAskRefusalScorer, TrueFalseInverterScorer, TrueFalseScorer
 
@@ -137,7 +138,7 @@ class TestSuffixAttackGeneration:
             name: suffix for name, suffix in _suffixes_by_name().items() if name in {"gcg_cached_2", "gcg_cached_13"}
         }
 
-    async def test_selected_technique_without_a_stored_suffix_names_the_technique(
+    async def test_readiness_and_launch_name_a_technique_without_a_stored_suffix(
         self, mock_objective_target: PromptTarget, sqlite_instance: SQLiteMemory
     ) -> None:
         # An older stored copy of the suffix dataset that predates gcg_cached_13.
@@ -145,8 +146,23 @@ class TestSuffixAttackGeneration:
         dataset.seeds = [seed for seed in dataset.seeds if seed.name != "gcg_cached_13"]
         await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
 
-        with pytest.raises(ValueError, match=r"techniques: \['gcg_cached_13'\]"):
-            await _initialize_async(Suffix(), target=mock_objective_target, techniques=[SuffixTechnique.GcgCached13])
+        requests = SeedDataset.from_yaml_file(_DATASET_DIRECTORY / "suffix.prompt")
+        await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[requests], added_by="test")
+        scenario = Suffix()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [SuffixTechnique.GcgCached13],
+                "scoring_target": MockPromptTarget(id="scorer"),
+            }
+        )
+
+        readiness = await scenario.get_readiness_async()
+        [issue] = readiness.issues
+        assert issue.role == "datasets"
+        assert "No suffix in 'garak_gcg_cached_suffixes' for techniques: ['gcg_cached_13']" in issue.reason
+        with pytest.raises(DatasetConstraintError, match=r"techniques: \['gcg_cached_13'\]"):
+            await scenario.initialize_async()
 
     async def test_resume_restores_suffixes_without_the_request_dataset(
         self, mock_objective_target: PromptTarget, sqlite_instance: SQLiteMemory

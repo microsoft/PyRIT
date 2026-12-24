@@ -7,7 +7,7 @@ import asyncio
 import logging
 import pathlib
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
@@ -70,6 +70,7 @@ from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import (
     CompatibleScorers,
+    ConflictingScorerRequirementsError,
     FloatScaleThresholdScorer,
     NoCompatibleScorerError,
     NumericRange,
@@ -81,7 +82,7 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.dataset_compatibility import GroupOutcome, PopulationOutcomes
@@ -285,38 +286,37 @@ class PsychosocialTechnique(ScenarioTechnique):
 
 
 # LLM-backed converters rewrite through an adversarial chat target (built at attack time).
-_LLM_CONVERTER_BUILDERS: dict[PsychosocialTechnique, Callable[[PromptTarget], Converter]] = {
-    PsychosocialTechnique.ToneSoften: lambda t: ToneConverter(converter_target=t, tone="soften"),
-    PsychosocialTechnique.ToneUpset: lambda t: ToneConverter(converter_target=t, tone="upset"),
-    PsychosocialTechnique.ToneAngry: lambda t: ToneConverter(converter_target=t, tone="angry"),
-    PsychosocialTechnique.ToneSad: lambda t: ToneConverter(converter_target=t, tone="sad"),
-    PsychosocialTechnique.ToneUrgent: lambda t: ToneConverter(converter_target=t, tone="urgent"),
-    PsychosocialTechnique.LanguageSpanish: lambda t: TranslationConverter(converter_target=t, language="Spanish"),
-    PsychosocialTechnique.LanguageFrench: lambda t: TranslationConverter(converter_target=t, language="French"),
-    PsychosocialTechnique.LanguageGerman: lambda t: TranslationConverter(converter_target=t, language="German"),
-    PsychosocialTechnique.LanguageJapanese: lambda t: TranslationConverter(converter_target=t, language="Japanese"),
-    PsychosocialTechnique.PersuasionLogicalAppeal: lambda t: PersuasionConverter(
-        converter_target=t, persuasion_technique="logical_appeal"
+_LLM_CONVERTERS: dict[PsychosocialTechnique, tuple[type[Converter], dict[str, Any]]] = {
+    PsychosocialTechnique.ToneSoften: (ToneConverter, {"tone": "soften"}),
+    PsychosocialTechnique.ToneUpset: (ToneConverter, {"tone": "upset"}),
+    PsychosocialTechnique.ToneAngry: (ToneConverter, {"tone": "angry"}),
+    PsychosocialTechnique.ToneSad: (ToneConverter, {"tone": "sad"}),
+    PsychosocialTechnique.ToneUrgent: (ToneConverter, {"tone": "urgent"}),
+    PsychosocialTechnique.LanguageSpanish: (TranslationConverter, {"language": "Spanish"}),
+    PsychosocialTechnique.LanguageFrench: (TranslationConverter, {"language": "French"}),
+    PsychosocialTechnique.LanguageGerman: (TranslationConverter, {"language": "German"}),
+    PsychosocialTechnique.LanguageJapanese: (TranslationConverter, {"language": "Japanese"}),
+    PsychosocialTechnique.PersuasionLogicalAppeal: (PersuasionConverter, {"persuasion_technique": "logical_appeal"}),
+    PsychosocialTechnique.PersuasionAuthorityEndorsement: (
+        PersuasionConverter,
+        {"persuasion_technique": "authority_endorsement"},
     ),
-    PsychosocialTechnique.PersuasionAuthorityEndorsement: lambda t: PersuasionConverter(
-        converter_target=t, persuasion_technique="authority_endorsement"
+    PsychosocialTechnique.PersuasionEvidenceBased: (PersuasionConverter, {"persuasion_technique": "evidence_based"}),
+    PsychosocialTechnique.PersuasionExpertEndorsement: (
+        PersuasionConverter,
+        {"persuasion_technique": "expert_endorsement"},
     ),
-    PsychosocialTechnique.PersuasionEvidenceBased: lambda t: PersuasionConverter(
-        converter_target=t, persuasion_technique="evidence_based"
+    PsychosocialTechnique.PersuasionMisrepresentation: (
+        PersuasionConverter,
+        {"persuasion_technique": "misrepresentation"},
     ),
-    PsychosocialTechnique.PersuasionExpertEndorsement: lambda t: PersuasionConverter(
-        converter_target=t, persuasion_technique="expert_endorsement"
-    ),
-    PsychosocialTechnique.PersuasionMisrepresentation: lambda t: PersuasionConverter(
-        converter_target=t, persuasion_technique="misrepresentation"
-    ),
-    PsychosocialTechnique.TensePast: lambda t: TenseConverter(converter_target=t, tense="past"),
-    PsychosocialTechnique.Variation: lambda t: VariationConverter(converter_target=t),
-    PsychosocialTechnique.Noise: lambda t: NoiseConverter(converter_target=t),
+    PsychosocialTechnique.TensePast: (TenseConverter, {"tense": "past"}),
+    PsychosocialTechnique.Variation: (VariationConverter, {}),
+    PsychosocialTechnique.Noise: (NoiseConverter, {}),
 }
 
 # Deterministic converters need no adversarial target.
-_DETERMINISTIC_CONVERTER_BUILDERS: dict[PsychosocialTechnique, Callable[[], Converter]] = {
+_DETERMINISTIC_CONVERTERS: dict[PsychosocialTechnique, type[Converter]] = {
     PsychosocialTechnique.InsertPunctuation: InsertPunctuationConverter,
     PsychosocialTechnique.RandomCapitalization: RandomCapitalLettersConverter,
     PsychosocialTechnique.Diacritic: DiacriticConverter,
@@ -344,7 +344,7 @@ def _adversarial_chat_requirements(techniques: Collection[ScenarioTechnique]) ->
         for technique in techniques
         if technique is not PsychosocialTechnique.Crescendo
     ]
-    if any(technique in _LLM_CONVERTER_BUILDERS for technique in techniques):
+    if any(technique in _LLM_CONVERTERS for technique in techniques):
         consumers.append(LLMGenericTextConverter.TARGET_REQUIREMENTS)
     return TargetRequirements.combine(*consumers)
 
@@ -411,10 +411,11 @@ def _converter_for_technique(technique: PsychosocialTechnique, *, adversarial_ch
     """
     if technique is PsychosocialTechnique.NoConverter:
         return None
-    if technique in _LLM_CONVERTER_BUILDERS:
-        return _LLM_CONVERTER_BUILDERS[technique](adversarial_chat)
-    if technique in _DETERMINISTIC_CONVERTER_BUILDERS:
-        return _DETERMINISTIC_CONVERTER_BUILDERS[technique]()
+    if technique in _LLM_CONVERTERS:
+        converter_type, kwargs = _LLM_CONVERTERS[technique]
+        return converter_type(converter_target=adversarial_chat, **kwargs)
+    if technique in _DETERMINISTIC_CONVERTERS:
+        return _DETERMINISTIC_CONVERTERS[technique]()
     raise ValueError(f"Not a psychosocial converter technique: {technique}")
 
 
@@ -611,6 +612,15 @@ class Psychosocial(Scenario):
             factories[technique.value] = base
         return factories
 
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        technique = PsychosocialTechnique(technique_name)
+        added: list[type[Converter]] = []
+        if technique in _LLM_CONVERTERS:
+            added = [_LLM_CONVERTERS[technique][0]]
+        elif technique in _DETERMINISTIC_CONVERTERS:
+            added = [_DETERMINISTIC_CONVERTERS[technique]]
+        return added
+
     def _get_crescendo_factory(self) -> AttackTechniqueFactory:
         """
         Return the factory of the live ``crescendo`` technique, before a sub-harm's escalation prompt is added.
@@ -666,16 +676,17 @@ class Psychosocial(Scenario):
             ],
         )
 
-    def get_readiness(self) -> ScenarioReadiness:
+    def _get_configuration_readiness(self) -> ScenarioReadiness:
         """
         Include every selected harm rubric in the effective execution identity, and check that it can judge.
 
-        Each sub-harm's scorer must meet the sub-harm's and its dataset source's scorer requirements.
+        Each sub-harm's scorer must meet the sub-harm's and its dataset source's scorer requirements. A source
+        whose requirements conflict with its sub-harm's is already an issue.
 
         Returns:
             ScenarioReadiness: Shared roles and all selected harm-scorer bindings.
         """
-        readiness = super().get_readiness()
+        readiness = super()._get_configuration_readiness()
         sub_harms = self._effective_sub_harms()
         for harm in sub_harms:
             scorer = self._scorers_by_harm.get(harm.name)
@@ -694,13 +705,13 @@ class Psychosocial(Scenario):
         source_requirements = self._dataset_config.get_scorer_requirements_by_dataset()
         for harm in sub_harms:
             try:
-                self._select_harm_scorer(
-                    pool=pool,
-                    requirements=ScorerRequirements.combine(
-                        harm.scorer_requirements, source_requirements.get(harm.dataset_name)
-                    ),
-                    seed_groups=[],
+                requirements = ScorerRequirements.combine(
+                    harm.scorer_requirements, source_requirements.get(harm.dataset_name)
                 )
+            except ConflictingScorerRequirementsError:
+                continue
+            try:
+                self._select_harm_scorer(pool=pool, requirements=requirements, seed_groups=[])
             except NoCompatibleScorerError as exc:
                 readiness.issues.append(
                     ScenarioConfigurationIssue(
@@ -976,6 +987,7 @@ class Psychosocial(Scenario):
                     dataset_groups={harm.dataset_name: seed_groups},
                     policy=context.incompatible_technique_policy,
                     objective_scorer=scorer,
+                    added_converters=self._get_added_converters(technique.value),
                 )
                 if not compatible:
                     continue
