@@ -14,6 +14,7 @@ from typing_extensions import TypeVar
 from pyrit.common import print_deprecation_message
 from pyrit.models.component_spec import RegisteredComponentReference  # noqa: TC001 (runtime-required by Pydantic)
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
+from pyrit.models.identifiers.seed_identifier import compute_seed_group_hash
 from pyrit.models.messages.conversation_reference import ConversationReference, ConversationType
 from pyrit.models.messages.message_piece import MessagePiece
 from pyrit.models.results.strategy_result import StrategyResult
@@ -195,7 +196,7 @@ class AttackResult(StrategyResult, Generic[_ResponsePieceT, _ScoreT]):
 
     # Composite identifier combining the attack strategy identity with
     # seed identifiers from the dataset.
-    # Contains the attack strategy as children["attack"] plus optional seeds.
+    # Contains the attack strategy under children["attack_technique"] plus optional seeds.
     atomic_attack_identifier: ComponentIdentifier | None = None
 
     # Evidence
@@ -317,16 +318,26 @@ class AttackResult(StrategyResult, Generic[_ResponsePieceT, _ScoreT]):
         name = self.metadata.get(self.TECHNIQUE_NAME_METADATA_KEY)
         return name if isinstance(name, str) and name else None
 
+    @property
+    def logical_seed_group_id(self) -> str | None:
+        """
+        The ``AttackSeedGroup.logical_id`` of the seed group this result ran, or None if it recorded no seeds.
+
+        This can differ from ``attribution_data["seed_group_id"]``, which names the group the result counts toward.
+        """
+        if self.atomic_attack_identifier is None:
+            return None
+        seed_identifiers = self.atomic_attack_identifier.get_child_list("seed_identifiers")
+        return compute_seed_group_hash(seed_identifiers) if seed_identifiers else None
+
     def get_attack_strategy_identifier(self) -> ComponentIdentifier | None:
         """
         Return the attack strategy identifier from the composite atomic identifier.
 
         This replaces the removed ``attack_identifier`` property.
         Extracts the ``"attack"`` child from the nested ``"attack_technique"`` child
-        of ``atomic_attack_identifier``.
-
-        Falls back to ``children["attack"]`` for rows created before the nested
-        structure was introduced.
+        of ``atomic_attack_identifier``. Stored rows that recorded the attack directly
+        under the atomic identifier were nested by memory migrations.
 
         Returns:
             ComponentIdentifier | None: The attack strategy identifier, or ``None`` if
@@ -336,10 +347,7 @@ class AttackResult(StrategyResult, Generic[_ResponsePieceT, _ScoreT]):
         if self.atomic_attack_identifier is None:
             return None
         technique = self.atomic_attack_identifier.get_child("attack_technique")
-        if technique is not None:
-            return technique.get_child("attack")
-        # Fallback for pre-nesting rows that had children["attack"] directly.
-        return self.atomic_attack_identifier.get_child("attack")
+        return technique.get_child("attack") if technique is not None else None
 
     def get_conversations_by_type(self, conversation_type: ConversationType) -> list[ConversationReference]:
         """

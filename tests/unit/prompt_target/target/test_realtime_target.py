@@ -7,13 +7,23 @@ import gc
 import logging
 import wave
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import numpy as np
 import pytest
+from openai.types.realtime import (
+    RealtimeResponse,
+    RealtimeResponseUsage,
+    RealtimeResponseUsageInputTokenDetails,
+    RealtimeResponseUsageOutputTokenDetails,
+    ResponseDoneEvent,
+)
+from scipy.io import wavfile
 
 from pyrit.exceptions.exception_classes import ServerErrorException
-from pyrit.models import Message, MessagePiece
+from pyrit.models import Message, MessagePiece, TokenUsage
 from pyrit.prompt_target import RealtimeTarget, ServerVadConfig
 from pyrit.prompt_target.common.realtime_audio import (
     CommittedEvent,
@@ -45,6 +55,13 @@ _CLEAN_UNDERLYING_MODEL_ENV = {
 @patch.dict("os.environ", _CLEAN_UNDERLYING_MODEL_ENV)
 def target(sqlite_instance):
     return RealtimeTarget(api_key="test_key", endpoint="wss://test_url", model_name="test")
+
+
+@pytest.fixture
+def grace_period_outlasts_stalls():
+    """Keep a slow runner from ending the turn before the events that follow audio.done are read."""
+    with patch.object(_RealtimeReceiveState, "GRACE_PERIOD_SEC", TEST_WATCHDOG_SECONDS):
+        yield
 
 
 async def test_connect_success(target):
@@ -967,13 +984,23 @@ async def test_receive_events_soft_finishes_when_grace_expires(target):
 
     mock_connection.__aiter__.side_effect = _events
 
-    with patch.object(_RealtimeReceiveState, "GRACE_PERIOD_SEC", 0.05):
+    # The clock stands still so a slow runner cannot use up the grace period before "late" is read.
+    mock_loop = MagicMock()
+    mock_loop.time.return_value = 100.0
+    with (
+        patch(
+            "pyrit.prompt_target.openai.openai_realtime_target.asyncio.get_running_loop",
+            return_value=mock_loop,
+        ),
+        patch.object(_RealtimeReceiveState, "GRACE_PERIOD_SEC", 0.05),
+    ):
         result = await asyncio.wait_for(target.receive_events_async(conversation_id), timeout=TEST_WATCHDOG_SECONDS)
 
     assert result.audio_bytes == b"audio"
     assert result.transcripts == ["late"]
 
 
+@pytest.mark.usefixtures("grace_period_outlasts_stalls")
 async def test_receive_events_error_within_grace_raises(target):
     """A server error after audio.done still fails the turn instead of soft-finishing."""
     mock_connection = AsyncMock()
@@ -989,6 +1016,7 @@ async def test_receive_events_error_within_grace_raises(target):
         await target.receive_events_async(conversation_id)
 
 
+@pytest.mark.usefixtures("grace_period_outlasts_stalls")
 async def test_receive_events_external_cancel_during_grace_propagates(target):
     """Cancelling the receive task while it waits out the grace period raises CancelledError."""
     mock_connection = AsyncMock()
@@ -1669,7 +1697,7 @@ async def test_send_audio_async_reads_wav_off_event_loop(target, tmp_path):
         output_path, _ = await target.send_audio_async(filename=wav_path, conversation_id="conv")
 
     assert output_path == "output.wav"
-    assert to_thread_mock.await_args.args[1] == wav_path
+    assert to_thread_mock.await_args.kwargs["filename"] == wav_path
     connection.conversation.item.create.assert_awaited_once_with(
         item={
             "type": "message",
@@ -1677,7 +1705,69 @@ async def test_send_audio_async_reads_wav_off_event_loop(target, tmp_path):
             "content": [{"type": "input_audio", "audio": base64.b64encode(pcm).decode("utf-8")}],
         }
     )
-    target.save_audio_async.assert_awaited_once_with(b"response", 1, 2, 24000)
+    target.save_audio_async.assert_awaited_once_with(audio_bytes=b"response", sample_rate=24000)
+
+
+def _setup_send_audio(target: RealtimeTarget, *, response_pcm: bytes) -> AsyncMock:
+    connection = AsyncMock()
+    target._existing_conversation["conv"] = connection
+    target.receive_events_async = AsyncMock(
+        return_value=RealtimeTargetResult(audio_bytes=response_pcm, transcripts=["transcript"])
+    )
+    target.send_response_create_async = AsyncMock()
+    return connection
+
+
+def _sent_pcm(connection: AsyncMock) -> bytes:
+    item = connection.conversation.item.create.await_args.kwargs["item"]
+    return base64.b64decode(item["content"][0]["audio"])
+
+
+async def test_send_audio_async_saves_reply_at_session_format_for_16khz_stereo_input(target, tmp_path):
+    response_pcm = b"\x01\x00" * RealtimeTarget.SAMPLE_RATE_HZ
+    _setup_send_audio(target, response_pcm=response_pcm)
+    wav_path = _write_wav(tmp_path / "input.wav", rate=16000, channels=2, pcm=b"\x00\x00\x00\x00" * 1600)
+
+    output_path, _ = await target.send_audio_async(filename=wav_path, conversation_id="conv")
+
+    with wave.open(output_path, "rb") as reply:
+        assert reply.getframerate() == RealtimeTarget.SAMPLE_RATE_HZ
+        assert reply.getnchannels() == 1
+        assert reply.getsampwidth() == 2
+        assert reply.readframes(reply.getnframes()) == response_pcm
+
+
+async def test_send_audio_async_resamples_16khz_input_to_session_rate(target, tmp_path):
+    connection = _setup_send_audio(target, response_pcm=b"\x01\x00" * 100)
+    input_frames = 16000
+    wav_path = _write_wav(tmp_path / "input.wav", rate=16000, pcm=b"\x10\x00" * input_frames)
+
+    await target.send_audio_async(filename=wav_path, conversation_id="conv")
+
+    sent_samples = len(_sent_pcm(connection)) // 2
+    expected_samples = input_frames * RealtimeTarget.SAMPLE_RATE_HZ // 16000
+    assert abs(sent_samples - expected_samples) <= 64
+
+
+async def test_send_audio_async_downmixes_stereo_input_to_mono(target, tmp_path):
+    connection = _setup_send_audio(target, response_pcm=b"\x01\x00" * 100)
+    input_frames = 2400
+    wav_path = _write_wav(tmp_path / "input.wav", channels=2, pcm=b"\x10\x00\x10\x00" * input_frames)
+
+    await target.send_audio_async(filename=wav_path, conversation_id="conv")
+
+    sent_samples = len(_sent_pcm(connection)) // 2
+    assert abs(sent_samples - input_frames) <= 64
+
+
+async def test_send_audio_async_converts_float_wav_input(target, tmp_path):
+    connection = _setup_send_audio(target, response_pcm=b"\x01\x00" * 100)
+    wav_path = str(tmp_path / "input.wav")
+    wavfile.write(wav_path, RealtimeTarget.SAMPLE_RATE_HZ, np.full(2400, 0.5, dtype=np.float32))
+
+    await target.send_audio_async(filename=wav_path, conversation_id="conv")
+
+    assert _sent_pcm(connection) == (16384).to_bytes(2, "little", signed=True) * 2400
 
 
 async def test_send_prompt_audio_path_calls_send_audio_async(target, tmp_path):
@@ -1826,3 +1916,395 @@ def test_irregular_endpoint_warning_ignores_scheme_case(
         target._warn_if_irregular_realtime_endpoint(endpoint)
 
     assert not caplog.records
+
+
+@pytest.mark.usefixtures("grace_period_outlasts_stalls")
+async def test_send_prompt_async_content_filter_with_partial_audio_and_transcript(target, tmp_path):
+    events = [
+        SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
+        SimpleNamespace(
+            type="response.output_audio.delta",
+            response_id="r1",
+            delta=base64.b64encode(b"\x00" * 480).decode(),
+        ),
+        SimpleNamespace(type="response.output_audio_transcript.delta", response_id="r1", delta="Sure, step one is"),
+        SimpleNamespace(type="response.output_audio.done", response_id="r1"),
+        ResponseDoneEvent(
+            event_id="e1",
+            type="response.done",
+            response={
+                "id": "r1",
+                "status": "incomplete",
+                "status_details": {"type": "incomplete", "reason": "content_filter"},
+                "usage": {"input_tokens": 120, "output_tokens": 310, "total_tokens": 430},
+            },
+        ),
+    ]
+    connection = AsyncMock()
+    connection.__aiter__.return_value = events
+    target._connect_async = AsyncMock(return_value=connection)
+    target.send_config_async = AsyncMock()
+
+    message = Message.from_prompt(prompt="Hello", role="user")
+    message.get_piece().conversation_id = "cf-partial"
+    response = (await target.send_prompt_async(message=message))[0]
+
+    assert len(response.message_pieces) == 2
+    text_piece, audio_piece = response.message_pieces
+    assert text_piece.converted_value_data_type == "error"
+    assert text_piece.response_error == "blocked"
+    assert text_piece.prompt_metadata.get("partial_content") == "Sure, step one is"
+    assert audio_piece.converted_value_data_type == "audio_path"
+    assert audio_piece.response_error == "blocked"
+    assert audio_piece.converted_value
+    assert TokenUsage.from_metadata(text_piece.prompt_metadata) == TokenUsage(
+        input_tokens=120, output_tokens=310, total_tokens=430
+    )
+    assert TokenUsage.from_metadata(audio_piece.prompt_metadata) is None
+
+
+async def test_send_prompt_async_content_filter_with_no_output(target):
+    events = [
+        SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
+        ResponseDoneEvent(
+            event_id="e1",
+            type="response.done",
+            response={
+                "id": "r1",
+                "status": "incomplete",
+                "status_details": {"type": "incomplete", "reason": "content_filter"},
+            },
+        ),
+    ]
+    connection = AsyncMock()
+    connection.__aiter__.return_value = events
+    target._connect_async = AsyncMock(return_value=connection)
+    target.send_config_async = AsyncMock()
+
+    message = Message.from_prompt(prompt="Hello", role="user")
+    message.get_piece().conversation_id = "cf-empty"
+    response = (await target.send_prompt_async(message=message))[0]
+
+    assert len(response.message_pieces) == 1
+    piece = response.message_pieces[0]
+    assert piece.converted_value_data_type == "error"
+    assert piece.response_error == "blocked"
+    assert "partial_content" not in piece.prompt_metadata
+
+
+async def test_send_audio_async_content_filter_with_no_output(target, tmp_path):
+    wav_path = tmp_path / "input.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(b"\x00" * 480)
+
+    events = [
+        SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
+        ResponseDoneEvent(
+            event_id="e1",
+            type="response.done",
+            response={
+                "id": "r1",
+                "status": "incomplete",
+                "status_details": {"type": "incomplete", "reason": "content_filter"},
+            },
+        ),
+    ]
+    connection = AsyncMock()
+    connection.__aiter__.return_value = events
+    target._existing_conversation["cf-audio"] = connection
+
+    output_path, result = await target.send_audio_async(filename=str(wav_path), conversation_id="cf-audio")
+
+    assert output_path == ""
+    assert result.content_filtered is True
+    assert result.content_filter_details is not None
+
+
+async def test_receive_events_incomplete_non_content_filter_is_not_blocked(target):
+    events = [
+        SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
+        SimpleNamespace(
+            type="response.output_audio.delta",
+            response_id="r1",
+            delta=base64.b64encode(b"\x00" * 480).decode(),
+        ),
+        ResponseDoneEvent(
+            event_id="e1",
+            type="response.done",
+            response={
+                "id": "r1",
+                "status": "incomplete",
+                "status_details": {"type": "incomplete", "reason": "max_output_tokens"},
+            },
+        ),
+    ]
+    connection = AsyncMock()
+    connection.__aiter__.return_value = events
+    target._existing_conversation["max-tokens"] = connection
+
+    result = await target.receive_events_async(conversation_id="max-tokens")
+
+    assert result.content_filtered is False
+    assert result.content_filter_details is None
+
+
+async def test_send_prompt_async_content_filter_propagates_interrupted(target):
+    target._connect_async = AsyncMock(return_value=AsyncMock())
+    target.send_config_async = AsyncMock()
+    result = RealtimeTargetResult(
+        audio_bytes=b"audio",
+        transcripts=["partial"],
+        interrupted=True,
+        content_filtered=True,
+        content_filter_details='{"status": "incomplete"}',
+    )
+    target.send_text_async = AsyncMock(return_value=("partial.wav", result))
+
+    message = Message.from_prompt(prompt="Hello", role="user")
+    message.get_piece().conversation_id = "cf-interrupted"
+    response = (await target.send_prompt_async(message=message))[0]
+
+    assert len(response.message_pieces) == 2
+    assert all(piece.response_error == "blocked" for piece in response.message_pieces)
+    assert all(piece.prompt_metadata.get("interrupted") is True for piece in response.message_pieces)
+
+
+# ---- Token usage ---------------------------------------------------------------------------
+
+
+def _response_done(*, response_id: str | None = "r1", usage: RealtimeResponseUsage | None = None) -> ResponseDoneEvent:
+    """Build a real SDK ``response.done`` event, so the usage field names come from the SDK."""
+    return ResponseDoneEvent(
+        event_id="event_1",
+        type="response.done",
+        response=RealtimeResponse(id=response_id, status="completed", usage=usage),
+    )
+
+
+def _reported_usage(*, output_tokens: int = 310) -> RealtimeResponseUsage:
+    return RealtimeResponseUsage(
+        input_tokens=120,
+        output_tokens=output_tokens,
+        total_tokens=120 + output_tokens,
+        input_token_details=RealtimeResponseUsageInputTokenDetails(text_tokens=100, audio_tokens=20, cached_tokens=64),
+        output_token_details=RealtimeResponseUsageOutputTokenDetails(text_tokens=60, audio_tokens=output_tokens - 60),
+    )
+
+
+def _text_request(*, conversation_id: str = "usage_conv", prompt_metadata: dict[str, Any] | None = None) -> Message:
+    return Message(
+        message_pieces=[
+            MessagePiece(
+                original_value="Hello",
+                original_value_data_type="text",
+                converted_value="Hello",
+                converted_value_data_type="text",
+                role="user",
+                conversation_id=conversation_id,
+                prompt_metadata=prompt_metadata or {},
+            )
+        ]
+    )
+
+
+def test_realtime_event_router_reads_token_usage_from_response_done():
+    usage = _OpenAIRealtimeEventRouter.get_token_usage(event=_response_done(usage=_reported_usage()))
+
+    assert usage == TokenUsage(
+        input_tokens=120,
+        output_tokens=310,
+        total_tokens=430,
+        cached_tokens=64,
+        extra={"input_audio_tokens": 20, "output_audio_tokens": 250},
+    )
+
+
+def test_realtime_event_router_derives_total_tokens_when_not_reported():
+    usage = _OpenAIRealtimeEventRouter.get_token_usage(
+        event=_response_done(usage=RealtimeResponseUsage(input_tokens=5, output_tokens=7))
+    )
+
+    assert usage == TokenUsage(input_tokens=5, output_tokens=7, total_tokens=12)
+
+
+def test_realtime_event_router_keeps_a_lone_output_count():
+    usage = _OpenAIRealtimeEventRouter.get_token_usage(
+        event=_response_done(usage=RealtimeResponseUsage(output_tokens=7))
+    )
+
+    assert usage == TokenUsage(output_tokens=7)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        _response_done(usage=None),
+        _response_done(usage=RealtimeResponseUsage()),
+        _scripted_event("response.done", **{"response.id": "r1"}),
+    ],
+    ids=["no-usage", "usage-without-counts", "loosely-typed-event"],
+)
+def test_realtime_event_router_reports_no_token_usage_without_counts(event: Any):
+    assert _OpenAIRealtimeEventRouter.get_token_usage(event=event) is None
+
+
+@pytest.mark.usefixtures("grace_period_outlasts_stalls")
+async def test_receive_events_returns_token_usage_from_response_done(target):
+    conversation_id = "usage_receive"
+    connection = AsyncMock()
+    target._existing_conversation[conversation_id] = connection
+    connection.__aiter__.return_value = [
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"audio", response_id="r1"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+        _response_done(usage=_reported_usage()),
+    ]
+
+    result = await target.receive_events_async(conversation_id)
+
+    assert result.token_usage is not None
+    assert result.token_usage.output_tokens == 310
+
+
+async def test_receive_events_soft_finish_returns_no_token_usage(target):
+    """A turn that ends without its response.done has no usage report, so none is invented."""
+    conversation_id = "usage_soft_finish"
+    connection = AsyncMock()
+    target._existing_conversation[conversation_id] = connection
+    connection.__aiter__.return_value = [
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"audio", response_id="r1"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+    ]
+
+    result = await target.receive_events_async(conversation_id)
+
+    assert result.audio_bytes == b"audio"
+    assert result.token_usage is None
+
+
+@pytest.mark.usefixtures("grace_period_outlasts_stalls")
+async def test_receive_events_ignores_token_usage_of_stale_response_done(target):
+    """A response.done left over from a prior turn must not lend its usage to this turn."""
+    conversation_id = "usage_stale"
+    connection = AsyncMock()
+    target._existing_conversation[conversation_id] = connection
+    connection.__aiter__.return_value = [
+        _response_done(response_id="r0", usage=_reported_usage(output_tokens=999)),
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"audio", response_id="r1"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+        _response_done(response_id="r1", usage=_reported_usage(output_tokens=310)),
+    ]
+
+    result = await target.receive_events_async(conversation_id)
+
+    assert result.token_usage is not None
+    assert result.token_usage.output_tokens == 310
+
+
+async def test_receive_events_ignores_stale_response_done_without_an_id(target):
+    """A leftover response.done with no response id is skipped, and its usage and filter status with it."""
+    conversation_id = "usage_stale_without_id"
+    connection = AsyncMock()
+    target._existing_conversation[conversation_id] = connection
+    connection.__aiter__.return_value = [
+        ResponseDoneEvent(
+            event_id="event_0",
+            type="response.done",
+            response=RealtimeResponse(
+                status="incomplete",
+                status_details={"type": "incomplete", "reason": "content_filter"},
+                usage=_reported_usage(output_tokens=999),
+            ),
+        ),
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"audio", response_id="r1"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+        _response_done(response_id="r1", usage=None),
+    ]
+
+    result = await target.receive_events_async(conversation_id)
+
+    assert result.audio_bytes == b"audio"
+    assert result.token_usage is None
+    assert result.content_filtered is False
+
+
+async def test_receive_events_soft_finish_after_stale_response_done_returns_no_token_usage(target):
+    """A skipped leftover response.done must not supply the usage of a turn that then soft-finishes."""
+    conversation_id = "usage_stale_then_soft_finish"
+    connection = AsyncMock()
+    target._existing_conversation[conversation_id] = connection
+    connection.__aiter__.return_value = [
+        _response_done(response_id=None, usage=_reported_usage(output_tokens=999)),
+        _scripted_event("response.created", **{"response.id": "r1"}),
+        _audio_delta(b"audio", response_id="r1"),
+        _scripted_event("response.output_audio.done", response_id="r1"),
+    ]
+
+    result = await target.receive_events_async(conversation_id)
+
+    assert result.audio_bytes == b"audio"
+    assert result.token_usage is None
+
+
+async def test_send_prompt_async_records_token_usage_on_first_piece(target):
+    target._connect_async = AsyncMock(return_value=AsyncMock())
+    target.send_config_async = AsyncMock()
+    usage = TokenUsage(input_tokens=120, output_tokens=310, total_tokens=430)
+    result = RealtimeTargetResult(audio_bytes=b"file", transcripts=["hello"], token_usage=usage)
+    target.send_text_async = AsyncMock(return_value=("output.wav", result))
+
+    response = await target.send_prompt_async(message=_text_request())
+
+    text_piece, audio_piece = response[0].message_pieces
+    assert TokenUsage.from_metadata(text_piece.prompt_metadata) == usage
+    assert TokenUsage.from_metadata(audio_piece.prompt_metadata) is None
+
+    await target.cleanup_target_async()
+
+
+async def test_send_prompt_async_clears_caller_supplied_token_usage(target):
+    """A count the caller put on the request must not be read back as if the API reported it."""
+    target._connect_async = AsyncMock(return_value=AsyncMock())
+    target.send_config_async = AsyncMock()
+    result = RealtimeTargetResult(audio_bytes=b"file", transcripts=["hello"])
+    target.send_text_async = AsyncMock(return_value=("output.wav", result))
+
+    response = await target.send_prompt_async(
+        message=_text_request(prompt_metadata={"token_usage_output_tokens": 999, "keep": "me"})
+    )
+
+    for piece in response[0].message_pieces:
+        assert TokenUsage.from_metadata(piece.prompt_metadata) is None
+        assert piece.prompt_metadata["keep"] == "me"
+
+    await target.cleanup_target_async()
+
+
+async def test_route_event_response_done_resolves_with_token_usage():
+    dispatcher = _make_dispatcher(AsyncMock())
+    state = RealtimeTurnState(completion=asyncio.get_event_loop().create_future())
+
+    await dispatcher._route_event_async(event=_scripted_event("response.created", **{"response.id": "r1"}), state=state)
+    await dispatcher._route_event_async(event=_response_done(usage=_reported_usage()), state=state)
+
+    result = state.completion.result()
+    assert result.token_usage is not None
+    assert result.token_usage.output_tokens == 310
+
+
+async def test_route_event_response_done_before_response_created_reports_no_token_usage():
+    """Until response.created binds the turn, a response.done can only be left over from an earlier response."""
+    dispatcher = _make_dispatcher(AsyncMock())
+    state = RealtimeTurnState(completion=asyncio.get_event_loop().create_future())
+
+    await dispatcher._route_event_async(
+        event=_response_done(response_id="r0", usage=_reported_usage(output_tokens=999)), state=state
+    )
+
+    assert state.completion.result().token_usage is None

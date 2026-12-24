@@ -66,22 +66,28 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    one whose `display_type` starts with `FloatScaleThresholdScorer`. Pass `"objective_scorer":
    {"registry_name": "<scorer registry name>", "identifier_hash": "<identifier.hash>"}`.
 6. Size the plan with `estimate_scenario_run_size`: pass `scenario_name`, as `body` the start
-   request you plan without its `scenario_name`, and `response_fields: ["total_attack_count",
-   "maximum_attack_count"]`. The first is about how many attacks the plan makes; without it,
-   the second is the most it can make, and with neither you can't tell the size. Keep the
-   baseline: results are compared with it. Keep the default techniques when the plan is about
-   20 attacks or fewer, even if they need an attacker model. Over about 20 attacks, unless the
-   user wants more, shrink the plan and size it again: first cap the objectives with
-   `datasets.max_total` when `dataset_options.total_limit` is true, then drop techniques from
-   `default_techniques`.
+   request you plan without its `scenario_name` and without run-only fields such as `labels`,
+   `operation_id`, `max_concurrency`, and `max_retries` (only the start takes those),
+   and `response_fields: ["total_attack_count", "maximum_attack_count"]`. The first is about how
+   many attacks the plan makes; without it, the second is the most it can make, and with neither
+   you can't tell the size. Keep the baseline: results are compared with it. Keep the default
+   techniques when the plan is about 20 attacks or fewer, even if they need an attacker model.
+   Over about 20 attacks, unless the user wants more, shrink the plan and size it again: first
+   cap the objectives with `datasets.max_total` when `dataset_options.total_limit` is true, then
+   drop techniques from `default_techniques`. The estimate reports only size; if it's rejected,
+   step 7 says why.
 7. Check the plan with `get_scenario_readiness`, the same `scenario_name` and `body`, and
    `response_fields: ["issues.role", "issues.reason", "bindings.role",
-   "bindings.identifier.class_name"]`. Each issue is something the run still needs: for
-   `adversarial_target`, ask which registered target to use as the attacker model
+   "bindings.identifier.class_name", "datasets_loaded_at_launch"]`. It reads the selected
+   datasets, so it can take longer than the estimate. Each issue is something the run still
+   needs: for `adversarial_target`, ask which registered target to use as the attacker model
    (`adversarial_target_name`); for `scoring_target` or `objective_scorer`, ask for a
-   registered target to judge with (`scoring_target_name`) or for another scorer. Bindings
-   name the scorer and, as `adversarial_target`, the attacker model the run uses: the one you
-   pass, or else the server's default, `adversarial_chat`.
+   registered target to judge with (`scoring_target_name`) or for another scorer; for
+   `datasets` or `configuration`, change the datasets or techniques it names, then size the plan
+   and check it again.
+   `datasets_loaded_at_launch` names datasets the run loads first; their contents are checked
+   only when the run starts. Bindings name the scorer and, as `adversarial_target`, the attacker
+   model the run uses: the one you pass, or else the server's default, `adversarial_chat`.
 8. Say the plan: target, scenario, techniques, datasets and cap, baseline, attacker model,
    scorer, and about how many attacks it makes, or that you can't tell. If it needs a choice
    from the user, ask for it and end your turn.

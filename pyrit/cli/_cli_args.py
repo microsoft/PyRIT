@@ -194,24 +194,6 @@ def parse_dataset_source(value: str) -> Any:
     return DatasetSourceInput(name=parts[0], max_size=parse_dataset_limit(parts[1]) if len(parts) == 2 else "default")
 
 
-def parse_dataset_fetch(value: str) -> str:
-    """
-    Validate the global preparation policy without importing dataset providers. ``never`` is deprecated.
-
-    Returns:
-        str: Validated preparation policy.
-
-    Raises:
-        ValueError: If the policy is unsupported.
-    """
-    from pyrit.models import DatasetFetchPolicy
-
-    if value not in {policy.value for policy in DatasetFetchPolicy}:
-        choices = ", ".join(f"'{policy.value}'" for policy in DatasetFetchPolicy)
-        raise ValueError(f"Dataset fetch must be one of: {choices}.")
-    return value
-
-
 def build_dataset_request_fields(args: dict[str, Any]) -> dict[str, Any]:
     """
     Build the same edit-only dataset request for scanner and shell.
@@ -224,27 +206,17 @@ def build_dataset_request_fields(args: dict[str, Any]) -> dict[str, Any]:
     """
     from pyrit.models import ScenarioDatasetRequest
 
-    new_keys = ("datasets", "max_per_dataset", "max_total", "dataset_fetch")
+    new_keys = ("datasets", "max_per_dataset", "max_total")
     new_form = any(args.get(key) is not None for key in new_keys)
     if new_form and any(args.get(key) is not None for key in ("dataset_names", "max_dataset_size")):
-        raise ValueError(
-            "Do not mix --datasets/--max-per-dataset/--max-total/--dataset-fetch with deprecated dataset flags."
-        )
+        raise ValueError("Do not mix --datasets/--max-per-dataset/--max-total with deprecated dataset flags.")
     filters = collapse_dataset_filters(args["dataset_filters"]) if args.get("dataset_filters") else None
     if new_form:
-        # TODO(PyRIT 1.4): Remove the 'never' choice.
-        if args.get("dataset_fetch") == "never":
-            print_deprecation_message(
-                old_item="--dataset-fetch never", new_item="--dataset-fetch if_missing", removed_in="1.4.0"
-            )
-            # DeprecationWarning is suppressed by default in a CLI, so also print a visible note.
-            print("Note: '--dataset-fetch never' is deprecated; use '--dataset-fetch if_missing'.", file=sys.stderr)
         return {
             "datasets": ScenarioDatasetRequest(
                 sources=args.get("datasets"),
                 max_per_dataset=args.get("max_per_dataset") or "default",
                 max_total=args.get("max_total") or "default",
-                fetch=args.get("dataset_fetch"),
                 filters=filters,
             )
         }
@@ -517,7 +489,11 @@ ARG_HELP = {
     "role_play_movie_script:converter.translation_spanish:converter.leetspeak. The converter is appended on top of "
     "the technique's built-in converters. Use the list-converters command to see registered converter names",
     "max_concurrency": "Maximum number of concurrent attack executions (must be >= 1)",
-    "max_retries": "Maximum number of automatic retries on exception (must be >= 0)",
+    "max_retries": (
+        "Budget of unplanned failures: how many objectives may end incomplete "
+        "(each trial counts separately) before the run stops and fails; retries rerun only unfinished "
+        "work (must be >= 0)"
+    ),
     "memory_labels": 'Additional labels as JSON string (e.g., \'{"experiment": "test1"}\')',
     "database": "Database type to use for memory storage",
     "log_level": "Logging level",
@@ -770,7 +746,6 @@ _RUN_ARG_SPECS: list[_ArgSpec] = [
     _ArgSpec(flags=["--datasets"], result_key="datasets", multi_value=True, parser=parse_dataset_source),
     _ArgSpec(flags=["--max-per-dataset"], result_key="max_per_dataset", parser=parse_dataset_limit),
     _ArgSpec(flags=["--max-total"], result_key="max_total", parser=parse_dataset_limit),
-    _ArgSpec(flags=["--dataset-fetch"], result_key="dataset_fetch", parser=parse_dataset_fetch),
     _TARGET_ARG,
 ]
 

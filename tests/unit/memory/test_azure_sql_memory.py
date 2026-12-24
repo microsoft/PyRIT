@@ -386,7 +386,7 @@ def test_get_attack_result_label_condition_multiple_labels(uninitialized_memory_
 def test_get_message_pieces_memory_label_conditions_single_label(uninitialized_memory_interface: AzureSQLMemory):
     """Test that _get_message_pieces_memory_label_conditions builds a valid condition."""
     conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"operation": "test_op"}
+        memory_labels={"campaign": "test_op"}
     )
     assert len(conditions) == 1
     compiled = str(conditions[0].compile(compile_kwargs={"literal_binds": False}))
@@ -399,20 +399,54 @@ def test_get_message_pieces_memory_label_conditions_uses_attack_result_labels(
 ):
     """Test that only AttackResultEntry labels are queried."""
     conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"operation": "test_op", "operator": "roakey"}
+        memory_labels={"campaign": "test_op", "team": "red"}
     )
     compiled = str(conditions[0].compile(compile_kwargs={"literal_binds": False}))
     assert 'JSON_VALUE("AttackResultEntries".labels' in compiled
     assert 'JSON_VALUE("PromptMemoryEntries".labels' not in compiled
 
 
+def test_get_message_pieces_memory_label_conditions_match_attribution_columns(
+    uninitialized_memory_interface: AzureSQLMemory,
+) -> None:
+    """Operator and operation are stored in their own columns, so they are not looked up in the labels JSON."""
+    conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
+        memory_labels={"operation": "test_op", "operator": "roakey"}
+    )
+    compiled = conditions[0].compile()
+    assert "JSON_VALUE" not in str(compiled)
+    assert '"AttackResultEntries".operation' in str(compiled)
+    assert '"AttackResultEntries".operator' in str(compiled)
+    assert sorted(compiled.params.values()) == [["roakey"], ["test_op"]]
+
+
 def test_get_message_pieces_memory_label_conditions_bind_params(uninitialized_memory_interface: AzureSQLMemory):
     """Test that bind parameters are created for AttackResultEntry labels."""
     conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"operation": "test_op"}
+        memory_labels={"campaign": "test_op"}
     )
     params = conditions[0].compile().params
-    assert params == {"are_ml_path_0": '$."operation"', "are_ml_0": "test_op"}
+    assert params == {"are_label_path_0": '$."campaign"', "are_label_0_0": "test_op"}
+
+
+@pytest.mark.parametrize("key", ["caf\u00e9", r"run\id", 'team"name', ""])
+def test_get_message_pieces_memory_label_conditions_match_literal_keys_with_attribution(
+    uninitialized_memory_interface: AzureSQLMemory, key: str
+) -> None:
+    """Keys that are unsafe in a JSON path are compared as bound names on the attack result the operator matches."""
+    conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
+        memory_labels={"operator": "roakey", key: "red", "team": "blue"}
+    )
+    assert len(conditions) == 1
+    compiled = conditions[0].compile()
+    assert str(compiled).count('FROM "AttackResultEntries"') == 1
+    assert compiled.params == {
+        "operator_1": ["roakey"],
+        "are_label_path_0": '$."team"',
+        "are_label_0_0": "blue",
+        "are_literal_key_0": key,
+        "are_literal_0_0": "red",
+    }
 
 
 def test_label_conditions_bind_whole_keys_with_dot_or_hyphen(uninitialized_memory_interface: AzureSQLMemory):
@@ -432,10 +466,10 @@ def test_label_conditions_bind_whole_keys_with_dot_or_hyphen(uninitialized_memor
         memory_labels={"team.name": "red", "run-id": "r1"}
     )[0]
     assert piece_condition.compile().params == {
-        "are_ml_path_0": '$."team.name"',
-        "are_ml_0": "red",
-        "are_ml_path_1": '$."run-id"',
-        "are_ml_1": "r1",
+        "are_label_path_0": '$."team.name"',
+        "are_label_0_0": "red",
+        "are_label_path_1": '$."run-id"',
+        "are_label_1_0": "r1",
     }
 
 
@@ -872,10 +906,10 @@ def test_get_condition_json_property_match_sql_text(
 
 def test_get_condition_json_array_match_all_mode_joins_with_and(memory_interface: AzureSQLMemory):
     """match_mode='all' (default) produces per-element EXISTS clauses joined by AND."""
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     condition = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=["Base64Converter", "ROT13Converter"],
@@ -893,10 +927,10 @@ def test_get_condition_json_array_match_any_mode_shreds_json_once(memory_interfa
     One EXISTS per value would re-parse each row's JSON once per value, which scales with the
     length of the id list (score anchors for a whole conversation).
     """
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     condition = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=["Base64Converter", "ROT13Converter"],
@@ -914,10 +948,10 @@ def test_get_condition_json_array_match_any_mode_shreds_json_once(memory_interfa
 
 def test_get_condition_json_array_match_all_mode_requires_every_value(memory_interface: AzureSQLMemory):
     """match_mode='all' keeps one EXISTS per value, AND-joined inside the ISJSON wrapper."""
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     condition = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=["Base64Converter", "ROT13Converter"],
@@ -935,21 +969,21 @@ def test_get_condition_json_array_match_any_mode_preserves_empty_absence_overloa
     """match_mode is ignored when array_to_match is empty — always returns the 'no converters' predicate."""
     import re
 
-    from pyrit.memory import AttackResultEntry
+    from pyrit.memory.memory_models import AtomicAttackIdentifierEntry
 
     def _normalize(condition) -> str:
         # _uid() generates a random per-call suffix on param names; strip it for equality.
         return re.sub(r":pp_[0-9a-f]+", ":pp_X", str(condition.compile(compile_kwargs={"literal_binds": False})))
 
     condition_any = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=[],
         match_mode="any",
     )
     condition_all = memory_interface._get_condition_json_array_match(
-        json_column=AttackResultEntry.atomic_attack_identifier,
+        json_column=AtomicAttackIdentifierEntry.identifier_json,
         property_path="$.children.attack_technique.children.attack.children.request_converters",
         array_element_path="$.class_name",
         array_to_match=[],
@@ -1054,6 +1088,27 @@ def test_query_timeout_resolves_argument_then_environment_then_default(
 def test_query_timeout_rejects_invalid_value(*, query_timeout_seconds: int | None, env_value: str) -> None:
     with pytest.raises(ValueError, match="non-negative integer"):
         _construct_memory_with_query_timeout(query_timeout_seconds=query_timeout_seconds, env_value=env_value)
+
+
+@pytest.mark.parametrize(
+    "container_url",
+    [
+        "https://test.blob.core.windows.net/test?sp=rwdl&sr=c&sig=fake",
+        "https://test.blob.core.windows.net/test#sig=fake",
+    ],
+)
+def test_init_rejects_results_container_url_with_query_or_fragment(container_url: str) -> None:
+    with (
+        patch.object(Singleton, "_instances", {}),
+        patch.object(AzureSQLMemory, "_create_engine"),
+        patch.object(AzureSQLMemory, "_enable_azure_authorization"),
+        pytest.raises(ValueError, match="must not include a query string or fragment"),
+    ):
+        AzureSQLMemory(
+            connection_string="Server=tcp:dev.database.windows.net;",
+            results_container_url=container_url,
+            _defer_initialization=True,
+        )
 
 
 @pytest.mark.parametrize(
@@ -1323,7 +1378,7 @@ def test_scenario_attack_result_deltas_by_ids_statement_compiles_mssql(
 
     assert "[AttackResultEntries].attribution_parent_id =" in compiled_str
     assert "[AttackResultEntries].id IN (" in compiled_str
-    assert "LEFT OUTER JOIN [ScoreEntries]" in compiled_str
+    assert "LEFT OUTER JOIN ([ScoreEntries] LEFT OUTER JOIN [ScorerIdentifiers] ON" in compiled_str
     assert "[AttackResultEntries].executed_turns" in compiled_str
     assert "[AttackResultEntries].outcome_reason" in compiled_str
 

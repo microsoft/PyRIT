@@ -130,7 +130,8 @@
 #
 # Available CLI parameter overrides:
 # - `--max-concurrency <int>`: Maximum number of concurrent attack executions
-# - `--max-retries <int>`: Maximum number of automatic retries if the scenario raises an exception
+# - `--max-retries <int>`: Budget of unplanned failures: how many objectives may end incomplete
+#   (each trial counts separately) before the run stops and fails. Retries rerun only unfinished work
 # - `--memory-labels <json>`: Additional labels to apply to all attack runs (must be a JSON string with string keys and values)
 # - `--operation-id <UUID>`: Saved Operation ID for this run
 #
@@ -138,32 +139,23 @@
 # on demand, so a full dataset preload is not required:
 #
 # ```shell
-# pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-total 1 --dataset-fetch if_missing
+# pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-total 1
 # ```
 #
-# Scanner and shell share `--datasets name[:N|:all]`, `--max-per-dataset`, `--max-total`,
-# and `--dataset-fetch if_missing|always` (`never` is deprecated). Source limits apply before the
-# combined total.
+# Scanner and shell share `--datasets name[:N|:all]`, `--max-per-dataset`, and `--max-total`.
+# Source limits apply before the combined total.
 # Omitted, empty, or `default` keeps the scenario setting; `all` removes only its own cap.
 # `list-scenarios` displays allowed sources and defaults. Ingredient/compound scenarios
 # restrict controls to preserve their shaping. `--dataset-filters` works with either form.
 # Deprecated `--dataset-names` and `--max-dataset-size` cannot be mixed with the new flags.
-# Discovery, estimates, and resume never fetch. A new run prepares missing datasets or
-# explicitly refreshes them. For example:
+# Discovery, estimates, and resume never fetch. A new run loads selected datasets that aren't stored
+# and never changes stored ones. To get a new copy of a stored dataset, choose **Reload** on its page in
+# the GUI, call `pyrit.datasets.load_datasets_async` with `reload=True`, or reload it before the scan with the
+# `load_datasets` initializer:
 #
 # ```shell
-# pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-total 1 --dataset-fetch always
+# pyrit_scan run garak.figstep --target openai_chat --initializers "load_datasets:dataset_names=figstep_pro;reload=true" --datasets figstep_pro --max-total 1
 # ```
-#
-# `always` bypasses the provider cache and replaces the complete stored dataset, not only
-# the filtered or sampled objectives. Before any dataset write, fetched and retained sources
-# pass the configuration's filters, grouping, and validators without sampling. A fetch,
-# grouping, or validation failure keeps every selected dataset unchanged.
-# Replacement can remove manual edits; started runs keep their planned seeds. A dataset made on
-# the GUI's Generate datasets page is generated again with its recorded settings, which makes
-# model calls; another stored dataset without a provider keeps its stored copy. Storage commits
-# are per dataset: a later write failure does not undo an earlier successful write. The GUI loads
-# missing datasets automatically and never refreshes them before launch.
 #
 # Custom initialization scripts are loaded by the backend at startup: list them in the
 # `initialization_scripts` section of the config the server loads (paths are relative to your
@@ -199,13 +191,13 @@
 #
 # ```shell
 # # Add the registered "translation_spanish" converter to role_play_movie_script only
-# pyrit_scan run airt.rapid_response --target openai_chat --initializers target my_converters --techniques role_play_movie_script:converter.translation_spanish
+# pyrit_scan run technique.sweep --target openai_chat --initializers target scorer my_converters --datasets airt_hate --techniques role_play_movie_script:converter.translation_spanish
 #
 # ```
 #
 # #### Chain multiple converters (applied in order) and combine with plain techniques
 # ```shell
-# pyrit_scan run airt.rapid_response --target openai_chat --initializers load_default_datasets target my_converters --techniques role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
+# pyrit_scan run technique.sweep --target openai_chat --initializers load_datasets target scorer my_converters --datasets airt_hate --techniques role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
 # ```
 
 # %% [markdown]
@@ -334,6 +326,15 @@ MyCustomScenario()
 # ```
 #
 # `--keep-fresh` only replaces expiring `ant` tokens, and it stops when the target is gone or another target took its name, for example after the backend restarts.
+
+# %% [markdown]
+# ## Checking a Target
+#
+# Before a scan uses its targets, the backend checks them, and an unhealthy one, such as a target whose credentials are rejected, fails the scan with `TargetUnhealthyError` before any attack starts; the error names the target. `check-target` runs the same check on request, prints the result, and exits with 1 when the target is unhealthy. `list-targets` shows each target's latest result. See [target health checks](../code/targets/0_prompt_targets.md#target-health-checks).
+#
+# ```shell
+# pyrit_scan check-target openai_chat
+# ```
 
 # %% [markdown]
 # ## Stopping the Backend Server

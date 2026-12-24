@@ -1,6 +1,6 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { MINIMUM_TOUCH_TARGET_SIZE, NARROW_VIEWPORT_QUERY, TOUCH_INPUT_QUERY } from '@/styles/touchTargets'
+import { MINIMUM_TOUCH_TARGET_SIZE, mobileTouchTarget, NARROW_VIEWPORT_QUERY, TOUCH_INPUT_QUERY } from '@/styles/touchTargets'
 import { WORKSPACE_CANVAS_BACKGROUND } from '@/styles/workspaceBackground'
 
 export const useDatasetSelectionStyles = makeStyles({
@@ -44,6 +44,19 @@ export const useDatasetSelectionStyles = makeStyles({
     gap: tokens.spacingHorizontalM,
     minWidth: 0,
   },
+  headerActions: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalM,
+  },
+  // A provider's error can be one long token, such as a URL, so it breaks anywhere to stay inside the page.
+  errorBody: {
+    overflowWrap: 'anywhere',
+  },
+  touchTarget: {
+    ...mobileTouchTarget,
+  },
   title: {
     margin: 0,
     color: tokens.colorNeutralForeground1,
@@ -74,7 +87,7 @@ export const useDatasetSelectionStyles = makeStyles({
       minHeight: MINIMUM_TOUCH_TARGET_SIZE,
     },
   },
-  selectionKey: {
+  requestedName: {
     margin: 0,
     maxWidth: '100%',
     overflowWrap: 'anywhere',

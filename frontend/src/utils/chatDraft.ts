@@ -140,6 +140,6 @@ export function stableMetadataString(metadata?: Record<string, unknown>): string
 export function computeAttachmentSignature(attachments?: readonly MessageAttachment[]): string {
   if (!attachments || attachments.length === 0) return ''
   return attachments.map((att) => (
-    `${att.draftId ?? ''}:${att.url ?? ''}:${att.name ?? ''}:${att.mimeType ?? ''}:${att.type ?? ''}:${att.size ?? ''}:${att.sourceValue ?? ''}:${att.sourceDataType ?? ''}:${att.pieceId ?? ''}:${stableMetadataString(att.metadata)}`
+    `${att.draftId}:${att.url}:${att.name}:${att.mimeType}:${att.type}:${att.size ?? ''}:${att.sourceValue ?? ''}:${att.sourceDataType ?? ''}:${att.pieceId ?? ''}:${stableMetadataString(att.metadata)}`
   )).join('|')
 }

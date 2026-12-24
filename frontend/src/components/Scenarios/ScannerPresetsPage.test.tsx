@@ -16,7 +16,9 @@ import ScannerPresetsPage from './ScannerPresetsPage'
 jest.mock('@/services/api', () => ({
   scenarioSuitesApi: { list: jest.fn() },
   scenarioPresetsApi: { list: jest.fn() },
-  scenariosApi: { listCatalog: jest.fn(), estimateRun: jest.fn() },
+  scenariosApi: {
+    listCatalog: jest.fn(), estimateRun: jest.fn(), getReadiness: jest.fn().mockResolvedValue({ bindings: [], issues: [] }),
+  },
 }))
 
 interface LaunchDialogStubProps {

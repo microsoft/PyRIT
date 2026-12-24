@@ -5,6 +5,7 @@
 
 import asyncio
 
+from pyrit.backend.services.agent_service import get_agent_service
 from pyrit.backend.services.analytics_service import close_analytics_service_async, get_analytics_service
 from pyrit.backend.services.attack_service import get_attack_service
 from pyrit.backend.services.converter_service import get_converter_service
@@ -38,6 +39,11 @@ def has_active_analytics_work() -> bool:
     return bool(get_analytics_service.cache_info().currsize and get_analytics_service().has_active_work)
 
 
+def has_active_agent_turns() -> bool:
+    """Return whether an agent turn is still running, even after its HTTP request has finished."""
+    return bool(get_agent_service.cache_info().currsize and get_agent_service().has_active_work())
+
+
 async def close_services_async() -> None:
     """Close existing resources, then invalidate cached registry and memory references."""
     errors: list[BaseException] = []
@@ -60,8 +66,13 @@ async def _close_cached_services_async() -> None:
     if get_manual_send_scheduler.cache_info().currsize:
         get_manual_send_scheduler().stop_admission()
     try:
-        if get_message_send_service.cache_info().currsize:
-            await get_message_send_service().shutdown_async()
+        try:
+            if get_message_send_service.cache_info().currsize:
+                await get_message_send_service().shutdown_async()
+        finally:
+            # Turns are saved as interrupted while memory is still open.
+            if get_agent_service.cache_info().currsize:
+                await get_agent_service().shutdown_async()
     finally:
         try:
             if get_scenario_service.cache_info().currsize:
@@ -73,6 +84,7 @@ async def _close_cached_services_async() -> None:
             await reset_prompt_generation_service_async()
         finally:
             for factory in (
+                get_agent_service,
                 get_attack_service,
                 get_converter_service,
                 get_dataset_service,
