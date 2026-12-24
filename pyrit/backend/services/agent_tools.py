@@ -208,6 +208,9 @@ class AgentToolProvider:
                     raise self._refusal(
                         reason={"status": status, "detail": detail}, errors=errors if isinstance(errors, list) else []
                     )
+                # The estimate is read uncompacted for the card, so a failure gets the lookup limit before the model.
+                if len(text) > RestToolset.MAX_RESPONSE_CHARS:
+                    return _compact_json({"status": status, "detail": detail[: RestToolset.MAX_TEXT_CHARS]})
                 return text
             summary = _json_object(text)
             if "status" in summary:
